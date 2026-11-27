@@ -422,13 +422,15 @@ impl<'a> ActuatorState<'a> {
         None
     }
 
-    /// Ends `plan` with `outcome`, the one place a plan ends: its completion is sent, its diff file
-    /// unlinked and its Sub's place at the gate given back. Its slot is the caller's.
+    /// Ends `plan` with `outcome`, the one place a plan ends: its diff file is unlinked, its
+    /// completion sent and its Sub's place at the gate given back. Its slot is the caller's.
     fn finish(&mut self, plan: Plan, outcome: EffectOutcome) {
         let Plan { effect, diff, hold, .. } = plan;
+        // Unlinked before the completion is sent: on a watch that holds the temp dir, the unlink is
+        // then an event of the run, not one after it.
+        drop(diff);
         // A closed sink means the engine is gone; the run sees it through its own exits and stops.
         let _ = self.engine.send(EffectCompletion::of(&effect, outcome));
-        drop(diff);
         self.gate.release(hold);
     }
 
@@ -712,7 +714,7 @@ mod tests {
     use std::io;
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     const fn nz(n: usize) -> NonZeroUsize {
@@ -1008,6 +1010,50 @@ mod tests {
         assert_eq!(rig.spawner.spawns().len(), 1, "neither a later step nor `pending` spawns");
         assert!(state.slots.is_empty() && state.ready_queue.is_empty());
         assert!(!state.gate.is_held(key.sub()));
+    }
+
+    /// The diff file is gone by the time its plan's completion is sent: an engine sink that looks
+    /// into the temp dir at each completion finds it empty.
+    #[test]
+    fn a_plans_diff_file_is_gone_before_its_completion_is_sent() {
+        struct TempDirProbe {
+            dir: PathBuf,
+            held_a_file: Mutex<Vec<bool>>,
+        }
+        impl EffectCompleteSender for TempDirProbe {
+            fn send(&self, _: EffectCompletion) -> Result<(), SendError> {
+                let held = std::fs::read_dir(&self.dir).expect("the temp dir").next().is_some();
+                self.held_a_file.lock().unwrap().push(held);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let actuator = SubprocessActuator::new_with_grace_and_env_and_tmp(
+            nz(1),
+            SHUTDOWN_GRACE,
+            EnvSnapshot::from_map::<_, &str, &str>([]),
+            dir.path().to_path_buf(),
+            std::process::id(),
+        );
+        let spawner = MockSpawner::new();
+        let probe = TempDirProbe { dir: dir.path().to_path_buf(), held_a_file: Mutex::default() };
+        let (reap_tx, reaped) = bounded(1);
+        let mut state = ActuatorState::new(&actuator, &spawner, &probe, reap_tx);
+        state.handle_submit(effect(perfile_key(50, 50, 50), 1, 1));
+        let step = &spawner.spawns()[0];
+        assert!(
+            step.env
+                .iter()
+                .any(|(k, v)| k == "SPECTER_DIFF_PATH" && Path::new(v).starts_with(&probe.dir)),
+            "the step reads its diff file in the temp dir: {:?}",
+            step.env,
+        );
+
+        spawner.complete(step.pid, EffectOutcome::Ok).expect("a spawned pid");
+        state.handle_reap(reaped.recv_timeout(Duration::from_secs(5)).expect("the step reports"));
+
+        assert_eq!(*probe.held_a_file.lock().unwrap(), [false]);
     }
 
     // ---------- the gate hold ----------

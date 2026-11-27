@@ -27,10 +27,10 @@
 //! before returning). Callers treating `Err` as "no file to track" are correct by construction.
 //!
 //! The handle is owned by its `pool::state::Plan`, which every step of the plan reads it from, and
-//! dropped when the plan ends (`pool::state::ActuatorState::finish`): [`DiffTmpFile::drop`] unlinks
-//! the file (best-effort, ENOENT-silent). The leak-on-process-crash case (no `Drop` runs on
-//! `process::exit`) is acceptable — a daemon crash is rare and tmpfiles.d / periodic sweeps catch
-//! the orphan.
+//! dropped when the plan ends (`pool::state::ActuatorState::finish`), before its completion is sent:
+//! [`DiffTmpFile::drop`] unlinks the file (best-effort, ENOENT-silent). The leak-on-process-crash
+//! case (no `Drop` runs on `process::exit`) is acceptable — a daemon crash is rare and tmpfiles.d /
+//! periodic sweeps catch the orphan.
 //!
 //! # Embedded-delimiter limitation
 //!
