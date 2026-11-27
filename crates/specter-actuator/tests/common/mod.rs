@@ -90,7 +90,7 @@ impl Harness {
         let join = thread::Builder::new()
             .name("test-actuator-controller".into())
             .spawn(move || {
-                let mut a = SubprocessActuator::new(concurrency);
+                let a = SubprocessActuator::new(concurrency);
                 a.run(
                     RunWiring { effects_rx, shutdown_rx, hard_shutdown_rx, hard_shutdown_done_tx },
                     &engine_in,

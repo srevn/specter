@@ -1,8 +1,8 @@
 //! Actuator state machine: slot map, ready queue, per-Sub running set, global semaphore.
 //!
-//! All mutations happen on the controller thread. The wait threads send `Reaped` events through
-//! `reap_tx`; the controller pulls them off `reap_rx` (also held inside
-//! [`super::SubprocessActuator`]) and routes to [`ActuatorState::handle_reap`].
+//! All mutations happen on the controller thread. The wait threads send `Reaped` events through the
+//! state's `reap_tx`; the controller's run pulls them off its receiver and routes them to
+//! [`ActuatorState::handle_reap`].
 //!
 //! `ready_queue` orders slots that want to spawn — submit-FIFO. The `in_ready_queue` flag dedups: a
 //! key already queued (e.g., a slot whose pending was just replaced) doesn't get pushed twice.
@@ -32,8 +32,8 @@
 //! arm has priority over fresh `pending`: continuation work bypasses the per-Sub gate (it's the same
 //! program, already admitted) but still respects the global permit cap.
 
+use super::SubprocessActuator;
 use crate::EffectCompleteSender;
-use crate::env::EnvSnapshot;
 use crate::permits::{Permit, Permits};
 use crate::pipe;
 use crate::resolve;
@@ -46,12 +46,10 @@ use specter_core::{
     DedupKey, Effect, EffectCompletion, EffectOutcome, ProfileId, SubId, Termination,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// Policy for [`ActuatorState::terminate_plan`]: under `Pump` re-queue the slot's pending Effect
 /// (if any) for the next pump cycle; under `Drop` (shutdown drain) drop pending and remove the slot.
@@ -203,10 +201,16 @@ pub(crate) struct PlanContinuation {
     pub diff_tmp: Option<Arc<DiffTmpFile>>,
 }
 
-#[derive(Debug)]
-pub(crate) struct ActuatorState {
-    pub slots: BTreeMap<DedupKey, Slot>,
-    pub ready_queue: VecDeque<DedupKey>,
+/// The pool for one run of its actuator. Besides the slots, the queue and the gates, it holds the
+/// run's collaborators, fixed from `run`'s entry to its return: the actuator's settings, the spawner,
+/// the engine's completion sink, and the sender every wait thread reports on.
+pub(crate) struct ActuatorState<'a> {
+    actuator: &'a SubprocessActuator,
+    spawner: &'a dyn Spawner,
+    engine: &'a dyn EffectCompleteSender,
+    reap_tx: Sender<EffectCompletion>,
+    slots: BTreeMap<DedupKey, Slot>,
+    ready_queue: VecDeque<DedupKey>,
     /// Per-Sub serialization gate: the set of Subs whose plan is in flight. [`Self::start_plan`]
     /// inserts on entry; [`Self::terminate_plan`] removes on the live-plan exit; [`Self::pump`]'s
     /// fresh-plan arm reads via `contains`. The pump's gate enforces at-most-one concurrent fresh
@@ -216,51 +220,41 @@ pub(crate) struct ActuatorState {
     /// **Stale-Reaped arms do NOT touch this set**: they route through [`Self::terminate_stale`],
     /// which performs engine accounting only. A stale Reaped's `sub` may still own a live plan at a
     /// different `DedupKey`; removing it here would silently clobber the live plan's gate hold.
-    pub running_subs: BTreeSet<SubId>,
-    pub permits: Permits,
-    /// Captured operator env, threaded into every resolver call for `${env.<NAME>}` substitution.
-    /// Shared by `Arc` because the snapshot is immutable for the actuator's lifetime; the rare test
-    /// override case constructs a fresh snapshot rather than mutating the existing one.
-    pub env_snapshot: Arc<EnvSnapshot>,
-    /// Captured operator `$TMPDIR` (`std::env::temp_dir`) at actuator startup. Threaded into every
-    /// [`DiffTmpFile::create`] call so the spawn path makes no `getenv(TMPDIR)` syscall per Effect.
-    /// Lives at the same lifetime tier as [`Self::env_snapshot`]; shared by `Arc<Path>` for the same
-    /// reason — immutable across the actuator's lifetime.
-    pub temp_dir: Arc<Path>,
-    /// Captured `std::process::id()` at actuator startup. Used in the tmp diff filename
-    /// (`specter-{pid}-{corr:016x}.diff`) — the actuator's daemon pid, not the spawned child's (which
-    /// isn't known until after `Command::spawn` but the env var must be set *before* spawn).
-    pub actuator_pid: u32,
-    /// SIGTERM → SIGKILL grace. Reads:
-    /// - shutdown drain ([`super::SubprocessActuator::shutdown`]);
-    /// - per-step timer thread grace ([`crate::timer::arm_timer`]).
-    ///
-    /// Pinned in one place so the two paths can't drift on the constant.
-    pub shutdown_grace: Duration,
+    running_subs: BTreeSet<SubId>,
+    permits: Permits,
     /// Scratch deque reused across [`Self::pump`] calls to hold keys blocked this round on permit /
     /// per-Sub gate unavailability. Restored to the ready queue at the end of `pump`. Living on the
     /// state (rather than allocated fresh inside `pump`) amortises the `VecDeque::new()` heap
     /// allocation across high-frequency same-Sub submit bursts. Empty between pump calls; the
     /// `debug_assert!` at pump entry pins the invariant.
-    pub blocked_scratch: VecDeque<DedupKey>,
+    blocked_scratch: VecDeque<DedupKey>,
 }
 
-impl ActuatorState {
-    pub fn new(
-        concurrency: NonZeroUsize, env_snapshot: Arc<EnvSnapshot>, temp_dir: Arc<Path>,
-        actuator_pid: u32, shutdown_grace: Duration,
+impl<'a> ActuatorState<'a> {
+    pub(super) fn new(
+        actuator: &'a SubprocessActuator, spawner: &'a dyn Spawner,
+        engine: &'a dyn EffectCompleteSender, reap_tx: Sender<EffectCompletion>,
     ) -> Self {
         Self {
+            actuator,
+            spawner,
+            engine,
+            reap_tx,
             slots: BTreeMap::new(),
             ready_queue: VecDeque::new(),
             running_subs: BTreeSet::new(),
-            permits: Permits::new(concurrency),
-            env_snapshot,
-            temp_dir,
-            actuator_pid,
-            shutdown_grace,
+            permits: Permits::new(actuator.concurrency),
             blocked_scratch: VecDeque::new(),
         }
+    }
+
+    /// The job of every slot that is running one.
+    pub(super) fn running(&self) -> impl Iterator<Item = &RunningJob> {
+        self.slots.values().filter_map(|slot| slot.running.as_ref())
+    }
+
+    pub(super) fn has_running(&self) -> bool {
+        self.running().next().is_some()
     }
 
     /// Submit handler — enqueue or coalesce. Always end with `pump`.
@@ -268,10 +262,7 @@ impl ActuatorState {
     /// Plan-atomicity: a fresh submit during a running plan replaces `pending` only. Both `running`
     /// and `plan_continue` (an in-flight plan deferred between steps) keep the slot in "plan in
     /// flight" state from the coalesce point of view.
-    pub fn handle_submit(
-        &mut self, effect: Effect, spawner: &dyn Spawner, reap_tx: &Sender<EffectCompletion>,
-        engine_in: &dyn EffectCompleteSender,
-    ) {
+    pub(super) fn handle_submit(&mut self, effect: Effect) {
         let key = effect.key();
         tracing::trace!(?key, "submit");
         let slot = self.slots.entry(key).or_default();
@@ -286,18 +277,15 @@ impl ActuatorState {
                 self.ready_queue.push_back(key);
             }
         }
-        self.pump(spawner, reap_tx, engine_in);
+        self.pump();
     }
 
     /// Reap handler — advance to next step or terminate the plan, then pump any newly-ready work.
     /// The two-step shape (`reap_pump` then `pump`) is so the on-stack reap can re-acquire its
     /// just-freed permit before `pump` runs (plan-atomicity under contention).
-    pub fn handle_reap(
-        &mut self, completion: EffectCompletion, engine_in: &dyn EffectCompleteSender,
-        spawner: &dyn Spawner, reap_tx: &Sender<EffectCompletion>,
-    ) {
-        self.reap_pump(completion, engine_in, spawner, reap_tx);
-        self.pump(spawner, reap_tx, engine_in);
+    pub(super) fn handle_reap(&mut self, completion: EffectCompletion) {
+        self.reap_pump(completion);
+        self.pump();
     }
 
     /// Engine-driven per-profile abandon of in-flight effects.
@@ -334,7 +322,7 @@ impl ActuatorState {
     ///
     /// **Idempotent.** Cancel for a profile with no in-flight effects is a no-op: the filter produces
     /// an empty key set, the `retain` walks the queue with no removals, no signals fire.
-    pub fn handle_cancel(&mut self, profile: ProfileId) {
+    pub(super) fn handle_cancel(&mut self, profile: ProfileId) {
         // Snapshot matching keys before mutation — iterating `self.slots` and mutating individual
         // slots in the same scope would alias. The collected `Vec` is bounded by the number of
         // matching slots (≤ concurrency), so the heap allocation is small and rare. `DedupKey` is
@@ -379,12 +367,7 @@ impl ActuatorState {
     /// Shutdown-phase reap handler. Forces the plan to terminus on the reaped step's outcome — no
     /// advance, no pending re-queue, no follow-on pump. Subsequent steps are abandoned and the slot
     /// is removed so phase 3's SIGKILL fan-out won't re-signal an already-reaped child.
-    ///
-    /// No `spawner` / `reap_tx` parameter: the Drop branch never spawns, so the shutdown caller
-    /// threads neither.
-    pub fn handle_reap_drop(
-        &mut self, completion: EffectCompletion, engine_in: &dyn EffectCompleteSender,
-    ) {
+    pub(super) fn handle_reap_drop(&mut self, completion: EffectCompletion) {
         tracing::trace!(?completion.key, ?completion.outcome, "reap drop");
         // `key` is `Copy` (slotmap handle); read it off the envelope for the slot lookup, then thread
         // the envelope through unchanged into the terminal arm — no destructure-and-rebuild.
@@ -394,10 +377,10 @@ impl ActuatorState {
         // dropping the signaler co-owner here is safe. Stale completion (running already taken)
         // routes through `terminate_stale` — same shape as `reap_pump`'s stale arm.
         let Some(job) = self.take_running(&key) else {
-            self.terminate_stale(completion, engine_in);
+            self.terminate_stale(completion);
             return;
         };
-        self.terminate_plan(completion, ReapPolicy::Drop, engine_in);
+        self.terminate_plan(completion, ReapPolicy::Drop);
         // `job` carries the live-plan's last `Arc<DiffTmpFile>` (the slot's `plan_continue` is
         // structurally `None` while `running` is `Some`, so no second co-owner exists at this point).
         // Dropping it explicitly after `terminate_plan` has emitted `EffectComplete` orders the
@@ -424,10 +407,7 @@ impl ActuatorState {
     /// [`Self::terminate_stale`] (not `terminate_plan`) — emits `EffectComplete` for engine
     /// accounting without touching the per-Sub gate (which a live plan for the same Sub may still
     /// hold at a different key) or the tmp file.
-    fn reap_pump(
-        &mut self, completion: EffectCompletion, engine_in: &dyn EffectCompleteSender,
-        spawner: &dyn Spawner, reap_tx: &Sender<EffectCompletion>,
-    ) {
+    fn reap_pump(&mut self, completion: EffectCompletion) {
         tracing::trace!(?completion.key, ?completion.outcome, "reap");
         // `key` is `Copy`; read off the envelope for the slot lookup and thread the envelope
         // unchanged into the terminal arm.
@@ -436,13 +416,11 @@ impl ActuatorState {
             // Stale completion: slot already removed (or running already taken).
             // Engine-accounting-only — see `terminate_stale`'s contract for why this can't go through
             // `terminate_plan` under the set-membership gate.
-            self.terminate_stale(completion, engine_in);
+            self.terminate_stale(completion);
             return;
         };
         let RunningJob { effect, cursor, diff_tmp, .. } = job;
-        self.advance_or_terminate(
-            completion, effect, diff_tmp, cursor, spawner, reap_tx, engine_in,
-        );
+        self.advance_or_terminate(completion, effect, diff_tmp, cursor);
     }
 
     /// Take the running job from its slot, leaving `slot.running = None` and the slot itself in
@@ -484,14 +462,13 @@ impl ActuatorState {
     /// key)`) is preserved, only the carried outcome shifts.
     fn advance_or_terminate(
         &mut self, mut completion: EffectCompletion, effect: Arc<Effect>,
-        diff_tmp: Option<Arc<DiffTmpFile>>, mut cursor: u32, spawner: &dyn Spawner,
-        reap_tx: &Sender<EffectCompletion>, engine_in: &dyn EffectCompleteSender,
+        diff_tmp: Option<Arc<DiffTmpFile>>, mut cursor: u32,
     ) {
         loop {
             let op = &effect.program.ops()[cursor as usize];
             match op.target(&completion.outcome) {
                 BranchTarget::Terminate => {
-                    self.terminate_plan(completion, ReapPolicy::Pump, engine_in);
+                    self.terminate_plan(completion, ReapPolicy::Pump);
                     return;
                 }
                 BranchTarget::Escape => {
@@ -499,7 +476,7 @@ impl ActuatorState {
                     // irrelevant; the plan terminates Ok. Re-stamp the envelope's outcome so the
                     // engine receives the synthesised verdict, not the raw reap outcome.
                     completion.outcome = EffectOutcome::Ok;
-                    self.terminate_plan(completion, ReapPolicy::Pump, engine_in);
+                    self.terminate_plan(completion, ReapPolicy::Pump);
                     return;
                 }
                 BranchTarget::Continue(next_idx) => {
@@ -517,8 +494,6 @@ impl ActuatorState {
                         &effect,
                         next,
                         diff_tmp.as_ref(),
-                        spawner,
-                        reap_tx,
                     ) {
                         Ok(()) => return,
                         Err(SpawnError::Deferred) => {
@@ -592,22 +567,19 @@ impl ActuatorState {
     /// plan's hold. Splitting "live plan teardown" from "engine accounting only" lets the
     /// `running_subs.remove` here be total — guarded by an unconditional `debug_assert!(was_present)`
     /// — pinning the bump/remove pairing under the set-membership shape.
-    fn terminate_plan(
-        &mut self, completion: EffectCompletion, policy: ReapPolicy,
-        engine_in: &dyn EffectCompleteSender,
-    ) {
+    fn terminate_plan(&mut self, completion: EffectCompletion, policy: ReapPolicy) {
         // Snapshot the `Copy` identity scalars before the envelope moves into the wire `send`. Both
         // fields stay on the stack for the subsequent per-Sub gate remove + slot decision.
         let key = completion.key;
         let sub = completion.sub;
-        // `let _` deliberately drops the `SendError`: a closed `engine_in` means the engine has been
+        // `let _` deliberately drops the `SendError`: a closed `engine` means the engine has been
         // torn down. The actuator's `run` loop observes that fact via one of its own exits
         // (`effects_rx` Disconnected, `shutdown_actuator_rx`, `hard_shutdown_actuator_rx`) and breaks
         // out — the swallow keeps per-step accounting consistent until then. Mirrors the engine
         // driver's `effects_tx` degradable-on-disconnect policy in `specter-bin`'s `forward.rs`:
         // both directions of the engine ↔ actuator channel degrade rather than escalate, and the
         // actuator cannot persist with the engine dead.
-        let _ = engine_in.send(completion);
+        let _ = self.engine.send(completion);
         // Live-plan teardown: every reachable call site has a paired `start_plan` insert for this
         // Sub. `BTreeSet::remove` returns `false` only on an unpaired remove — a controller
         // accounting bug, tripwired here. The set-membership shape makes the underflow that a `*c
@@ -664,15 +636,13 @@ impl ActuatorState {
     /// unconditional `slots.remove` here drops no live state. `pending` becomes reachable only via
     /// `handle_submit`, which is on the same single controller thread; the stale-completion path is
     /// a no-op against that arm.
-    fn terminate_stale(
-        &mut self, completion: EffectCompletion, engine_in: &dyn EffectCompleteSender,
-    ) {
+    fn terminate_stale(&mut self, completion: EffectCompletion) {
         // `key` is `Copy`; snapshot before the envelope moves into the wire send so the slot-remove
         // below stays addressable.
         let key = completion.key;
         // Same drop-on-disconnect policy as [`Self::terminate_plan`] — see that site's rustdoc for
         // the cross-actor symmetry rationale.
-        let _ = engine_in.send(completion);
+        let _ = self.engine.send(completion);
         self.slots.remove(&key);
     }
 
@@ -691,10 +661,7 @@ impl ActuatorState {
     /// is preserved across pump invocations. The blocked-buffer logic is per-arm: a permit-blocked
     /// plan-continue short-circuits the loop the same way a permit-blocked fresh plan does, since
     /// both contend for the same global semaphore.
-    pub fn pump(
-        &mut self, spawner: &dyn Spawner, reap_tx: &Sender<EffectCompletion>,
-        engine_in: &dyn EffectCompleteSender,
-    ) {
+    fn pump(&mut self) {
         debug_assert!(
             self.blocked_scratch.is_empty(),
             "blocked_scratch must be empty at pump entry; previous call must have drained it",
@@ -717,7 +684,7 @@ impl ActuatorState {
                 slot.in_ready_queue = false;
                 let cont =
                     slot.plan_continue.take().expect("plan_continue checked Some directly above");
-                self.spawn_continuation(key, sub, cont, permit, spawner, reap_tx, engine_in);
+                self.spawn_continuation(key, sub, cont, permit);
                 continue;
             }
 
@@ -740,7 +707,7 @@ impl ActuatorState {
             let effect = slot.pending.take().expect(
                 "popped slot carries pending (plan_continue branch handled the alternative)",
             );
-            self.start_plan(key, sub, Arc::new(effect), permit, spawner, reap_tx, engine_in);
+            self.start_plan(key, sub, Arc::new(effect), permit);
         }
         // Drain (don't consume) so the deque retains its capacity for the next pump. The flag is
         // already true (we set it when we pushed and only cleared it on successful spawn). Re-stamp
@@ -775,19 +742,19 @@ impl ActuatorState {
     /// `Arc<Effect>` and forgets about it; on success the Arc is cloned into [`Slot::running`], on
     /// failure it drops or moves into the advance loop. Passing by reference would force pump to
     /// keep the Arc alive past the call for no reason.
-    #[allow(clippy::needless_pass_by_value)]
-    fn start_plan(
-        &mut self, key: DedupKey, sub: SubId, effect: Arc<Effect>, permit: Permit,
-        spawner: &dyn Spawner, reap_tx: &Sender<EffectCompletion>,
-        engine_in: &dyn EffectCompleteSender,
-    ) {
+    fn start_plan(&mut self, key: DedupKey, sub: SubId, effect: Arc<Effect>, permit: Permit) {
         // Materialise the diff tmp file before the first instruction's spawn so the resolver can
         // slot SPECTER_DIFF_PATH into its alphabetical position. Best-effort: on write failure
         // proceed with `None`, the resolver omits the env var. The handle is shared across every
         // step of the plan via `Arc<DiffTmpFile>`; `DiffTmpFile::drop` unlinks the file when the
         // last co-owner is dropped at plan terminus.
         let diff_tmp: Option<Arc<DiffTmpFile>> = effect.diff().and_then(|diff| {
-            match DiffTmpFile::create(&self.temp_dir, self.actuator_pid, effect.correlation, diff) {
+            match DiffTmpFile::create(
+                &self.actuator.temp_dir,
+                self.actuator.pid,
+                effect.correlation,
+                diff,
+            ) {
                 Ok(handle) => Some(Arc::new(handle)),
                 Err(e) => {
                     tracing::warn!(
@@ -810,16 +777,7 @@ impl ActuatorState {
             inserted,
             "per-Sub gate violation: start_plan for Sub already in running_subs",
         );
-        match self.spawn_step_with_permit(
-            &key,
-            sub,
-            &effect,
-            0,
-            diff_tmp.as_ref(),
-            permit,
-            spawner,
-            reap_tx,
-        ) {
+        match self.spawn_step_with_permit(&key, sub, &effect, 0, diff_tmp.as_ref(), permit) {
             Ok(()) => {}
             Err(cause) => {
                 // OS spawn / resolver / wait-thread failure at the first instruction. Hand off to
@@ -842,9 +800,6 @@ impl ActuatorState {
                     effect,
                     diff_tmp,
                     0,
-                    spawner,
-                    reap_tx,
-                    engine_in,
                 );
             }
         }
@@ -860,20 +815,9 @@ impl ActuatorState {
     /// at terminate, and any subsequent advance reuses the inherited tmp path.
     fn spawn_continuation(
         &mut self, key: DedupKey, sub: SubId, cont: PlanContinuation, permit: Permit,
-        spawner: &dyn Spawner, reap_tx: &Sender<EffectCompletion>,
-        engine_in: &dyn EffectCompleteSender,
     ) {
         let PlanContinuation { effect, cursor, diff_tmp } = cont;
-        match self.spawn_step_with_permit(
-            &key,
-            sub,
-            &effect,
-            cursor,
-            diff_tmp.as_ref(),
-            permit,
-            spawner,
-            reap_tx,
-        ) {
+        match self.spawn_step_with_permit(&key, sub, &effect, cursor, diff_tmp.as_ref(), permit) {
             Ok(()) => {}
             Err(cause) => {
                 tracing::warn!(
@@ -891,9 +835,6 @@ impl ActuatorState {
                     effect,
                     diff_tmp,
                     cursor,
-                    spawner,
-                    reap_tx,
-                    engine_in,
                 );
             }
         }
@@ -916,13 +857,12 @@ impl ActuatorState {
     /// SpawnFailureCause>`.
     fn try_spawn_step(
         &mut self, key: &DedupKey, sub: SubId, effect: &Arc<Effect>, cursor: u32,
-        diff_tmp: Option<&Arc<DiffTmpFile>>, spawner: &dyn Spawner,
-        reap_tx: &Sender<EffectCompletion>,
+        diff_tmp: Option<&Arc<DiffTmpFile>>,
     ) -> Result<(), SpawnError> {
         let Some(permit) = self.permits.try_acquire() else {
             return Err(SpawnError::Deferred);
         };
-        self.spawn_step_with_permit(key, sub, effect, cursor, diff_tmp, permit, spawner, reap_tx)
+        self.spawn_step_with_permit(key, sub, effect, cursor, diff_tmp, permit)
             .map_err(SpawnError::Failed)
     }
 
@@ -940,8 +880,7 @@ impl ActuatorState {
     /// with this call or with the thread's closure.
     fn spawn_step_with_permit(
         &mut self, key: &DedupKey, sub: SubId, effect: &Arc<Effect>, cursor: u32,
-        diff_tmp: Option<&Arc<DiffTmpFile>>, permit: Permit, spawner: &dyn Spawner,
-        reap_tx: &Sender<EffectCompletion>,
+        diff_tmp: Option<&Arc<DiffTmpFile>>, permit: Permit,
     ) -> Result<(), SpawnFailureCause> {
         let now = SystemTime::now();
         let cwd = resolve::compute_cwd(effect);
@@ -950,13 +889,15 @@ impl ActuatorState {
 
         let specs = stages
             .iter()
-            .map(|stage| resolve::resolve_stage(effect, stage, now, diff_path, &self.env_snapshot))
+            .map(|stage| {
+                resolve::resolve_stage(effect, stage, now, diff_path, &self.actuator.env_snapshot)
+            })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| {
                 tracing::error!(?key, cursor, %e, "resolver error; aborting step");
                 SpawnFailureCause::Resolver
             })?;
-        let children = spawner.spawn(&specs, cwd).map_err(|e| {
+        let children = self.spawner.spawn(&specs, cwd).map_err(|e| {
             tracing::error!(?key, cursor, ?cwd, ?e, "spawn failed");
             SpawnFailureCause::OsSpawn
         })?;
@@ -967,7 +908,12 @@ impl ActuatorState {
         for (stage, (exec, child)) in stages.iter().zip(&children).enumerate() {
             if let Some(deadline) = exec.timeout() {
                 let ctx = TimerContext { key: *key, cursor, stage, pid: child.pid };
-                timer::arm_timer(deadline, self.shutdown_grace, Arc::clone(&child.signaler), ctx);
+                timer::arm_timer(
+                    deadline,
+                    self.actuator.shutdown_grace,
+                    Arc::clone(&child.signaler),
+                    ctx,
+                );
             }
         }
 
@@ -976,7 +922,7 @@ impl ActuatorState {
             // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid whole.
             .name(format!("act-job-{pid}"))
             .spawn({
-                let (key, signaler, reap_tx) = (*key, Arc::clone(&signaler), reap_tx.clone());
+                let (key, signaler, reap_tx) = (*key, Arc::clone(&signaler), self.reap_tx.clone());
                 move || wait_loop(waiter, &*signaler, key, sub, permit, &reap_tx)
             });
         if let Err(e) = wait_thread {
@@ -997,6 +943,23 @@ impl ActuatorState {
         });
         tracing::debug!(?key, cursor, pid, stages = stages.len(), "spawned step");
         Ok(())
+    }
+}
+
+impl Drop for ActuatorState<'_> {
+    /// The panic net. A `run` unwinding past its shutdown drops its state here with every job still
+    /// running, and a shutdown whose last drain timed out leaves the jobs it could not reap. Each
+    /// is sent SIGTERM then SIGKILL at once, so its wait thread's `waitpid` returns and the kernel
+    /// reaps what is left; the grace and the drain are the shutdown's.
+    fn drop(&mut self) {
+        for job in self.running() {
+            if let Err(e) = job.signaler.signal_term() {
+                tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGTERM failed");
+            }
+            if let Err(e) = job.signaler.signal_kill() {
+                tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGKILL failed");
+            }
+        }
     }
 }
 
@@ -1087,13 +1050,14 @@ mod tests {
     //! synth-Reap-equivalent paths (spawn-failure inline and wait-thread-spawn-failure inline) are
     //! exercised here against pre-loaded state, since neither has a fault-injection seam in the
     //! controller harness.
-    use super::super::SHUTDOWN_GRACE;
+    use super::super::{SHUTDOWN_GRACE, SubprocessActuator};
     use super::{ActuatorState, PlanContinuation, RunningJob, Slot};
     use crate::env::EnvSnapshot;
-    use crate::spawner::{ChildSignaler, ChildWaiter, SpawnHandles, Spawner, StageSpec};
+    use crate::spawner::{ChildSignaler, ChildWaiter, Spawner, StageSpec};
+    use crate::testkit::MockSpawner;
     use crate::{EffectCompleteSender, SendError};
     use compact_str::CompactString;
-    use crossbeam::channel::{Sender, unbounded};
+    use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, CorrelationId, DedupKey, Diff, Effect, EffectCommon,
@@ -1123,19 +1087,35 @@ mod tests {
         }
     }
 
-    /// Construct an [`ActuatorState`] with an empty env snapshot and the shared `SHUTDOWN_GRACE`.
-    /// The tests in this module exercise state-machine transitions, not env resolution or timeout
-    /// enforcement, so a single empty snapshot covers every call site. Env-aware tests live in the
-    /// higher-level pool harness and inject snapshots explicitly via
-    /// [`super::SubprocessActuator::new_with_grace_and_env`].
-    fn test_state(concurrency: NonZeroUsize) -> ActuatorState {
-        ActuatorState::new(
-            concurrency,
-            Arc::new(EnvSnapshot::from_map::<_, &str, &str>([])),
-            Arc::from(std::env::temp_dir().into_boxed_path()),
-            std::process::id(),
-            SHUTDOWN_GRACE,
-        )
+    /// What a test's state runs against, built once: an actuator with an empty env snapshot, the
+    /// testkit spawner, and an engine sink whose completions arrive on `completions`.
+    struct Rig {
+        actuator: SubprocessActuator,
+        spawner: MockSpawner,
+        engine: TestEngineIn,
+        completions: Receiver<Input>,
+    }
+
+    impl Rig {
+        fn new(concurrency: usize) -> Self {
+            let (tx, completions) = unbounded();
+            Self {
+                actuator: SubprocessActuator::new_with_grace_and_env(
+                    nz(concurrency),
+                    SHUTDOWN_GRACE,
+                    EnvSnapshot::from_map::<_, &str, &str>([]),
+                ),
+                spawner: MockSpawner::new(),
+                engine: TestEngineIn(tx),
+                completions,
+            }
+        }
+
+        /// A state over the rig, and the receiver its wait threads report on.
+        fn state(&self) -> (ActuatorState<'_>, Receiver<EffectCompletion>) {
+            let (reap_tx, reap_rx) = bounded(64);
+            (ActuatorState::new(&self.actuator, &self.spawner, &self.engine, reap_tx), reap_rx)
+        }
     }
 
     fn unique_sub_id(seed: u64) -> SubId {
@@ -1210,121 +1190,6 @@ mod tests {
         Effect::per_file(common, target, CompactString::new(""), Arc::new(Diff::default()))
     }
 
-    /// No-op Spawner stub for tests that go through `reap_pump` on paths where advance is not
-    /// attempted (last step or non-Ok outcome). The spawner is plumbed through the function
-    /// signature; if a test path were to actually invoke `spawn`, the `unreachable!` would fire and
-    /// surface the regression.
-    #[derive(Default)]
-    struct UnusedSpawner;
-    impl Spawner for UnusedSpawner {
-        fn spawn(&self, _stages: &[StageSpec<'_>], _cwd: &Path) -> io::Result<Vec<SpawnHandles>> {
-            unreachable!("UnusedSpawner used by a test that didn't expect spawn()")
-        }
-    }
-
-    /// Spawner stub that records every spawn and returns handles whose waiter is driven via
-    /// `complete(pid, outcome)`. Used by the multi-step advance tests where `try_spawn_step` actually
-    /// runs.
-    struct ScriptedSpawner {
-        next_pid: std::sync::atomic::AtomicU32,
-        spawns: std::sync::Mutex<Vec<u32>>,
-        completions: std::sync::Mutex<
-            std::collections::BTreeMap<u32, crossbeam::channel::Sender<EffectOutcome>>,
-        >,
-        inject_err: std::sync::Mutex<Option<io::ErrorKind>>,
-    }
-    impl ScriptedSpawner {
-        fn new() -> Self {
-            Self {
-                next_pid: std::sync::atomic::AtomicU32::new(20_000),
-                spawns: std::sync::Mutex::new(Vec::new()),
-                completions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                inject_err: std::sync::Mutex::new(None),
-            }
-        }
-        fn spawned(&self) -> Vec<u32> {
-            self.spawns.lock().unwrap().clone()
-        }
-        fn complete(&self, pid: u32, outcome: EffectOutcome) {
-            let tx = self
-                .completions
-                .lock()
-                .unwrap()
-                .get(&pid)
-                .cloned()
-                .expect("pid must have been spawned");
-            tx.send(outcome).expect("waiter still listening");
-        }
-        fn inject_spawn_error(&self, kind: io::ErrorKind) {
-            *self.inject_err.lock().unwrap() = Some(kind);
-        }
-    }
-    impl Spawner for ScriptedSpawner {
-        fn spawn(&self, stages: &[StageSpec<'_>], _cwd: &Path) -> io::Result<Vec<SpawnHandles>> {
-            // Copy out of the lock before checking — the MutexGuard's significant Drop would
-            // otherwise live across the if-let.
-            let injected = *self.inject_err.lock().unwrap();
-            if let Some(kind) = injected {
-                return Err(io::Error::from(kind));
-            }
-            let mut children = Vec::with_capacity(stages.len());
-            for _ in stages {
-                let pid = self.next_pid.fetch_add(1, Ordering::SeqCst);
-                self.spawns.lock().unwrap().push(pid);
-                let (tx, rx) = crossbeam::channel::bounded::<EffectOutcome>(1);
-                self.completions.lock().unwrap().insert(pid, tx);
-                let dead = crate::lifecycle::DeadFlag::new();
-                children.push(SpawnHandles {
-                    pid,
-                    waiter: Box::new(ScriptedWaiter { rx, dead: dead.clone() }),
-                    signaler: Arc::new(ScriptedSignaler { dead }),
-                });
-            }
-            Ok(children)
-        }
-    }
-    struct ScriptedWaiter {
-        rx: crossbeam::channel::Receiver<EffectOutcome>,
-        dead: crate::lifecycle::DeadFlag,
-    }
-    impl ChildWaiter for ScriptedWaiter {
-        fn wait(self: Box<Self>) -> io::Result<EffectOutcome> {
-            let r = self.rx.recv();
-            self.dead.mark_dead();
-            r.map_err(|_| io::Error::other("waiter channel dropped"))
-        }
-    }
-    struct ScriptedSignaler {
-        dead: crate::lifecycle::DeadFlag,
-    }
-    impl ChildSignaler for ScriptedSignaler {
-        fn signal_term(&self) -> io::Result<()> {
-            if self.dead.is_dead() {
-                return Ok(());
-            }
-            Ok(())
-        }
-        fn signal_kill(&self) -> io::Result<()> {
-            if self.dead.is_dead() {
-                return Ok(());
-            }
-            Ok(())
-        }
-        fn reap_blocking(&self) -> io::Result<()> {
-            // ScriptedSpawner's waiter drives reap via the completion channel; this method is the
-            // recovery-path only and should not be invoked under the tests that use this stub. A
-            // no-op is correct for shape-only conformance.
-            self.dead.mark_dead();
-            Ok(())
-        }
-        fn is_dead(&self) -> bool {
-            self.dead.is_dead()
-        }
-        fn mark_dead(&self) {
-            self.dead.mark_dead();
-        }
-    }
-
     /// Counts SIGTERM / SIGKILL / reap_blocking invocations; never errors. Shared across `RunningJob`
     /// constructions in tests so teardown assertions can distinguish which signaler methods fired
     /// (e.g. the wait-thread-spawn-failure recovery test asserts both `kill` and `reap` bumped by 1).
@@ -1369,13 +1234,6 @@ mod tests {
         RunningJob { pid: 99_999, signaler, effect, cursor: 0, diff_tmp: None }
     }
 
-    /// Channel pair sized for the controller's reap channel; rarely drained in these tests since
-    /// most paths don't actually spawn.
-    fn reap_channel() -> (Sender<EffectCompletion>, crossbeam::channel::Receiver<EffectCompletion>)
-    {
-        crossbeam::channel::bounded(64)
-    }
-
     // ---------- wait-thread-spawn-failure recovery ----------
 
     /// [`super::reap_orphan`] kills a step whose wait thread never started, then reaps it: its waiter
@@ -1418,15 +1276,17 @@ mod tests {
 
         let key = perfile_key(60, 60, 60);
         let sub = unique_sub_id(60);
-        let signaler = ScriptedSignaler { dead: crate::lifecycle::DeadFlag::new() };
+        let stage =
+            StageSpec { program: "/bin/true".to_owned(), args: Vec::new(), env: Vec::new() };
+        let child = MockSpawner::new().spawn(&[stage], Path::new("/")).expect("spawn").remove(0);
         let permits = crate::permits::Permits::new(nz(1));
         let permit = permits.try_acquire().expect("permit available");
-        let (reap_tx, _reap_rx) = reap_channel();
+        let (reap_tx, _reap_rx) = bounded(1);
 
-        super::wait_loop(Box::new(PanickingWaiter), &signaler, key, sub, permit, &reap_tx);
+        super::wait_loop(Box::new(PanickingWaiter), &*child.signaler, key, sub, permit, &reap_tx);
 
         assert!(
-            signaler.is_dead(),
+            child.signaler.is_dead(),
             "wait_loop's backstop must publish `mark_dead` even when `wait` panicked",
         );
     }
@@ -1436,21 +1296,17 @@ mod tests {
     /// the slot, and does not touch `running_subs` (no bump to undo).
     #[test]
     fn reap_pump_stale_for_unspawned_slot_clears_state() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(1, 1, 1);
         let sub = unique_sub_id(1);
         state.slots.insert(key, Slot::default());
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Failed(Termination::Internal) },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion {
+            key,
+            sub,
+            outcome: EffectOutcome::Failed(Termination::Internal),
+        });
 
         assert!(state.slots.is_empty(), "slot removed");
         assert!(
@@ -1458,7 +1314,7 @@ mod tests {
             "stale arm did not touch running_subs (no paired bump to undo)",
         );
         assert!(state.ready_queue.is_empty());
-        match rx.try_recv() {
+        match rig.completions.try_recv() {
             Ok(Input::EffectComplete(c)) => {
                 assert_eq!(c.sub, sub);
                 assert_eq!(c.key, key);
@@ -1479,35 +1335,27 @@ mod tests {
     /// the two arms — empty-set and held-set — of the stale path.
     #[test]
     fn reap_pump_stale_does_not_release_per_sub_gate_for_live_plan() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let stale_key = perfile_key(20, 20, 20);
         let sub = unique_sub_id(20);
         // Live plan holds the per-Sub gate (no slot here — the stale arm only inspects
         // `running_subs`, not the live key).
         state.running_subs.insert(sub);
         state.slots.insert(stale_key, Slot::default());
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion {
-                key: stale_key,
-                sub,
-                outcome: EffectOutcome::Failed(Termination::Internal),
-            },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion {
+            key: stale_key,
+            sub,
+            outcome: EffectOutcome::Failed(Termination::Internal),
+        });
 
         assert!(!state.slots.contains_key(&stale_key), "stale slot removed");
         assert!(
             state.running_subs.contains(&sub),
             "live plan's per-Sub gate hold preserved across stale Reaped",
         );
-        match rx.try_recv() {
+        match rig.completions.try_recv() {
             Ok(Input::EffectComplete(c)) => {
                 assert_eq!(c.sub, sub);
                 assert_eq!(c.key, stale_key);
@@ -1522,7 +1370,8 @@ mod tests {
     /// released, and the slot is removed.
     #[test]
     fn reap_pump_failed_single_step_decrements_and_removes() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(2, 2, 2);
         let sub = unique_sub_id(2);
         let res = unique_resource_id(2);
@@ -1534,30 +1383,26 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Failed(Termination::Internal) },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion {
+            key,
+            sub,
+            outcome: EffectOutcome::Failed(Termination::Internal),
+        });
 
         assert!(state.slots.is_empty(), "slot removed");
         assert!(state.running_subs.is_empty(), "per-Sub gate cleared");
         assert_eq!(signaler.term.load(Ordering::SeqCst), 0, "no SIGTERM during teardown");
         assert_eq!(signaler.kill.load(Ordering::SeqCst), 0, "no SIGKILL during teardown");
-        let _ = rx.try_recv().expect("EffectComplete emitted");
+        let _ = rig.completions.try_recv().expect("EffectComplete emitted");
     }
 
     /// Pump policy with non-empty pending re-queues the slot for the next pump cycle; running is
     /// cleared but the slot stays alive so handle_submit's Latest coalesce continues to work.
     #[test]
     fn reap_pump_with_pending_requeues_for_respawn() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(3, 3, 3);
         let sub = unique_sub_id(3);
         let res = unique_resource_id(3);
@@ -1570,17 +1415,8 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, _rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Ok },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
 
         let slot_after = state.slots.get(&key).expect("slot preserved with pending");
         assert!(slot_after.running.is_none(), "running cleared");
@@ -1598,7 +1434,8 @@ mod tests {
     /// dropped, mirroring the `handle_reap_drop` shutdown contract.
     #[test]
     fn handle_reap_drop_removes_slot_even_with_pending() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(4, 4, 4);
         let sub = unique_sub_id(4);
         let res = unique_resource_id(4);
@@ -1611,13 +1448,12 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, _rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
 
-        state.handle_reap_drop(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Failed(Termination::Internal) },
-            &engine_in,
-        );
+        state.handle_reap_drop(EffectCompletion {
+            key,
+            sub,
+            outcome: EffectOutcome::Failed(Termination::Internal),
+        });
 
         assert!(state.slots.is_empty(), "slot removed under Drop policy");
         assert!(state.running_subs.is_empty());
@@ -1632,7 +1468,8 @@ mod tests {
     /// emitted.
     #[test]
     fn step_ok_not_last_advances_to_next_step() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(10, 10, 10);
         let sub = unique_sub_id(10);
         let res = unique_resource_id(10);
@@ -1650,19 +1487,10 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = ScriptedSpawner::new();
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Ok },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
 
-        assert_eq!(spawner.spawned().len(), 1, "step 1 was spawned");
+        assert_eq!(rig.spawner.spawns().len(), 1, "step 1 was spawned");
         let slot_after = state.slots.get(&key).expect("slot preserved during advance");
         let running = slot_after.running.as_ref().expect("running reinstalled");
         assert_eq!(running.cursor, 1, "cursor advanced");
@@ -1670,16 +1498,17 @@ mod tests {
             state.running_subs.contains(&sub),
             "per-Sub gate hold preserved across step advance",
         );
-        assert!(rx.try_recv().is_err(), "no EffectComplete emitted mid-plan");
+        assert!(rig.completions.try_recv().is_err(), "no EffectComplete emitted mid-plan");
         // Drain the wait thread so the test doesn't hang on Drop.
-        spawner.complete(running.pid, EffectOutcome::Ok);
+        rig.spawner.complete(running.pid, EffectOutcome::Ok).unwrap();
     }
 
     /// Step Failed mid-plan: terminal arm runs with the reaped Failed outcome — no advance attempted.
     /// Counter decrements; EffectComplete emitted; slot removed.
     #[test]
     fn step_failed_mid_plan_terminates_without_advance() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(11, 11, 11);
         let sub = unique_sub_id(11);
         let res = unique_resource_id(11);
@@ -1697,21 +1526,16 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Failed(Termination::Exit(2)) },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion {
+            key,
+            sub,
+            outcome: EffectOutcome::Failed(Termination::Exit(2)),
+        });
 
         assert!(state.slots.is_empty(), "slot removed on terminal");
         assert!(state.running_subs.is_empty(), "per-Sub gate cleared");
-        match rx.try_recv() {
+        match rig.completions.try_recv() {
             Ok(Input::EffectComplete(c)) => {
                 assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Exit(2))));
             }
@@ -1723,7 +1547,8 @@ mod tests {
     /// emitted with Ok.
     #[test]
     fn last_step_ok_terminates() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(12, 12, 12);
         let sub = unique_sub_id(12);
         let res = unique_resource_id(12);
@@ -1741,21 +1566,12 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Ok },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
 
         assert!(state.slots.is_empty(), "slot removed after last step");
         assert!(state.running_subs.is_empty());
-        match rx.try_recv() {
+        match rig.completions.try_recv() {
             Ok(Input::EffectComplete(c)) => {
                 assert!(matches!(c.outcome, EffectOutcome::Ok));
             }
@@ -1769,7 +1585,8 @@ mod tests {
     #[test]
     fn step_ok_not_last_with_no_permit_defers_via_plan_continue() {
         // cap=1 with another job already holding the only permit.
-        let mut state = test_state(nz(1));
+        let rig = Rig::new(1);
+        let (mut state, _reaped) = rig.state();
         let _hold = state.permits.try_acquire().expect("acquire hogs the only permit");
         let key = perfile_key(13, 13, 13);
         let sub = unique_sub_id(13);
@@ -1788,17 +1605,8 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Ok },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
 
         let slot_after = state.slots.get(&key).expect("slot preserved");
         assert!(slot_after.running.is_none(), "running was taken");
@@ -1807,14 +1615,15 @@ mod tests {
         assert!(slot_after.in_ready_queue);
         assert_eq!(state.ready_queue.iter().collect::<Vec<_>>(), vec![&key]);
         assert!(state.running_subs.contains(&sub), "per-Sub gate hold preserved across deferral");
-        assert!(rx.try_recv().is_err(), "no EffectComplete on deferral");
+        assert!(rig.completions.try_recv().is_err(), "no EffectComplete on deferral");
     }
 
     /// `handle_submit` during plan_continue replaces pending only; plan_continue is left intact
     /// (plan-atomicity invariant).
     #[test]
     fn submit_during_plan_continue_replaces_pending_only() {
-        let mut state = test_state(nz(1));
+        let rig = Rig::new(1);
+        let (mut state, _reaped) = rig.state();
         let _hold = state.permits.try_acquire().expect("acquire");
         let key = perfile_key(14, 14, 14);
         let sub = unique_sub_id(14);
@@ -1832,14 +1641,10 @@ mod tests {
         state.slots.insert(key, slot);
         state.ready_queue.push_back(key);
         state.running_subs.insert(sub);
-        let (tx, _rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = UnusedSpawner;
 
         // Submit a new effect for the same key.
         let new_effect = dummy_effect(key, res, 99);
-        state.handle_submit(new_effect, &spawner, &reap_tx, &engine_in);
+        state.handle_submit(new_effect);
 
         let slot_after = state.slots.get(&key).expect("slot preserved");
         let cont = slot_after.plan_continue.as_ref().expect("plan_continue NOT touched by submit");
@@ -1852,7 +1657,8 @@ mod tests {
     /// skipped under shutdown so subsequent steps are abandoned.
     #[test]
     fn step_ok_not_last_under_drop_policy_skips_advance() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(15, 15, 15);
         let sub = unique_sub_id(15);
         let res = unique_resource_id(15);
@@ -1870,17 +1676,12 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
 
-        state.handle_reap_drop(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Ok },
-            &engine_in,
-        );
+        state.handle_reap_drop(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
 
         assert!(state.slots.is_empty(), "slot removed under Drop");
         assert!(state.running_subs.is_empty());
-        match rx.try_recv() {
+        match rig.completions.try_recv() {
             Ok(Input::EffectComplete(c)) => {
                 assert!(matches!(c.outcome, EffectOutcome::Ok));
             }
@@ -1892,7 +1693,8 @@ mod tests {
     /// synthesised `Failed`, the per-Sub gate is released, slot removed.
     #[test]
     fn step_ok_not_last_with_spawn_failure_synthesises_failed() {
-        let mut state = test_state(nz(2));
+        let rig = Rig::new(2);
+        let (mut state, _reaped) = rig.state();
         let key = perfile_key(16, 16, 16);
         let sub = unique_sub_id(16);
         let res = unique_resource_id(16);
@@ -1910,22 +1712,13 @@ mod tests {
         };
         state.slots.insert(key, slot);
         state.running_subs.insert(sub);
-        let (tx, rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(tx);
-        let (reap_tx, _reap_rx) = reap_channel();
-        let spawner = ScriptedSpawner::new();
-        spawner.inject_spawn_error(io::ErrorKind::NotFound);
+        rig.spawner.inject_spawn_error(io::ErrorKind::NotFound);
 
-        state.reap_pump(
-            EffectCompletion { key, sub, outcome: EffectOutcome::Ok },
-            &engine_in,
-            &spawner,
-            &reap_tx,
-        );
+        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
 
         assert!(state.slots.is_empty(), "slot removed after synth Failed");
         assert!(state.running_subs.is_empty(), "per-Sub gate cleared");
-        match rx.try_recv() {
+        match rig.completions.try_recv() {
             Ok(Input::EffectComplete(c)) => {
                 assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
             }
@@ -1948,7 +1741,8 @@ mod tests {
     /// SIGTERM-only-for-matching-profile, ready-queue cleanup, per-Sub gate hold preservation.
     #[test]
     fn handle_cancel_sigterms_matching_profile_cleans_queue_preserves_running_subs() {
-        let mut state = test_state(nz(4));
+        let rig = Rig::new(4);
+        let (mut state, _reaped) = rig.state();
 
         // Profile P: two distinct DedupKeys at the same profile — K1: running (will receive SIGTERM)
         // K2: pending only, in ready_queue (will be queue-cleaned) Profile Q: one running key

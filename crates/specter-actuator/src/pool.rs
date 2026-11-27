@@ -26,7 +26,7 @@ use crossbeam::channel::{Receiver, Sender};
 use specter_core::{EffectCompletion, EffectOp};
 use state::ActuatorState;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Production default for [`SubprocessActuator::new`] when the bin's `--concurrency` flag is unset:
@@ -44,14 +44,8 @@ pub fn default_concurrency() -> NonZeroUsize {
         .unwrap_or(fallback)
 }
 
-/// SIGTERM → SIGKILL grace, pinned in one place so the shutdown drain and per-step timer threads
-/// can't drift apart.
-///
-/// Read by:
-/// - [`SubprocessActuator::shutdown`] (the SIGTERM → grace → SIGKILL sequence).
-/// - [`crate::timer::arm_timer`] (per-step deadline enforcement).
-///
-/// Default for production; tests override it through `SubprocessActuator::new_with_grace_and_env`.
+/// SIGTERM → SIGKILL grace: the actuator's [`SubprocessActuator::shutdown_grace`] in production;
+/// tests override it through `SubprocessActuator::new_with_grace_and_env`.
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Channels the actuator's controller owns for the lifetime of [`SubprocessActuator::run`].
@@ -95,39 +89,41 @@ fn reap_channel(resolved: NonZeroUsize) -> (Sender<EffectCompletion>, Receiver<E
     crossbeam::channel::bounded::<EffectCompletion>(resolved.get())
 }
 
-/// The actuator's controller. One per process. Owns the slot map, ready queue, per-Sub counter, and
-/// global semaphore. Blocks in [`Self::run`] for the lifetime of the bin process.
+/// The actuator's controller, one per process, blocking in [`Self::run`] for the bin's lifetime.
+///
+/// It holds what every step of every plan reads; what a run changes — slots, queue, gates, permits
+/// — is the run's own `pool::state::ActuatorState`.
 #[derive(Debug)]
 pub struct SubprocessActuator {
-    state: ActuatorState,
-    reap_tx: Sender<EffectCompletion>,
-    reap_rx: Receiver<EffectCompletion>,
+    concurrency: NonZeroUsize,
+    /// The operator env captured at startup, read for every `${env.<NAME>}` substitution.
+    env_snapshot: EnvSnapshot,
+    /// The operator's `$TMPDIR` captured at startup, where every diff file is written, so the spawn
+    /// path makes no `getenv(TMPDIR)` per Effect.
+    temp_dir: PathBuf,
+    /// The daemon's pid, in every diff file's name (`specter-{pid}-{corr:016x}.diff`): the child's
+    /// is not known until after the spawn the file must precede.
+    pid: u32,
+    /// SIGTERM → SIGKILL grace, read by the shutdown drain and by every step's timer
+    /// ([`crate::timer::arm_timer`]).
+    shutdown_grace: Duration,
 }
 
 impl SubprocessActuator {
     /// Construct with `concurrency` global permits. The bin resolves "unset → default" via
     /// [`default_concurrency`] before this call; the [`NonZeroUsize`] type retires the
-    /// `0`-as-sentinel pattern, so everything below `ActuatorState::new` receives a non-zero value
-    /// and trusts it.
+    /// `0`-as-sentinel pattern, so everything below receives a non-zero value and trusts it.
     ///
-    /// Captures three pieces of startup-immutable process state — the env snapshot, the temp
-    /// directory, and the actuator pid — once here so the spawn path makes no `getenv` / `getpid`
-    /// syscall per Effect. All three live on `ActuatorState` for the actuator's lifetime; the env
-    /// snapshot is shared by `Arc` across resolver calls, `temp_dir` is shared by `Arc<Path>` across
-    /// `DiffTmpFile::create` calls, and `actuator_pid` is a copy.
+    /// Captures the env snapshot, the temp directory and the pid once here, so the spawn path makes
+    /// no `getenv` / `getpid` syscall per Effect.
     #[must_use]
     pub fn new(concurrency: NonZeroUsize) -> Self {
-        let (reap_tx, reap_rx) = reap_channel(concurrency);
         Self {
-            state: ActuatorState::new(
-                concurrency,
-                Arc::new(EnvSnapshot::capture()),
-                Arc::from(std::env::temp_dir().into_boxed_path()),
-                std::process::id(),
-                SHUTDOWN_GRACE,
-            ),
-            reap_tx,
-            reap_rx,
+            concurrency,
+            env_snapshot: EnvSnapshot::capture(),
+            temp_dir: std::env::temp_dir(),
+            pid: std::process::id(),
+            shutdown_grace: SHUTDOWN_GRACE,
         }
     }
 
@@ -139,13 +135,13 @@ impl SubprocessActuator {
     /// [`Self::new_with_grace_and_env_and_tmp`].
     #[cfg(test)]
     pub(crate) fn new_with_grace_and_env(
-        concurrency: NonZeroUsize, grace: Duration, env: Arc<EnvSnapshot>,
+        concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot,
     ) -> Self {
         Self::new_with_grace_and_env_and_tmp(
             concurrency,
             grace,
             env,
-            Arc::from(std::env::temp_dir().into_boxed_path()),
+            std::env::temp_dir(),
             std::process::id(),
         )
     }
@@ -154,16 +150,10 @@ impl SubprocessActuator {
     /// `temp_dir` and `actuator_pid` alongside the env and grace. The single use is the fence that
     /// asserts `DiffTmpFile::create` reads from `ActuatorState.temp_dir`, not `std::env::temp_dir()`.
     #[cfg(test)]
-    pub(crate) fn new_with_grace_and_env_and_tmp(
-        concurrency: NonZeroUsize, grace: Duration, env: Arc<EnvSnapshot>,
-        temp_dir: Arc<std::path::Path>, actuator_pid: u32,
+    pub(crate) const fn new_with_grace_and_env_and_tmp(
+        concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot, temp_dir: PathBuf, pid: u32,
     ) -> Self {
-        let (reap_tx, reap_rx) = reap_channel(concurrency);
-        Self {
-            state: ActuatorState::new(concurrency, env, temp_dir, actuator_pid, grace),
-            reap_tx,
-            reap_rx,
-        }
+        Self { concurrency, env_snapshot: env, temp_dir, pid, shutdown_grace: grace }
     }
 
     /// Block until shutdown. Drains [`EffectOp`]s (submit + cancel) off `wiring.effects_rx`,
@@ -183,10 +173,9 @@ impl SubprocessActuator {
     ///
     /// `engine_in` is `&dyn` — the controller borrows the sink for the duration of [`Self::run`]
     /// without owning it; the bin's spawn-site closure keeps the `Box<dyn EffectCompleteSender>`
-    /// owned for the call's lifetime. Wait threads send [`EffectCompletion`] envelopes through
-    /// `self.reap_tx`; only the controller calls `engine_in.send(...)`, so a single-threaded `&dyn`
-    /// is sufficient.
-    pub fn run(&mut self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender) {
+    /// owned for the call's lifetime. Only the controller calls `engine_in.send(...)`, so a
+    /// single-threaded `&dyn` is sufficient.
+    pub fn run(&self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender) {
         self.run_with(wiring, engine_in, &OsSpawner);
     }
 
@@ -198,22 +187,24 @@ impl SubprocessActuator {
     /// keep the allow to express "owned by the run, used by-ref inside the body" honestly.
     #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn run_with(
-        &mut self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender, spawner: &dyn Spawner,
+        &self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender, spawner: &dyn Spawner,
     ) {
         let RunWiring { effects_rx, shutdown_rx, hard_shutdown_rx, hard_shutdown_done_tx } = wiring;
+        let (reap_tx, reap_rx) = reap_channel(self.concurrency);
+        // Declared after `reap_rx`, so it drops first: a panic unwinding `run` signals the jobs still
+        // running while their wait threads' reports can still be sent.
+        let mut state = ActuatorState::new(self, spawner, engine_in, reap_tx);
         let mut hard = false;
         loop {
             crossbeam::select! {
                 recv(effects_rx) -> msg => match msg {
-                    Ok(EffectOp::Submit(effect)) => {
-                        self.state.handle_submit(effect, spawner, &self.reap_tx, engine_in);
-                    }
+                    Ok(EffectOp::Submit(effect)) => state.handle_submit(effect),
                     Ok(EffectOp::Cancel { profile }) => {
                         // Engine-driven abandon: SIGTERM in-flight effects for `profile`, drop queued
                         // work for the same profile. The wait threads still drive natural reap →
                         // handle_reap → terminate_plan, which emits EffectComplete; the engine routes
                         // that late completion to EffectCompleteOutsideAwaiting.
-                        self.state.handle_cancel(profile);
+                        state.handle_cancel(profile);
                     }
                     Err(crossbeam::channel::RecvError) => {
                         // Bin closed `effects_tx` — the driver's `ActuatorIO` dropped. Distinct
@@ -227,29 +218,27 @@ impl SubprocessActuator {
                         break;
                     }
                 },
-                recv(self.reap_rx) -> msg => match msg {
-                    Ok(completion) => self.state.handle_reap(completion, engine_in, spawner, &self.reap_tx),
+                recv(reap_rx) -> msg => match msg {
+                    Ok(completion) => state.handle_reap(completion),
                     Err(_) => unreachable!(
-                        "self.reap_tx keeps reap_rx connected for run's lifetime",
+                        "the state's sender keeps reap_rx connected for run's lifetime",
                     ),
                 },
                 recv(shutdown_rx) -> _ => break,
                 recv(hard_shutdown_rx) -> _ => { hard = true; break; }
             }
         }
-        self.shutdown(engine_in, hard, &hard_shutdown_rx, &hard_shutdown_done_tx);
+        self.shutdown(&mut state, &reap_rx, hard, &hard_shutdown_rx, &hard_shutdown_done_tx);
     }
 
     fn shutdown(
-        &mut self, engine_in: &dyn EffectCompleteSender, hard: bool,
+        &self, state: &mut ActuatorState<'_>, reap_rx: &Receiver<EffectCompletion>, hard: bool,
         hard_shutdown_rx: &Receiver<()>, hard_shutdown_done_tx: &Sender<()>,
     ) {
         // Phase 1: SIGTERM all running.
         tracing::info!("shutdown phase 1: SIGTERM running children");
-        for slot in self.state.slots.values() {
-            if let Some(job) = slot.running.as_ref()
-                && let Err(e) = job.signaler.signal_term()
-            {
+        for job in state.running() {
+            if let Err(e) = job.signaler.signal_term() {
                 tracing::debug!(pid = job.pid, ?e, "SIGTERM failed");
             }
         }
@@ -257,16 +246,16 @@ impl SubprocessActuator {
         // respawned. If `hard` was already set when we entered shutdown (operator double-Ctrl-C),
         // skip the grace entirely. Otherwise the loop also watches `hard_shutdown_rx` and breaks
         // early if it fires mid-grace.
-        let deadline = Instant::now() + self.state.shutdown_grace;
+        let deadline = Instant::now() + self.shutdown_grace;
         let mut grace = !hard;
-        while self.has_running() && grace {
+        while state.has_running() && grace {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
             crossbeam::select! {
-                recv(self.reap_rx) -> r => match r {
-                    Ok(r) => self.state.handle_reap_drop(r, engine_in),
+                recv(reap_rx) -> r => match r {
+                    Ok(r) => state.handle_reap_drop(r),
                     Err(crossbeam::channel::RecvError) => break,
                 },
                 recv(hard_shutdown_rx) -> _ => { grace = false; }
@@ -282,12 +271,10 @@ impl SubprocessActuator {
         // whether the actuator finishes phase 4's reap drain. Waiting for phase 4 would bottleneck
         // the signal thread's `recv_timeout` on a 5s reap-drain deadline; pulsing here releases it
         // within microseconds of the last `signal_kill`.
-        if self.has_running() {
+        if state.has_running() {
             tracing::info!("shutdown phase 3: SIGKILL stragglers");
-            for slot in self.state.slots.values() {
-                if let Some(job) = slot.running.as_ref()
-                    && let Err(e) = job.signaler.signal_kill()
-                {
+            for job in state.running() {
+                if let Err(e) = job.signaler.signal_kill() {
                     tracing::debug!(pid = job.pid, ?e, "SIGKILL failed");
                 }
             }
@@ -296,15 +283,15 @@ impl SubprocessActuator {
         // Phase 4: drain remaining reaps. SIGKILL is uninterruptible (kernel guarantee), so the wait
         // threads must return eventually. Cap with a wall-clock guard to avoid hanging on misbehaving
         // mocks; in production this loop terminates within microseconds of phase 3.
-        let final_deadline = Instant::now() + self.state.shutdown_grace;
-        while self.has_running() {
+        let final_deadline = Instant::now() + self.shutdown_grace;
+        while state.has_running() {
             let now = Instant::now();
             if now >= final_deadline {
                 tracing::warn!("shutdown phase 4: final-drain deadline elapsed");
                 break;
             }
-            match self.reap_rx.recv_timeout(final_deadline - now) {
-                Ok(r) => self.state.handle_reap_drop(r, engine_in),
+            match reap_rx.recv_timeout(final_deadline - now) {
+                Ok(r) => state.handle_reap_drop(r),
                 Err(
                     crossbeam::channel::RecvTimeoutError::Timeout
                     | crossbeam::channel::RecvTimeoutError::Disconnected,
@@ -312,42 +299,6 @@ impl SubprocessActuator {
             }
         }
         tracing::info!("shutdown complete");
-    }
-
-    fn has_running(&self) -> bool {
-        self.state.slots.values().any(|s| s.running.is_some())
-    }
-}
-
-impl Drop for SubprocessActuator {
-    /// Safety net for drop paths the explicit `run → shutdown` pipeline can't reach: a panic
-    /// mid-[`Self::run`] unwinds past the explicit `shutdown` call without firing it; a boot-fail
-    /// that constructs but never runs the controller drops the actuator with empty state. The fanout
-    /// below SIGTERMs then SIGKILLs every still-running child so wait threads' blocked `waitpid`
-    /// calls return and the kernel reaps anything left over `_exit`.
-    ///
-    /// **No grace window, no reap drain.** Drop is the panic-recovery shape — clean exit goes through
-    /// `Self::shutdown`, which owns the SIGTERM → grace → SIGKILL → reap-drain phasing. Here the
-    /// invariant is "make the kernel-side cleanup unblockable, then return." Wait threads each hold
-    /// a `reap_tx` clone; the channel stays connected for their final sends (the controller's clone
-    /// drops only with this struct's `reap_tx` field, which is after Drop returns). Detached wait
-    /// threads finish either inline with the kernel's reap or, in pathological cases, get reaped by
-    /// the kernel on this process's `_exit`.
-    ///
-    /// On the happy path, `Self::shutdown` has already drained `state.slots` of running children
-    /// (its phase 4 reaps every completion before returning), so the iteration below runs zero times.
-    fn drop(&mut self) {
-        for slot in self.state.slots.values() {
-            let Some(job) = slot.running.as_ref() else {
-                continue;
-            };
-            if let Err(e) = job.signaler.signal_term() {
-                tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGTERM failed");
-            }
-            if let Err(e) = job.signaler.signal_kill() {
-                tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGKILL failed");
-            }
-        }
     }
 }
 
@@ -498,8 +449,8 @@ mod tests {
 
     /// Empty env snapshot — convenience for the majority of tests that don't exercise `${env.<NAME>}`
     /// resolution.
-    fn empty_env() -> Arc<EnvSnapshot> {
-        Arc::new(EnvSnapshot::from_map::<_, &str, &str>([]))
+    fn empty_env() -> EnvSnapshot {
+        EnvSnapshot::from_map::<_, &str, &str>([])
     }
 
     impl Harness {
@@ -512,7 +463,7 @@ mod tests {
         }
 
         fn new_with_grace_and_env(
-            concurrency: NonZeroUsize, grace: Duration, env: Arc<EnvSnapshot>,
+            concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot,
         ) -> Self {
             Self::spawn_controller(move || {
                 SubprocessActuator::new_with_grace_and_env(concurrency, grace, env)
@@ -523,7 +474,7 @@ mod tests {
         /// pins `start_plan` reading from `ActuatorState.temp_dir` rather than calling
         /// `std::env::temp_dir()` per Effect.
         fn new_with_grace_and_env_and_tmp(
-            concurrency: NonZeroUsize, grace: Duration, env: Arc<EnvSnapshot>, temp_dir: Arc<Path>,
+            concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot, temp_dir: PathBuf,
         ) -> Self {
             let pid = std::process::id();
             Self::spawn_controller(move || {
@@ -551,7 +502,7 @@ mod tests {
             let join = thread::Builder::new()
                 .name("test-actuator-controller".into())
                 .spawn(move || {
-                    let mut a = build();
+                    let a = build();
                     let wiring = RunWiring {
                         effects_rx,
                         shutdown_rx,
@@ -1055,13 +1006,12 @@ mod tests {
         use specter_core::{EntryKind, EntryRef, FsIdentity};
 
         let custom = tempfile::tempdir().expect("custom tempdir");
-        let custom_arc: Arc<Path> = Arc::from(custom.path().to_path_buf().into_boxed_path());
 
         let mut h = Harness::new_with_grace_and_env_and_tmp(
             nz(4),
             Duration::from_secs(5),
             empty_env(),
-            Arc::clone(&custom_arc),
+            custom.path().to_path_buf(),
         );
         let diff = Arc::new(Diff {
             created: smallvec![EntryRef {
@@ -1393,7 +1343,7 @@ mod tests {
         let mut h = Harness::new_with_grace_and_env(
             nz(4),
             Duration::from_secs(5),
-            Arc::new(EnvSnapshot::from_map([("SPECTER_TEST_X", "value-x")])),
+            EnvSnapshot::from_map([("SPECTER_TEST_X", "value-x")]),
         );
         h.submit(make_effect_perfile_with_program(
             3,
@@ -1714,7 +1664,7 @@ mod tests {
         let mut h = Harness::new_with_grace_and_env(
             nz(4),
             Duration::from_secs(5),
-            Arc::new(EnvSnapshot::from_map::<_, &str, &str>([])),
+            EnvSnapshot::from_map::<_, &str, &str>([]),
         );
         h.submit(make_effect_perfile_with_program(5, 5, 5, 1, program));
 
