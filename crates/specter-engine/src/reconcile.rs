@@ -6,12 +6,11 @@
 //! inside the engine — the same `diff_tree` algorithm core uses for Effect dispatch is the only
 //! classifier that mutates Tree state.
 //!
-//! For each delta entry, [`apply_diff_to_tree`] ensures (or releases) the Tree slot, sets its kind,
-//! and installs or releases the per-Resource [`ContribKey::ProfileDescendant`] contribution via
-//! [`add_watch`] / [`crate::refcounts::sub_watch`] for *interior* Dirs (always) and interior Leaves
-//! under `Profile.has_per_file_fds` — never for boundary Dirs, whose member churn no verdict can
-//! observe (see [`wants_descendant_watch`]). The Watch ops appear in `StepOutput.watch_ops`, resealed
-//! by `ResourceId` at emission.
+//! For each delta entry, [`apply_diff_to_tree`] ensures (or releases) the Tree slot and sets its
+//! kind; an entry that leaves the view gives back whatever [`ContribKey::ProfileDescendant`]
+//! contribution the Profile holds at its slot, and an entry that joins it takes one where
+//! [`wants_descendant_watch`] holds. The Watch ops appear in `StepOutput.watch_ops`, resealed by
+//! `ResourceId` at emission.
 //!
 //! **Empty-prior path.** When `Profile.current` is `None` — the Seed burst's first probe — [`graft`]
 //! synthesises the Diff via [`Diff::all_created`](specter_core::Diff::all_created) on the response.
@@ -29,7 +28,8 @@
 //!    cascades upward through any parent that loses its last anchor, so leaf-before-parent only
 //!    avoids the cascade work, it does not enable the reap.
 //! 2. Phase 2 — `diff.created` and `diff.renamed.to`, in forward iteration. Ensures each slot under
-//!    its rel-path, sets the kind, and installs the contribution if covered.
+//!    its rel-path, sets the kind, and installs the contribution where [`wants_descendant_watch`]
+//!    holds.
 //!
 //! Phase-1-before-Phase-2 is load-bearing for the **same-segment kind change** case (`rm foo (File)`
 //! then `mkdir foo (Dir)`): `diff_tree` stages both delete and create with `pair_eligible: false`.
@@ -40,11 +40,6 @@
 //!
 //! **Reap discipline.** [`Tree::try_reap`] is gated by the slot's `has_anchors`, so the multi-Profile
 //! case (where another Profile still contributes) does not prematurely tear down a still-live slot.
-//!
-//! **File materialization vs Watch.** Every covered diff entry gets a Tree slot —
-//! [`ensure_descendant`] runs unconditionally — while the Watch op (`add_watch`) is gated
-//! independently by [`wants_descendant_watch`]: interior Dirs always; interior Leaves only when
-//! `Profile.has_per_file_fds == true`; boundary Dirs never.
 
 use crate::coverage::{CoverageClass, classify};
 use crate::refcounts::{add_watch, sub_watch_then_try_reap};
@@ -144,19 +139,6 @@ pub(crate) fn lookup_descendant(
 ///   its identity (`fs_id`) where the parent enumerated it — a kernel FD there could deliver only
 ///   proof-irrelevant member churn. The Dir's own identity changes (delete / rename) remain fully
 ///   observable at the parent's FD.
-///
-/// The single source for both directions of [`apply_diff_to_tree`]: Phase 2 installs the contribution
-/// wherever this holds, and Phase 1 releases the contribution this same predicate would have
-/// installed on a prior probe response. Install and release stay in lockstep because they read one
-/// predicate, not two expressions that must be kept mirrored by hand.
-///
-/// Classification runs on the diff **entry's** kind, never the Tree slot's current kind. The two
-/// agree on install (Phase 2 stamps the slot from the entry first) but can diverge on release: a
-/// co-covering Profile's graft may have re-stamped a shared slot's kind between this Profile's
-/// install and its Phase-1 delete, and at a boundary-capable depth (the `max_depth` rim) a File→Dir
-/// re-stamp would flip the classification to `Boundary` and strand the per-file contribution on the
-/// slot forever. The delete entry carries the baseline-side kind — exactly the kind the contribution
-/// was installed under — so keying on it makes release read what install read.
 fn wants_descendant_watch(
     profile: &Profile, r: ResourceId, kind: EntryKind, tree: &Tree, scratch: &mut PathBuf,
 ) -> bool {
@@ -183,8 +165,8 @@ fn wants_descendant_watch(
 ///
 /// 1. **Phase 1 — deletes.** Iterates `diff.deleted` and `diff.renamed.from` in reverse (via
 ///    `DoubleEndedIterator::rev`). For each entry the helper looks up the slot under `base`, releases
-///    this Profile's [`ContribKey::ProfileDescendant`] if [`wants_descendant_watch`] says so, and —
-///    when the slot has no remaining anchors — vacates and reaps it. [`Tree::try_reap`] cascades up
+///    whatever [`ContribKey::ProfileDescendant`] contribution this Profile holds there, and — when
+///    the slot has no remaining anchors — vacates and reaps it. [`Tree::try_reap`] cascades up
 ///    through any parent that loses its last anchor on the way; reverse iteration here is performance
 ///    / cleanliness (avoids the cascade work and the intermediate "parent holds reaped child id"
 ///    states), not a correctness requirement.
@@ -192,8 +174,7 @@ fn wants_descendant_watch(
 /// 2. **Phase 2 — creates.** Iterates `diff.created` and `diff.renamed.to` forward. For each entry
 ///    the helper ensures the slot under `base` (creating intermediate components as needed), sets
 ///    its kind, and installs the per-Resource [`ContribKey::ProfileDescendant`] contribution via
-///    [`add_watch`] wherever [`wants_descendant_watch`] holds (interior Dirs always; interior Leaves
-///    under `Profile.has_per_file_fds`; boundary Dirs never).
+///    [`add_watch`] wherever [`wants_descendant_watch`] holds.
 ///
 /// `diff.modified` entries are Tree-side no-ops — the slot exists and kind is unchanged.
 ///
@@ -216,32 +197,14 @@ pub(crate) fn apply_diff_to_tree(
     // list) followed by all `deleted` entries (reverse-lex within that list); cross-list ordering
     // is not load-bearing.
     //
-    // Two paths converge on the slot lifecycle terminus, [`Tree::try_reap`]:
-    //
-    // - When this Profile contributes a watch at the slot — interior Dir under any events mask, or
-    //   interior Leaf under `has_per_file_fds` — [`sub_watch_then_try_reap`] removes the contribution
-    //   by key and try-reaps. The multi-Profile case (another Profile still contributes)
-    //   short-circuits inside `try_reap` via `has_anchors()`.
-    // - When this Profile contributes nothing at the slot — a boundary Dir, or an interior Leaf under
-    //   a STRUCTURE-only Profile, where Phase 2's `ensure_descendant` materialised the slot without
-    //   an `add_watch` — we still want to free a now-orphaned Tree slot that this delete reaches.
-    //   Call `try_reap` directly so the Tree doesn't leak a never-watched slot.
-    //
-    // `try_reap` folds in `Tree::vacate` as the closing-emission step, so the kernel-watch protocol
-    // owed at reap time (the closing `Unwatch`, if a contribution were ever stranded at the slot)
-    // is emitted from inside the terminus rather than the caller — single source per protocol-close
-    // edge.
+    // A release reads the slot's contributions, never [`wants_descendant_watch`]: what this Profile
+    // holds there is given back, and no change in what an install would decide — a kind re-stamped
+    // by a co-covering Profile's graft, or a rule that moved — can strand a watch. A slot this
+    // Profile made with no watch has nothing to give back, and is reaped all the same.
     let phase_1 = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in phase_1.rev() {
-        let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) else {
-            continue;
-        };
-        // Side-effecting; the `bool` (did-reap) return is unused (neither `try_reap` nor
-        // `sub_watch_then_try_reap` is `#[must_use]`, so no `let _` ceremony).
-        if wants_descendant_watch(profile, resource, entry.kind, tree, scratch) {
+        if let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) {
             sub_watch_then_try_reap(tree, resource, key, out);
-        } else {
-            tree.try_reap(resource, out);
         }
     }
 
@@ -596,13 +559,12 @@ mod tests {
     }
 
     #[test]
-    fn apply_diff_release_keys_on_entry_kind_not_restamped_slot_kind() {
+    fn apply_diff_release_gives_back_the_held_watch_whatever_the_slot_became() {
         // A co-covering Profile's graft can re-stamp a shared slot's kind between this Profile's
-        // install and its release. At a boundary-capable depth (the rim of a one-level bound) a
-        // File→Dir re-stamp would classify the slot's *current* kind as Boundary and skip the release
-        // — stranding the per-file contribution, which keeps `has_anchors` true and blocks the slot's
-        // reap (and its kernel FD) for the daemon's lifetime. The delete entry carries the
-        // baseline-side kind the contribution was installed under; release must key on that.
+        // install and its release: at the rim of a one-level bound a File→Dir re-stamp classifies
+        // the slot Boundary, where no install puts a watch. The release gives the per-file
+        // contribution back all the same, or it, the slot and its kernel FD would stay for the
+        // daemon's lifetime.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("root", ResourceRole::User);
@@ -656,7 +618,7 @@ mod tests {
         assert_eq!(
             count_unwatch(&out),
             1,
-            "release reads the entry's installed-under kind, not the re-stamped slot kind",
+            "a release gives back the watch the Profile holds, whatever the slot's kind became",
         );
     }
 
