@@ -2338,8 +2338,8 @@ impl ProfileConfig {
     /// Derive both caches from a frozen [`ProfileIdentity`]: `exclude_strings` projects
     /// [`ScanConfig::exclude_globs`](crate::ScanConfig::exclude_globs) in the builder-canonical order
     /// (already sorted by source, so no re-sort; the empty slice for shapes that carry no excludes);
-    /// `has_per_file_fds` is true iff the event mask carries CONTENT or METADATA (covered Leaves
-    /// then need their own FDs).
+    /// `has_per_file_fds` is true iff the event mask carries CONTENT or METADATA (covered regular
+    /// files then need their own FDs).
     fn new(identity: ProfileIdentity) -> Self {
         let has_per_file_fds = identity.events().intersects(ClassSet::CONTENT | ClassSet::METADATA);
         let exclude_strings: Arc<[CompactString]> = identity

@@ -133,8 +133,12 @@ pub(crate) fn lookup_descendant(
 ///
 /// - **Interior Dir**: always — the directory FD surfaces member churn, and the proof object folds
 ///   those members (the walker recursed into the Dir).
-/// - **Interior Leaf** (File / Symlink / Other): iff `profile.has_per_file_fds()` is true, so
-///   in-place file edits surface as their own events (they move `leaf_hash`).
+/// - **Interior regular file**: iff `profile.has_per_file_fds()` is true, so in-place edits surface
+///   as their own events (they move `leaf_hash`).
+/// - **Symlink or special file**: never. A watch witnesses a regular file's bytes or a directory's
+///   entries, and these hold neither; the `open` it takes would be refused (a symlink, under
+///   `O_NOFOLLOW`; a socket) or run the kind's own open path (a device's driver, a FIFO's). Their
+///   arrival and departure are their parent's watch's to report.
 /// - **Boundary Dir**: never. The shape does not descend into it, so the proof object folds only
 ///   its identity (`fs_id`) where the parent enumerated it — a kernel FD there could deliver only
 ///   proof-irrelevant member churn. The Dir's own identity changes (delete / rename) remain fully
@@ -142,12 +146,12 @@ pub(crate) fn lookup_descendant(
 fn wants_descendant_watch(
     profile: &Profile, r: ResourceId, kind: EntryKind, tree: &Tree, scratch: &mut PathBuf,
 ) -> bool {
-    match (classify(profile, r, kind.into(), tree, scratch), kind) {
-        (CoverageClass::Interior, EntryKind::Dir) => true,
-        (CoverageClass::Interior, EntryKind::File | EntryKind::Symlink | EntryKind::Other) => {
-            profile.has_per_file_fds()
+    match kind {
+        EntryKind::Symlink | EntryKind::Other => false,
+        EntryKind::File if !profile.has_per_file_fds() => false,
+        EntryKind::Dir | EntryKind::File => {
+            matches!(classify(profile, r, kind.into(), tree, scratch), CoverageClass::Interior)
         }
-        (CoverageClass::Boundary | CoverageClass::Outside, _) => false,
     }
 }
 
@@ -400,8 +404,8 @@ mod tests {
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("root", ResourceRole::User);
         tree.set_kind(r, ResourceKind::Dir);
-        // `events` chooses the per-leaf gating: CONTENT (or METADATA) ⇒ `has_per_file_fds = true` ⇒
-        // Leaves get watch_demand contributions. STRUCTURE-only ⇒ Dir-only contributions.
+        // `events` chooses the per-file gating: CONTENT (or METADATA) ⇒ `has_per_file_fds = true` ⇒
+        // regular files take watches too. STRUCTURE-only ⇒ Dirs alone.
         let events = if per_file { ClassSet::CONTENT } else { ClassSet::STRUCTURE };
         let pid = profiles.attach(
             &mut tree,
@@ -730,6 +734,48 @@ mod tests {
             panic!("expected Dir snapshot");
         };
         assert_eq!(arc.dir_hash(), response.dir_hash());
+    }
+
+    #[test]
+    fn graft_watches_no_symlink_or_special_leaf() {
+        // A per-file Profile watches its regular file; then the file is replaced by a FIFO, beside
+        // a symlink and a new regular file. The replaced file gives its watch back, the new file
+        // takes one, and the FIFO and the symlink take none.
+        let (mut tree, mut profiles, root, pid) = anchor(true);
+        let mut graft_response = |response| {
+            let prior = profiles.get(pid).and_then(|p| p.current_dir().cloned());
+            let mut out = StepOutput::default();
+            graft(
+                pid,
+                root,
+                prior,
+                response,
+                &mut tree,
+                &mut profiles,
+                &mut out,
+                &mut PathBuf::new(),
+            );
+            out
+        };
+        let first = graft_response(dir_snap(100, vec![("f", leaf(EntryKind::File, 1))]));
+        let [WatchOp::Watch { resource: file, .. }] = first.watch_ops[..] else {
+            panic!("the regular file takes a watch: {:?}", first.watch_ops);
+        };
+
+        let second = graft_response(dir_snap(
+            100,
+            vec![
+                ("f", leaf(EntryKind::Other, 2)),
+                ("l", leaf(EntryKind::Symlink, 3)),
+                ("r", leaf(EntryKind::File, 4)),
+            ],
+        ));
+        let [WatchOp::Unwatch { resource: released }, WatchOp::Watch { resource: watched, .. }] =
+            second.watch_ops[..]
+        else {
+            panic!("one watch given back, one taken: {:?}", second.watch_ops);
+        };
+        assert_eq!((released, watched), (file, tree.lookup(Some(root), "r").expect("a slot")));
     }
 
     // ---------------------------------------------------------------------------
