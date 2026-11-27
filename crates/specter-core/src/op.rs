@@ -434,9 +434,8 @@ impl ProbeOp {
 /// — the engine waits for natural completion otherwise). The actuator's `handle_cancel` walks every
 /// slot whose [`crate::DedupKey::profile`] matches, drops its queued `pending` (work the engine has
 /// given up on), ends a plan parked between its steps with a `Failed` `EffectComplete`, and SIGTERMs
-/// the running child (if any), whose reap delivers its `EffectComplete` naturally. The engine routes
-/// each late completion to `EffectCompleteOutsideAwaiting` (the Profile has already left `Awaiting`
-/// by then).
+/// the running child (if any), whose reap delivers its `EffectComplete` naturally. No run awaits
+/// those completions by then, so the engine narrates each as `EffectCompleteOutsideAwaiting`.
 ///
 /// **Memory.** `Submit(Effect)` is the dominant variant width; the engine→actuator FIFO channel slot
 /// size is dictated by it. `Cancel { profile }` pays only the discriminant on top of an 8-byte

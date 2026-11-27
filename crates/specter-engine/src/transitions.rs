@@ -25,12 +25,12 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AnchorClaim, AwaitVerdict, BurstFinish, BurstIntent, ClaimKind,
-    ClassSet, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff,
-    Effect, EffectCommon, EffectOutcome, EffectScope, EntryKind, FsEvent, OverflowScope,
-    PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState,
-    ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId, ResourceKind,
-    StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree,
-    TreeSnapshot, WatchFailure, quiescence_verdict,
+    ClassSet, CorrelationId, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason,
+    Diagnostic, Diff, Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope,
+    EntryKind, FsEvent, OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse,
+    Profile, ProfileId, ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness,
+    Reaction, ResourceId, ResourceKind, Run, StableReason, StepOutput, SubId, SubParams,
+    SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot, WatchFailure, quiescence_verdict,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -764,53 +764,45 @@ impl Engine {
 
     /// Dispatch a [`specter_core::Input::EffectComplete`].
     ///
-    /// The Profile is resolved from `key` ([`DedupKey::profile`] is O(1)); the Sub registry is
-    /// consulted only for the unknown-Sub diagnostic.
+    /// The Profile is resolved from the completion's key ([`DedupKey::profile`] is O(1)); the Sub
+    /// registry is consulted only for the late-completion diagnostic.
     ///
     /// A Failed arrival clears the Sub's per-Sub fire history
-    /// ([`specter_core::SubRegistry::clear_fired`]) — only for a `Subtree` `key`; `PerFile` carries
+    /// ([`specter_core::SubRegistry::clear_fired`]) — only for a `Subtree` key; `PerFile` carries
     /// no fire history. A failed Effect produced no observable state to deduplicate against, so the
-    /// next stable verdict for that Sub must fire fresh even on an unchanged tree. Phase-independent
-    /// (Awaiting decrement, late arrival, or unknown), and a no-op if the Sub already detached (its
-    /// flag died with the slotmap entry).
+    /// next stable verdict for that Sub must fire fresh even on an unchanged tree. Whichever run
+    /// the completion names, and whatever the phase: a no-op if the Sub already detached (its flag
+    /// died with the slotmap entry).
     ///
     /// Two passes for borrow shapes (single-threaded `step` ⇒ no change between them): pass 1
-    /// resolves the route (read borrow), pass 2 applies the completion (`&mut`). The counter owns
-    /// its decrement and zero-edge ([`specter_core::Profile::note_effect_completion`]); this only
-    /// routes the verdict:
+    /// resolves the route (read borrow), pass 2 applies the completion (`&mut`). The awaited run
+    /// owns its count and its zero-edge ([`specter_core::Profile::note_effect_completion`]); this
+    /// only routes the verdict:
     /// - `LastReached` ⇒ route on [`BurstFinish`]: `ReturnToIdle` → arm the rebase-loop ceiling at
     ///   the `Awaiting → Rebasing` edge ([`Engine::arm_rebase_loop_ceiling`], scheduled at `now +
     ///   max_settle`), then [`Engine::transition_to_rebasing`] to probe the post-command tree
     ///   immediately — probe-first, no driving FS event to debounce (the Cold-Seed invariant); `Reap`
     ///   → `finish_burst_to_idle`.
     /// - `Decremented` ⇒ stay Awaiting.
-    /// - else (non-Awaiting, stale, `NotAwaiting`) ⇒ late completion: `EffectCompleteForUnknownSub`
-    ///   / `EffectCompleteOutsideAwaiting`.
+    /// - else (no Awaiting, or a run that did not emit this Effect) ⇒ a completion no run awaits:
+    ///   `EffectCompleteForUnknownSub` / `EffectCompleteOutsideAwaiting`.
     ///
     /// `now` is the wall-clock instant of this completion — the actual `Awaiting → Rebasing` edge.
     /// The ceiling timer's deadline (`now + max_settle`) anchors on it; the immediate rebase probe
     /// itself needs no `now` (the `WholeSubtree` walk reckons from its response, not from a window
     /// deadline).
     pub(crate) fn on_effect_complete(
-        &mut self, sub: SubId, key: &DedupKey, outcome: &EffectOutcome, now: Instant,
-        out: &mut StepOutput,
+        &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
-        // The Sub registry is consulted only for the unknown-Sub diagnostic in the `Diagnose` arm:
-        // a Sub detached mid-Awaiting (the reap-pending case) is gone from the registry by the time
-        // its Effects' completions arrive, but the Profile is still alive and waiting for the counter
-        // to drain — we must NOT short-circuit here, or the counter would never advance.
-        // `key.profile()` is O(1) and never depends on the Sub registry.
+        let EffectCompletion { key, correlation, outcome } = completion;
+        // The Sub registry is consulted only for the unknown-Sub diagnostic: a Sub detached
+        // mid-Awaiting (the reap-pending case) is gone from the registry by the time its Effects'
+        // completions arrive, but the Profile is still alive and waiting for its run to drain — we
+        // must NOT short-circuit here, or the run would never end.
         let profile_id = key.profile();
 
-        // Failed clears the Sub's fire history regardless of state, so the next stable verdict for
-        // it fires fresh even on an unchanged tree. Match `key` (not the `sub` param) for the scope
-        // discriminant: only `Subtree` carries fire history.
-        if matches!(outcome, EffectOutcome::Failed(_)) {
-            match key {
-                DedupKey::Subtree { sub, .. } => self.subs.clear_fired(*sub),
-                // PerFile has no fire history (diff membership is the dedup) — nothing to clear.
-                DedupKey::PerFile { .. } => {}
-            }
+        if let (EffectOutcome::Failed(_), DedupKey::Subtree { sub, .. }) = (&outcome, key) {
+            self.subs.clear_fired(sub);
         }
 
         // Pass 1 (read borrow): route only. Capture the `Copy` `BurstFinish` here — a Sub detaching
@@ -819,25 +811,25 @@ impl Engine {
         let route = match self.profiles.get(profile_id).map(specter_core::Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), finish)) => match &post.phase {
                 PostFirePhase::Awaiting { .. } => CompletionRoute::CountDown(*finish),
-                // The counter drained at the `Awaiting → Rebasing` edge; a completion arriving
-                // anywhere in the rebase loop (in-flight Rebasing probe or the HashChannel spacing
-                // Settling) is a late, untracked arrival.
+                // The run ended at the `Awaiting → Rebasing` edge; a completion arriving anywhere
+                // in the rebase loop (in-flight Rebasing probe or the HashChannel spacing Settling)
+                // is one no run awaits.
                 PostFirePhase::Rebasing(_) | PostFirePhase::Settling { .. } => {
                     CompletionRoute::Diagnose
                 }
             },
             // PreFire phases (Batching / Verifying / Draining), Idle, Pending, stale Profile (None):
-            // not waiting for this completion — a late arrival the engine no longer tracks.
+            // no run awaits it.
             _ => CompletionRoute::Diagnose,
         };
 
-        // Pass 2 (`&mut` borrow): the counter owns the decrement and the zero-edge; this dispatcher
-        // only routes the verdict.
+        // Pass 2 (`&mut` borrow): the run owns the count and the zero-edge; this dispatcher only
+        // routes the verdict.
         match route {
             CompletionRoute::CountDown(finish) => match self
                 .profiles
                 .get_mut(profile_id)
-                .map(specter_core::Profile::note_effect_completion)
+                .map(|profile| profile.note_effect_completion(correlation))
             {
                 Some(AwaitVerdict::Decremented) => {}
                 Some(AwaitVerdict::LastReached) => match finish {
@@ -857,25 +849,29 @@ impl Engine {
                     // skip the sweep).
                     BurstFinish::Reap => self.finish_burst_to_idle(profile_id, out),
                 },
-                // Off Awaiting between passes (unreachable under single-threaded `step`) or vanished
-                // — late completion.
-                Some(AwaitVerdict::NotAwaiting) | None => {
-                    self.diagnose_late_completion(sub, profile_id, out);
+                // An Effect the awaited run did not emit: an earlier run's, the Profile having fired
+                // again since.
+                Some(AwaitVerdict::Unawaited) | None => {
+                    self.diagnose_late_completion(key, correlation, out);
                 }
             },
-            CompletionRoute::Diagnose => self.diagnose_late_completion(sub, profile_id, out),
+            CompletionRoute::Diagnose => self.diagnose_late_completion(key, correlation, out),
         }
     }
 
-    /// Diagnostic for a completion the engine no longer Awaits. Unknown Sub (detached + reaped) →
-    /// Sub-keyed [`Diagnostic::EffectCompleteForUnknownSub`]; still-registered → Profile-keyed
-    /// [`Diagnostic::EffectCompleteOutsideAwaiting`].
-    fn diagnose_late_completion(&self, sub: SubId, profile_id: ProfileId, out: &mut StepOutput) {
+    /// Diagnostic for a completion no run awaits. Unknown Sub (detached + reaped) → Sub-keyed
+    /// [`Diagnostic::EffectCompleteForUnknownSub`]; still-registered → Profile-keyed
+    /// [`Diagnostic::EffectCompleteOutsideAwaiting`], naming the Effect.
+    fn diagnose_late_completion(
+        &self, key: DedupKey, correlation: CorrelationId, out: &mut StepOutput,
+    ) {
+        let sub = key.sub();
         out.diagnostics.push(match self.subs.get(sub) {
             None => Diagnostic::EffectCompleteForUnknownSub { sub },
             Some(held) => Diagnostic::EffectCompleteOutsideAwaiting {
                 sub,
-                profile: profile_id,
+                profile: key.profile(),
+                correlation,
                 minted_by: held.minted_by(),
             },
         });
@@ -1933,36 +1929,32 @@ impl Engine {
     }
 
     /// Emit Effects for `mode`, seal the survival witness for the recovery consequence, then settle
-    /// the burst: `Awaiting` when ≥1 Effect was pushed, else finish to Idle. The single home for
-    /// the shared `emit_effects → count>0 ? awaiting : finish` triple — the one funnel every fireable
-    /// Seed/Standard consequence reaches.
+    /// the burst: awaiting the run it emitted, or, where it emitted none, finished to Idle. The
+    /// single home for the shared `emit_effects → run ? awaiting : finish` triple — the one funnel
+    /// every fireable Seed/Standard consequence reaches.
     ///
     /// **The seal is keyed on `EmitMode::SeedDrift`, not a separate discriminant.** Only a recovery
     /// drift-fire emits `SeedDrift`, so the mode *is* the witness-consumption signal:
     /// [`specter_core::Profile::rebase_baseline`] (`Witness → Snapshot`) runs before the
-    /// `Awaiting`/finish split, regardless of `count`. This binds witness consumption to the
-    /// certified-recovery decision — the two settle-spaced equal Seed-Ok reads — rather than
+    /// `Awaiting`/finish split, whether or not the fire emitted a run. This binds witness consumption
+    /// to the certified-recovery decision — the two settle-spaced equal Seed-Ok reads — rather than
     /// deferring it into the post-fire phase machinery. It is load-bearing, not defensive: the
     /// post-fire rebase loop's "keep the prior baseline" terminals (a ceiling hit on an unreadable
     /// region; the Vanished / Failed cleanup) then need no per-intent witness reasoning, because by
     /// then the prior baseline is always a legitimate recovered `Snapshot`. Without the seal a
     /// recovery that hit such a terminal would finish in the loss window and re-fire on the next
-    /// event. Sealing even when `count == 0` (every recovery Sub dedup-suppressed, or detached) is
-    /// intentional and matches the prior pin exactly.
+    /// event. A recovery that emits nothing (every Sub dedup-suppressed, or detached) seals too.
     fn fire_and_settle(
         &mut self, profile_id: ProfileId, mode: EmitMode<'_>, now: Instant, out: &mut StepOutput,
     ) {
-        let outcome = self.emit_effects(profile_id, mode, now, out);
+        let run = self.emit_effects(profile_id, mode, now, out);
         if matches!(mode, EmitMode::SeedDrift { .. })
             && let Some(p) = self.profiles.get_mut(profile_id)
         {
             p.rebase_baseline();
         }
-        // The "fire emitted ≥1 Effect" test IS the `NonZeroU32` constructor: `Some` carries the
-        // invariant into `transition_to_awaiting` as a type; the zero case finishes the burst
-        // directly.
-        match NonZeroU32::new(outcome.count) {
-            Some(count) => self.transition_to_awaiting(profile_id, count, now, out),
+        match run {
+            Some(run) => self.transition_to_awaiting(profile_id, run, now, out),
             None => self.finish_burst_to_idle(profile_id, out),
         }
     }
@@ -2354,11 +2346,11 @@ impl Engine {
         }
     }
 
-    /// `gate_deadline` row — actuator-hang recovery. Force-transitions the burst from `Awaiting`
-    /// directly to `Rebasing`, skipping the `Settling` debounce window: the actuator has already
-    /// hung for 4× max_settle, so the bounded wait is spent. Raises `forced` via
-    /// [`Engine::force_pending_post_fire`] (the symmetric mirror of pre-fire's `handle_burst_deadline
-    /// → force_pending`), then drives [`Engine::transition_to_rebasing`] for the final walk.
+    /// `gate_deadline` row — actuator-hang recovery. Force-transitions the burst from `Awaiting` to
+    /// `Rebasing`: the actuator has already hung for 4× max_settle, so the bounded wait is spent.
+    /// Raises `forced` via [`Engine::force_pending_post_fire`] (the symmetric mirror of pre-fire's
+    /// `handle_burst_deadline → force_pending`), then drives [`Engine::transition_to_rebasing`] for
+    /// the final walk.
     ///
     /// The next probe response folds through `quiescence_verdict (authority, forced=true)`: an
     /// `Authoritative` certifies and commits on the first walk (the
@@ -2378,9 +2370,6 @@ impl Engine {
     /// Defensive: if the phase has already advanced (e.g., a race with `finalize_anchor_lost`), the
     /// helper no-ops. The `is_timer_referenced` gate already filters most non-Awaiting fires; this
     /// guard handles the residual same-step ordering window.
-    ///
-    /// The `Awaiting.outstanding` access below is a diagnostic-only *read*; the field's sole writer
-    /// is `Profile::note_effect_completion`.
     fn handle_gate_deadline(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get(profile_id) else {
             return;
@@ -2388,10 +2377,10 @@ impl Engine {
         let ProfileState::Active(ActiveBurst::PostFire(post), finish) = p.state() else {
             return;
         };
-        let PostFirePhase::Awaiting { outstanding, .. } = &post.phase else {
+        let PostFirePhase::Awaiting { run, .. } = &post.phase else {
             return;
         };
-        let outstanding = *outstanding;
+        let outstanding = run.outstanding();
         let zombie = matches!(finish, BurstFinish::Reap);
 
         // Engine→actuator effect-cancel emission — the single abandonment site, structural dual of
@@ -2544,10 +2533,8 @@ impl Engine {
     /// out (its last Sub detached mid-burst) and any Effect would fire against a Sub registry that
     /// no longer holds the Subs.
     ///
-    /// Returns an [`EmitOutcome`] whose `count` is the number of Effects appended to `out`. Callers
-    /// consume this to decide whether to enter the `Awaiting` phase (`count > 0`) or short-circuit
-    /// to `finish_burst_to_idle` (dedup-hash suppressed everything, no Subs matched, or the burst
-    /// is flagged [`BurstFinish::Reap`]).
+    /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none:
+    /// dedup suppressed every one, no Sub matched, or the burst is flagged [`BurstFinish::Reap`].
     ///
     /// **Per-Sub observational bookkeeping.** Each emission triggers
     /// [`specter_core::SubRegistry::record_fired`] (bumps `fire_count`, stamps `last_fired_at = now`)
@@ -2556,17 +2543,16 @@ impl Engine {
     /// instead bumps `dedup_suppressed_count` and emits nothing. The B1-dedup-load-bearing
     /// [`specter_core::SubRegistry::mark_fired`] stays the SubtreeRoot edge — separate signal,
     /// separate writer.
+    #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit_effects(
         &mut self, profile_id: ProfileId, mode: EmitMode<'_>, now: Instant, out: &mut StepOutput,
-    ) -> EmitOutcome {
-        let Some(p) = self.profiles.get(profile_id) else {
-            return EmitOutcome::default();
-        };
+    ) -> Option<Run> {
+        let p = self.profiles.get(profile_id)?;
         // Burst carrying `BurstFinish::Reap` is on its way out. Any remaining Subs (none, by
         // construction of the directive's writers) would fire against a Sub registry that no longer
         // holds them — suppress emission entirely.
         if matches!(p.state().burst_finish(), Some(BurstFinish::Reap)) {
-            return EmitOutcome::default();
+            return None;
         }
         let resource = p.resource();
         // Read the cached anchor classification. `None` falls back to `Dir` — the actuator's
@@ -2603,6 +2589,9 @@ impl Engine {
         // it `&` for `get` and `&mut` for `mark_fired` / `record_fired`). Inline-2 mirrors the
         // registry's own `by_profile` storage, so the dominant 1–2-Sub Profile snapshots heap-free.
         let sub_ids: SmallVec<[SubId; 2]> = self.subs.at(profile_id).into();
+        // Each Effect this fire emits takes the next correlation: its run is the `count` that follow
+        // from here.
+        let first = self.effect_correlations.upcoming();
         let mut count: u32 = 0;
         for sub_id in sub_ids {
             let Some((name, spec, already_fired, minted_by)) =
@@ -2689,7 +2678,12 @@ impl Engine {
             }
             count = count.saturating_add(pushed);
         }
-        EmitOutcome { count }
+        debug_assert_eq!(
+            self.effect_correlations.upcoming().as_u64() - first.as_u64(),
+            u64::from(count),
+            "every correlation a fire mints is one of its Effects",
+        );
+        NonZeroU32::new(count).map(|len| Run::new(first, len))
     }
 
     /// Single-pass classification of owners that carry a dispatch responsibility for an
@@ -2798,21 +2792,6 @@ impl EventCarriers {
     fn empty() -> Self {
         Self { descents: SmallVec::new(), recoveries: SmallVec::new() }
     }
-}
-
-/// Outcome of an [`Engine::emit_effects`] call. `count` is the number of `out.push_effect(...)`
-/// invocations that survived dedup-hash suppression and Sub-scope routing — i.e., Effects that the
-/// Actuator will actually run.
-///
-/// `dispatch_*_ok` consumes this to decide whether the Profile should enter the `Awaiting` phase
-/// (count > 0, at least one Effect is in flight) or short-circuit to `finish_burst_to_idle` (count ==
-/// 0: dedup-hash suppressed every emission, no Subs matched, or `reap_pending` was set). The
-/// `#[must_use]` attribute prevents a future caller from silently dropping the count and
-/// re-introducing the post-emit "Idle-but-Effects-in-flight" leakage.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
-#[must_use]
-pub(crate) struct EmitOutcome {
-    pub count: u32,
 }
 
 /// Fire-mode for [`Engine::emit_effects`]. Captures the structural distinction between Standard burst
@@ -3088,9 +3067,10 @@ struct FoldContext {
 /// Pass-1 routing class for [`Engine::on_effect_complete`]: which way to route once
 /// [`specter_core::Profile::note_effect_completion`]'s verdict is known.
 ///
-/// - `CountDown(finish)`: `Active(PostFire(Awaiting))`. Pass 2 applies the completion; the last one
-///   routes by the captured [`BurstFinish`] (`ReturnToIdle` → Rebasing, `Reap` → finish).
-/// - `Diagnose`: any non-Awaiting state — a late completion.
+/// - `CountDown(finish)`: `Active(PostFire(Awaiting))`. Pass 2 applies the completion to the run:
+///   the last routes by the captured [`BurstFinish`] (`ReturnToIdle` → Rebasing, `Reap` → finish),
+///   and one the run did not emit is diagnosed.
+/// - `Diagnose`: any non-Awaiting state — no run awaits the completion.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum CompletionRoute {
     CountDown(BurstFinish),

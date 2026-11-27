@@ -4,7 +4,7 @@
 //! new drop paths land. Each variant is light-weight (a few small fields) and carries enough context
 //! to log meaningfully.
 
-use crate::ids::{ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
+use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
 use crate::profile::{AbsorbMode, BurstIntent, ProfileStateDiscriminant};
@@ -152,17 +152,16 @@ pub enum Diagnostic {
     /// already drops these silently; the variant is the defense-in-depth signal for a direct
     /// `step(Input::TimerExpired)` call from a misbehaving caller.
     StaleTimer { id: TimerId },
-    /// `EffectComplete` arrived for a Profile not in [`crate::PostFirePhase::Awaiting`]. Two paths
-    /// reach here legitimately:
-    ///
-    /// - `gate_deadline` expired and force-transitioned to `Rebasing` (or, post-rebase, to Idle); a
-    ///   late completion arrives.
-    /// - `finalize_anchor_lost` dropped the burst mid-`Awaiting`; already-spawned actuator commands
-    ///   run to completion and report back even though the engine holds no state tracking them.
-    ///
-    /// In both cases the engine drops the completion (no per-Profile state to update — the burst is
-    /// already over) and emits this Diagnostic so operators can see the late arrival.
-    EffectCompleteOutsideAwaiting { sub: SubId, profile: ProfileId, minted_by: Option<SubId> },
+    /// An `EffectComplete` no run awaits: the Profile is not in [`crate::PostFirePhase::Awaiting`],
+    /// or the run it awaits did not emit the Effect `correlation` names. Its burst left `Awaiting`
+    /// while the command ran (at a gate deadline, an anchor loss or an overflow's reseed), perhaps
+    /// to fire again since. The engine counts it for nothing.
+    EffectCompleteOutsideAwaiting {
+        sub: SubId,
+        profile: ProfileId,
+        correlation: CorrelationId,
+        minted_by: Option<SubId>,
+    },
     /// `EffectComplete` for a Sub not in the registry. Emitted by `on_effect_complete` when the
     /// actuator delivers a completion for a `SubId` already removed from the engine. Distinct from
     /// [`Self::DetachUnknownSub`] (a stale-id detach attempt) — the triggering input is an

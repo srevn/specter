@@ -554,7 +554,7 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                 correlation: correlation.as_u64(),
             },
             Diagnostic::StaleTimer { id } => Self::StaleTimer { at: at.clone(), id: id.as_u64() },
-            Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, minted_by } => {
+            Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, minted_by, .. } => {
                 Self::EffectCompleteOutsideAwaiting {
                     at: at.clone(),
                     sub: WireId::from(*sub),

@@ -62,6 +62,12 @@ impl<T: From<u64>> MonotonicCounter<T> {
         self.value += 1;
         T::from(self.value)
     }
+
+    /// The id [`Self::next`] mints next, without minting it.
+    #[must_use]
+    pub(crate) fn upcoming(&self) -> T {
+        T::from(self.value.saturating_add(1))
+    }
 }
 
 #[cfg(test)]

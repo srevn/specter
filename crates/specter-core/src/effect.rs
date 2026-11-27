@@ -37,13 +37,10 @@ pub struct Effect {
     /// The Profile's anchor resource (frozen `Profile.resource`). Not derivable from [`Effect::key`]
     /// — `DedupKey::Subtree` does not carry it — so it is an irreducible identity scalar.
     pub anchor: ResourceId,
-    /// Operator-narration only — not part of the engine↔actuator completion-routing contract. The
-    /// engine resolves a [`crate::Input::EffectComplete`] back to its Profile via
-    /// `DedupKey::profile()` (in `on_effect_complete`'s pass-1 route) and the actuator coalesces by
-    /// [`DedupKey`] alone; this id is consumed only for the `SPECTER_CORRELATION` env, the diff tmp
-    /// filename, and tracing keys. The engine mints it because the monotone floor already lives at
-    /// engine scope (`Engine.effect_correlations`); moving the mint actuator-side would buy nothing
-    /// — the same operator-narration id with one extra cross-actor hop.
+    /// The Effect's name, which its completion echoes ([`EffectCompletion::of`]) for the
+    /// [`crate::Run`] that emitted it to count. The actuator coalesces by [`DedupKey`] alone and
+    /// reads this id only for the `SPECTER_CORRELATION` env, the diff tmp file's name and its tracing
+    /// keys.
     pub correlation: CorrelationId,
     pub forced: bool,
     pub sub_name: CompactString,
@@ -264,13 +261,16 @@ pub enum Termination {
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
 /// Effect's plan ends ([`Self::of`]), consumed by the engine via [`crate::Input::EffectComplete`].
 ///
+/// `key` routes it to its Profile, and `correlation` tells which Effect it completes
+/// ([`crate::Run`]).
+///
 /// `Clone` is derived so [`crate::Input`] (which the bin's wake-bearing adapters lift the value into)
 /// can stay `Clone` symmetric with every other variant — production code moves the envelope by value
 /// through each layer, but tests that record `Input` streams need it cloneable.
 #[derive(Debug, Clone)]
 pub struct EffectCompletion {
-    pub sub: SubId,
     pub key: DedupKey,
+    pub correlation: CorrelationId,
     pub outcome: EffectOutcome,
 }
 
@@ -278,7 +278,7 @@ impl EffectCompletion {
     /// The completion of `effect`, which ended with `outcome`.
     #[must_use]
     pub const fn of(effect: &Effect, outcome: EffectOutcome) -> Self {
-        Self { sub: effect.sub, key: effect.key(), outcome }
+        Self { key: effect.key(), correlation: effect.correlation, outcome }
     }
 }
 

@@ -93,10 +93,9 @@ use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, Diagnostic, DirSnapshot,
     DirtyProvenance, FsEvent, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile,
-    ProfileId, ProfileState, ReapTrigger, ResourceId, ResourceKind, StepOutput, TimerId, TimerKind,
-    Tree,
+    ProfileId, ProfileState, ReapTrigger, ResourceId, ResourceKind, Run, StepOutput, TimerId,
+    TimerKind, Tree,
 };
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -775,16 +774,12 @@ impl Engine {
     }
 
     /// Phase: `Verifying` → `Awaiting`. The single source of the post-fire transition:
-    /// `fire_and_settle` calls this immediately after `emit_effects` returns a non-zero
-    /// `EmitOutcome.count` — every fireable Seed/Standard consequence funnels through that one
-    /// helper. The "fire emitted ≥1 Effect" invariant rides the `outstanding: NonZeroU32` param:
-    /// `fire_and_settle` builds it from `EmitOutcome.count` (the old `count > 0` test) and routes
-    /// the zero case to `finish_burst_to_idle` instead.
+    /// `fire_and_settle` calls this with the run `emit_effects` emitted — every fireable
+    /// Seed/Standard consequence funnels through that one helper.
     ///
-    /// `outstanding` is the count of in-flight Effects this Profile owns (the `EmitOutcome.count`,
-    /// non-zero by the caller's construction). Stored as `u32` on `Awaiting`; `EffectComplete`
-    /// arrivals decrement it; reaching zero advances to `Rebasing` (or, when the burst carries
-    /// [`BurstFinish::Reap`], finishes the burst directly).
+    /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed; the
+    /// last advances to `Rebasing` (or, when the burst carries [`BurstFinish::Reap`], finishes the
+    /// burst).
     ///
     /// **Gate timer.** Schedules an `AwaitGateDeadline` at `now + max_settle * 4` as a recovery hatch
     /// for actuator hangs. The multiplier (v1 default) gives a generous budget — the timer is not
@@ -804,8 +799,7 @@ impl Engine {
     /// install" two-step), so an orphaned gate timer is structurally impossible here. A stray one
     /// would lazy-drop via `is_timer_referenced` regardless.
     pub(crate) fn transition_to_awaiting(
-        &mut self, profile_id: ProfileId, outstanding: NonZeroU32, now: Instant,
-        out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, run: Run, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToAwaiting, out) {
             return;
@@ -838,7 +832,7 @@ impl Engine {
         self.profiles.map_state(profile_id, |prior| match prior {
             ProfileState::Active(ActiveBurst::PreFire(pre), finish) => (
                 ProfileState::Active(
-                    ActiveBurst::PostFire(pre.into_post_fire(outstanding, gate_deadline)),
+                    ActiveBurst::PostFire(pre.into_post_fire(run, gate_deadline)),
                     finish,
                 ),
                 (),

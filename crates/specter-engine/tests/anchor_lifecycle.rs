@@ -77,11 +77,11 @@ fn place_file_anchor(e: &mut Engine) -> (ResourceId, ResourceId) {
 /// One atomic-replace cycle against a single-Profile file watch: the anchor terminal re-enters
 /// descent (witnessed) inside the loss step; the rename's parent STRUCTURE notification is absorbed
 /// by the in-flight descent (I5); the descent finds the replacement (`inode`) and materialises into
-/// a triggered Seed — Batching-first — whose settle expiry surfaces the verify probe. Returns
-/// (effects fired by the recovery verdict, instant after).
+/// a triggered Seed — Batching-first — whose settle expiry surfaces the verify probe. Returns (the
+/// recovery verdict's step, instant after).
 fn replace_cycle(
     e: &mut Engine, pid: ProfileId, parent: ResourceId, inode: u64, now: Instant,
-) -> (usize, Instant) {
+) -> (StepOutput, Instant) {
     let anchor = e.profiles().get(pid).unwrap().resource();
     let t1 = now + Duration::from_millis(10);
     let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t1);
@@ -107,13 +107,12 @@ fn replace_cycle(
     // Settle expiry -> Verifying; the response folds the recovery verdict.
     let t3 = t2 + SETTLE * 2;
     drain_due(e, t3);
-    let out = respond_anchor_file(e, pid, inode, t3);
-    let fired = out.effects().len();
+    let verdict = respond_anchor_file(e, pid, inode, t3);
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Idle | ProfileState::Active(_, _)
     ));
-    (fired, t3 + SETTLE)
+    (verdict, t3 + SETTLE)
 }
 
 #[test]
@@ -402,8 +401,8 @@ fn replace_of_fired_anchor_recovery_fires() {
     assert!(e.subs().get(sid).unwrap().has_fired());
 
     // Replace 2 -> 3: recovery must re-fire.
-    let (fired, _t2) = replace_cycle(&mut e, pid, parent, 3, t1 + SETTLE);
-    assert_eq!(fired, 1, "fired Sub: replace -> RecoveryFire re-fires");
+    let (verdict, _t2) = replace_cycle(&mut e, pid, parent, 3, t1 + SETTLE);
+    assert_eq!(verdict.effects().len(), 1, "fired Sub: replace -> RecoveryFire re-fires");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -427,13 +426,16 @@ fn replace_of_never_fired_anchor_fires_first_fire() {
     let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // Replace 1 -> 2: the witnessed loss owes — and fires — the first fire.
-    let (fired, t1) = replace_cycle(&mut e, pid, parent, 2, t0 + SETTLE);
-    assert_eq!(fired, 1, "never-fired Sub: the witnessed replace fires (FreshSeedFire)");
+    let (verdict, t1) = replace_cycle(&mut e, pid, parent, 2, t0 + SETTLE);
+    assert_eq!(
+        verdict.effects().len(),
+        1,
+        "never-fired Sub: the witnessed replace fires (FreshSeedFire)"
+    );
     assert!(e.subs().get(sid).unwrap().has_fired());
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
-    let key = specter_core::DedupKey::Subtree { sub: sid, profile: pid };
-    let _ = complete_effect_to_rebasing(&mut e, sid, key, t1);
+    let _ = complete_effect_to_rebasing(&mut e, &verdict.effects()[0], t1);
     let _ = respond_anchor_file(&mut e, pid, 2, t1);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
     let _ = e.cancel_all_in_flight_probes();

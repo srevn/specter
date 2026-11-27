@@ -2991,11 +2991,11 @@ fn effect_complete_send_then_wake_drains_through_token_waker() {
 
     rig.effect_complete_tx()
         .send(Input::EffectComplete(specter_core::EffectCompletion {
-            sub: SubId::default(),
             key: specter_core::DedupKey::Subtree {
                 sub: SubId::default(),
                 profile: specter_core::ProfileId::default(),
             },
+            correlation: specter_core::CorrelationId::default(),
             outcome: specter_core::EffectOutcome::Ok,
         }))
         .expect("send into wake'd channel");
@@ -3034,11 +3034,11 @@ fn fs_event_and_effect_complete_both_drain_in_one_tick() {
     // Queue an EffectComplete via the wake'd channel.
     rig.effect_complete_tx()
         .send(Input::EffectComplete(specter_core::EffectCompletion {
-            sub: SubId::default(),
             key: specter_core::DedupKey::Subtree {
                 sub: SubId::default(),
                 profile: specter_core::ProfileId::default(),
             },
+            correlation: specter_core::CorrelationId::default(),
             outcome: specter_core::EffectOutcome::Ok,
         }))
         .expect("queue effect complete");

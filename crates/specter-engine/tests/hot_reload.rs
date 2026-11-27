@@ -4,10 +4,11 @@
 use compact_str::CompactString;
 use specter_core::testkit::{dir_snap, empty_program, proven, single_exec_program};
 use specter_core::{
-    ArgPart, ArgTemplate, BurstFinish, DedupKey, DetachReason, Diagnostic, DirSnapshot,
-    EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Input, MintEntry, ProbeOp,
-    ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
-    SubAttachAnchor, SubAttachRequest, SubRegistryDiff, SubtreeScan, WatchOp,
+    ArgPart, ArgTemplate, BurstFinish, CorrelationId, DedupKey, DetachReason, Diagnostic,
+    DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Input,
+    MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
+    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRegistryDiff, SubtreeScan,
+    WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -392,9 +393,8 @@ fn config_diff_modified_identity_validate_failure_leaves_old_sub_in_place() {
 
 #[test]
 fn effect_complete_after_detach_drops_silently() {
-    // Engine has Sub on Idle Profile; an Effect was previously emitted (we mock the EffectComplete
-    // path manually). Detach the Sub; then inject EffectComplete for the now-removed Sub. Engine
-    // drops with a Diagnostic — no panic, no reseed.
+    // Engine has Sub on Idle Profile, which emitted no Effect. Detach the Sub; then inject a made-up
+    // EffectComplete for the now-removed Sub. Engine drops with a Diagnostic — no panic, no reseed.
     let mut e = Engine::new();
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);
@@ -425,8 +425,8 @@ fn effect_complete_after_detach_drops_silently() {
     // Inject EffectComplete for the now-removed Sub.
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
-            sub: sid,
             key: DedupKey::Subtree { sub: sid, profile: pid },
+            correlation: CorrelationId::default(),
             outcome: EffectOutcome::Ok,
         }),
         post_seed,

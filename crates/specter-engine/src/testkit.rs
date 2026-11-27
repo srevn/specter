@@ -12,7 +12,7 @@
 use crate::Engine;
 use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed};
 use specter_core::{
-    ActiveBurst, ClassSet, DedupKey, Diagnostic, DirSnapshot, EffectCompletion, EffectOutcome,
+    ActiveBurst, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec, PostFireBurst,
     PostFirePhase, PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome,
     ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec,
@@ -489,8 +489,7 @@ pub fn fire_standard_once(
     drain_due(e, at);
     let out = respond_anchor_file(e, pid, inode, at);
     assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
-    let key = out.effects()[0].key();
-    let _ = complete_effect_to_rebasing(e, sid, key, at);
+    let _ = complete_effect_to_rebasing(e, &out.effects()[0], at);
     let out = respond_anchor_file(e, pid, inode, at);
     assert!(out.effects().is_empty(), "rebase commits without re-firing");
     assert!(
@@ -500,9 +499,9 @@ pub fn fire_standard_once(
     at
 }
 
-/// Drive the burst's single completed Effect (`key`) into Rebasing.
+/// Drive the burst's single fired Effect, `effect`, into Rebasing.
 ///
-/// Steps `EffectComplete::Ok`; the burst advances `Awaiting → Rebasing` (probe-first) via
+/// Steps its `EffectComplete::Ok`; the burst advances `Awaiting → Rebasing` (probe-first) via
 /// `on_effect_complete::LastReached + ReturnToIdle`, minting the `WholeSubtree` rebase probe
 /// immediately, and the step output is returned. This is the single-`Ok`, single-effect prologue
 /// before [`rebase_post_fire_to_idle`], which answers the now-in-flight probe. Multi-effect /
@@ -513,13 +512,8 @@ pub fn fire_standard_once(
 /// `Vanished` / `Failed` outcome) read it via `pending_probe_for(pid)` right after this step — the
 /// probe is already in flight, no settle expiry between.
 #[must_use]
-pub fn complete_effect_to_rebasing(
-    e: &mut Engine, sid: SubId, key: DedupKey, at: Instant,
-) -> StepOutput {
-    e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
-        at,
-    )
+pub fn complete_effect_to_rebasing(e: &mut Engine, effect: &Effect, at: Instant) -> StepOutput {
+    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), at)
 }
 
 /// Ensure a `User`-roled `Dir` root named `name`, returning its id.

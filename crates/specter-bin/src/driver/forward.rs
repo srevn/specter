@@ -184,12 +184,15 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             tracing::debug!(?owner, ?correlation, "stale probe response (state mismatch)");
         }
         Diagnostic::StaleTimer { id } => tracing::warn!(?id, "stale timer expiration"),
-        Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, minted_by } => tracing::warn!(
-            ?sub,
-            ?profile,
-            ?minted_by,
-            "effect_complete arrived outside Awaiting (gate-deadline force-transition or anchor-loss); dropped",
-        ),
+        Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, correlation, minted_by } => {
+            tracing::warn!(
+                ?sub,
+                ?profile,
+                ?correlation,
+                ?minted_by,
+                "effect_complete arrived outside Awaiting (gate-deadline force-transition or anchor-loss); dropped",
+            );
+        }
         Diagnostic::EffectCompleteForUnknownSub { sub } => tracing::warn!(
             ?sub,
             "effect_complete for unknown Sub (hot-reload race or engine bug; dropped)",
@@ -573,7 +576,9 @@ mod tests {
     use crate::driver::ipc::conns::DiagSub;
     use compact_str::CompactString;
     use slotmap::KeyData;
-    use specter_core::{BurstIntent, DetachReason, Diagnostic, ProbeCorrelation, ProfileId, SubId};
+    use specter_core::{
+        BurstIntent, CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId, SubId,
+    };
     use std::path::Path;
     use std::sync::Arc;
 
@@ -623,6 +628,7 @@ mod tests {
             diag_sub(&Diagnostic::EffectCompleteOutsideAwaiting {
                 sub: s,
                 profile: p,
+                correlation: CorrelationId::default(),
                 minted_by: Some(t),
             }),
             about(s, Some(t)),

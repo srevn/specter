@@ -165,8 +165,8 @@ fn pending_path_witnessed_appearance_fires() {
     assert!(e.subs().get(sid).unwrap().has_fired());
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
-    let key = out.effects()[0].key();
-    let _ = complete_effect_to_rebasing(&mut e, sid, key, t2);
+    let effect = &out.effects()[0];
+    let _ = complete_effect_to_rebasing(&mut e, effect, t2);
     let _ = respond_anchor_file(&mut e, pid, 1, t2);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
 

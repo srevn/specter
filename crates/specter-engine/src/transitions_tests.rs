@@ -22,14 +22,14 @@ use specter_core::program::SpawnBody;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, BurstFinish, BurstIntent,
-    CeilingState, ChildEntry, ClaimKind, ClassSet, DedupKey, DescentWitness, Diagnostic, DirChild,
-    DirMeta, DirSnapshot, DirtyProvenance, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
-    FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry, OverflowScope, Placeholder,
-    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation,
-    QuiescenceVerdict, ResourceId, ResourceKind, ResourceRole, StableReason, StepOutput,
-    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubtreeScan, Termination, TimerKind,
-    TreeSnapshot, WatchOp,
+    CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, DescentWitness,
+    Diagnostic, DirChild, DirMeta, DirSnapshot, DirtyProvenance, Effect, EffectCompletion,
+    EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
+    OverflowScope, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot, ProfileState,
+    ProofAuthority, ProofObligation, QuiescenceVerdict, ResourceId, ResourceKind, ResourceRole,
+    StableReason, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubtreeScan,
+    Termination, TimerKind, TreeSnapshot, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -742,7 +742,7 @@ fn standard_burst_stable_emits_effect_and_awaits() {
     };
     assert_eq!(burst.intent, BurstIntent::Standard);
     assert!(
-        matches!(burst.phase, PostFirePhase::Awaiting { outstanding: 1, .. }),
+        matches!(&burst.phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
         "stable verdict transitions to Awaiting with one outstanding Effect; got {:?}",
         burst.phase,
     );
@@ -1071,7 +1071,7 @@ fn standard_burst_force_fires_on_max_settle() {
             _ => panic!("expected Active(Awaiting)"),
         };
         assert!(
-            matches!(phase, PostFirePhase::Awaiting { outstanding: 1, .. }),
+            matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
             "force-fired stable verdict transitions to Awaiting; got {phase:?}",
         );
         assert_eq!(out.effects().len(), 1);
@@ -1698,7 +1698,7 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
         matches!(
             e.profiles.get(pid).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(post.phase, PostFirePhase::Awaiting { outstanding: 1, .. })
+                if matches!(&post.phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1)
         ),
         "single fire cycle — one outstanding Effect, no second burst",
     );
@@ -1737,8 +1737,8 @@ fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
     complete_seed_burst(&mut e, pid);
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
-            sub: sid,
             key: DedupKey::Subtree { sub: sid, profile: pid },
+            correlation: CorrelationId::default(),
             outcome: EffectOutcome::Ok,
         }),
         Instant::now(),
@@ -1746,7 +1746,7 @@ fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
     let has_diag = out.diagnostics.iter().any(|d| {
         matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None }
+            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
                 if *s == sid && *p == pid,
         )
     });
@@ -1766,8 +1766,8 @@ fn effect_complete_failed_in_idle_clears_hash_and_diagnoses() {
     let pre_baseline = e.profiles.get(pid).unwrap().baseline().is_some();
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
-            sub: sid,
             key: DedupKey::Subtree { sub: sid, profile: pid },
+            correlation: CorrelationId::default(),
             outcome: EffectOutcome::Failed(Termination::Exit(1)),
         }),
         Instant::now(),
@@ -1775,7 +1775,7 @@ fn effect_complete_failed_in_idle_clears_hash_and_diagnoses() {
     let has_diag = out.diagnostics.iter().any(|d| {
         matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None }
+            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
                 if *s == sid && *p == pid,
         )
     });
@@ -2298,14 +2298,14 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
 /// zero `Cancel`.
 #[test]
 fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
-    let (mut e, pid, sid, root, _now0) = engine_with_attached_sub();
+    let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), where
     // transition_to_rebasing minted a fresh probe in the same step.
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
     let burst = match e.profiles.get(pid).unwrap().state() {
@@ -3193,21 +3193,20 @@ fn subtree_effect_target_is_anchor_at_emission() {
 
 #[test]
 fn clears_fired_subs_on_effect_complete_failed() {
-    let (mut e, pid, sid, root, _now) = engine_with_attached_sub();
+    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     let now = Instant::now();
-    let _ = drive_to_first_effect(&mut e, pid, root, now);
+    let out = drive_to_first_effect(&mut e, pid, root, now);
 
     // Confirm the fire-history flag was set.
     assert!(e.subs.any_fired(pid));
 
-    // EffectComplete::Failed clears the dedup-hash entry for this DedupKey.
-    let dk = DedupKey::Subtree { sub: sid, profile: pid };
+    // EffectComplete::Failed clears the dedup-hash entry for the Effect's DedupKey.
+    let effect = &out.effects()[0];
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: dk,
-            outcome: EffectOutcome::Failed(Termination::Exit(1)),
-        }),
+        Input::EffectComplete(EffectCompletion::of(
+            effect,
+            EffectOutcome::Failed(Termination::Exit(1)),
+        )),
         now,
     );
     assert!(!e.subs.any_fired(pid), "Failed Effect clears the suppression entry");
@@ -3404,7 +3403,7 @@ fn drive_to_standard_verifying(
 /// `WholeSubtree` rebase probe in the same step. There is no first `Settling` window before the first
 /// sample.
 fn drive_to_rebasing(
-    e: &mut Engine, pid: specter_core::ProfileId, sid: SubId, root: ResourceId, now: Instant,
+    e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, now: Instant,
 ) -> specter_core::ProbeCorrelation {
     let stable_out = drive_to_first_effect(e, pid, root, now);
     assert_eq!(
@@ -3413,11 +3412,11 @@ fn drive_to_rebasing(
         "Standard stable verdict fires one Effect; got {:?}",
         stable_out.effects(),
     );
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
     // EffectComplete::Ok drives Awaiting → Rebasing directly, with the WholeSubtree rebase probe
     // already in flight.
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
     match e.profiles.get(pid).unwrap().state() {
@@ -3522,8 +3521,8 @@ fn dispatch_pre_fire_failed_standard_clears_profile_kind() {
 
 #[test]
 fn dispatch_rebase_vanished_clears_profile_kind() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let correlation = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let correlation = drive_to_rebasing(&mut e, pid, root, now);
     assert_eq!(
         e.profiles.get(pid).unwrap().kind(),
         Some(ResourceKind::Dir),
@@ -3545,8 +3544,8 @@ fn dispatch_rebase_vanished_clears_profile_kind() {
 
 #[test]
 fn dispatch_rebase_failed_clears_profile_kind() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let correlation = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let correlation = drive_to_rebasing(&mut e, pid, root, now);
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -3732,8 +3731,8 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
 /// — the post-fire mirror of the Undischarged Retry — bounded by the already-armed `RebaseCeiling`.
 #[test]
 fn rebase_transient_not_forced_settles() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let correlation = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let correlation = drive_to_rebasing(&mut e, pid, root, now);
 
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -3768,8 +3767,8 @@ fn rebase_transient_not_forced_settles() {
 /// `RebaseCeilingUnreadable` refusal.
 #[test]
 fn rebase_transient_forced_finishes_with_baseline_frozen() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let correlation = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let correlation = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
 
     // Latch the ceiling while the rebase probe is in flight (set-only — the in-flight response
@@ -3894,7 +3893,7 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
 
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
     assert_eq!(stable_out.effects().len(), 1, "stable verdict fires Effect");
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // Look up the descendant the standard burst's reconcile created. `drive_to_first_effect` ships
     // `[("a.rs", File, 1)]` as the probe response; the engine's graft creates an `a.rs` Resource
@@ -3938,7 +3937,7 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
     // rebase probe in the same step.
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
 
@@ -3985,15 +3984,15 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
 /// soundness floor, not an absorb-conditioned optimization.
 #[test]
 fn rebasing_without_absorbs_still_probes_whole_subtree() {
-    let (mut e, pid, sid, root, _now0) = engine_with_attached_sub();
+    let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
     // rebase probe in the same step.
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
 
@@ -4051,12 +4050,12 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
 
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first), with the WholeSubtree rebase
     // probe in flight.
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
     let rebase_corr = e
@@ -4184,8 +4183,8 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
 /// share this dispatcher arm; the test exercises the walker-refusal origin.
 #[test]
 fn post_fire_retry_loops_via_settling() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
 
     // First Rebasing response: Undischarged + !terminal authority folds to Retry → Settling. No
@@ -4402,8 +4401,8 @@ fn current_hash(e: &Engine, pid: specter_core::ProfileId) -> Option<u128> {
 /// the snapshot, rebases the baseline, and finishes — no loop, no settle-spaced sample.
 #[test]
 fn rebase_authoritative_commits_baseline_and_finishes() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
 
     let observed = dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
     e.step(
@@ -4436,8 +4435,8 @@ fn rebase_authoritative_commits_baseline_and_finishes() {
 /// origin; the channel disagreement origin folds identically.
 #[test]
 fn rebase_retry_does_not_poison_current() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
     let current_before = current_hash(&e, pid);
 
@@ -4479,8 +4478,8 @@ fn rebase_retry_does_not_poison_current() {
 /// — not a wedge) and finish.
 #[test]
 fn rebase_authoritative_at_ceiling_pins_freshest_and_diagnoses() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
 
     // Latch the ceiling while the probe is in flight (set-only — the in-flight response carries the
     // terminal as forced=true).
@@ -4533,8 +4532,8 @@ fn rebase_authoritative_at_ceiling_pins_freshest_and_diagnoses() {
 /// stays in place — plus the loud `RebaseCeilingUnreadable` carrying `first_unread`.
 #[test]
 fn rebase_abandon_refuses_blind_rebase_and_diagnoses() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
 
     let ceiling = rebase_ceiling_timer(&e, pid);
@@ -4584,8 +4583,8 @@ fn rebase_abandon_refuses_blind_rebase_and_diagnoses() {
 /// `dispatch_rebase_ok`'s `reached` read.
 #[test]
 fn rebase_ceiling_in_rebasing_is_set_only_inflight_response_applies_terminal() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let ceiling = rebase_ceiling_timer(&e, pid);
 
     let ceiling_out = e.step(
@@ -4640,8 +4639,8 @@ fn rebase_ceiling_in_rebasing_is_set_only_inflight_response_applies_terminal() {
 /// `observed_change == false`).
 #[test]
 fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
-    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, sid, root, now);
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
 
     // Loop back through Settling via a Retry response — produced by an Undischarged !forced authority
     // (the only surviving post-fire loop). The `Stable(Natural)` arm finishes immediately; we need
@@ -4756,7 +4755,7 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let (sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
+    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
 
     // Cold-Seed bypass — a never-fired Profile with `dirty.is_empty()` does not owe a quiescence
     // proof; one Authoritative sample pins the baseline → Idle even on an events-incomplete mask.
@@ -4775,7 +4774,7 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
         &[Arc::clone(&fire_snap), Arc::clone(&fire_snap)],
         fire_start,
     );
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // EffectComplete → Awaiting → Rebasing directly (probe-first; the rebase loop's natural entry).
     // `arm_rebase_loop_ceiling` armed `RebaseCeiling` here for the whole loop's bound — well past
@@ -4783,10 +4782,7 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
     // The helper advances `at += SETTLE * 2` per sample and fired on the second equal sample, so we
     // are at `fire_start + SETTLE * 4`.
     let after_fire = fire_start + SETTLE * 4 + Duration::from_millis(1);
-    e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
-        after_fire,
-    );
+    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
     let corr1 = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => {
             assert!(
@@ -5036,7 +5032,7 @@ fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let (sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
+        let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
         let baseline = dir_tree_snap(vec![]);
         let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
 
@@ -5052,12 +5048,9 @@ fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
             &[Arc::clone(&fire_snap), Arc::clone(&fire_snap)],
             fire_start,
         );
-        let key = stable_out.effects()[0].key();
+        let effect = &stable_out.effects()[0];
         let after_fire = fire_start + SETTLE * 4 + Duration::from_millis(1);
-        e.step(
-            Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
-            after_fire,
-        );
+        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
         let corr1 = match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PostFire(post), _) => {
                 assert!(
@@ -5375,7 +5368,7 @@ fn post_fire_forced_ceiling_after_retry_streak_emits_mask_hint() {
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let (sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
+    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
     let baseline = dir_tree_snap(vec![]);
     let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
 
@@ -5389,12 +5382,9 @@ fn post_fire_forced_ceiling_after_retry_streak_emits_mask_hint() {
         &[Arc::clone(&fire_snap), Arc::clone(&fire_snap)],
         fire_start,
     );
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
     let mut at = fire_start + SETTLE * 4 + Duration::from_millis(1);
-    e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
-        at,
-    );
+    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), at);
 
     // One priming loop-back plus `floor` disagreement loop-backs: each Rebasing sample hashes
     // differently from the carrier's prior, folding Retry → Settling; the settle expiry re-arms
@@ -6636,7 +6626,7 @@ fn residual_restart_under_window_folds() {
     // so the rebase response restarts a fresh Standard burst.
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
     assert_eq!(stable_out.effects().len(), 1, "first burst fires a real Effect");
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // The descendant the fire created — events on it route to the fire-tail residual.
     let child =
@@ -6645,10 +6635,8 @@ fn residual_restart_under_window_folds() {
     // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first; probe in flight, dirty cleared
     // at the loop entry).
     let rebasing_at = now + SETTLE * 2;
-    let rearm_out = e.step(
-        Input::EffectComplete(EffectCompletion { sub: sid, key, outcome: EffectOutcome::Ok }),
-        rebasing_at,
-    );
+    let rearm_out =
+        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     let rebase_corr = crate::testkit::first_probe_correlation(&rearm_out)
         .expect("Rebasing probe in flight after EffectComplete drove Awaiting → Rebasing");
 
@@ -6867,11 +6855,19 @@ mod props {
         ]
     }
 
+    /// What the engine last emitted that an action answers: the probe a `Probe*` action responds
+    /// to, and the Effect an `EffectComplete` completes.
+    #[derive(Debug, Default)]
+    struct Last {
+        probe: Option<specter_core::ProbeCorrelation>,
+        effect: Option<Effect>,
+    }
+
     /// Apply `action` to a freshly-attached single-Profile engine; collect the `StepOutput` from
-    /// each step. Returns the latest correlation seen so the next `Probe` action can target it.
+    /// each step, and note in `last` what it emitted for the next action to answer.
     fn run_action(
         e: &mut Engine, sid: specter_core::SubId, r: ResourceId, action: Action, t: &mut Instant,
-        last_correlation: &mut Option<specter_core::ProbeCorrelation>,
+        last: &mut Last,
     ) -> StepOutput {
         let pid = e.subs.get(sid).unwrap().profile();
         let out = match action {
@@ -6892,7 +6888,7 @@ mod props {
                         ProbeOp::Probe { request } => Some(request.correlation()),
                         _ => None,
                     }) {
-                        *last_correlation = Some(c);
+                        last.probe = Some(c);
                     }
                     extend_step_output(&mut combined, s);
                 }
@@ -6900,7 +6896,7 @@ mod props {
             }
             Action::Probe => {
                 let snap = dir_tree_snap(vec![]);
-                let corr = last_correlation.unwrap_or(specter_core::ProbeCorrelation::from(0));
+                let corr = last.probe.unwrap_or_default();
                 e.step(
                     Input::ProbeResponse(ProbeResponse {
                         owner: pid,
@@ -6914,7 +6910,7 @@ mod props {
                 )
             }
             Action::ProbeVanished => {
-                let corr = last_correlation.unwrap_or(specter_core::ProbeCorrelation::from(0));
+                let corr = last.probe.unwrap_or_default();
                 e.step(
                     Input::ProbeResponse(ProbeResponse {
                         owner: pid,
@@ -6925,7 +6921,7 @@ mod props {
                 )
             }
             Action::ProbeFailed(errno) => {
-                let corr = last_correlation.unwrap_or(specter_core::ProbeCorrelation::from(0));
+                let corr = last.probe.unwrap_or_default();
                 e.step(
                     Input::ProbeResponse(ProbeResponse {
                         owner: pid,
@@ -6935,22 +6931,28 @@ mod props {
                     *t,
                 )
             }
-            Action::EffectComplete => e.step(
-                Input::EffectComplete(EffectCompletion {
-                    sub: sid,
-                    key: DedupKey::Subtree { sub: sid, profile: pid },
-                    outcome: EffectOutcome::Ok,
-                }),
-                *t,
-            ),
+            Action::EffectComplete => {
+                let completion = match &last.effect {
+                    Some(effect) => EffectCompletion::of(effect, EffectOutcome::Ok),
+                    // Nothing fired yet: a completion no run awaits.
+                    None => EffectCompletion {
+                        key: DedupKey::Subtree { sub: sid, profile: pid },
+                        correlation: CorrelationId::default(),
+                        outcome: EffectOutcome::Ok,
+                    },
+                };
+                e.step(Input::EffectComplete(completion), *t)
+            }
         };
 
-        // Update last_correlation from any Probe in the output.
         for c in out.probe_ops().iter().filter_map(|op| match op {
             ProbeOp::Probe { request } => Some(request.correlation()),
             _ => None,
         }) {
-            *last_correlation = Some(c);
+            last.probe = Some(c);
+        }
+        if let Some(effect) = out.effects().last() {
+            last.effect = Some(effect.clone());
         }
 
         out
@@ -6971,9 +6973,7 @@ mod props {
         dst.diagnostics.extend(diagnostics);
     }
 
-    fn fresh_engine_with_sub()
-    -> (Engine, specter_core::SubId, ResourceId, Instant, Option<specter_core::ProbeCorrelation>)
-    {
+    fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
@@ -6990,11 +6990,11 @@ mod props {
         );
         let out = e.step(Input::AttachSub(req), now);
         let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        let last_correlation = out.probe_ops().iter().find_map(|op| match op {
+        let probe = out.probe_ops().iter().find_map(|op| match op {
             ProbeOp::Probe { request } => Some(request.correlation()),
             _ => None,
         });
-        (e, sid, r, now, last_correlation)
+        (e, sid, r, now, Last { probe, effect: None })
     }
 
     proptest! {
@@ -7009,11 +7009,11 @@ mod props {
         fn prop_step_output_sorted_after_every_step(
             actions in prop::collection::vec(arb_action(), 0..16),
         ) {
-            let (mut e, sid, r, mut t, mut last_correlation) =
+            let (mut e, sid, r, mut t, mut last) =
                 fresh_engine_with_sub();
 
             for action in actions {
-                let out = run_action(&mut e, sid, r, action, &mut t, &mut last_correlation);
+                let out = run_action(&mut e, sid, r, action, &mut t, &mut last);
 
                 // watch_ops sorted by ResourceId.
                 let watch_keys: Vec<_> = out
@@ -7044,7 +7044,7 @@ mod props {
         fn prop_at_most_one_outstanding_probe(
             actions in prop::collection::vec(arb_action(), 0..16),
         ) {
-            let (mut e, sid, r, mut t, mut last_correlation) =
+            let (mut e, sid, r, mut t, mut last) =
                 fresh_engine_with_sub();
             let pid = e.subs.get(sid).unwrap().profile();
 
@@ -7054,7 +7054,7 @@ mod props {
 
             for action in actions {
                 let was_probe = matches!(action, Action::Probe | Action::ProbeVanished | Action::ProbeFailed(_));
-                let out = run_action(&mut e, sid, r, action, &mut t, &mut last_correlation);
+                let out = run_action(&mut e, sid, r, action, &mut t, &mut last);
 
                 // Each Probe op increments; each Cancel and each accepted ProbeResponse decrements.
                 // (We treat "any Probe op emitted" as +1 and "any Cancel emitted" as -1; the test
@@ -7119,7 +7119,7 @@ mod props {
                 Just(2),  // Failed
             ],
         ) {
-            let (mut e, sid, _r, now, _last_correlation) =
+            let (mut e, sid, _r, now, _last) =
                 fresh_engine_with_sub();
             let pid = e.subs.get(sid).unwrap().profile();
             // Batching-first Seed: expire the settle timer so the verify probe is in flight, then
@@ -7156,11 +7156,11 @@ mod props {
         fn prop_single_profile_never_has_active_standard_descendant(
             actions in prop::collection::vec(arb_action(), 0..16),
         ) {
-            let (mut e, sid, r, mut t, mut last_correlation) =
+            let (mut e, sid, r, mut t, mut last) =
                 fresh_engine_with_sub();
             let pid = e.subs.get(sid).unwrap().profile();
             for action in actions {
-                let _ = run_action(&mut e, sid, r, action, &mut t, &mut last_correlation);
+                let _ = run_action(&mut e, sid, r, action, &mut t, &mut last);
                 if e.profiles.get(pid).is_some() {
                     prop_assert!(!crate::coverage::has_active_standard_descendant(
                         &e.tree,
@@ -7179,10 +7179,10 @@ mod props {
         fn prop_step_is_total(
             actions in prop::collection::vec(arb_action(), 0..32),
         ) {
-            let (mut e, sid, r, mut t, mut last_correlation) =
+            let (mut e, sid, r, mut t, mut last) =
                 fresh_engine_with_sub();
             for action in actions {
-                let _ = run_action(&mut e, sid, r, action, &mut t, &mut last_correlation);
+                let _ = run_action(&mut e, sid, r, action, &mut t, &mut last);
             }
             prop_assert!(true);
             let _ = e.cancel_all_in_flight_probes();

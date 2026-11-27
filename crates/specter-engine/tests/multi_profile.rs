@@ -204,11 +204,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // window, no PostFireSettle timer. No finish, no sweep — the child stays
     // Active(PostFire(Rebasing)) for the whole loop, so the parent stays gated.
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid_c,
-            key: child_effect.key(),
-            outcome: specter_core::EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
         child_parked_at,
     );
     let rebase_corr = e
@@ -457,11 +453,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         .cloned()
         .expect("child fired one Effect at the stable verdict");
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid_c,
-            key: child_effect.key(),
-            outcome: specter_core::EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
         child_parked_at,
     );
     assert!(
@@ -650,11 +642,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let p_effect =
         p_stable.effects().first().cloned().expect("P fired one Effect at the stable verdict");
     let p_rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid_p,
-            key: p_effect.key(),
-            outcome: specter_core::EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(&p_effect, specter_core::EffectOutcome::Ok)),
         p_parked_at,
     );
     assert!(

@@ -1402,7 +1402,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
     // release_descendant_claim wire-up walks Profile.current and reaps subdir.
     let mut e = Engine::new();
-    let (root, child, sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
@@ -1431,7 +1431,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the WholeSubtree rebase
     // probe is minted in this very step, with no first Settling window. Read its correlation straight
     // off the in-flight probe for the Vanished response below.
-    let _ = complete_effect_to_rebasing(&mut e, sid, effect.key(), t2);
+    let _ = complete_effect_to_rebasing(&mut e, &effect, t2);
     let rebase_corr = e
         .pending_probe_for(pid)
         .expect("EffectComplete drove Awaiting → Rebasing with the rebase probe in flight");

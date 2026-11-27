@@ -75,10 +75,8 @@ pub struct Engine {
     /// state-derived projection surface beside it. Phantom-typed distinct from `effect_correlations`:
     /// the two id spaces stay structurally separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
-    /// Monotonic counter for [`CorrelationId`] minting. Bumped at every `Effect` push in
-    /// `transitions.rs::emit_effects` to stamp each emission with a process-unique narration id —
-    /// completion routing is `DedupKey`-keyed and never reads it; see
-    /// [`specter_core::Effect::correlation`] for what the actuator actually consumes it for.
+    /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
+    /// one fire's Effects take consecutive ones — the [`specter_core::Run`] its burst awaits.
     /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,
@@ -151,13 +149,7 @@ impl Engine {
                 self.on_timer_expired(profile, kind, id, now, &mut out);
             }
             Input::EffectComplete(completion) => {
-                self.on_effect_complete(
-                    completion.sub,
-                    &completion.key,
-                    &completion.outcome,
-                    now,
-                    &mut out,
-                );
+                self.on_effect_complete(completion, now, &mut out);
             }
             Input::WatchOpRejected { resource, failure } => {
                 self.on_watch_op_rejected(resource, failure, &mut out);
@@ -1049,8 +1041,8 @@ mod tests {
         let mut e = Engine::new();
         let out = e.step(
             Input::EffectComplete(EffectCompletion {
-                sub: SubId::default(),
                 key: DedupKey::default(),
+                correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             }),
             Instant::now(),

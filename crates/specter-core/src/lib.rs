@@ -45,7 +45,7 @@ pub use profile::{
     AbsorbMode, AbsorbWindow, ActiveBurst, AnchorClaim, AwaitVerdict, BurstFinish, BurstIntent,
     CeilingState, DescentRemaining, DescentState, DescentWitness, DetachLifecycle, DirtyProvenance,
     PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileMap, ProfileState,
-    ProfileStateDiscriminant, QuiescenceVerdict, QuiescenceWitness, ReapTrigger, StableReason,
+    ProfileStateDiscriminant, QuiescenceVerdict, QuiescenceWitness, ReapTrigger, Run, StableReason,
     StateLabel, TimerKind, quiescence_verdict,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};

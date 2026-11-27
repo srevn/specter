@@ -19,10 +19,10 @@ use specter_core::testkit::{covered, dir_snap, dir_snap_nested, empty_program, p
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, Diagnostic, DirMeta,
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, FsIdentity,
-    Input, LeafEntry, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, ProbeCorrelation,
-    ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan,
-    Termination, TimerKind, TreeSnapshot,
+    Input, LeafEntry, OverflowScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
+    SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -178,23 +178,22 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let snap = dir_snap(&[]);
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
 
     // Standard burst → Awaiting.
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
     assert_eq!(stable_out.effects().len(), 1, "one Effect emitted at stable verdict");
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
     let phase = match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!("expected Active(Awaiting)"),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { outstanding: 1, .. }));
+    assert!(matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1));
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, with the WholeSubtree rebase
     // probe already in flight in this step.
-    let _ =
-        complete_effect_to_rebasing(&mut e, sid, effect_key, seed_done + Duration::from_millis(20));
+    let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
     let phase = match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!("expected Active(Rebasing)"),
@@ -300,26 +299,20 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
     let snap = dir_snap(&[("child", EntryKind::Dir, 7)]);
-    let (sid, pid, seed_done) =
+    let (_sid, pid, seed_done) =
         attach_and_complete_seed_with(&mut e, subtree_request_with_content("test", r), &snap, now);
 
     // Drive to Awaiting (a Standard burst — the FsEvent path).
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly. `transition_to_rebasing`
     // clears `dirty` at the loop entry and arms the rebase probe, so the WholeSubtree probe is
     // already in flight in this step's output.
     let rebasing_at = seed_done + Duration::from_millis(20);
-    let rearm_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: effect_key,
-            outcome: EffectOutcome::Ok,
-        }),
-        rebasing_at,
-    );
+    let rearm_out =
+        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(
             ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
@@ -658,7 +651,7 @@ fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // Force gate-deadline.
     let gate_t = seed_done + Duration::from_millis(10) + MAX_SETTLE * 8;
@@ -678,17 +671,13 @@ fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
 
     // Late EffectComplete::Ok arrives in Rebasing → diagnoses.
     let late_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: effect_key,
-            outcome: EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         gate_t + Duration::from_millis(1),
     );
     assert!(
         late_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None }
+            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
                 if *s == sid && *p == pid,
         )),
         "late completion in Rebasing diagnoses",
@@ -716,7 +705,7 @@ fn fire_cycle_anchor_loss_during_awaiting_drops_burst() {
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // Anchor terminal event → finalize_anchor_lost → finish_burst_to_idle.
     let lost_out = e.step(
@@ -733,17 +722,13 @@ fn fire_cycle_anchor_loss_during_awaiting_drops_burst() {
 
     // Late EffectComplete → diagnoses (Profile is Parked, not Awaiting).
     let late_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: effect_key,
-            outcome: EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         seed_done + Duration::from_millis(20),
     );
     assert!(
         late_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None }
+            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
                 if *s == sid && *p == pid,
         )),
         "late completion after anchor loss diagnoses",
@@ -758,22 +743,15 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let snap = dir_snap(&[]);
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, rebase probe already in
     // flight.
     let rebasing_at = seed_done + Duration::from_millis(20);
-    e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: effect_key,
-            outcome: EffectOutcome::Ok,
-        }),
-        rebasing_at,
-    );
+    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(
@@ -796,6 +774,68 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     assert_eq!(cancels, 1, "Rebasing probe cancelled on anchor loss");
     // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
+}
+
+#[test]
+fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
+    // Run 1 is out when an overflow reseeds the Profile; the reseed finds the tree moved on and fires
+    // run 2 on the same key, which the actuator holds behind run 1's child. Run 1's completion then
+    // names an Effect run 2 did not emit: it counts for nothing, and run 2 waits for its own.
+    let mut e = Engine::new();
+    let r = anchor_dir(&mut e, "w");
+    let now = Instant::now();
+    let tree = |size| sized_file_snap("big.bin", EntryKind::File, 1, size);
+    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &tree(1), now);
+
+    let run_1 = drive_to_awaiting(&mut e, pid, r, &tree(2), seed_done + Duration::from_millis(10));
+    assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
+    let overflow_at = seed_done + SETTLE * 8;
+    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, overflow_at);
+    let correlation = e.pending_probe_for(pid).expect("the reseed's walk is out");
+    let run_2 = e.step(
+        Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(tree(3)) }),
+        overflow_at + Duration::from_millis(1),
+    );
+    assert_eq!(run_2.effects().len(), 1, "the reseed's drift fires run 2");
+    let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
+    assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
+
+    let late = e.step(
+        Input::EffectComplete(EffectCompletion::of(earlier, EffectOutcome::Ok)),
+        overflow_at + Duration::from_millis(2),
+    );
+    assert!(
+        matches!(
+            e.profiles().get(pid).unwrap().state(),
+            ProfileState::Active(
+                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Awaiting { .. }, .. }),
+                BurstFinish::ReturnToIdle,
+            )
+        ),
+        "run 2 still awaits its own Effect",
+    );
+    assert!(
+        late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
+            sub: sid,
+            profile: pid,
+            correlation: earlier.correlation,
+            minted_by: None,
+        }),
+        "the earlier run's completion is narrated, naming its Effect",
+    );
+
+    let _ = complete_effect_to_rebasing(&mut e, own, overflow_at + Duration::from_millis(3));
+    assert!(
+        matches!(
+            e.profiles().get(pid).unwrap().state(),
+            ProfileState::Active(
+                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
+                BurstFinish::ReturnToIdle,
+            )
+        ),
+        "run 2's own completion ends it",
+    );
+    let _ = e.cancel_all_in_flight_probes();
 }
 
 #[test]
@@ -863,7 +903,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         EffectScope::PerStableFile,
         ClassSet::CONTENT,
     );
-    let (sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
 
     // Standard burst with two files in the response.
     let snap_with_files = dir_snap(&[("a.txt", EntryKind::File, 1), ("b.txt", EntryKind::File, 2)]);
@@ -874,35 +914,30 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!(),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { outstanding: 2, .. }));
-    let key_a = stable_out.effects()[0].key();
-    let key_b = stable_out.effects()[1].key();
+    assert!(matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 2));
+    let effect_a = &stable_out.effects()[0];
+    let effect_b = &stable_out.effects()[1];
 
     // First completion: Ok → outstanding=1.
     e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: key_a,
-            outcome: EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(effect_a, EffectOutcome::Ok)),
         seed_done + Duration::from_millis(20),
     );
     let phase = match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!(),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { outstanding: 1, .. }));
+    assert!(matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1));
 
     // Second completion: Failed → outstanding=0 → LastReached. The last completion goes probe-first
     // to Rebasing directly (the Failed outcome decrements the counter uniformly, same as Ok), with
     // the rebase probe already in flight in this step's output.
     let second_complete_at = seed_done + Duration::from_millis(30);
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: key_b,
-            outcome: EffectOutcome::Failed(Termination::Exit(1)),
-        }),
+        Input::EffectComplete(EffectCompletion::of(
+            effect_b,
+            EffectOutcome::Failed(Termination::Exit(1)),
+        )),
         second_complete_at,
     );
     assert!(matches!(
@@ -932,7 +967,7 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // Detach the only Sub. Profile is Active(Awaiting) → reap_pending=true.
     let _detach_out = e.step(Input::DetachSub(sid), seed_done + Duration::from_millis(15));
@@ -943,11 +978,7 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
 
     // EffectComplete::Ok → LastReached + BurstFinish::Reap → finish_burst_to_idle → reap_profile.
     let reap_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: effect_key,
-            outcome: EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         seed_done + Duration::from_millis(20),
     );
     assert!(
@@ -978,9 +1009,9 @@ fn fire_cycle_zombie_rebase_retry_short_circuits_to_reap() {
     // Standard fire → Awaiting → EffectComplete::Ok → Rebasing (probe in flight).
     let t_fire = seed_done + Duration::from_millis(10);
     let stable_out = drive_to_awaiting(&mut e, pid, r, &snap, t_fire);
-    let key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
     let t_rebase = t_fire + SETTLE * 8;
-    let _ = complete_effect_to_rebasing(&mut e, sid, key, t_rebase);
+    let _ = complete_effect_to_rebasing(&mut e, effect, t_rebase);
     let corr = e.pending_probe_for(pid).expect("rebase probe in flight");
 
     // First refusal (unforced `Undischarged`) folds Retry: the live burst loops to Settling.
@@ -1074,8 +1105,6 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     };
     assert!(matches!(phase, PostFirePhase::Awaiting { .. }));
     assert_eq!(e.pending_probe_for(pid), pending_probe_before, "no probe minted");
-    // Use the imported types so dead_code rules don't trip on tests.
-    let _ = (DedupKey::default(), TimerKind::Settle);
 }
 
 #[test]
@@ -1092,7 +1121,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
     let snap_initial = dir_snap(&[("child", EntryKind::Dir, 7)]);
-    let (sid, pid, seed_done) = attach_and_complete_seed_with(
+    let (_sid, pid, seed_done) = attach_and_complete_seed_with(
         &mut e,
         subtree_request_with_content("test", r),
         &snap_initial,
@@ -1101,7 +1130,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
 
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap_initial, seed_done + Duration::from_millis(10));
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // User edits the child (concurrent with the in-flight Effect). The event is absorbed into the
     // fire-tail during Awaiting.
@@ -1112,8 +1141,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // Effect completes — probe-first: Awaiting → Rebasing directly. The absorbed edit is cleared
     // from `dirty` at the Rebasing entry (`reset_residual`); the WholeSubtree rebase walk re-observes
     // it regardless via the post-edit response below.
-    let _ =
-        complete_effect_to_rebasing(&mut e, sid, effect_key, seed_done + Duration::from_millis(20));
+    let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read carries the post-edit snapshot (the user's edit changed the directory; the
     // post-command tree is now quiescent at that state). The rebase settles on it and the post-rebase
@@ -1166,7 +1194,7 @@ fn fire_cycle_standard_b1_suppresses_post_rebase_phantom_for_non_idempotent_comm
         "test sanity: pre/post-Effect hashes differ",
     );
 
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &pre_emit, now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &pre_emit, now);
 
     // Burst 1 — verify response = pre_emit. The Standard verify folds against the seed baseline to
     // `Stable`; emit_effects fires one Effect and records the Sub's fire history (the B1 gate for
@@ -1174,12 +1202,11 @@ fn fire_cycle_standard_b1_suppresses_post_rebase_phantom_for_non_idempotent_comm
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &pre_emit, seed_done + Duration::from_millis(10));
     assert_eq!(stable_out.effects().len(), 1, "burst 1 fires one Effect");
-    let effect_key = stable_out.effects()[0].key();
+    let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, rebase probe already in
     // flight (answered inside rebase_post_fire_to_idle below).
-    let _ =
-        complete_effect_to_rebasing(&mut e, sid, effect_key, seed_done + Duration::from_millis(20));
+    let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read = post_effect (non-idempotent — the command rewrote the tree, which is now
     // quiescent at the post-Effect state). The rebase settles Stable: dispatch_rebase_ok grafts and
@@ -1240,7 +1267,7 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
         EffectScope::PerStableFile,
         ClassSet::CONTENT,
     );
-    let (sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
 
     // Burst 1 — verify response = pre_emit (foo.rs at inode 42, size 0). The Seed → Standard diff
     // (created foo.rs) drives one PerFile Effect.
@@ -1255,11 +1282,7 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
     // rebase probe in this step's output.
     let effect_complete_at = seed_done + Duration::from_millis(20);
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion {
-            sub: sid,
-            key: effect_key,
-            outcome: EffectOutcome::Ok,
-        }),
+        Input::EffectComplete(EffectCompletion::of(&stable_out.effects()[0], EffectOutcome::Ok)),
         effect_complete_at,
     );
     let rebase_corr = first_probe_correlation(&rebase_out)
@@ -1325,11 +1348,11 @@ fn fire_cycle_perfile_refires_on_real_change_not_gated_by_fire_history() {
         .filter(|ef| matches!(ef.key(), DedupKey::PerFile { sub, .. } if sub == sid))
         .collect();
     assert_eq!(perfile1.len(), 1, "Burst 1: PerFile Effect fires for the created foo.rs");
-    let key1 = perfile1[0].key();
+    let effect1 = perfile1[0];
 
     // EffectComplete::Ok goes probe-first to Rebasing. Idempotent command: rebase response leaves
     // foo.rs unchanged (inode 42, size 0). baseline := current carries foo.rs.
-    let _ = complete_effect_to_rebasing(&mut e, sid, key1, seed_done + Duration::from_millis(20));
+    let _ = complete_effect_to_rebasing(&mut e, effect1, seed_done + Duration::from_millis(20));
     // The rebase read leaves foo.rs unchanged (inode 42, size 0) → Stable, baseline := current
     // carries foo.rs.
     let _ = rebase_post_fire_to_idle(&mut e, pid, &v1, seed_done + Duration::from_millis(30));

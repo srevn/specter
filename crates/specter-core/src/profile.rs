@@ -5,7 +5,7 @@
 //! keeps `(resource, config_hash) → ProfileId` and updates `Resource.profiles` in lockstep —
 //! `attach`/`detach` are the only mutators of either index.
 
-use crate::ids::{ProbeCorrelation, ProfileId, ResourceId, TimerId};
+use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::op::ProofAuthority;
 use crate::probe::ProbeSlot;
 use crate::resource::ResourceKind;
@@ -533,14 +533,13 @@ pub struct PostFireBurst {
 /// Post-fire phase discriminator — the structural mirror of [`PreFirePhase`].
 ///
 /// `Awaiting` has no pre-fire peer (the actuator gate); `Settling ⇄ Rebasing` is the post-fire
-/// `Batching ⇄ Verifying` loop, bounded by `rebase_ceiling`.
+/// `Batching ⇄ Verifying` loop, bounded by [`PostFireBurst::ceiling`].
 ///
-/// `Awaiting { outstanding, gate_deadline }`: effects emitted, counter decrements on each
-/// `EffectComplete` for this Profile's `DedupKey`s. Reaching zero advances to `Settling` (or, when
-/// the burst carries [`BurstFinish::Reap`], finishes the burst directly). `gate_deadline` is the
-/// recovery timer for an actuator that never reports completion — its expiry forces the burst into
-/// `Rebasing` (skipping `Settling`: the bounded wait has already elapsed) or, on a zombie burst,
-/// directly into [`crate::ProfileState::Idle`] via reap.
+/// `Awaiting { run, gate_deadline }`: the fire's Effects are out, and each completion its [`Run`]
+/// holds counts down; the last advances to `Rebasing` (or, when the burst carries
+/// [`BurstFinish::Reap`], finishes the burst). `gate_deadline` is the recovery timer for an actuator
+/// that never reports completion: its expiry forces the burst into `Rebasing`, or a zombie burst
+/// straight into [`crate::ProfileState::Idle`] via reap.
 ///
 /// `Rebasing` carries a [`ProbeSlot`]: the post-fire baseline-capture probe's liveness *and* identity
 /// live on the phase, so a rebase in flight without its correlation is unconstructable. The rebase
@@ -560,7 +559,7 @@ pub struct PostFireBurst {
 #[derive(Debug)]
 pub enum PostFirePhase {
     Awaiting {
-        outstanding: u32,
+        run: Run,
         gate_deadline: TimerId,
     },
     /// Post-fire baseline-capture probe at the anchor. The [`ProbeSlot`] holds the correlation the
@@ -620,18 +619,60 @@ pub enum CeilingState {
     Reached,
 }
 
-/// Verdict of one `EffectComplete` against the post-fire counter.
+/// The Effects one fire emitted, as the consecutive correlations it minted for them, and how many
+/// of them have not completed.
 ///
-/// Three variants, not a `bool`, because the route is resolved from the same call: "decremented,
-/// still in flight" vs "last completion" vs "not even Awaiting" must each be representable.
+/// A completion counts once, and only toward the run holding its correlation. The run counts down
+/// rather than ticking Effects off, so a completion delivered twice would end it early.
+#[derive(Debug)]
+pub struct Run {
+    first: CorrelationId,
+    len: NonZeroU32,
+    outstanding: u32,
+}
+
+impl Run {
+    /// The run of the `len` Effects whose correlations follow on from `first`, none of them
+    /// completed.
+    #[must_use]
+    pub const fn new(first: CorrelationId, len: NonZeroU32) -> Self {
+        Self { first, len, outstanding: len.get() }
+    }
+
+    /// How many of the run's Effects have not completed.
+    #[must_use]
+    pub const fn outstanding(&self) -> u32 {
+        self.outstanding
+    }
+
+    /// Counts the completion of the Effect minted `correlation`: [`AwaitVerdict::Unawaited`] for
+    /// one the run does not hold, or once every Effect of the run has completed.
+    fn note(&mut self, correlation: CorrelationId) -> AwaitVerdict {
+        let holds = correlation
+            .as_u64()
+            .checked_sub(self.first.as_u64())
+            .is_some_and(|offset| offset < u64::from(self.len.get()));
+        if !holds || self.outstanding == 0 {
+            return AwaitVerdict::Unawaited;
+        }
+        self.outstanding -= 1;
+        if self.outstanding == 0 { AwaitVerdict::LastReached } else { AwaitVerdict::Decremented }
+    }
+}
+
+/// Verdict of one `EffectComplete` against the run a Profile awaits.
+///
+/// Three variants, not a `bool`, because the route is resolved from the same call: "counted, more
+/// in flight" vs "the run's last" vs "no run awaits it" must each be representable.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum AwaitVerdict {
-    /// Decremented, still `> 0` — more in flight; stay Awaiting.
+    /// Counted; the run has more in flight.
     Decremented,
-    /// Hit zero (pre-decrement `≤ 1`) — last completion; caller routes on.
+    /// The run's last completion; the caller routes on.
     LastReached,
-    /// Not `Active(PostFire(Awaiting))` — a late/untracked completion.
-    NotAwaiting,
+    /// No run awaits it: the Profile is not `Active(PostFire(Awaiting))`, or the run it awaits did
+    /// not emit this Effect.
+    Unawaited,
 }
 
 /// The quiescence-proof channel that applies to one certified probe response.
@@ -900,15 +941,11 @@ impl PreFireBurst {
     ///
     /// `intent` is preserved (read by `dispatch_rebase_*` for the diagnostic).
     ///
-    /// `outstanding: NonZeroU32` carries the "a fire emitted ≥1 Effect" invariant as a type: a
-    /// post-fire burst is born `Awaiting` at least one completion. The stored `Awaiting.outstanding`
-    /// is `u32` (it decrements to zero via `note_effect_completion`); only the birth param is
-    /// non-zero. The zero case never reaches this move — `fire_and_settle` routes it to
-    /// `finish_burst_to_idle` instead.
+    /// `run` holds at least one Effect, so a post-fire burst is born awaiting a completion.
     ///
     /// Sole production caller: `transition_to_awaiting` in `burst.rs`.
     #[must_use]
-    pub fn into_post_fire(self, outstanding: NonZeroU32, gate_deadline: TimerId) -> PostFireBurst {
+    pub fn into_post_fire(self, run: Run, gate_deadline: TimerId) -> PostFireBurst {
         debug_assert!(
             !self.fold_latched.is_latched(),
             "into_post_fire: fold-latched burst must not fire — a latched \
@@ -917,7 +954,7 @@ impl PreFireBurst {
         );
         PostFireBurst::new(
             self.intent,
-            PostFirePhase::Awaiting { outstanding: outstanding.get(), gate_deadline },
+            PostFirePhase::Awaiting { run, gate_deadline },
             DirtyProvenance::new(),
         )
     }
@@ -1005,29 +1042,13 @@ impl PostFireBurst {
         self.final_window_residual.clear();
     }
 
-    /// Apply one `EffectComplete`, returning the zero-edge verdict. The sole in-life mutator of
-    /// [`PostFirePhase::Awaiting`]'s `outstanding`: floor and decrement live here on the owner — a
-    /// total fn with no public setter that returns the edge, so the invariant cannot be enforced at
-    /// a distance. `Rebasing` / `Settling` ⇒ [`AwaitVerdict::NotAwaiting`] (the counter drained at
-    /// the `Awaiting → Rebasing` edge; a completion arriving in the rebase loop is a late, untracked
-    /// arrival). Underflow (more completions than emitted Effects) trips a `debug_assert!`, saturates
-    /// in release.
+    /// Apply the completion of the Effect minted `correlation`, returning its verdict: the awaited
+    /// [`Run`] counts it, and `Rebasing` / `Settling` await none.
     #[must_use]
-    pub fn note_effect_completion(&mut self) -> AwaitVerdict {
+    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
         match &mut self.phase {
-            PostFirePhase::Awaiting { outstanding, .. } => {
-                let prev = *outstanding;
-                debug_assert!(
-                    prev > 0,
-                    "note_effect_completion: outstanding underflow — more \
-                     EffectCompletes than emitted Effects",
-                );
-                *outstanding = prev.saturating_sub(1);
-                if prev <= 1 { AwaitVerdict::LastReached } else { AwaitVerdict::Decremented }
-            }
-            PostFirePhase::Rebasing(_) | PostFirePhase::Settling { .. } => {
-                AwaitVerdict::NotAwaiting
-            }
+            PostFirePhase::Awaiting { run, .. } => run.note(correlation),
+            PostFirePhase::Rebasing(_) | PostFirePhase::Settling { .. } => AwaitVerdict::Unawaited,
         }
     }
 
@@ -1138,13 +1159,13 @@ impl ActiveBurst {
         }
     }
 
-    /// Delegate to the post-fire counter; [`Self::PreFire`] carries no fire, folding to
-    /// [`AwaitVerdict::NotAwaiting`] — same shape-fold as [`Self::timer_token`], no wildcard.
+    /// Delegate to the post-fire run; [`Self::PreFire`] carries no fire, folding to
+    /// [`AwaitVerdict::Unawaited`] — same shape-fold as [`Self::timer_token`], no wildcard.
     #[must_use]
-    pub fn note_effect_completion(&mut self) -> AwaitVerdict {
+    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
         match self {
-            Self::PostFire(post) => post.note_effect_completion(),
-            Self::PreFire(_) => AwaitVerdict::NotAwaiting,
+            Self::PostFire(post) => post.note_effect_completion(correlation),
+            Self::PreFire(_) => AwaitVerdict::Unawaited,
         }
     }
 
@@ -1152,7 +1173,7 @@ impl ActiveBurst {
     /// `last_certified_hash` carrier (a separate sample sequence each, across the fire boundary).
     /// Wildcard-free dispatch, same layered shape as [`Self::timer_token`] and
     /// [`Self::note_effect_completion`], distinguished only by the fact that **both** variants
-    /// advance (no `NotAwaiting`-style fold on this delegate: the carrier exists on both sides).
+    /// advance (no `Unawaited`-style fold on this delegate: the carrier exists on both sides).
     #[must_use]
     pub const fn advance_certified_sample(&mut self, hash: u128) -> Option<u128> {
         match self {
@@ -1469,14 +1490,14 @@ impl ProfileState {
         }
     }
 
-    /// Delegate to the active burst's post-fire counter; `Idle` / `Parked` / `Pending` own none and
-    /// fold to [`AwaitVerdict::NotAwaiting`]. Same layered, wildcard-free delegation as
+    /// Delegate to the active burst's post-fire run; `Idle` / `Parked` / `Pending` own none and fold
+    /// to [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as
     /// [`Self::timer_token`].
     #[must_use]
-    pub fn note_effect_completion(&mut self) -> AwaitVerdict {
+    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
         match self {
-            Self::Active(burst, _) => burst.note_effect_completion(),
-            Self::Idle | Self::Parked | Self::Pending(_) => AwaitVerdict::NotAwaiting,
+            Self::Active(burst, _) => burst.note_effect_completion(correlation),
+            Self::Idle | Self::Parked | Self::Pending(_) => AwaitVerdict::Unawaited,
         }
     }
 
@@ -3254,12 +3275,11 @@ impl Profile {
         self.state.clear_active_reap()
     }
 
-    /// The single in-life mutator of [`PostFirePhase::Awaiting`]'s `outstanding` — pure delegation
-    /// through the state machine, the no-public-setter seam shared with [`Self::clear_active_reap`].
-    /// The floor is enforced by the owner, [`PostFireBurst::note_effect_completion`].
+    /// Count the completion of the Effect minted `correlation` toward the run the Profile awaits —
+    /// pure delegation through the state machine to the [`Run`], the count's one writer.
     #[must_use]
-    pub fn note_effect_completion(&mut self) -> AwaitVerdict {
-        self.state.note_effect_completion()
+    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
+        self.state.note_effect_completion(correlation)
     }
 
     /// The single in-life mutator of the pre-fire and post-fire `last_certified_hash` carriers —
@@ -4193,9 +4213,9 @@ mod tests {
     use super::{
         AbsorbMode, AbsorbWindow, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent,
         DirtyProvenance, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-        QuiescenceVerdict, QuiescenceWitness, StableReason, TimerKind, quiescence_verdict,
+        QuiescenceVerdict, QuiescenceWitness, Run, StableReason, TimerKind, quiescence_verdict,
     };
-    use crate::ids::{ProbeCorrelation, TimerId};
+    use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
     use crate::op::ProofAuthority;
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -4203,6 +4223,11 @@ mod tests {
 
     fn tid(n: u64) -> TimerId {
         TimerId::from(n)
+    }
+
+    /// The run of `len` Effects whose correlations follow on from `first`.
+    fn run(first: u64, len: u32) -> Run {
+        Run::new(CorrelationId::from(first), NonZeroU32::new(len).expect("a run holds an Effect"))
     }
 
     /// Inline twin of `testkit::dirty_provenance` — the `testkit` feature is off for `cargo nextest
@@ -4374,7 +4399,7 @@ mod tests {
     fn timer_token_await_gate_on_awaiting_returns_gate_deadline() {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
-            PostFirePhase::Awaiting { outstanding: 1, gate_deadline: tid(55) },
+            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(55) },
             DirtyProvenance::new(),
         );
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(55)));
@@ -4395,7 +4420,7 @@ mod tests {
     #[test]
     fn timer_token_settle_and_burst_deadline_are_none_on_postfire() {
         for phase in [
-            PostFirePhase::Awaiting { outstanding: 1, gate_deadline: tid(99) },
+            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(99) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
             PostFirePhase::Settling { settle_timer: tid(77) },
         ] {
@@ -4417,7 +4442,7 @@ mod tests {
         assert_eq!(settling.timer_token(TimerKind::PostFireSettle), Some(tid(31)));
 
         for phase in [
-            PostFirePhase::Awaiting { outstanding: 1, gate_deadline: tid(1) },
+            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(1) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
         ] {
             let post = PostFireBurst::new(BurstIntent::Standard, phase, DirtyProvenance::new());
@@ -4527,7 +4552,7 @@ mod tests {
 
         let post = ActiveBurst::PostFire(PostFireBurst::new(
             BurstIntent::Standard,
-            PostFirePhase::Awaiting { outstanding: 1, gate_deadline: tid(9) },
+            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(9) },
             DirtyProvenance::new(),
         ));
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(9)));
@@ -4626,7 +4651,7 @@ mod tests {
             ProfileState::Active(
                 ActiveBurst::PostFire(PostFireBurst::new(
                     BurstIntent::Standard,
-                    PostFirePhase::Awaiting { outstanding: 1, gate_deadline: tid(3) },
+                    PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) },
                     DirtyProvenance::new(),
                 )),
                 BurstFinish::ReturnToIdle,
@@ -4785,71 +4810,60 @@ mod tests {
         )
     }
 
-    fn awaiting_post(outstanding: u32) -> PostFireBurst {
+    fn awaiting_post(run: Run) -> PostFireBurst {
         PostFireBurst::new(
             BurstIntent::Standard,
-            PostFirePhase::Awaiting { outstanding, gate_deadline: tid(9) },
+            PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
             DirtyProvenance::new(),
         )
     }
 
-    /// The zero-edge: 3 → 2 → 1 → 0 reports `Decremented` until the last completion, then
-    /// `LastReached`.
+    /// A run counts its own Effects' completions down to its last. Any other — minted before its
+    /// first or after its last, or one of its own once all have completed — counts nothing.
     #[test]
-    fn note_effect_completion_counts_down_then_last_reached() {
-        let mut post = awaiting_post(3);
-        assert_eq!(post.note_effect_completion(), AwaitVerdict::Decremented);
-        assert_eq!(post.note_effect_completion(), AwaitVerdict::Decremented);
-        assert_eq!(post.note_effect_completion(), AwaitVerdict::LastReached);
-        assert!(matches!(post.phase, PostFirePhase::Awaiting { outstanding: 0, .. }));
+    fn note_effect_completion_counts_only_its_own_run() {
+        let c = CorrelationId::from;
+        let mut post = awaiting_post(run(5, 3));
+        assert_eq!(post.note_effect_completion(c(4)), AwaitVerdict::Unawaited, "before its first");
+        assert_eq!(post.note_effect_completion(c(8)), AwaitVerdict::Unawaited, "after its last");
+        assert_eq!(post.note_effect_completion(c(6)), AwaitVerdict::Decremented);
+        assert_eq!(post.note_effect_completion(c(5)), AwaitVerdict::Decremented);
+        assert_eq!(post.note_effect_completion(c(7)), AwaitVerdict::LastReached);
+        assert_eq!(post.note_effect_completion(c(7)), AwaitVerdict::Unawaited, "all completed");
     }
 
-    /// A single outstanding effect hits zero on its first completion.
+    /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
-    fn note_effect_completion_single_is_last_reached() {
-        assert_eq!(awaiting_post(1).note_effect_completion(), AwaitVerdict::LastReached);
-    }
-
-    /// Rebasing carries no outstanding-effect counter, so a late completion in Rebasing folds to
-    /// `NotAwaiting`.
-    #[test]
-    fn note_effect_completion_on_rebasing_is_not_awaiting() {
+    fn note_effect_completion_on_rebasing_is_unawaited() {
         let mut post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
             DirtyProvenance::new(),
         );
-        assert_eq!(post.note_effect_completion(), AwaitVerdict::NotAwaiting);
+        assert_eq!(post.note_effect_completion(CorrelationId::from(1)), AwaitVerdict::Unawaited);
     }
 
-    /// Over-completion (more `EffectComplete`s than emitted Effects) is an invariant breach — the
-    /// dev/CI floor backstop.
-    #[test]
-    #[should_panic(expected = "outstanding underflow")]
-    fn note_effect_completion_underflow_trips_assert() {
-        let _ = awaiting_post(0).note_effect_completion();
-    }
-
-    /// `Profile` delegates through the state machine: `NotAwaiting` for every non-Awaiting state,
-    /// the live verdict on `Active(Awaiting)`.
+    /// `Profile` delegates through the state machine: `Unawaited` for every non-Awaiting state, the
+    /// run's verdict on `Active(Awaiting)`.
     #[test]
     fn note_effect_completion_delegates_through_profile() {
+        let c = CorrelationId::from;
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
 
-        assert_eq!(p.note_effect_completion(), AwaitVerdict::NotAwaiting);
+        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
         p.transition_state(pending(r));
-        assert_eq!(p.note_effect_completion(), AwaitVerdict::NotAwaiting);
+        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
         p.transition_state(active_prefire());
-        assert_eq!(p.note_effect_completion(), AwaitVerdict::NotAwaiting);
+        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
 
         p.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(awaiting_post(2)),
+            ActiveBurst::PostFire(awaiting_post(run(1, 2))),
             BurstFinish::ReturnToIdle,
         ));
-        assert_eq!(p.note_effect_completion(), AwaitVerdict::Decremented);
-        assert_eq!(p.note_effect_completion(), AwaitVerdict::LastReached);
+        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Decremented);
+        assert_eq!(p.note_effect_completion(c(2)), AwaitVerdict::LastReached);
     }
 
     fn rebasing_post(intent: BurstIntent, residual: DirtyProvenance) -> PostFireBurst {
@@ -4961,7 +4975,7 @@ mod tests {
 
         // The carrier is sealed (`pub(crate)` newtype) — assert the drop behaviorally: a surviving
         // carrier would make the post-fire burst's first advance return `Some(0xCAFE_F00D)`.
-        let mut post = pre.into_post_fire(NonZeroU32::new(1).unwrap(), tid(55));
+        let mut post = pre.into_post_fire(run(1, 1), tid(55));
         assert_eq!(
             post.advance_certified_sample(0x1234_u128),
             None,
@@ -5016,7 +5030,7 @@ mod tests {
     fn into_post_fire_panics_on_latched_burst_in_debug() {
         let mut pre = batching_burst(tid(7), tid(99));
         pre.latch_fold();
-        let _ = pre.into_post_fire(NonZeroU32::new(1).unwrap(), tid(55));
+        let _ = pre.into_post_fire(run(1, 1), tid(55));
     }
 
     /// The fire-tail restart **threads** `fold_latched`, unlike the carriers it drops — a still-live

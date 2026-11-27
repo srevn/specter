@@ -88,14 +88,8 @@ fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: In
             let out = e
                 .step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at);
             for eff in out.effects().iter() {
-                let _ = e.step(
-                    Input::EffectComplete(EffectCompletion {
-                        sub: mid,
-                        key: eff.key(),
-                        outcome: EffectOutcome::Ok,
-                    }),
-                    at,
-                );
+                let _ =
+                    e.step(Input::EffectComplete(EffectCompletion::of(eff, EffectOutcome::Ok)), at);
             }
         } else {
             at += SETTLE * 2;
@@ -1103,8 +1097,8 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     assert_eq!(out.effects().len(), 1, "the replace re-fires through the surviving Sub");
     assert!(e.subs().get(mid).unwrap().has_fired(), "fire history preserved across the replace");
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
-    let key = out.effects()[0].key();
-    let _ = complete_effect_to_rebasing(&mut e, mid, key, t4);
+    let effect = &out.effects()[0];
+    let _ = complete_effect_to_rebasing(&mut e, effect, t4);
     let _ = respond_anchor_file(&mut e, minted_pid, 7, t4);
     assert!(matches!(e.profiles().get(minted_pid).unwrap().state(), ProfileState::Idle));
     let _ = e.cancel_all_in_flight_probes();
@@ -1140,13 +1134,14 @@ fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
         "the per-file fire names its template; got {:?}",
         fired.diagnostics,
     );
-    let key = fired.effects()[0].key();
-    let _ = complete_effect_to_rebasing(&mut e, mid, key, t2);
-    let late = complete_effect_to_rebasing(&mut e, mid, key, t2);
+    let effect = &fired.effects()[0];
+    let _ = complete_effect_to_rebasing(&mut e, effect, t2);
+    let late = complete_effect_to_rebasing(&mut e, effect, t2);
     assert!(
         late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
             sub: mid,
             profile: minted_pid,
+            correlation: effect.correlation,
             minted_by: Some(sid),
         }),
         "a late completion names its template; got {:?}",

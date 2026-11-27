@@ -64,7 +64,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
 
     match &inputs[0] {
         Input::EffectComplete(c) => {
-            assert_eq!(c.sub, unique_sub_id(sub_seed));
+            assert_eq!(c.key.sub(), unique_sub_id(sub_seed));
             assert_eq!(c.outcome, EffectOutcome::Failed(Termination::Exit(7)));
         }
         other => panic!("expected EffectComplete, got {other:?}"),

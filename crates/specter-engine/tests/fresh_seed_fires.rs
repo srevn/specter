@@ -16,7 +16,7 @@ use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, DirMeta, DirSnapshot,
     EntryKind, FsEvent, FsIdentity, Input, LeafEntry, PreFireBurst, PreFirePhase, ProbeCorrelation,
     ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubId, SubtreeScan, TimerKind,
+    ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubtreeScan, TimerKind,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -94,8 +94,7 @@ fn seed_cycle(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Insta
 /// to prove the Profile now behaves as a Standard burst. `snap_new` differs from the established
 /// baseline so the Standard verdict is a genuine fire (not B1-dedup-suppressed).
 fn drive_standard_fire_once(
-    e: &mut Engine, pid: ProfileId, sid: SubId, r: ResourceId, snap_new: &Arc<DirSnapshot>,
-    t0: Instant,
+    e: &mut Engine, pid: ProfileId, r: ResourceId, snap_new: &Arc<DirSnapshot>, t0: Instant,
 ) {
     e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t0);
     // The verify response against the seed baseline fires directly on its first Authoritative sample.
@@ -136,8 +135,8 @@ fn drive_standard_fire_once(
         1,
         "post-baseline Standard burst fires exactly one Effect (now behaves as Standard)",
     );
-    let key = stable_out.effects()[0].key();
-    let _co = complete_effect_to_rebasing(e, sid, key, t + Duration::from_millis(1));
+    let effect = &stable_out.effects()[0];
+    let _co = complete_effect_to_rebasing(e, effect, t + Duration::from_millis(1));
     let _r = rebase_post_fire_to_idle(e, pid, snap_new, t + Duration::from_millis(2));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
@@ -240,8 +239,7 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
 
     // Complete the fire cycle and prove the post-fire baseline is now established and the Profile
     // behaves as Standard thereafter.
-    let key = eff.key();
-    let _co = complete_effect_to_rebasing(&mut e, sid, key, t1 + Duration::from_millis(1));
+    let _co = complete_effect_to_rebasing(&mut e, eff, t1 + Duration::from_millis(1));
     let _r = rebase_post_fire_to_idle(&mut e, pid, &snap, t1 + Duration::from_millis(2));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
@@ -257,7 +255,7 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     // A subsequent FsEvent + settle now drives a *Standard* fire (a second Effect), proving the
     // Profile is no longer fresh.
     let snap_changed = dir_snap(&[("late.rs", EntryKind::File, 77)]);
-    drive_standard_fire_once(&mut e, pid, sid, r, &snap_changed, t1 + SETTLE * 4);
+    drive_standard_fire_once(&mut e, pid, r, &snap_changed, t1 + SETTLE * 4);
 }
 
 /// Growing-leaf scp variant of the fresh-with-activity contract on an events-incomplete
@@ -617,8 +615,7 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         // Active(PostFire(Rebasing)), so the parent stays gated and does not reconfirm yet.
         let child_rebase_out = complete_effect_to_rebasing(
             &mut e,
-            sid_c,
-            child_effect_key,
+            &child_fire_out.effects()[0],
             p2 + SETTLE + Duration::from_millis(1),
         );
         assert!(

@@ -85,10 +85,9 @@ pub enum Input {
         kind: TimerKind,
         id: TimerId,
     },
-    /// One effect-completion envelope reaching the engine. Built once at the actuator's wait thread,
-    /// threaded unchanged through the controller, lifted into this variant by the bin's wake-bearing
-    /// adapter. Tuple-variant shape mirrors [`Input::ProbeResponse`] — both are envelope-bearing
-    /// inbound facts, both destructure once at [`crate::Input`]'s engine-side dispatcher.
+    /// One Effect's completion, lifted into this variant by the bin's wake-bearing adapter.
+    /// Tuple-variant shape mirrors [`Input::ProbeResponse`] — both are envelope-bearing inbound
+    /// facts, both destructure once at [`crate::Input`]'s engine-side dispatcher.
     EffectComplete(EffectCompletion),
     WatchOpRejected {
         resource: ResourceId,

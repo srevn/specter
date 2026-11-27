@@ -563,8 +563,8 @@ mod tests {
     use mio::{Events, Poll, Token};
     use specter_actuator::EffectCompleteSender;
     use specter_core::{
-        DedupKey, EffectCompletion, EffectOutcome, Input, ProbeCorrelation, ProbeOutcome,
-        ProbeResponse, ProfileId, SubId,
+        CorrelationId, DedupKey, EffectCompletion, EffectOutcome, Input, ProbeCorrelation,
+        ProbeOutcome, ProbeResponse, ProfileId, SubId,
     };
     use specter_sensor::ProberResponseSender;
     use std::time::Duration;
@@ -622,8 +622,8 @@ mod tests {
         let profile = ProfileId::default();
         sender
             .send(EffectCompletion {
-                sub,
                 key: DedupKey::Subtree { sub, profile },
+                correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             })
             .expect("send into wake'd channel");
