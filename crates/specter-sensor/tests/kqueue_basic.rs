@@ -268,6 +268,24 @@ fn watch_nonexistent_path_returns_enoent() {
     assert_eq!(res, Err(specter_sensor::WatchFailure::Resource { errno: libc::ENOENT }));
 }
 
+/// A regular file replaced by a FIFO before its Watch op applies: the watch opens what is there,
+/// finds another kind, and refuses it. On a thread with a deadline, so an `open` that waits for a
+/// writer fails the test rather than hanging the run.
+#[test]
+fn watch_of_a_fifo_asked_as_a_file_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let fifo = tmp.path().join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let r = fresh_id(&mut SlotMap::with_key());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut w = KqueueWatcher::new().unwrap();
+        tx.send(w.watch(r, &fifo, ResourceKind::File, ClassSet::CONTENT)).unwrap();
+    });
+    let res = rx.recv_timeout(Duration::from_secs(5)).expect("the watch returns at once");
+    assert_eq!(res, Err(specter_sensor::WatchFailure::Resource { errno: libc::ENOTDIR }));
+}
+
 #[test]
 fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
     let tmp = TempDir::new().unwrap();

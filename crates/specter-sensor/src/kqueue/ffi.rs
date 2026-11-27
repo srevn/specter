@@ -171,7 +171,9 @@ fn kevent_change(kq: &OwnedFd, ev: &libc::kevent) -> io::Result<()> {
 /// FreeBSD falls back to `O_RDONLY`. Both unconditionally apply `O_NOFOLLOW` — symlinks at the anchor
 /// path fail with `ELOOP` rather than silently traversing. v1 has no follow-symlinks opt-in. Both
 /// close on exec: every command the daemon spawns would otherwise inherit one descriptor per watched
-/// entry.
+/// entry. Both open non-blocking, since the `open` of a FIFO otherwise waits for a writer on the
+/// thread that applies every watch op; the descriptor is only registered and `fstat`ed, so nothing
+/// else reads the flag.
 ///
 /// Errors propagate verbatim (`EMFILE` / `ENFILE` / `ENOENT` / `EACCES` / `ELOOP` are the FD-pressure
 /// / pending-path / symlink cases the engine surfaces via `WatchOpRejected`).
@@ -180,10 +182,12 @@ pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
         .map_err(|_| io::Error::other("path contains NUL byte"))?;
 
     #[cfg(target_os = "macos")]
-    let flags = libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let access = libc::O_EVTONLY;
 
     #[cfg(target_os = "freebsd")]
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let access = libc::O_RDONLY;
+
+    let flags = access | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
 
     // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call; `flags` is a
     // valid `O_*` bit set. `open` returns a non-negative fd or -1 on error.
