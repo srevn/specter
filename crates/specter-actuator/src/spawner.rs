@@ -69,8 +69,8 @@ pub(crate) struct StageSpec<'a> {
 /// closes the PID-reuse race independently of the kernel-level ESRCH-collapse fallback.
 ///
 /// `signaler` is `Arc<dyn>` because its co-owners outlive each other independently: the job's
-/// `RunningJob::signaler`, the wait thread's backstop, a timed stage's timer thread, and a joined
-/// pipe's waiter and combined signaler.
+/// `Running::signaler`, the wait thread's backstop, a timed stage's timer thread, and a joined pipe's
+/// waiter and combined signaler.
 pub(crate) struct SpawnHandles {
     pub pid: u32,
     pub waiter: Box<dyn ChildWaiter>,

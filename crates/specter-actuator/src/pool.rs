@@ -11,8 +11,8 @@
 //!
 //! The engine-bound completion edge is a trait ([`crate::EffectCompleteSender`]) rather than a
 //! concrete channel — the actuator does not name the engine's `Input` vocabulary. The bin owns the
-//! wrapper that lifts the [`EffectCompletion`] envelope into `Input::EffectComplete`; this crate
-//! ships the envelope unchanged from the wait thread all the way to the trait boundary.
+//! wrapper that lifts the [`crate::EffectCompletion`] envelope into `Input::EffectComplete`; the
+//! pool builds each envelope from its Effect when the Effect's plan ends.
 //!
 //! Shutdown sequence: SIGTERM all running, drain reaps for 5s, SIGKILL stragglers, drain remaining
 //! reaps.
@@ -23,8 +23,8 @@ use crate::env::EnvSnapshot;
 use crate::os::OsSpawner;
 use crate::spawner::Spawner;
 use crossbeam::channel::{Receiver, Sender};
-use specter_core::{EffectCompletion, EffectOp};
-use state::ActuatorState;
+use specter_core::EffectOp;
+use state::{ActuatorState, Reaped};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -73,20 +73,19 @@ pub struct RunWiring {
     pub hard_shutdown_done_tx: Sender<()>,
 }
 
-/// Build the [`EffectCompletion`] back-channel sized to the resolved concurrency.
+/// Build the reap back-channel sized to the resolved concurrency.
 ///
-/// One slot per in-flight `pool::state::RunningJob`: every wait thread sends exactly one
-/// [`EffectCompletion`] in its lifetime (`state::wait_loop` after `drop(permit)`), and the live
-/// wait-thread count is bounded by the permit cap. So a fully-saturated pool draining in lock-step
-/// never blocks a permit-released wait thread on `reap_tx.send` waiting for the controller to consume
-/// — backpressure becomes a single-slot blip only when the controller has fallen behind the spawn
-/// rate, and the bin's bounded(1024) `effects_rx` upstream sets the operator-visible backpressure
-/// ceiling anyway.
+/// One slot per running step: every wait thread sends exactly one [`Reaped`] in its lifetime
+/// (`state::wait_loop` after `drop(permit)`), and the live wait-thread count is bounded by the permit
+/// cap. So a fully-saturated pool draining in lock-step never blocks a permit-released wait thread
+/// on `reap_tx.send` waiting for the controller to consume — backpressure becomes a single-slot blip
+/// only when the controller has fallen behind the spawn rate, and the bin's bounded(1024)
+/// `effects_rx` upstream sets the operator-visible backpressure ceiling anyway.
 ///
 /// Shared between [`SubprocessActuator::new`] and the test constructors so the cap stays
 /// single-source — the upper bound is a property of the wait-thread protocol, not the entry point.
-fn reap_channel(resolved: NonZeroUsize) -> (Sender<EffectCompletion>, Receiver<EffectCompletion>) {
-    crossbeam::channel::bounded::<EffectCompletion>(resolved.get())
+fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
+    crossbeam::channel::bounded::<Reaped>(resolved.get())
 }
 
 /// The actuator's controller, one per process, blocking in [`Self::run`] for the bin's lifetime.
@@ -157,13 +156,13 @@ impl SubprocessActuator {
     }
 
     /// Block until shutdown. Drains [`EffectOp`]s (submit + cancel) off `wiring.effects_rx`,
-    /// dispatches to spawner / cancel handler, reaps wait threads, propagates [`EffectCompletion`]
-    /// envelopes through `engine_in`. Returns when `wiring.effects_rx` disconnects or
-    /// `wiring.shutdown_rx` signals; performs the SIGTERM → 5s grace → SIGKILL sequence on the way
-    /// out. If `wiring.hard_shutdown_rx` fires (operator pressed Ctrl-C twice within
-    /// `HARD_EXIT_WINDOW`), the grace is pre-empted: the loop breaks immediately, the SIGTERM phase
-    /// still runs (cheap; gives well-behaved children a chance to exit cleanly), then phase 2's grace
-    /// becomes a near-zero wait before phase 3 SIGKILLs everything still alive.
+    /// dispatches to spawner / cancel handler, reaps wait threads, propagates
+    /// [`crate::EffectCompletion`] envelopes through `engine_in`. Returns when `wiring.effects_rx`
+    /// disconnects or `wiring.shutdown_rx` signals; performs the SIGTERM → 5s grace → SIGKILL
+    /// sequence on the way out. If `wiring.hard_shutdown_rx` fires (operator pressed Ctrl-C twice
+    /// within `HARD_EXIT_WINDOW`), the grace is pre-empted: the loop breaks immediately, the SIGTERM
+    /// phase still runs (cheap; gives well-behaved children a chance to exit cleanly), then phase
+    /// 2's grace becomes a near-zero wait before phase 3 SIGKILLs everything still alive.
     ///
     /// `wiring.hard_shutdown_done_tx` is the back-channel to the signal thread: the actuator pulses
     /// it once at the close of phase 3 SIGKILL fanout (trigger-agnostic — pulse fires whenever phase
@@ -202,8 +201,8 @@ impl SubprocessActuator {
                     Ok(EffectOp::Cancel { profile }) => {
                         // Engine-driven abandon: SIGTERM in-flight effects for `profile`, drop queued
                         // work for the same profile. The wait threads still drive natural reap →
-                        // handle_reap → terminate_plan, which emits EffectComplete; the engine routes
-                        // that late completion to EffectCompleteOutsideAwaiting.
+                        // handle_reap → finish, which emits EffectComplete; the engine routes that
+                        // late completion to EffectCompleteOutsideAwaiting.
                         state.handle_cancel(profile);
                     }
                     Err(crossbeam::channel::RecvError) => {
@@ -219,7 +218,7 @@ impl SubprocessActuator {
                     }
                 },
                 recv(reap_rx) -> msg => match msg {
-                    Ok(completion) => state.handle_reap(completion),
+                    Ok(reaped) => state.handle_reap(reaped),
                     Err(_) => unreachable!(
                         "the state's sender keeps reap_rx connected for run's lifetime",
                     ),
@@ -232,12 +231,12 @@ impl SubprocessActuator {
     }
 
     fn shutdown(
-        &self, state: &mut ActuatorState<'_>, reap_rx: &Receiver<EffectCompletion>, hard: bool,
+        &self, state: &mut ActuatorState<'_>, reap_rx: &Receiver<Reaped>, hard: bool,
         hard_shutdown_rx: &Receiver<()>, hard_shutdown_done_tx: &Sender<()>,
     ) {
         // Phase 1: SIGTERM all running.
         tracing::info!("shutdown phase 1: SIGTERM running children");
-        for job in state.running() {
+        for job in state.running_jobs() {
             if let Err(e) = job.signaler.signal_term() {
                 tracing::debug!(pid = job.pid, ?e, "SIGTERM failed");
             }
@@ -273,7 +272,7 @@ impl SubprocessActuator {
         // within microseconds of the last `signal_kill`.
         if state.has_running() {
             tracing::info!("shutdown phase 3: SIGKILL stragglers");
-            for job in state.running() {
+            for job in state.running_jobs() {
                 if let Err(e) = job.signaler.signal_kill() {
                     tracing::debug!(pid = job.pid, ?e, "SIGKILL failed");
                 }
@@ -915,16 +914,9 @@ mod tests {
 
     #[test]
     fn spawn_failure_does_not_block_same_sub_on_different_key() {
-        // Regression fence for a (now-closed) race in the synth-Reap teardown: when spawn failures
-        // synthesised a `Reaped` via a channel hop, an interleaved same-key submit could replace
-        // `slot.running` before the synth drained, then the synth would clobber the new job's state
-        // and leave the per-Sub gate desynced. The fix routes synth-Failed dispatch directly through
-        // `advance_or_terminate` on the controller call stack.
-        //
-        // This test exercises the simpler post-failure observable: after a spawn-failure on (Sub=7,
-        // Profile=1, Resource=1), a follow-up Effect for the *same* Sub on (Profile=2, Resource=2)
-        // must spawn promptly. If `running_subs` still contained Sub 7, the per-Sub gate would defer
-        // the second submit indefinitely.
+        // After a spawn failure on (Sub=7, Profile=1, Resource=1), a follow-up Effect for the *same*
+        // Sub on (Profile=2, Resource=2) must spawn promptly: the failed plan gives its Sub's place
+        // at the gate back, or the gate would defer the second submit indefinitely.
         let mut h = Harness::new(nz(4));
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
         h.submit(make_effect_perfile(7, 1, 1, 1));
@@ -1210,9 +1202,8 @@ mod tests {
     ///
     /// This is the deterministic shape of "multi-step plan-atomicity under contention": all steps
     /// of plan A run before plan B starts. The race-on-select shape (where pump's submit-handler
-    /// for B beats handle_reap's advance, forcing plan_continue) is covered deterministically in
-    /// the unit-level `step_ok_not_last_with_no_permit_defers_via_plan_continue` test in
-    /// `pool/state.rs`.
+    /// for B beats handle_reap's advance, parking plan A) is covered deterministically by the
+    /// unit-level `a_step_reaped_with_no_permit_parks_its_plan` in `pool/state.rs`.
     #[test]
     fn multi_step_plan_runs_to_terminus_before_concurrent_sub_starts() {
         let mut h = Harness::new(nz(1)); // cap=1: one global permit
@@ -1613,8 +1604,8 @@ mod tests {
     }
 
     /// Predicate **resolver-failure** with an else-branch present cascades to else; the resolver's
-    /// [`crate::resolve::ResolveError`] routes through the same `advance_or_terminate` dispatch as
-    /// a natural Failed reap and a spawn-failure.
+    /// [`crate::resolve::ResolveError`] takes the same dispatch as a natural Failed reap and a
+    /// spawn-failure.
     ///
     /// Shape: `when` references `${env.MISSING}` (no default) against an empty [`EnvSnapshot`]; the
     /// resolver returns `UnsetEnvVar` before any process spawns. The actuator synthesises `Failed`
@@ -1626,9 +1617,8 @@ mod tests {
     /// is reached at all (different code path from OS-level spawn-failure). And **why distinct from
     /// [`predicate_failed_spawns_else_branch_outcome_does_not_propagate`]**: that test reaps a
     /// natural Failed from a real spawn; this test has zero predicate spawns recorded — the
-    /// synth-Failed dispatch must work without any in-flight `RunningJob` for cursor 0. Together
-    /// they pin "the dispatch loop is uniform on bytecode shape" across all three Failed-at-cursor-0
-    /// sources.
+    /// synth-Failed dispatch must work without any step running at cursor 0. Together they pin "the
+    /// dispatch loop is uniform on bytecode shape" across all three Failed-at-cursor-0 sources.
     #[test]
     fn predicate_resolver_failure_cascades_to_else_branch() {
         // Three-op CFG: predicate(${env.MISSING}) → on_ok = Continue(1) (then), on_failed =

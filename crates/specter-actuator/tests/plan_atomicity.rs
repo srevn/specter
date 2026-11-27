@@ -9,9 +9,9 @@
 //! from a later submit's program.
 //!
 //! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same `DedupKey`
-//! carrying the new plan. The slot's `running` (and `plan_continue` between steps) is never replaced
-//! by coalesce — only `pending` is. This test drives that distinction end-to-end through real
-//! subprocesses.
+//! carrying the new plan. The slot's live plan, running a step or parked between two, is never
+//! replaced by coalesce — only `pending` is. This test drives that distinction end-to-end through
+//! real subprocesses.
 
 #![cfg(unix)]
 #![allow(clippy::redundant_clone, clippy::similar_names, clippy::useless_conversion)]
@@ -31,11 +31,11 @@ use std::time::Duration;
 /// 1. Submit Effect 1 (plan_a, 2 steps: write `a0`, then write `a1`). `a0` uses a long-ish `sleep`
 ///    so we have a deterministic window to fire submit-2 before step 1 spawns.
 /// 2. Mid-flight, submit Effect 2 (plan_b, 1 step: write `b0`). It coalesces into the slot's
-///    `pending` — `running` (plan_a's step 0) is untouched, and once step 0 reaps, `plan_continue`
-///    advances to plan_a's step 1.
+///    `pending` — the running plan_a is untouched, and once its step 0 reaps it advances to its
+///    step 1.
 /// 3. The on-disk order must be `a0 < a1 < b0`. Any reordering (`a0 < b0 < a1`, or `a1` missing
 ///    entirely) would mean plan_a's snapshot was replaced mid-flight or pending was dispatched ahead
-///    of plan_continue — both are bugs the structural `Arc<ActionProgram>` is meant to prevent.
+///    of plan_a's next step — both are bugs the structural `Arc<ActionProgram>` is meant to prevent.
 /// 4. The engine sees exactly two `EffectComplete::Ok` — one per Effect — preserving the per-Effect
 ///    outstanding accounting.
 #[test]

@@ -1,7 +1,7 @@
-//! Actuator state machine: slot map, ready queue, per-Sub running set, global semaphore.
+//! Actuator state machine: slot map, ready queue, per-Sub gate, global semaphore.
 //!
-//! All mutations happen on the controller thread. The wait threads send `Reaped` events through the
-//! state's `reap_tx`; the controller's run pulls them off its receiver and routes them to
+//! All mutations happen on the controller thread. Each step's wait thread reports a [`Reaped`]
+//! through the state's `reap_tx`; the controller's run pulls it off its receiver and routes it to
 //! [`ActuatorState::handle_reap`].
 //!
 //! `ready_queue` orders slots that want to spawn — submit-FIFO. The `in_ready_queue` flag dedups: a
@@ -12,25 +12,20 @@
 //! An [`Effect`] carries an [`specter_core::ActionProgram`]: a flat `Box<[ProgramOp]>` walked by a
 //! `u32` cursor. Each op carries a [`SpawnBody`](specter_core::program::SpawnBody) (the stages it
 //! spawns, one for an exec) plus explicit `on_ok` / `on_failed` branch targets — dispatch after a
-//! reap is a single [`ProgramOp::target`](specter_core::program::ProgramOp::target) lookup on the
-//! outcome. The actuator walks the program with stop-on-failure semantics encoded by the lowering
-//! pass (Exec/Pipe `on_failed = Terminate`; predicate `on_failed` ≠ Terminate so the predicate
-//! outcome doesn't propagate).
+//! reap is a single [`ProgramOp::target`] lookup on the outcome. The actuator walks the program with
+//! stop-on-failure semantics encoded by the lowering pass (Exec/Pipe `on_failed = Terminate`;
+//! predicate `on_failed` ≠ Terminate so the predicate outcome doesn't propagate).
 //!
-//! - **Per-Effect-stable** state (per-Sub set membership, diff tmp file) is owned by
-//!   [`ActuatorState::start_plan`]: insert on plan start, remove on plan terminus.
-//! - **Per-op** state (permit, OS process, wait thread) is owned by
-//!   [`ActuatorState::spawn_step_with_permit`]: each op acquires a fresh permit, the wait thread
-//!   releases it on reap.
-//! - **One completion per Effect**: emitted exactly once via [`EffectCompleteSender::send`] at plan
-//!   terminus (any [`BranchTarget::Terminate`] or [`BranchTarget::Escape`], or any reap under
-//!   shutdown's `Drop` policy). The engine's `outstanding` accounting is unchanged under multi-op
-//!   programs — the engine doesn't know programs have multiple ops.
+//! - **Per plan**: the diff file and the Sub's place at the gate, both carried by the [`Plan`] from
+//!   [`ActuatorState::start_plan`] to [`ActuatorState::finish`].
+//! - **Per step**: the permit, the processes and the wait thread, from [`ActuatorState::spawn_step`]
+//!   to the step's reap; the wait thread releases the permit.
+//! - **One completion per Effect**, sent by [`ActuatorState::finish`], the one place a plan ends:
+//!   the engine counts Effects, not steps.
 //!
-//! Between two adjacent ops the slot may be in an intermediate state ([`Slot::plan_continue`]) when
-//! the wait-thread has reaped op N but no permit is available for op N+1. The pump's plan-continue
-//! arm has priority over fresh `pending`: continuation work bypasses the per-Sub gate (it's the same
-//! program, already admitted) but still respects the global permit cap.
+//! Between two steps a plan parks in its slot when its step's reap finds no permit for the next.
+//! The pump resumes a parked plan ahead of a fresh one: it is the same program, already admitted,
+//! so it passes the per-Sub gate it holds, though not the permit cap.
 
 use super::SubprocessActuator;
 use crate::EffectCompleteSender;
@@ -41,7 +36,7 @@ use crate::spawner::{ChildSignaler, ChildWaiter, SpawnHandles, Spawner};
 use crate::timer::{self, TimerContext};
 use crate::tmp::DiffTmpFile;
 use crossbeam::channel::Sender;
-use specter_core::program::BranchTarget;
+use specter_core::program::{BranchTarget, ProgramOp};
 use specter_core::{
     DedupKey, Effect, EffectCompletion, EffectOutcome, ProfileId, SubId, Termination,
 };
@@ -51,52 +46,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::SystemTime;
 
-/// Policy for [`ActuatorState::terminate_plan`]: under `Pump` re-queue the slot's pending Effect
-/// (if any) for the next pump cycle; under `Drop` (shutdown drain) drop pending and remove the slot.
-/// Only [`ActuatorState::handle_reap_drop`] passes `Drop`; every other terminate site routes through
-/// the Pump-policy advance pipeline.
-#[derive(Copy, Clone)]
-enum ReapPolicy {
-    Pump,
-    Drop,
-}
-
-/// Outcome of an attempted instruction spawn. Returned by [`ActuatorState::try_spawn_step`] (which
-/// acquires a permit).
+/// Why a step could not start. The warn line that synthesises its `Failed` carries it, so an operator
+/// triaging "this predicate took the else-branch unexpectedly" can match it against the cause's own
+/// `error!` line and tell "predicate binary missing" from "predicate exited 1".
 ///
-/// The `Failed` variant carries a typed [`SpawnFailureCause`] discriminant: the synth-Failed dispatch
-/// sites log it alongside the synthesised `EffectOutcome::Failed(Termination::Internal)` so an
-/// operator triaging "this predicate took the else-branch unexpectedly" can match against the
-/// cause-side `error!` log line (resolver, OS spawn, wait-thread) and tell "predicate binary missing"
-/// from "predicate exited 1 cleanly".
-///
-/// The cause is **internal-only**: the engine never sees this type. The wire outcome is
-/// `EffectOutcome::Failed(Termination::Internal)` regardless of cause. Splitting cause from outcome
-/// here is telemetry-only — it lets the synth-Failed log carry a discriminant without changing
-/// engine-side dispatch.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum SpawnError {
-    /// Permit semaphore at capacity. The caller defers the instruction into [`Slot::plan_continue`]
-    /// and re-queues the slot.
-    Deferred,
-    /// Spawn (or pre-spawn) failure with a typed cause. The caller routes through
-    /// [`ActuatorState::advance_or_terminate`] with a synthesised `EffectOutcome::Failed`; the
-    /// dispatch then decides terminate vs continue based on the op's `on_failed` edge at the failing
-    /// cursor — predicate spawn-failures still get their no-propagation semantics through that
-    /// dispatch.
-    Failed(SpawnFailureCause),
-}
-
-/// Why a spawn attempt failed. Surfaces at three synthesis sites ([`ActuatorState::start_plan`],
-/// [`ActuatorState::spawn_continuation`], [`ActuatorState::advance_or_terminate`]); each site emits
-/// a `tracing::warn!` carrying this discriminant so the synthesised
-/// `EffectOutcome::Failed(Termination::Internal)` can be correlated against the cause-side `error!`
-/// log line.
-///
-/// **Not part of the engine wire format.** `EffectOutcome::Failed` carries no cause discriminant;
-/// the engine's dispatch reads only the op's `on_failed` edge. Predicate spawn-failure and predicate
-/// non-zero-exit are observationally identical to the engine, by design (the op's edge decides
-/// routing without inspecting cause).
+/// **Not part of the engine wire format.** `EffectOutcome::Failed` carries no cause; the dispatch
+/// reads only the op's `on_failed` edge, so a predicate that cannot start and one that exits non-zero
+/// take the same branch.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum SpawnFailureCause {
     /// A stage's argv / env could not be rendered ([`crate::resolve::ResolveError`]), so no process
@@ -111,94 +67,140 @@ enum SpawnFailureCause {
     WaitThread,
 }
 
-/// Per-`DedupKey` actuator slot.
-///
-/// At most one in-flight child (`running`) plus a single Latest-coalesce next-plan slot (`pending`)
-/// plus, between adjacent instructions of an in-flight plan when the global permit cap is exhausted,
-/// a `plan_continue` hand-off.
-///
-/// **Three slots, three roles:**
-///
-/// - `running` is the currently-spawned instruction's bookkeeping (pid, signaler for shutdown
-///   SIGTERM/SIGKILL, plus the per-plan snapshot needed to advance to the next instruction).
-/// - `plan_continue` is "this plan's next instruction, deferred on permit." Bypasses the per-Sub
-///   gate (same program, already admitted by `start_plan`) but respects the global permit cap.
-/// - `pending` is the user's next intent. Latest-coalesced on submit; never replaces a running
-///   instruction or a `plan_continue`.
-///
-/// **Plan-atomicity invariant.** A new submit during a running plan replaces `pending` only;
-/// `plan_continue` is never touched by coalesce. Once started, a plan runs all its instructions
-/// before `pending` fires.
-///
-/// **Engine-side twin.** Every `Effect` the actuator runs corresponds to a `+1` on the engine's
-/// `PostFirePhase::Awaiting { outstanding }` counter for the owning Profile. The slot retires the
-/// plan (or drops the pending Effect on shutdown) and calls [`EffectCompleteSender::send`] exactly
-/// once per Effect — multi-instruction programs don't change the engine's accounting.
-#[derive(Debug, Default)]
-pub(crate) struct Slot {
-    pub running: Option<RunningJob>,
-    pub plan_continue: Option<PlanContinuation>,
-    pub pending: Option<Effect>,
-    pub in_ready_queue: bool,
+/// A step of a plan ended: the pool's own message, from the step's wait thread to the controller.
+pub(super) struct Reaped {
+    key: DedupKey,
+    outcome: EffectOutcome,
 }
 
-/// Bookkeeping for one in-flight op of a plan.
-///
-/// With the CFG-shaped IR, outcome routing (propagate / branch / no-op) lives on the op's edges
-/// ([`ProgramOp::on_ok`](specter_core::program::ProgramOp::on_ok) /
-/// [`ProgramOp::on_failed`](specter_core::program::ProgramOp::on_failed)), not in the running job's
-/// variant tag. The reap-path reads the edge directly via
-/// [`ProgramOp::target`](specter_core::program::ProgramOp::target), so there's nothing here that
-/// depends on which spawn shape produced the running child.
-///
-/// Carries:
-///
-/// - **`pid`** — the job's pid ([`crate::pipe::join`]): an exec's child, a pipe's last stage.
-/// - **`signaler`** — the job's signaler, which cancel, shutdown and orphan recovery address: an
-///   exec's child's own, a pipe's [`crate::pipe::CombinedSignaler`] over every stage. A stage's own
-///   signaler lives on with its timer and the pipe's waiter, not here.
-/// - **`effect`** — the plan's shared `Arc<Effect>`. The advance branch in
-///   [`ActuatorState::advance_or_terminate`] re-resolves op N+1's argv + env from the same snapshot
-///   without re-fetching.
-/// - **`cursor`** — `u32` index into `effect.program.ops`.
-/// - **`diff_tmp`** — `Some` iff `start_plan` materialised a diff tmp file. The handle is co-owned
-///   by `Slot::running` and `Slot::plan_continue` across the plan's steps via `Arc<DiffTmpFile>`,
-///   so every step reads the same `SPECTER_DIFF_PATH`. The Arc's `Drop` impl unlinks the file when
-///   the last co-owner is dropped — at plan terminus, after the final
-///   [`ActuatorState::terminate_plan`] has emitted `EffectComplete`. See [`crate::tmp`] for the
-///   lifecycle invariant.
-pub(crate) struct RunningJob {
-    pub pid: u32,
-    pub signaler: Arc<dyn ChildSignaler>,
-    pub effect: Arc<Effect>,
-    pub cursor: u32,
-    pub diff_tmp: Option<Arc<DiffTmpFile>>,
+/// One Effect's program on its way through the pool: the Effect, the step its walk stands at, the
+/// diff file every step reads, and its Sub's place at the gate. Moved, never shared, and ended once,
+/// by [`ActuatorState::finish`].
+struct Plan {
+    effect: Effect,
+    cursor: u32,
+    diff: Option<DiffTmpFile>,
+    hold: GateHold,
 }
 
-impl std::fmt::Debug for RunningJob {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunningJob")
-            .field("pid", &self.pid)
-            .field("cursor", &self.cursor)
-            .field("sub", &self.effect.sub)
-            .field("correlation", &self.effect.correlation)
-            .finish_non_exhaustive()
+impl Plan {
+    const fn key(&self) -> DedupKey {
+        self.effect.key()
+    }
+
+    fn op(&self) -> &ProgramOp {
+        &self.effect.program.ops()[self.cursor as usize]
+    }
+
+    /// Drops the plan with nothing sent, its place at the gate forgotten rather than given back.
+    fn abandon(self) {
+        self.hold.disarm();
     }
 }
 
-/// Hand-off slot between two adjacent instructions when no permit is available at advance time. The
-/// pump's plan-continue arm consumes this in priority over [`Slot::pending`] — same program, already
-/// admitted, just waiting on the global cap.
-///
-/// `diff_tmp` carries the plan-bound tmp handle across the permit-deferred boundary. On continuation,
-/// the next step's `RunningJob` clones the Arc into its own `diff_tmp` slot; the `PlanContinuation`'s
-/// Arc drops with the destructure that consumes it. The file persists because the new `RunningJob`
-/// holds a clone.
-#[derive(Debug)]
-pub(crate) struct PlanContinuation {
-    pub effect: Arc<Effect>,
-    pub cursor: u32,
-    pub diff_tmp: Option<Arc<DiffTmpFile>>,
+/// The per-Sub gate: the Subs with a plan in flight, so a Sub's plans run one at a time. A place is
+/// taken and given back only through a [`GateHold`].
+#[derive(Default)]
+struct SubGate(BTreeSet<SubId>);
+
+impl SubGate {
+    fn is_held(&self, sub: SubId) -> bool {
+        self.0.contains(&sub)
+    }
+
+    /// Takes `sub`'s place for a plan about to start; the pump starts none for a Sub whose place is
+    /// taken.
+    fn take(&mut self, sub: SubId) -> GateHold {
+        let free = self.0.insert(sub);
+        debug_assert!(free, "a second plan for {sub:?} passed the gate");
+        GateHold(sub)
+    }
+
+    fn release(&mut self, hold: GateHold) {
+        self.0.remove(&hold.disarm());
+    }
+}
+
+/// A plan's place at its Sub's gate. Only [`SubGate::release`] gives it back, or [`Plan::abandon`]
+/// forgets it as its state ends; dropped otherwise, it would hold its Sub out of the pool for good.
+/// That drop panics in a debug build and logs at `error` in a release one, where a panic would take
+/// the controller, and every command, down with it.
+#[must_use]
+struct GateHold(SubId);
+
+impl GateHold {
+    /// The Sub whose place this is, the hold consumed without its tripwire.
+    const fn disarm(self) -> SubId {
+        let sub = self.0;
+        std::mem::forget(self);
+        sub
+    }
+}
+
+impl Drop for GateHold {
+    fn drop(&mut self) {
+        // A second panic while one unwinds aborts the process and hides the first.
+        if std::thread::panicking() {
+            return;
+        }
+        tracing::error!(sub = ?self.0, "a plan was dropped before it ended; its Sub is held");
+        debug_assert!(false, "a plan of {:?} was dropped before it ended", self.0);
+    }
+}
+
+/// A step's processes as one job: the pid it goes by ([`crate::pipe::join`]: an exec's child, a
+/// pipe's last stage) and the signaler a cancel and shutdown address — an exec's child's own, a
+/// pipe's [`crate::pipe::CombinedSignaler`] over every stage.
+pub(super) struct Job {
+    pub(super) pid: u32,
+    pub(super) signaler: Arc<dyn ChildSignaler>,
+}
+
+/// A plan whose step is running, and the step's job.
+struct Running {
+    job: Job,
+    plan: Plan,
+}
+
+/// What a slot's plan is doing: nothing, running a step, or parked between two steps for a permit.
+#[derive(Default)]
+enum Live {
+    #[default]
+    Idle,
+    Running(Running),
+    Parked(Plan),
+}
+
+impl Live {
+    /// The running plan, taken out and the slot left idle; any other state stays.
+    fn take_running(&mut self) -> Option<Plan> {
+        match std::mem::take(self) {
+            Self::Running(running) => Some(running.plan),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
+/// Per-`DedupKey` slot: its live plan, and the Effect to run next, Latest-coalesced. A submit
+/// replaces `pending` alone, so a plan in flight runs all its steps before `pending` starts.
+#[derive(Default)]
+struct Slot {
+    live: Live,
+    pending: Option<Effect>,
+    in_ready_queue: bool,
+}
+
+impl Slot {
+    /// Queues the slot under `key` once; the flag is set exactly while the key is in `ready_queue`.
+    fn enqueue(&mut self, key: DedupKey, ready_queue: &mut VecDeque<DedupKey>) {
+        if !self.in_ready_queue {
+            self.in_ready_queue = true;
+            ready_queue.push_back(key);
+        }
+    }
 }
 
 /// The pool for one run of its actuator. Besides the slots, the queue and the gates, it holds the
@@ -208,19 +210,10 @@ pub(crate) struct ActuatorState<'a> {
     actuator: &'a SubprocessActuator,
     spawner: &'a dyn Spawner,
     engine: &'a dyn EffectCompleteSender,
-    reap_tx: Sender<EffectCompletion>,
+    reap_tx: Sender<Reaped>,
     slots: BTreeMap<DedupKey, Slot>,
     ready_queue: VecDeque<DedupKey>,
-    /// Per-Sub serialization gate: the set of Subs whose plan is in flight. [`Self::start_plan`]
-    /// inserts on entry; [`Self::terminate_plan`] removes on the live-plan exit; [`Self::pump`]'s
-    /// fresh-plan arm reads via `contains`. The pump's gate enforces at-most-one concurrent fresh
-    /// plan per Sub, so the set's cardinality per member is structurally `{absent, present}` — set
-    /// membership is the exact shape (a counted multimap would over-type the gate).
-    ///
-    /// **Stale-Reaped arms do NOT touch this set**: they route through [`Self::terminate_stale`],
-    /// which performs engine accounting only. A stale Reaped's `sub` may still own a live plan at a
-    /// different `DedupKey`; removing it here would silently clobber the live plan's gate hold.
-    running_subs: BTreeSet<SubId>,
+    gate: SubGate,
     permits: Permits,
     /// Scratch deque reused across [`Self::pump`] calls to hold keys blocked this round on permit /
     /// per-Sub gate unavailability. Restored to the ready queue at the end of `pump`. Living on the
@@ -233,7 +226,7 @@ pub(crate) struct ActuatorState<'a> {
 impl<'a> ActuatorState<'a> {
     pub(super) fn new(
         actuator: &'a SubprocessActuator, spawner: &'a dyn Spawner,
-        engine: &'a dyn EffectCompleteSender, reap_tx: Sender<EffectCompletion>,
+        engine: &'a dyn EffectCompleteSender, reap_tx: Sender<Reaped>,
     ) -> Self {
         Self {
             actuator,
@@ -242,49 +235,53 @@ impl<'a> ActuatorState<'a> {
             reap_tx,
             slots: BTreeMap::new(),
             ready_queue: VecDeque::new(),
-            running_subs: BTreeSet::new(),
+            gate: SubGate::default(),
             permits: Permits::new(actuator.concurrency),
             blocked_scratch: VecDeque::new(),
         }
     }
 
-    /// The job of every slot that is running one.
-    pub(super) fn running(&self) -> impl Iterator<Item = &RunningJob> {
-        self.slots.values().filter_map(|slot| slot.running.as_ref())
+    /// The job of every slot whose plan is running a step.
+    pub(super) fn running_jobs(&self) -> impl Iterator<Item = &Job> {
+        self.slots.values().filter_map(|slot| match &slot.live {
+            Live::Running(running) => Some(&running.job),
+            Live::Idle | Live::Parked(_) => None,
+        })
     }
 
     pub(super) fn has_running(&self) -> bool {
-        self.running().next().is_some()
+        self.running_jobs().next().is_some()
     }
 
-    /// Submit handler — enqueue or coalesce. Always end with `pump`.
-    ///
-    /// Plan-atomicity: a fresh submit during a running plan replaces `pending` only. Both `running`
-    /// and `plan_continue` (an in-flight plan deferred between steps) keep the slot in "plan in
-    /// flight" state from the coalesce point of view.
+    /// Submit handler — enqueue or coalesce, then pump. The newest Effect is its slot's next; a plan
+    /// in flight, running or parked, runs to its end first.
     pub(super) fn handle_submit(&mut self, effect: Effect) {
         let key = effect.key();
         tracing::trace!(?key, "submit");
         let slot = self.slots.entry(key).or_default();
-        if slot.running.is_some() || slot.plan_continue.is_some() {
-            // Plan in flight; Latest-coalesce — drop old pending if present. Never touches `running`
-            // or `plan_continue`: the current plan runs to terminus before pending fires.
-            slot.pending = Some(effect);
-        } else {
-            slot.pending = Some(effect);
-            if !slot.in_ready_queue {
-                slot.in_ready_queue = true;
-                self.ready_queue.push_back(key);
-            }
+        slot.pending = Some(effect);
+        if matches!(slot.live, Live::Idle) {
+            slot.enqueue(key, &mut self.ready_queue);
         }
         self.pump();
     }
 
-    /// Reap handler — advance to next step or terminate the plan, then pump any newly-ready work.
-    /// The two-step shape (`reap_pump` then `pump`) is so the on-stack reap can re-acquire its
-    /// just-freed permit before `pump` runs (plan-atomicity under contention).
-    pub(super) fn handle_reap(&mut self, completion: EffectCompletion) {
-        self.reap_pump(completion);
+    /// Reap handler — the reaped step's plan takes the edge its outcome selects, then the pump runs.
+    /// In that order, so the reaped plan can take the permit its step just freed before `pump` hands
+    /// it to another (plan-atomicity under contention).
+    ///
+    /// A reap with no plan running in its slot names nothing: the wait thread of every step is its
+    /// one reporter, so it would mean a reap delivered twice, a controller breach. It is logged and
+    /// dropped, and changes nothing.
+    pub(super) fn handle_reap(&mut self, Reaped { key, outcome }: Reaped) {
+        match self.take_running(key) {
+            Some(plan) => {
+                if let Some((next, permit)) = self.advance(plan, outcome) {
+                    self.spawn(next, permit);
+                }
+            }
+            None => tracing::error!(?key, ?outcome, "a reap names no running plan; dropped"),
+        }
         self.pump();
     }
 
@@ -296,29 +293,19 @@ impl<'a> ActuatorState<'a> {
     ///
     /// **Per matching slot** (slots whose [`DedupKey::profile`] equals `profile`):
     ///
-    /// 1. Drop `pending` and `plan_continue` — queued work the engine has already given up on; either
-    ///    becoming live would respawn work the engine doesn't track.
-    /// 2. Clear `in_ready_queue` — paired with the `ready_queue` `retain` below; together they
+    /// 1. Drop `pending` — queued work the engine has already given up on; becoming live, it would
+    ///    respawn work the engine doesn't track.
+    /// 2. Drop a plan parked between its steps, with nothing sent; its Sub's place at the gate stays
+    ///    taken.
+    /// 3. Clear `in_ready_queue` — paired with the `ready_queue` `retain` below; together they
     ///    preserve the "in queue ⇔ flag set" invariant the pump's blocked-scratch drain pins.
-    /// 3. SIGTERM the running child if any. The signaler short-circuits on `is_dead`, so a race with
-    ///    a natural reap is benign (SIGTERM on a reaped pid is a documented no-op).
-    /// 4. Leave `slot.running` in place. The wait thread will deliver `Reaped` through the existing
-    ///    pipeline; [`Self::handle_reap`] will run [`Self::terminate_plan`] and emit one completion
-    ///    via [`EffectCompleteSender::send`], which the engine routes to
-    ///    `EffectCompleteOutsideAwaiting` (the Profile has left `Awaiting` by then).
+    /// 4. SIGTERM the running job if any, and leave it in place: its reap ends its plan through
+    ///    [`Self::finish`], whose completion the engine routes to `EffectCompleteOutsideAwaiting`
+    ///    (the Profile has left `Awaiting` by then). The signaler short-circuits on `is_dead`, so a
+    ///    race with a natural reap is benign.
     ///
-    /// **Ready-queue cleanup is load-bearing.** The pump's spawn arm unconditionally calls
-    /// `slot.pending.take().expect(...)` after the `plan_continue` branch. If this handler left a
-    /// key in `ready_queue` with `pending = None && plan_continue = None`, the next pump would pop
-    /// that key and panic on the `expect`. So this handler MUST `retain` the queue to drop
-    /// cancelled-profile keys; clearing `in_ready_queue` in step 2 keeps the "in queue ⇔ flag set"
-    /// invariant the blocked-scratch drain pins.
-    ///
-    /// **`running_subs` is NOT touched.** A SIGTERMed child still drives reap → [`Self::handle_reap`]
-    /// → [`Self::terminate_plan`], which owns the `running_subs` removal. Removing here would race
-    /// with the concurrent reap and could clobber a same-Sub fresh plan at a different [`DedupKey`]
-    /// — the precise scenario `terminate_stale` guards against (see its rustdoc on why the per-Sub
-    /// gate's bump pairs to a specific `(sub, key)` plan, not to `sub` alone).
+    /// **Ready-queue cleanup is load-bearing.** The pump takes a queued idle slot's `pending` with
+    /// an `expect`; a cancelled key left in `ready_queue` with nothing to start would panic it.
     ///
     /// **Idempotent.** Cancel for a profile with no in-flight effects is a no-op: the filter produces
     /// an empty key set, the `retain` walks the queue with no removals, no signals fire.
@@ -341,14 +328,21 @@ impl<'a> ActuatorState<'a> {
                 continue;
             };
             slot.pending = None;
-            slot.plan_continue = None;
             slot.in_ready_queue = false;
-            if let Some(job) = slot.running.as_ref()
-                && let Err(e) = job.signaler.signal_term()
-            {
-                // Best-effort: a closed signaler (already-reaped child) is benign; the natural reap
-                // continues to drive teardown through `handle_reap` → `terminate_plan`.
-                tracing::debug!(?key, pid = job.pid, ?e, "cancel SIGTERM failed");
+            match &slot.live {
+                Live::Running(Running { job, .. }) => {
+                    if let Err(e) = job.signaler.signal_term() {
+                        // Best-effort: a closed signaler (already-reaped job) is benign; the natural
+                        // reap still ends the plan.
+                        tracing::debug!(?key, pid = job.pid, ?e, "cancel SIGTERM failed");
+                    }
+                }
+                Live::Parked(_) => {
+                    if let Live::Parked(plan) = std::mem::take(&mut slot.live) {
+                        plan.abandon();
+                    }
+                }
+                Live::Idle => {}
             }
         }
 
@@ -364,350 +358,139 @@ impl<'a> ActuatorState<'a> {
         );
     }
 
-    /// Shutdown-phase reap handler. Forces the plan to terminus on the reaped step's outcome — no
-    /// advance, no pending re-queue, no follow-on pump. Subsequent steps are abandoned and the slot
-    /// is removed so phase 3's SIGKILL fan-out won't re-signal an already-reaped child.
-    pub(super) fn handle_reap_drop(&mut self, completion: EffectCompletion) {
-        tracing::trace!(?completion.key, ?completion.outcome, "reap drop");
-        // `key` is `Copy` (slotmap handle); read it off the envelope for the slot lookup, then thread
-        // the envelope through unchanged into the terminal arm — no destructure-and-rebuild.
-        let key = completion.key;
-        // Consume the running job (if present). The signaler / effect / waiter fields drop with the
-        // job — phase 1 already SIGTERMed; this thread has already reaped the child kernel-side, so
-        // dropping the signaler co-owner here is safe. Stale completion (running already taken)
-        // routes through `terminate_stale` — same shape as `reap_pump`'s stale arm.
-        let Some(job) = self.take_running(&key) else {
-            self.terminate_stale(completion);
+    /// Shutdown-phase reap handler. Ends the plan on the reaped step's outcome — no advance, no
+    /// pending re-queue, no follow-on pump — and removes its slot, its pending Effect with it, so
+    /// phase 3's SIGKILL fan-out won't re-signal an already-reaped job. A reap with no plan running
+    /// is logged and dropped, as in [`Self::handle_reap`].
+    pub(super) fn handle_reap_drop(&mut self, Reaped { key, outcome }: Reaped) {
+        tracing::trace!(?key, ?outcome, "reap drop");
+        let Some(plan) = self.take_running(key) else {
+            tracing::error!(?key, ?outcome, "a reap names no running plan; dropped");
             return;
         };
-        self.terminate_plan(completion, ReapPolicy::Drop);
-        // `job` carries the live-plan's last `Arc<DiffTmpFile>` (the slot's `plan_continue` is
-        // structurally `None` while `running` is `Some`, so no second co-owner exists at this point).
-        // Dropping it explicitly after `terminate_plan` has emitted `EffectComplete` orders the
-        // on-disk unlink after the wire event — see [`DiffTmpFile::drop`].
-        drop(job);
-    }
-
-    /// The Pump-policy reap pipeline. Two main exits:
-    ///
-    /// 1. **Advance**: the op's [`ProgramOp::target`](specter_core::program::ProgramOp::target) for
-    ///    the reaped outcome is [`BranchTarget::Continue`], so the plan continues at the named slot.
-    ///    Handed to [`Self::try_spawn_step`]; a `SpawnError::Failed` here loops the dispatch with a
-    ///    synthesised `Failed` outcome for the new cursor — a predicate spawn-failure cascade
-    ///    naturally walks to its own [`BranchTarget::Continue`] (the else-branch's first op), an
-    ///    exec spawn-failure walks to its [`BranchTarget::Terminate`] and the plan terminates with
-    ///    the synth Failed.
-    /// 2. **Terminate**: the op's edge target is [`BranchTarget::Terminate`] (carried outcome
-    ///    propagates) or [`BranchTarget::Escape`] (terminate Ok regardless of carried outcome — the
-    ///    "branch, not guard" outcome elision). `terminate_plan` emits one `EffectComplete`, removes
-    ///    the Sub from the per-Sub gate, cleans the diff tmp file, and re-queues the slot's `pending`
-    ///    (if any) or removes the slot.
-    ///
-    /// **Defensive no-job**: a stale completion after slot removal routes through
-    /// [`Self::terminate_stale`] (not `terminate_plan`) — emits `EffectComplete` for engine
-    /// accounting without touching the per-Sub gate (which a live plan for the same Sub may still
-    /// hold at a different key) or the tmp file.
-    fn reap_pump(&mut self, completion: EffectCompletion) {
-        tracing::trace!(?completion.key, ?completion.outcome, "reap");
-        // `key` is `Copy`; read off the envelope for the slot lookup and thread the envelope
-        // unchanged into the terminal arm.
-        let key = completion.key;
-        let Some(job) = self.take_running(&key) else {
-            // Stale completion: slot already removed (or running already taken).
-            // Engine-accounting-only — see `terminate_stale`'s contract for why this can't go through
-            // `terminate_plan` under the set-membership gate.
-            self.terminate_stale(completion);
-            return;
-        };
-        let RunningJob { effect, cursor, diff_tmp, .. } = job;
-        self.advance_or_terminate(completion, effect, diff_tmp, cursor);
-    }
-
-    /// Take the running job from its slot, leaving `slot.running = None` and the slot itself in
-    /// place. Returns `None` if the slot is absent (the "stale Reaped" path — slot was removed by a
-    /// prior terminate before this Reaped landed) or if the slot is present but its `running` was
-    /// already taken.
-    ///
-    /// Callers own the rest of the slot's lifecycle: re-queue under Pump if pending is set, otherwise
-    /// remove via [`Self::terminate_plan`].
-    fn take_running(&mut self, key: &DedupKey) -> Option<RunningJob> {
-        self.slots.get_mut(key).and_then(|s| s.running.take())
-    }
-
-    /// Drive the post-reap / post-spawn-failure dispatch loop.
-    ///
-    /// `cursor` and `outcome` define "where we are" and "what just happened." The op's edge
-    /// ([`ProgramOp::target`](specter_core::program::ProgramOp::target) on the outcome) decides:
-    ///
-    /// - [`BranchTarget::Terminate`] → propagate `outcome` to `EffectComplete` and return.
-    /// - [`BranchTarget::Escape`] → terminate with [`EffectOutcome::Ok`] regardless of the carried
-    ///   outcome (the "branch, not guard" outcome elision pinned by lowering).
-    /// - [`BranchTarget::Continue`] → attempt to spawn the named op:
-    ///   - **Ok**: the wait thread now drives the next reap; return.
-    ///   - **Deferred** (permit cap): park in [`Slot::plan_continue`] and return.
-    ///   - **Failed** (OS spawn / resolver / wait-thread failure): loop with a synthesised `Failed`
-    ///     outcome at the new cursor.
-    ///
-    /// The loop is bounded: each [`BranchTarget::Continue`] edge points forward (builder invariant:
-    /// `target > origin`) and within bounds (`target < ops.len()`), so the cursor strictly increases.
-    /// A pathological program is impossible by construction.
-    ///
-    /// Called only by the Pump-policy reap pipeline ([`Self::reap_pump`]) and the spawn-failure paths
-    /// in [`Self::start_plan`] / [`Self::spawn_continuation`]. The shutdown drain
-    /// ([`Self::handle_reap_drop`]) bypasses dispatch entirely.
-    ///
-    /// Takes the [`EffectCompletion`] envelope by value so the terminate arms thread it through
-    /// unchanged to [`Self::terminate_plan`]. The two synthesising arms (`Escape` and the `Continue
-    /// → Failed` synth loop) mutate `completion.outcome` in place — the envelope's identity (`(sub,
-    /// key)`) is preserved, only the carried outcome shifts.
-    fn advance_or_terminate(
-        &mut self, mut completion: EffectCompletion, effect: Arc<Effect>,
-        diff_tmp: Option<Arc<DiffTmpFile>>, mut cursor: u32,
-    ) {
-        loop {
-            let op = &effect.program.ops()[cursor as usize];
-            match op.target(&completion.outcome) {
-                BranchTarget::Terminate => {
-                    self.terminate_plan(completion, ReapPolicy::Pump);
-                    return;
-                }
-                BranchTarget::Escape => {
-                    // "Branch, not guard" outcome elision — the predicate's carried outcome is
-                    // irrelevant; the plan terminates Ok. Re-stamp the envelope's outcome so the
-                    // engine receives the synthesised verdict, not the raw reap outcome.
-                    completion.outcome = EffectOutcome::Ok;
-                    self.terminate_plan(completion, ReapPolicy::Pump);
-                    return;
-                }
-                BranchTarget::Continue(next_idx) => {
-                    let next = next_idx.get();
-                    // Forward-only-and-in-bounds is structurally enforced at builder patch time.
-                    // Defensive assert here as a tripwire if a future variant addition bypasses the
-                    // builder's edge validation.
-                    debug_assert!(
-                        next > cursor && (next as usize) < effect.program.ops().len(),
-                        "forward-only + in-bounds (builder invariant)",
-                    );
-                    match self.try_spawn_step(
-                        &completion.key,
-                        completion.sub,
-                        &effect,
-                        next,
-                        diff_tmp.as_ref(),
-                    ) {
-                        Ok(()) => return,
-                        Err(SpawnError::Deferred) => {
-                            // `diff_tmp` moves into PlanContinuation — the Arc keeps the file alive
-                            // across the permit wait, and the next step's spawn clones it back out.
-                            self.queue_plan_continue(
-                                completion.key,
-                                PlanContinuation { effect, cursor: next, diff_tmp },
-                            );
-                            return;
-                        }
-                        Err(SpawnError::Failed(cause)) => {
-                            // Synthesise Failed for `next` and loop. The next iteration reads
-                            // `next`'s `on_failed` edge — for a predicate-Failed synth this walks
-                            // to the else-branch (Continue) or to Escape (no-else); for an Exec/Pipe
-                            // synth it walks to Terminate (stop-on-failure propagation).
-                            //
-                            // Log at warn with the typed cause so the operator can correlate this
-                            // dispatch decision against the cause-side error log line emitted at
-                            // the spawn boundary (resolver / OS spawn / wait thread).
-                            tracing::warn!(
-                                key = ?completion.key,
-                                cursor = next,
-                                ?cause,
-                                "synthesised EffectOutcome::Failed (no clean exit); dispatching on op's on_failed edge",
-                            );
-                            cursor = next;
-                            completion.outcome = EffectOutcome::Failed(Termination::Internal);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Park a plan's next instruction into [`Slot::plan_continue`] and queue the slot for the next
-    /// pump cycle. Called from the advance branch when no permit was available at reap time.
-    fn queue_plan_continue(&mut self, key: DedupKey, cont: PlanContinuation) {
-        if let Some(slot) = self.slots.get_mut(&key) {
-            slot.plan_continue = Some(cont);
-            if !slot.in_ready_queue {
-                slot.in_ready_queue = true;
-                self.ready_queue.push_back(key);
-            }
-        }
-    }
-
-    /// Terminal arm of a *live* plan: emit one `EffectComplete`, remove the per-Sub gate hold, and
-    /// either re-queue pending (Pump policy + non-empty pending) or remove the slot.
-    ///
-    /// Called from three sites, every one of which has a paired [`Self::start_plan`] bump for the
-    /// same `(sub, key)`:
-    ///
-    /// 1. [`Self::advance_or_terminate`] Terminate / Escape arms (the canonical live-plan exit after
-    ///    a real Reaped or a synth Failed).
-    /// 2. [`Self::handle_reap_drop`] shutdown-drain teardown when [`Self::take_running`] returns a
-    ///    live job.
-    /// 3. [`Self::start_plan`] / [`Self::spawn_continuation`] spawn-failure paths route through
-    ///    [`Self::advance_or_terminate`] (which hits #1 above).
-    ///
-    /// **Tmp-file cleanup is NOT this function's responsibility.** The plan's `Arc<DiffTmpFile>`
-    /// (if any) lives on the caller's stack for the canonical exit (the local in
-    /// [`Self::advance_or_terminate`] / [`Self::handle_reap_drop`]) and drops on the caller's scope
-    /// exit. The file is unlinked by [`crate::tmp::DiffTmpFile::drop`] when the last `Arc` co-owner
-    /// is dropped — see the [`RunningJob::diff_tmp`] doc for the lifecycle.
-    ///
-    /// **Stale-Reaped arms do NOT call here**: a Reaped without a paired live `RunningJob` (slot
-    /// absent or `slot.running` already taken) routes through [`Self::terminate_stale`]. That path's
-    /// `sub` is *not* guaranteed to hold the per-Sub gate (a live plan for the same Sub may own it
-    /// on a different key), so a blanket `running_subs.remove(&sub)` would silently clobber the live
-    /// plan's hold. Splitting "live plan teardown" from "engine accounting only" lets the
-    /// `running_subs.remove` here be total — guarded by an unconditional `debug_assert!(was_present)`
-    /// — pinning the bump/remove pairing under the set-membership shape.
-    fn terminate_plan(&mut self, completion: EffectCompletion, policy: ReapPolicy) {
-        // Snapshot the `Copy` identity scalars before the envelope moves into the wire `send`. Both
-        // fields stay on the stack for the subsequent per-Sub gate remove + slot decision.
-        let key = completion.key;
-        let sub = completion.sub;
-        // `let _` deliberately drops the `SendError`: a closed `engine` means the engine has been
-        // torn down. The actuator's `run` loop observes that fact via one of its own exits
-        // (`effects_rx` Disconnected, `shutdown_actuator_rx`, `hard_shutdown_actuator_rx`) and breaks
-        // out — the swallow keeps per-step accounting consistent until then. Mirrors the engine
-        // driver's `effects_tx` degradable-on-disconnect policy in `specter-bin`'s `forward.rs`:
-        // both directions of the engine ↔ actuator channel degrade rather than escalate, and the
-        // actuator cannot persist with the engine dead.
-        let _ = self.engine.send(completion);
-        // Live-plan teardown: every reachable call site has a paired `start_plan` insert for this
-        // Sub. `BTreeSet::remove` returns `false` only on an unpaired remove — a controller
-        // accounting bug, tripwired here. The set-membership shape makes the underflow that a `*c
-        // -= 1` admitted unrepresentable.
-        let was_present = self.running_subs.remove(&sub);
-        debug_assert!(
-            was_present,
-            "per-Sub gate underflow: terminate_plan for Sub not in running_subs (stale completion path must route to terminate_stale)",
-        );
-        // The slot may still exist (the reap pipeline already took running; spawn-failure paths never
-        // installed it). Decide: re-queue if pending under Pump, otherwise remove.
-        let Some(slot) = self.slots.get_mut(&key) else {
-            return;
-        };
-        match policy {
-            ReapPolicy::Pump if slot.pending.is_some() => {
-                if !slot.in_ready_queue {
-                    slot.in_ready_queue = true;
-                    self.ready_queue.push_back(key);
-                }
-            }
-            _ => {
-                self.slots.remove(&key);
-            }
-        }
-    }
-
-    /// Engine-accounting-only terminal arm for an [`EffectCompletion`] envelope that arrives without
-    /// a paired live `RunningJob` ([`Self::take_running`] returned `None` — slot absent or
-    /// `slot.running` already taken). Emits one `EffectComplete` so the engine's outstanding counter
-    /// stays in lockstep, then removes the slot (idempotent).
-    ///
-    /// Distinct from [`Self::terminate_plan`] in two ways:
-    ///
-    /// 1. **No per-Sub gate touch.** A stale completion's `sub` is not guaranteed to hold a gate
-    ///    entry. The Sub might own a live plan at a *different* `DedupKey` (the per-Sub gate is
-    ///    structurally at-most-one across all keys, but the gate's bump is paired to a specific
-    ///    `(sub, key)` plan — not to `sub` alone). A blanket `running_subs.remove(&sub)` here would
-    ///    silently clobber that live plan's hold, releasing the gate ahead of its real terminus.
-    /// 2. **No diff tmp cleanup.** Same reasoning: the live plan owns the only `Arc<DiffTmpFile>`
-    ///    chain (via its `Slot::running` or `Slot::plan_continue`); the stale arm holds no Arc to
-    ///    drop, so unlink can't happen here — exactly what's needed to avoid pulling the file out
-    ///    from under a live reader.
-    ///
-    /// **Production reachability.** Defensive: every successful spawn installs `slot.running` and
-    /// every wait-thread send is paired with a `take_running` at the controller. The path fires only
-    /// against a manufactured `Slot::default` (no running) — see
-    /// `reap_pump_stale_for_unspawned_slot_clears_state` in the test module. Production callers (real
-    /// reap pipeline, [`Self::handle_reap_drop`]) reach this arm only if the same completion would
-    /// otherwise have been delivered twice — a controller invariant violation. The accounting emit +
-    /// slot remove keeps the engine in lockstep under that defensive case.
-    ///
-    /// In production the slot is `Slot::default()` (or absent) — never carries pending — so the
-    /// unconditional `slots.remove` here drops no live state. `pending` becomes reachable only via
-    /// `handle_submit`, which is on the same single controller thread; the stale-completion path is
-    /// a no-op against that arm.
-    fn terminate_stale(&mut self, completion: EffectCompletion) {
-        // `key` is `Copy`; snapshot before the envelope moves into the wire send so the slot-remove
-        // below stays addressable.
-        let key = completion.key;
-        // Same drop-on-disconnect policy as [`Self::terminate_plan`] — see that site's rustdoc for
-        // the cross-actor symmetry rationale.
-        let _ = self.engine.send(completion);
+        self.finish(plan, outcome);
         self.slots.remove(&key);
+    }
+
+    fn take_running(&mut self, key: DedupKey) -> Option<Plan> {
+        self.slots.get_mut(&key).and_then(|slot| slot.live.take_running())
+    }
+
+    /// Spawns `plan`'s step at its cursor. A step that cannot start fails there and then, and the
+    /// failure takes the step's edge as a reaped outcome would: on to the step it names, spawned
+    /// the same way, or to the plan's end. Edges point forward, so the loop ends within the program.
+    fn spawn(&mut self, mut plan: Plan, mut permit: Permit) {
+        loop {
+            match self.spawn_step(&plan, permit) {
+                Ok(job) => {
+                    let slot =
+                        self.slots.get_mut(&plan.key()).expect("a plan's slot outlives the plan");
+                    slot.live = Live::Running(Running { job, plan });
+                    return;
+                }
+                Err(cause) => tracing::warn!(
+                    key = ?plan.key(),
+                    cursor = plan.cursor,
+                    ?cause,
+                    "synthesised EffectOutcome::Failed (the step could not start); dispatching on its on_failed edge",
+                ),
+            }
+            let Some(next) = self.advance(plan, EffectOutcome::Failed(Termination::Internal))
+            else {
+                return;
+            };
+            (plan, permit) = next;
+        }
+    }
+
+    /// Takes the edge `outcome` selects out of `plan`'s step: to the plan's end, or to the step it
+    /// names — handed back with a permit to spawn it on, or parked until one frees.
+    #[must_use]
+    fn advance(&mut self, mut plan: Plan, outcome: EffectOutcome) -> Option<(Plan, Permit)> {
+        let outcome = match plan.op().target(&outcome) {
+            BranchTarget::Terminate => outcome,
+            // "Branch, not guard": a predicate's own outcome never reaches the plan's end.
+            BranchTarget::Escape => EffectOutcome::Ok,
+            BranchTarget::Continue(step) => {
+                plan.cursor = step.get();
+                return match self.permits.try_acquire() {
+                    Some(permit) => Some((plan, permit)),
+                    None => {
+                        self.park(plan);
+                        None
+                    }
+                };
+            }
+        };
+        let key = plan.key();
+        self.finish(plan, outcome);
+        self.reopen(key);
+        None
+    }
+
+    /// Ends `plan` with `outcome`, the one place a plan ends: its completion is sent, its diff file
+    /// unlinked and its Sub's place at the gate given back. Its slot is the caller's.
+    fn finish(&mut self, plan: Plan, outcome: EffectOutcome) {
+        let Plan { effect, diff, hold, .. } = plan;
+        // A closed sink means the engine is gone; the run sees it through its own exits and stops.
+        let _ = self.engine.send(EffectCompletion::of(&effect, outcome));
+        drop(diff);
+        self.gate.release(hold);
+    }
+
+    /// The slot of a plan that ran to its end serves its pending Effect next, or goes.
+    fn reopen(&mut self, key: DedupKey) {
+        let slot = self.slots.get_mut(&key).expect("a plan's slot outlives the plan");
+        if slot.pending.is_some() {
+            slot.enqueue(key, &mut self.ready_queue);
+        } else {
+            self.slots.remove(&key);
+        }
+    }
+
+    /// Parks `plan` in its slot until a permit frees; the slot is queued for the pump.
+    fn park(&mut self, plan: Plan) {
+        let key = plan.key();
+        let slot = self.slots.get_mut(&key).expect("a plan's slot outlives the plan");
+        slot.live = Live::Parked(plan);
+        slot.enqueue(key, &mut self.ready_queue);
     }
 
     /// Spawn ready slots while permits + per-Sub gates allow.
     ///
-    /// Two arms per slot:
-    ///
-    /// - **Plan-continue** (`slot.plan_continue.is_some()`): the slot holds an in-flight plan's next
-    ///   step, deferred at reap time on permit unavailability. Bypasses the per-Sub gate
-    ///   (continuation of an admitted plan; never racing another plan for the Sub by construction).
-    ///   Permit gate still applies.
-    /// - **Fresh plan** (`slot.pending.is_some()`, `plan_continue` empty): per-Sub gate, then permit
-    ///   gate, then [`Self::start_plan`].
-    ///
-    /// Items blocked by either gate are deferred to a transient buffer and restored at end so FIFO
-    /// is preserved across pump invocations. The blocked-buffer logic is per-arm: a permit-blocked
-    /// plan-continue short-circuits the loop the same way a permit-blocked fresh plan does, since
-    /// both contend for the same global semaphore.
+    /// A parked plan holds its Sub's place already, so only the permit cap stops it; a fresh one,
+    /// started from the slot's `pending`, waits while its Sub's place is taken. Items blocked by
+    /// either gate are deferred to a transient buffer and restored at end so FIFO is preserved across
+    /// pump invocations; a key short of a permit defers every key behind it too, since all contend
+    /// for the same semaphore.
     fn pump(&mut self) {
         debug_assert!(
             self.blocked_scratch.is_empty(),
             "blocked_scratch must be empty at pump entry; previous call must have drained it",
         );
         while let Some(key) = self.ready_queue.pop_front() {
-            let sub = sub_of_key(&key);
             let Some(slot) = self.slots.get_mut(&key) else {
                 continue;
             };
-
-            // Plan-continue: bypass per-Sub gate.
-            if slot.plan_continue.is_some() {
-                let Some(permit) = self.permits.try_acquire() else {
-                    self.blocked_scratch.push_back(key);
-                    while let Some(k) = self.ready_queue.pop_front() {
-                        self.blocked_scratch.push_back(k);
-                    }
-                    break;
-                };
-                slot.in_ready_queue = false;
-                let cont =
-                    slot.plan_continue.take().expect("plan_continue checked Some directly above");
-                self.spawn_continuation(key, sub, cont, permit);
-                continue;
-            }
-
-            // Fresh plan: per-Sub gate.
-            if self.running_subs.contains(&sub) {
+            if matches!(slot.live, Live::Idle) && self.gate.is_held(key.sub()) {
                 self.blocked_scratch.push_back(key);
                 continue;
             }
-            // Global gate.
             let Some(permit) = self.permits.try_acquire() else {
-                // No more permits this round; defer this and the remaining queued items (FIFO
-                // preserved).
                 self.blocked_scratch.push_back(key);
-                while let Some(k) = self.ready_queue.pop_front() {
-                    self.blocked_scratch.push_back(k);
-                }
+                self.blocked_scratch.extend(self.ready_queue.drain(..));
                 break;
             };
             slot.in_ready_queue = false;
-            let effect = slot.pending.take().expect(
-                "popped slot carries pending (plan_continue branch handled the alternative)",
-            );
-            self.start_plan(key, sub, Arc::new(effect), permit);
+            match std::mem::take(&mut slot.live) {
+                Live::Parked(plan) => self.spawn(plan, permit),
+                Live::Idle => {
+                    let effect =
+                        slot.pending.take().expect("a queued idle slot holds its pending Effect");
+                    self.start_plan(effect, permit);
+                }
+                Live::Running(_) => unreachable!("a slot running a step is never queued"),
+            }
         }
         // Drain (don't consume) so the deque retains its capacity for the next pump. The flag is
         // already true (we set it when we pushed and only cleared it on successful spawn). Re-stamp
@@ -722,175 +505,60 @@ impl<'a> ActuatorState<'a> {
         }
     }
 
-    /// Start a plan: materialise the diff tmp file (if needed), insert the Sub into the per-Sub gate,
-    /// spawn instruction 0 with the given permit.
-    ///
-    /// **The per-Sub gate is inserted unconditionally** before the spawn attempt — predicate
-    /// spawn-failure semantics may continue the plan via [`Self::advance_or_terminate`], and any
-    /// in-progress continuation needs the per-Sub gate to hold same-Sub fresh plans behind it. On
-    /// failure, the dispatch loop's terminate arms remove the Sub via [`Self::terminate_plan`]; the
-    /// controller is single-threaded so the insert-then-remove is atomic from any observer's
-    /// perspective.
-    ///
-    /// On spawn failure, routes through [`Self::advance_or_terminate`] with a synthesised
-    /// `EffectOutcome::Failed`. The dispatcher reads op 0's `on_failed` edge — propagates the synth
-    /// Failed when the edge is `Terminate` (Exec/Pipe stop-on-failure), jumps to the named slot when
-    /// the edge is `Continue` (a predicate's else-branch), or terminates Ok when the edge is `Escape`
-    /// (a predicate with no else).
-    ///
-    /// `effect` is taken by value so the caller (pump) hands off the freshly-constructed
-    /// `Arc<Effect>` and forgets about it; on success the Arc is cloned into [`Slot::running`], on
-    /// failure it drops or moves into the advance loop. Passing by reference would force pump to
-    /// keep the Arc alive past the call for no reason.
-    fn start_plan(&mut self, key: DedupKey, sub: SubId, effect: Arc<Effect>, permit: Permit) {
-        // Materialise the diff tmp file before the first instruction's spawn so the resolver can
-        // slot SPECTER_DIFF_PATH into its alphabetical position. Best-effort: on write failure
-        // proceed with `None`, the resolver omits the env var. The handle is shared across every
-        // step of the plan via `Arc<DiffTmpFile>`; `DiffTmpFile::drop` unlinks the file when the
-        // last co-owner is dropped at plan terminus.
-        let diff_tmp: Option<Arc<DiffTmpFile>> = effect.diff().and_then(|diff| {
-            match DiffTmpFile::create(
+    /// Starts `effect`'s plan with `permit`: its diff file is written and its Sub's place at the
+    /// gate taken before the first step spawns, since a step that cannot start may still hand the
+    /// plan on to a later step.
+    fn start_plan(&mut self, effect: Effect, permit: Permit) {
+        // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
+        let diff = effect.diff().and_then(|diff| {
+            DiffTmpFile::create(
                 &self.actuator.temp_dir,
                 self.actuator.pid,
                 effect.correlation,
                 diff,
-            ) {
-                Ok(handle) => Some(Arc::new(handle)),
-                Err(e) => {
-                    tracing::warn!(
-                        correlation = ?effect.correlation,
-                        ?e,
-                        "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
-                    );
-                    None
-                }
-            }
+            )
+            .inspect_err(|e| {
+                tracing::warn!(
+                    correlation = ?effect.correlation,
+                    ?e,
+                    "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
+                );
+            })
+            .ok()
         });
-
-        // Per-Sub gate insert symmetric with `terminate_plan`'s remove. The pump's gate
-        // (`running_subs.contains` in the fresh-plan arm) blocks any other start_plan for this Sub
-        // until the live plan terminates, so the insert is structurally first-of-its-kind.
-        // `BTreeSet::insert` returning `false` would mean the pump dispatched a fresh plan past its
-        // own gate — a controller bug, tripwired here.
-        let inserted = self.running_subs.insert(sub);
-        debug_assert!(
-            inserted,
-            "per-Sub gate violation: start_plan for Sub already in running_subs",
-        );
-        match self.spawn_step_with_permit(&key, sub, &effect, 0, diff_tmp.as_ref(), permit) {
-            Ok(()) => {}
-            Err(cause) => {
-                // OS spawn / resolver / wait-thread failure at the first instruction. Hand off to
-                // the dispatch loop with synthesised Failed — a predicate at cursor 0 still jumps
-                // to its else-branch via this path. The typed `cause` discriminant accompanies the
-                // synth in the operator log so triage can correlate this decision with the cause-side
-                // error line above.
-                tracing::warn!(
-                    ?key,
-                    cursor = 0,
-                    ?cause,
-                    "synthesised EffectOutcome::Failed at plan start; dispatching on op 0's on_failed edge",
-                );
-                self.advance_or_terminate(
-                    EffectCompletion {
-                        sub,
-                        key,
-                        outcome: EffectOutcome::Failed(Termination::Internal),
-                    },
-                    effect,
-                    diff_tmp,
-                    0,
-                );
-            }
-        }
+        let hold = self.gate.take(effect.sub);
+        self.spawn(Plan { effect, cursor: 0, diff, hold }, permit);
     }
 
-    /// Spawn the next instruction of a plan that was deferred via [`Slot::plan_continue`]. Distinct
-    /// from [`Self::start_plan`]: no per-Sub gate insert (already held since the original
-    /// `start_plan`), no tmp materialisation (path inherited from the `PlanContinuation`).
-    ///
-    /// On spawn failure, routes through [`Self::advance_or_terminate`] — predicate spawn-failure at
-    /// the continuation's cursor jumps to its else-branch, exec/pipe spawn-failure propagates to
-    /// plan terminus. Either way the per-Sub gate (held since the original `start_plan`) is released
-    /// at terminate, and any subsequent advance reuses the inherited tmp path.
-    fn spawn_continuation(
-        &mut self, key: DedupKey, sub: SubId, cont: PlanContinuation, permit: Permit,
-    ) {
-        let PlanContinuation { effect, cursor, diff_tmp } = cont;
-        match self.spawn_step_with_permit(&key, sub, &effect, cursor, diff_tmp.as_ref(), permit) {
-            Ok(()) => {}
-            Err(cause) => {
-                tracing::warn!(
-                    ?key,
-                    cursor,
-                    ?cause,
-                    "synthesised EffectOutcome::Failed at plan continuation; dispatching on op's on_failed edge",
-                );
-                self.advance_or_terminate(
-                    EffectCompletion {
-                        sub,
-                        key,
-                        outcome: EffectOutcome::Failed(Termination::Internal),
-                    },
-                    effect,
-                    diff_tmp,
-                    cursor,
-                );
-            }
-        }
-    }
-
-    /// Acquire-and-spawn helper used by the reap-time advance branch.
-    ///
-    /// Returns:
-    /// - `Ok(())` — instruction is in flight (slot.running installed, wait thread alive).
-    /// - `Err(SpawnError::Deferred)` — permit semaphore was at capacity; caller defers via
-    ///   [`Slot::plan_continue`].
-    /// - `Err(SpawnError::Failed(cause))` — OS-level spawn, resolver, or wait-thread startup failed;
-    ///   caller terminates the plan with synthesised `EffectOutcome::Failed` and logs `cause` at
-    ///   the synth site.
-    ///
-    /// The Deferred branch returns before consuming any of the borrowed inputs — caller-owned values
-    /// stay live for the `PlanContinuation` hand-off. `SpawnFailureCause` is lifted into the wider
-    /// [`SpawnError::Failed`] variant via `map_err` — the inner [`Self::spawn_step_with_permit`]
-    /// cannot defer (its permit is already acquired), so its return type is the tighter `Result<(),
-    /// SpawnFailureCause>`.
-    fn try_spawn_step(
-        &mut self, key: &DedupKey, sub: SubId, effect: &Arc<Effect>, cursor: u32,
-        diff_tmp: Option<&Arc<DiffTmpFile>>,
-    ) -> Result<(), SpawnError> {
-        let Some(permit) = self.permits.try_acquire() else {
-            return Err(SpawnError::Deferred);
-        };
-        self.spawn_step_with_permit(key, sub, effect, cursor, diff_tmp, permit)
-            .map_err(SpawnError::Failed)
-    }
-
-    /// Spawn one op of a plan with a pre-acquired permit; on success its [`RunningJob`] is installed
-    /// and its wait thread drives the next reap.
+    /// Spawns `plan`'s step at its cursor, the step holding `permit` until its reap, and starts the
+    /// wait thread that reports its end. The caller installs the plan as its slot's running one
+    /// before the controller next reads its reap receiver, so the thread's `Reaped` cannot arrive
+    /// first. A step that cannot start leaves nothing running, and its `permit` is released when
+    /// this returns.
     ///
     /// Every stage of the op ([`SpawnBody::stages`](specter_core::program::SpawnBody::stages); an
     /// exec is one) resolves against one `now`, so a pipe's stages agree on `${specter.time}` — the
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
     /// spawns no stage of its step.
-    ///
-    /// The job is installed once its wait thread is alive: the controller reads `reap_rx` only after
-    /// this returns, so the thread's `Reaped` cannot reach it first. On any failure the permit drops,
-    /// with this call or with the thread's closure.
-    fn spawn_step_with_permit(
-        &mut self, key: &DedupKey, sub: SubId, effect: &Arc<Effect>, cursor: u32,
-        diff_tmp: Option<&Arc<DiffTmpFile>>, permit: Permit,
-    ) -> Result<(), SpawnFailureCause> {
+    fn spawn_step(&self, plan: &Plan, permit: Permit) -> Result<Job, SpawnFailureCause> {
+        let key = plan.key();
+        let cursor = plan.cursor;
         let now = SystemTime::now();
-        let cwd = resolve::compute_cwd(effect);
-        let diff_path = diff_tmp.map(|tmp| tmp.path());
-        let stages = effect.program.ops()[cursor as usize].body().stages();
+        let cwd = resolve::compute_cwd(&plan.effect);
+        let diff_path = plan.diff.as_ref().map(DiffTmpFile::path);
+        let stages = plan.op().body().stages();
 
         let specs = stages
             .iter()
             .map(|stage| {
-                resolve::resolve_stage(effect, stage, now, diff_path, &self.actuator.env_snapshot)
+                resolve::resolve_stage(
+                    &plan.effect,
+                    stage,
+                    now,
+                    diff_path,
+                    &self.actuator.env_snapshot,
+                )
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| {
@@ -907,7 +575,7 @@ impl<'a> ActuatorState<'a> {
         // finds its stage reaped at the deadline.
         for (stage, (exec, child)) in stages.iter().zip(&children).enumerate() {
             if let Some(deadline) = exec.timeout() {
-                let ctx = TimerContext { key: *key, cursor, stage, pid: child.pid };
+                let ctx = TimerContext { key, cursor, stage, pid: child.pid };
                 timer::arm_timer(
                     deadline,
                     self.actuator.shutdown_grace,
@@ -917,32 +585,21 @@ impl<'a> ActuatorState<'a> {
             }
         }
 
-        let SpawnHandles { pid, waiter, signaler } = pipe::join(*key, children);
+        let SpawnHandles { pid, waiter, signaler } = pipe::join(key, children);
         let wait_thread = thread::Builder::new()
             // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid whole.
             .name(format!("act-job-{pid}"))
             .spawn({
-                let (key, signaler, reap_tx) = (*key, Arc::clone(&signaler), self.reap_tx.clone());
-                move || wait_loop(waiter, &*signaler, key, sub, permit, &reap_tx)
+                let (signaler, reap_tx) = (Arc::clone(&signaler), self.reap_tx.clone());
+                move || wait_loop(waiter, &*signaler, key, permit, &reap_tx)
             });
         if let Err(e) = wait_thread {
             tracing::error!(?key, cursor, pid, ?e, "wait thread spawn failed; killing the step");
             reap_orphan(&*signaler, pid);
             return Err(SpawnFailureCause::WaitThread);
         }
-        let slot = self
-            .slots
-            .get_mut(key)
-            .expect("slot present at install (single-threaded controller just dispatched here)");
-        slot.running = Some(RunningJob {
-            pid,
-            signaler,
-            effect: Arc::clone(effect),
-            cursor,
-            diff_tmp: diff_tmp.map(Arc::clone),
-        });
         tracing::debug!(?key, cursor, pid, stages = stages.len(), "spawned step");
-        Ok(())
+        Ok(Job { pid, signaler })
     }
 }
 
@@ -950,14 +607,22 @@ impl Drop for ActuatorState<'_> {
     /// The panic net. A `run` unwinding past its shutdown drops its state here with every job still
     /// running, and a shutdown whose last drain timed out leaves the jobs it could not reap. Each
     /// is sent SIGTERM then SIGKILL at once, so its wait thread's `waitpid` returns and the kernel
-    /// reaps what is left; the grace and the drain are the shutdown's.
+    /// reaps what is left; the grace and the drain are the shutdown's. Every plan still live, running
+    /// or parked, is abandoned: its gate and its engine sink end with the state.
     fn drop(&mut self) {
-        for job in self.running() {
-            if let Err(e) = job.signaler.signal_term() {
-                tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGTERM failed");
-            }
-            if let Err(e) = job.signaler.signal_kill() {
-                tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGKILL failed");
+        for slot in self.slots.values_mut() {
+            match std::mem::take(&mut slot.live) {
+                Live::Running(Running { job, plan }) => {
+                    if let Err(e) = job.signaler.signal_term() {
+                        tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGTERM failed");
+                    }
+                    if let Err(e) = job.signaler.signal_kill() {
+                        tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGKILL failed");
+                    }
+                    plan.abandon();
+                }
+                Live::Parked(plan) => plan.abandon(),
+                Live::Idle => {}
             }
         }
     }
@@ -978,7 +643,7 @@ fn reap_orphan(signaler: &dyn ChildSignaler, pid: u32) {
 }
 
 /// Wait-thread body. Block on `waiter.wait()`; on return, publish the dead-ratchet backstop, release
-/// the permit, and send a `Reaped` to the controller.
+/// the permit, and send a [`Reaped`] to the controller.
 ///
 /// Three orderings are load-bearing:
 ///
@@ -994,22 +659,17 @@ fn reap_orphan(signaler: &dyn ChildSignaler, pid: u32) {
 ///    pipe's signaler is its [`crate::pipe::CombinedSignaler`], so the call reaches every stage's
 ///    flag; each stage's own thread inside [`crate::pipe::PipeWaiter`] backstops its stage as well.
 ///
-/// 3. Permit release precedes reap notification. Spawns for *other* Subs can dispatch immediately
-///    on the freed permit even if the reap channel is briefly saturated. Spawns for the *same* Sub
-///    still wait for the controller to drop `sub` from `running_subs` when it processes the `Reaped`
-///    — by design (per-Sub serialization). The brief stale-membership window between `drop(permit)`
-///    and `handle_reap` is benign: same-Sub items defer one extra pump cycle, no over-spawning.
+/// 3. Permit release precedes the report. Spawns for *other* Subs can dispatch immediately on the
+///    freed permit even if the reap channel is briefly saturated. Spawns for the *same* Sub still
+///    wait for the controller to end the plan and give back its place at the gate when it handles
+///    the `Reaped` — by design (per-Sub serialization). The brief window between `drop(permit)` and
+///    `handle_reap` is benign: same-Sub items defer one extra pump cycle, no over-spawning.
 ///
-/// **Tmp-file cleanup is NOT this thread's responsibility.** The diff tmp file lives for the whole
-/// plan (multiple steps may read it) — the wait thread carries no `Arc<DiffTmpFile>` co-owner. The
-/// controller's `Slot::running` / `Slot::plan_continue` are the canonical co-owners; on plan terminus
-/// the last Arc drops at [`ActuatorState::advance_or_terminate`] /
-/// [`ActuatorState::handle_reap_drop`] function exit and [`crate::tmp::DiffTmpFile::drop`] unlinks.
-/// A wait-thread panic-unwind caught here cannot trigger an early unlink because no Arc lives on
-/// this side of the channel.
+/// The thread holds nothing of the plan: the plan, its diff file with it, stays on the controller,
+/// which ends it, so a wait-thread panic caught here cannot unlink the file early.
 fn wait_loop(
-    waiter: Box<dyn ChildWaiter>, signaler: &dyn ChildSignaler, key: DedupKey, sub: SubId,
-    permit: Permit, reap_tx: &Sender<EffectCompletion>,
+    waiter: Box<dyn ChildWaiter>, signaler: &dyn ChildSignaler, key: DedupKey, permit: Permit,
+    reap_tx: &Sender<Reaped>,
 ) {
     let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| waiter.wait())) {
         Ok(Ok(o)) => o,
@@ -1027,34 +687,25 @@ fn wait_loop(
     // for the full ordering contract.
     signaler.mark_dead();
     drop(permit);
-    if let Err(e) = reap_tx.send(EffectCompletion { sub, key, outcome }) {
-        // The controller has shut down ahead of us (post-shutdown orphan: shutdown's drain closed
-        // `reap_rx`; the wait thread is the only `Reaped` writer). The reap is no longer interesting
-        // — emit at `debug!` so a future refactor that splits the controller / reap-channel lifetime
-        // is observable in operator logs instead of silently swallowed.
+    if let Err(e) = reap_tx.send(Reaped { key, outcome }) {
+        // The controller has shut down ahead of us (post-shutdown orphan: the run's reap receiver
+        // dropped with it; the wait thread is the only `Reaped` writer). The reap is no longer
+        // interesting — emit at `debug!` so a future refactor that splits the controller /
+        // reap-channel lifetime is observable in operator logs instead of silently swallowed.
         tracing::debug!(?key, ?e, "reap_tx send after controller exit");
-    }
-}
-
-#[inline]
-pub(crate) const fn sub_of_key(key: &DedupKey) -> SubId {
-    match *key {
-        DedupKey::PerFile { sub, .. } | DedupKey::Subtree { sub, .. } => sub,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Direct tests for [`ActuatorState::reap_pump`] and [`ActuatorState::handle_reap_drop`] — the
-    //! teardown entries that both the success and failure spawn paths route through. The
-    //! synth-Reap-equivalent paths (spawn-failure inline and wait-thread-spawn-failure inline) are
-    //! exercised here against pre-loaded state, since neither has a fault-injection seam in the
-    //! controller harness.
+    //! The state machine driven through its handlers, against the testkit spawner: what each handler
+    //! leaves in the slots, the gate and the queue, which the controller harness in `pool.rs` cannot
+    //! see.
     use super::super::{SHUTDOWN_GRACE, SubprocessActuator};
-    use super::{ActuatorState, PlanContinuation, RunningJob, Slot};
+    use super::{ActuatorState, Live, Plan, Reaped, Slot};
     use crate::env::EnvSnapshot;
-    use crate::spawner::{ChildSignaler, ChildWaiter, Spawner, StageSpec};
-    use crate::testkit::MockSpawner;
+    use crate::spawner::{ChildWaiter, Spawner, StageSpec};
+    use crate::testkit::{MockSpawner, SignalRecord};
     use crate::{EffectCompleteSender, SendError};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
@@ -1068,7 +719,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     const fn nz(n: usize) -> NonZeroUsize {
         NonZeroUsize::new(n).expect("test setup: n must be non-zero")
@@ -1112,38 +763,43 @@ mod tests {
         }
 
         /// A state over the rig, and the receiver its wait threads report on.
-        fn state(&self) -> (ActuatorState<'_>, Receiver<EffectCompletion>) {
+        fn state(&self) -> (ActuatorState<'_>, Receiver<Reaped>) {
             let (reap_tx, reap_rx) = bounded(64);
             (ActuatorState::new(&self.actuator, &self.spawner, &self.engine, reap_tx), reap_rx)
         }
-    }
 
-    fn unique_sub_id(seed: u64) -> SubId {
-        use slotmap::KeyData;
-        SubId::from(KeyData::from_ffi(seed))
-    }
+        /// The pid of the `n`th process spawned, counting from 0.
+        fn pid(&self, n: usize) -> u32 {
+            self.spawner.spawns()[n].pid
+        }
 
-    fn unique_resource_id(seed: u64) -> ResourceId {
-        use slotmap::KeyData;
-        ResourceId::from(KeyData::from_ffi(seed))
-    }
+        /// Ends process `pid` with `outcome`, and returns the report its step's wait thread sends
+        /// once it has released the step's permit.
+        fn reap(&self, reaped: &Receiver<Reaped>, pid: u32, outcome: EffectOutcome) -> Reaped {
+            self.spawner.complete(pid, outcome).expect("a spawned pid");
+            reaped.recv_timeout(Duration::from_secs(5)).expect("the step's wait thread reports")
+        }
 
-    fn unique_profile_id(seed: u64) -> ProfileId {
-        use slotmap::KeyData;
-        ProfileId::from(KeyData::from_ffi(seed))
+        /// The next completion the engine was sent.
+        fn completion(&self) -> EffectCompletion {
+            match self.completions.try_recv() {
+                Ok(Input::EffectComplete(completion)) => completion,
+                other => panic!("expected a completion; got {other:?}"),
+            }
+        }
     }
 
     fn perfile_key(sub_seed: u64, profile_seed: u64, res_seed: u64) -> DedupKey {
+        use slotmap::KeyData;
         DedupKey::PerFile {
-            sub: unique_sub_id(sub_seed),
-            profile: unique_profile_id(profile_seed),
-            resource: unique_resource_id(res_seed),
+            sub: SubId::from(KeyData::from_ffi(sub_seed)),
+            profile: ProfileId::from(KeyData::from_ffi(profile_seed)),
+            resource: ResourceId::from(KeyData::from_ffi(res_seed)),
         }
     }
 
     /// Program with `n` literal `/bin/true` Exec ops chained on `on_ok = Continue` (final op `on_ok =
-    /// Escape`); every `on_failed = Terminate`. Used by tests that exercise multi-op advance /
-    /// terminate.
+    /// Escape`); every `on_failed = Terminate`.
     fn n_step_program(n: usize) -> Arc<ActionProgram> {
         assert!(n >= 1, "n_step_program requires at least one step");
         let mut b = ProgramBuilder::new();
@@ -1166,19 +822,15 @@ mod tests {
         Arc::new(b.build().unwrap())
     }
 
-    fn dummy_effect(key: DedupKey, target: ResourceId, corr: u64) -> Effect {
-        dummy_effect_with_steps(key, target, corr, 1)
-    }
-
-    fn dummy_effect_with_steps(
-        key: DedupKey, target: ResourceId, corr: u64, steps: usize,
-    ) -> Effect {
-        // Every caller passes a `perfile_key(N, N, N)` whose `resource` equals the `target` (both
-        // `unique_resource_id(N)`), so the derived `key()` reproduces the original `perfile_key`.
+    /// A per-file Effect under `key`, its program `steps` long, its correlation `corr`.
+    fn effect(key: DedupKey, corr: u64, steps: usize) -> Effect {
+        let DedupKey::PerFile { sub, profile, resource } = key else {
+            unreachable!("the tests key per-file Effects alone");
+        };
         let common = EffectCommon {
-            sub: key.sub(),
-            profile: key.profile(),
-            anchor: target,
+            sub,
+            profile,
+            anchor: resource,
             correlation: CorrelationId::from(corr),
             forced: false,
             sub_name: CompactString::new(""),
@@ -1187,51 +839,28 @@ mod tests {
             anchor_kind: ResourceKind::Dir,
             exclude: Arc::from(Vec::<CompactString>::new()),
         };
-        Effect::per_file(common, target, CompactString::new(""), Arc::new(Diff::default()))
+        Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
     }
 
-    /// Counts SIGTERM / SIGKILL / reap_blocking invocations; never errors. Shared across `RunningJob`
-    /// constructions in tests so teardown assertions can distinguish which signaler methods fired
-    /// (e.g. the wait-thread-spawn-failure recovery test asserts both `kill` and `reap` bumped by 1).
-    #[derive(Default)]
-    struct CountingSignaler {
-        term: AtomicUsize,
-        kill: AtomicUsize,
-        reap: AtomicUsize,
-    }
-    impl ChildSignaler for CountingSignaler {
-        fn signal_term(&self) -> io::Result<()> {
-            self.term.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn signal_kill(&self) -> io::Result<()> {
-            self.kill.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn reap_blocking(&self) -> io::Result<()> {
-            self.reap.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn is_dead(&self) -> bool {
-            // The counted fixture has no `dead` flag: tests using it never exercise paths that probe
-            // completion. Returning `false` keeps the per-step timer's `is_dead` short-circuit inert
-            // under these tests — the timer's signal path is what's being asserted, not the
-            // short-circuit.
-            false
-        }
-        fn mark_dead(&self) {
-            // No-op: paired with the always-`false` `is_dead` above. The lifecycle ratchet is
-            // intentionally inert in this fixture so signal-count assertions don't get masked by
-            // the wait-thread / wrapper backstops that publish here on a real signaler. Tests using
-            // this fixture don't drive [`super::wait_loop`] and never observe `is_dead == true`, so
-            // leaving both methods inert is the consistent shape.
-        }
+    /// One process, spawned by `spawner`, for the tests that drive its handles by hand.
+    fn spawn_one(spawner: &MockSpawner) -> crate::spawner::SpawnHandles {
+        let stage =
+            StageSpec { program: "/bin/true".to_owned(), args: Vec::new(), env: Vec::new() };
+        spawner.spawn(&[stage], Path::new("/")).expect("spawn").remove(0)
     }
 
-    /// Build a stub `RunningJob` that mimics a freshly-spawned step of a single-step plan. Counted
-    /// signaler shared so tests can assert no SIGTERM/SIGKILL during pure-state teardown.
-    fn stub_running_job(effect: Arc<Effect>, signaler: Arc<CountingSignaler>) -> RunningJob {
-        RunningJob { pid: 99_999, signaler, effect, cursor: 0, diff_tmp: None }
+    /// Starts a two-step plan under `key` and leaves it parked: its first step is reaped Ok after
+    /// the permit that step freed went to another plan. Returns that permit, which the caller holds.
+    fn park_two_step_plan(
+        rig: &Rig, state: &mut ActuatorState<'_>, reaped: &Receiver<Reaped>, key: DedupKey,
+        corr: u64, step0: usize,
+    ) -> crate::permits::Permit {
+        state.handle_submit(effect(key, corr, 2));
+        let report = rig.reap(reaped, rig.pid(step0), EffectOutcome::Ok);
+        let taken = state.permits.try_acquire().expect("step 0's permit is free");
+        state.handle_reap(report);
+        assert!(matches!(state.slots[&key].live, Live::Parked(_)), "the plan parks");
+        taken
     }
 
     // ---------- wait-thread-spawn-failure recovery ----------
@@ -1240,24 +869,15 @@ mod tests {
     /// went with the thread's closure, so the reap is the only one it gets.
     #[test]
     fn reap_orphan_kills_then_reaps() {
-        let signaler = CountingSignaler::default();
+        let spawner = MockSpawner::new();
+        let child = spawn_one(&spawner);
 
-        super::reap_orphan(&signaler, 99_999);
+        super::reap_orphan(&*child.signaler, child.pid);
 
         assert_eq!(
-            signaler.kill.load(Ordering::SeqCst),
-            1,
-            "orphan must receive exactly one SIGKILL",
-        );
-        assert_eq!(
-            signaler.reap.load(Ordering::SeqCst),
-            1,
-            "orphan must be synchronously reaped via waitpid",
-        );
-        assert_eq!(
-            signaler.term.load(Ordering::SeqCst),
-            0,
-            "recovery never sends SIGTERM; it's a hard-fail path",
+            spawner.signals(),
+            [SignalRecord::Kill(child.pid), SignalRecord::Reap(child.pid)],
+            "one SIGKILL, then a synchronous reap; never a SIGTERM",
         );
     }
 
@@ -1274,16 +894,18 @@ mod tests {
             }
         }
 
-        let key = perfile_key(60, 60, 60);
-        let sub = unique_sub_id(60);
-        let stage =
-            StageSpec { program: "/bin/true".to_owned(), args: Vec::new(), env: Vec::new() };
-        let child = MockSpawner::new().spawn(&[stage], Path::new("/")).expect("spawn").remove(0);
+        let child = spawn_one(&MockSpawner::new());
         let permits = crate::permits::Permits::new(nz(1));
         let permit = permits.try_acquire().expect("permit available");
         let (reap_tx, _reap_rx) = bounded(1);
 
-        super::wait_loop(Box::new(PanickingWaiter), &*child.signaler, key, sub, permit, &reap_tx);
+        super::wait_loop(
+            Box::new(PanickingWaiter),
+            &*child.signaler,
+            perfile_key(60, 60, 60),
+            permit,
+            &reap_tx,
+        );
 
         assert!(
             child.signaler.is_dead(),
@@ -1291,559 +913,167 @@ mod tests {
         );
     }
 
-    /// Stale-Reaped shape: slot exists with no running job and no paired per-Sub gate hold. The stale
-    /// arm routes through `terminate_stale` — emits EffectComplete with the reaped outcome, removes
-    /// the slot, and does not touch `running_subs` (no bump to undo).
+    // ---------- reaps ----------
+
+    /// A reap whose slot runs no plan names nothing — a breach of the one-report-per-step rule. It
+    /// sends nothing and moves nothing: not the slot it names, not a live plan of the same Sub at
+    /// another key, nor that plan's place at the gate.
     #[test]
-    fn reap_pump_stale_for_unspawned_slot_clears_state() {
+    fn a_reap_naming_no_running_plan_changes_nothing() {
         let rig = Rig::new(2);
         let (mut state, _reaped) = rig.state();
-        let key = perfile_key(1, 1, 1);
-        let sub = unique_sub_id(1);
-        state.slots.insert(key, Slot::default());
+        let (live, gated) = (perfile_key(20, 20, 1), perfile_key(20, 20, 2));
+        state.handle_submit(effect(live, 1, 1));
+        state.handle_submit(effect(gated, 2, 1)); // gated behind `live`, the same Sub's plan
 
-        state.reap_pump(EffectCompletion {
-            key,
-            sub,
-            outcome: EffectOutcome::Failed(Termination::Internal),
-        });
+        state.handle_reap(Reaped { key: gated, outcome: EffectOutcome::Ok });
 
-        assert!(state.slots.is_empty(), "slot removed");
-        assert!(
-            state.running_subs.is_empty(),
-            "stale arm did not touch running_subs (no paired bump to undo)",
-        );
-        assert!(state.ready_queue.is_empty());
-        match rig.completions.try_recv() {
-            Ok(Input::EffectComplete(c)) => {
-                assert_eq!(c.sub, sub);
-                assert_eq!(c.key, key);
-                assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
+        assert!(rig.completions.try_recv().is_err(), "nothing is sent");
+        assert!(matches!(state.slots[&live].live, Live::Running(_)), "the live plan runs on");
+        assert!(state.gate.is_held(live.sub()), "and keeps its Sub's place");
+        assert!(state.slots[&gated].pending.is_some(), "the named slot keeps its pending Effect");
+        assert_eq!(state.ready_queue, [gated]);
     }
 
-    /// Stale-completion against an empty slot for `Sub A`, while a live plan for the *same* `Sub A`
-    /// holds `running_subs` at a different (here unrelated) `DedupKey`. The stale arm must NOT touch
-    /// `running_subs` — clobbering the live plan's hold here would release the per-Sub gate
-    /// prematurely, letting a fresh same-Sub plan dispatch alongside the live one (violates the
-    /// per-Sub serialization invariant).
-    ///
-    /// This pins the `terminate_stale` contract: engine accounting emit + slot remove, no per-Sub
-    /// gate touch, no tmp cleanup. Co-located with the existing stale test so the pair documents
-    /// the two arms — empty-set and held-set — of the stale path.
+    /// A step that fails ends its plan with its outcome, its later steps never spawned; the plan's
+    /// slot goes with it and its Sub's place is given back, with no signal sent.
     #[test]
-    fn reap_pump_stale_does_not_release_per_sub_gate_for_live_plan() {
+    fn a_failed_step_ends_its_plan_with_its_outcome() {
         let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let stale_key = perfile_key(20, 20, 20);
-        let sub = unique_sub_id(20);
-        // Live plan holds the per-Sub gate (no slot here — the stale arm only inspects
-        // `running_subs`, not the live key).
-        state.running_subs.insert(sub);
-        state.slots.insert(stale_key, Slot::default());
-
-        state.reap_pump(EffectCompletion {
-            key: stale_key,
-            sub,
-            outcome: EffectOutcome::Failed(Termination::Internal),
-        });
-
-        assert!(!state.slots.contains_key(&stale_key), "stale slot removed");
-        assert!(
-            state.running_subs.contains(&sub),
-            "live plan's per-Sub gate hold preserved across stale Reaped",
-        );
-        match rig.completions.try_recv() {
-            Ok(Input::EffectComplete(c)) => {
-                assert_eq!(c.sub, sub);
-                assert_eq!(c.key, stale_key);
-                assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
-    }
-
-    /// Single-step plan, Failed outcome: terminal arm runs, signaler is dropped without sending
-    /// SIGTERM/SIGKILL (the child already died, we just got the reap), the per-Sub gate hold is
-    /// released, and the slot is removed.
-    #[test]
-    fn reap_pump_failed_single_step_decrements_and_removes() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(2, 2, 2);
-        let sub = unique_sub_id(2);
-        let res = unique_resource_id(2);
-        let signaler = Arc::new(CountingSignaler::default());
-        let effect = Arc::new(dummy_effect(key, res, 5));
-        let slot = Slot {
-            running: Some(stub_running_job(effect, Arc::clone(&signaler))),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
-
-        state.reap_pump(EffectCompletion {
-            key,
-            sub,
-            outcome: EffectOutcome::Failed(Termination::Internal),
-        });
-
-        assert!(state.slots.is_empty(), "slot removed");
-        assert!(state.running_subs.is_empty(), "per-Sub gate cleared");
-        assert_eq!(signaler.term.load(Ordering::SeqCst), 0, "no SIGTERM during teardown");
-        assert_eq!(signaler.kill.load(Ordering::SeqCst), 0, "no SIGKILL during teardown");
-        let _ = rig.completions.try_recv().expect("EffectComplete emitted");
-    }
-
-    /// Pump policy with non-empty pending re-queues the slot for the next pump cycle; running is
-    /// cleared but the slot stays alive so handle_submit's Latest coalesce continues to work.
-    #[test]
-    fn reap_pump_with_pending_requeues_for_respawn() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(3, 3, 3);
-        let sub = unique_sub_id(3);
-        let res = unique_resource_id(3);
-        let signaler = Arc::new(CountingSignaler::default());
-        let effect = Arc::new(dummy_effect(key, res, 7));
-        let slot = Slot {
-            running: Some(stub_running_job(effect, signaler)),
-            pending: Some(dummy_effect(key, res, 8)),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
-
-        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
-
-        let slot_after = state.slots.get(&key).expect("slot preserved with pending");
-        assert!(slot_after.running.is_none(), "running cleared");
-        assert!(slot_after.pending.is_some(), "pending preserved for re-spawn");
-        assert!(slot_after.in_ready_queue);
-        assert_eq!(
-            state.ready_queue.iter().collect::<Vec<_>>(),
-            vec![&key],
-            "key re-queued for next pump",
-        );
-        assert!(state.running_subs.is_empty());
-    }
-
-    /// Drop policy (shutdown phase) removes the slot regardless of pending; pending is silently
-    /// dropped, mirroring the `handle_reap_drop` shutdown contract.
-    #[test]
-    fn handle_reap_drop_removes_slot_even_with_pending() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(4, 4, 4);
-        let sub = unique_sub_id(4);
-        let res = unique_resource_id(4);
-        let signaler = Arc::new(CountingSignaler::default());
-        let effect = Arc::new(dummy_effect(key, res, 11));
-        let slot = Slot {
-            running: Some(stub_running_job(effect, signaler)),
-            pending: Some(dummy_effect(key, res, 12)),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
-
-        state.handle_reap_drop(EffectCompletion {
-            key,
-            sub,
-            outcome: EffectOutcome::Failed(Termination::Internal),
-        });
-
-        assert!(state.slots.is_empty(), "slot removed under Drop policy");
-        assert!(state.running_subs.is_empty());
-        assert!(state.ready_queue.is_empty(), "no re-queue under Drop");
-    }
-
-    // ---------- multi-step advance / terminate ----------
-
-    /// Step Ok and not last: `reap_pump` takes the running, calls try_spawn_step which acquires a
-    /// fresh permit and spawns instruction N+1. Slot.running is reinstalled with cursor incremented;
-    /// per-Sub gate stays held (one insert per program, not per instruction); no EffectComplete is
-    /// emitted.
-    #[test]
-    fn step_ok_not_last_advances_to_next_step() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(10, 10, 10);
-        let sub = unique_sub_id(10);
-        let res = unique_resource_id(10);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 3));
-        let signaler = Arc::new(CountingSignaler::default());
-        let slot = Slot {
-            running: Some(RunningJob {
-                pid: 100,
-                signaler: Arc::clone(&signaler) as Arc<dyn ChildSignaler>,
-                effect: Arc::clone(&effect),
-                cursor: 0,
-                diff_tmp: None,
-            }),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
-
-        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
-
-        assert_eq!(rig.spawner.spawns().len(), 1, "step 1 was spawned");
-        let slot_after = state.slots.get(&key).expect("slot preserved during advance");
-        let running = slot_after.running.as_ref().expect("running reinstalled");
-        assert_eq!(running.cursor, 1, "cursor advanced");
-        assert!(
-            state.running_subs.contains(&sub),
-            "per-Sub gate hold preserved across step advance",
-        );
-        assert!(rig.completions.try_recv().is_err(), "no EffectComplete emitted mid-plan");
-        // Drain the wait thread so the test doesn't hang on Drop.
-        rig.spawner.complete(running.pid, EffectOutcome::Ok).unwrap();
-    }
-
-    /// Step Failed mid-plan: terminal arm runs with the reaped Failed outcome — no advance attempted.
-    /// Counter decrements; EffectComplete emitted; slot removed.
-    #[test]
-    fn step_failed_mid_plan_terminates_without_advance() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
+        let (mut state, reaped) = rig.state();
         let key = perfile_key(11, 11, 11);
-        let sub = unique_sub_id(11);
-        let res = unique_resource_id(11);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 3));
-        let signaler = Arc::new(CountingSignaler::default());
-        let slot = Slot {
-            running: Some(RunningJob {
-                pid: 200,
-                signaler: Arc::clone(&signaler) as Arc<dyn ChildSignaler>,
-                effect: Arc::clone(&effect),
-                cursor: 0,
-                diff_tmp: None,
-            }),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
+        state.handle_submit(effect(key, 1, 3));
 
-        state.reap_pump(EffectCompletion {
-            key,
-            sub,
-            outcome: EffectOutcome::Failed(Termination::Exit(2)),
-        });
+        let failed = EffectOutcome::Failed(Termination::Exit(2));
+        state.handle_reap(rig.reap(&reaped, rig.pid(0), failed));
 
-        assert!(state.slots.is_empty(), "slot removed on terminal");
-        assert!(state.running_subs.is_empty(), "per-Sub gate cleared");
-        match rig.completions.try_recv() {
-            Ok(Input::EffectComplete(c)) => {
-                assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Exit(2))));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
+        let completion = rig.completion();
+        assert_eq!(completion.key, key);
+        assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Exit(2))));
+        assert_eq!(rig.spawner.spawns().len(), 1, "no later step spawns");
+        assert!(state.slots.is_empty(), "the slot goes with its plan");
+        assert!(!state.gate.is_held(key.sub()), "the Sub's place is given back");
+        assert!(rig.spawner.signals().is_empty(), "the job ended; nothing signals it");
     }
 
-    /// Last step Ok: terminal arm runs (no advance possible). Counter decrements; EffectComplete
-    /// emitted with Ok.
+    /// A step reaped Ok short of the last spawns the next one, in the same slot: the cursor moves,
+    /// the plan keeps its Sub's place, and nothing is sent mid-plan.
     #[test]
-    fn last_step_ok_terminates() {
+    fn a_step_ok_short_of_the_last_spawns_the_next() {
         let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(12, 12, 12);
-        let sub = unique_sub_id(12);
-        let res = unique_resource_id(12);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 3));
-        let signaler = Arc::new(CountingSignaler::default());
-        let slot = Slot {
-            running: Some(RunningJob {
-                pid: 300,
-                signaler: Arc::clone(&signaler) as Arc<dyn ChildSignaler>,
-                effect: Arc::clone(&effect),
-                cursor: 2, // last instruction (0-indexed) of a 3-instruction program
-                diff_tmp: None,
-            }),
-            ..Slot::default()
+        let (mut state, reaped) = rig.state();
+        let key = perfile_key(10, 10, 10);
+        state.handle_submit(effect(key, 1, 3));
+
+        state.handle_reap(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
+
+        assert_eq!(rig.spawner.spawns().len(), 2, "step 1 spawned");
+        let Live::Running(running) = &state.slots[&key].live else {
+            panic!("step 1 runs in the plan's slot");
         };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
-
-        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
-
-        assert!(state.slots.is_empty(), "slot removed after last step");
-        assert!(state.running_subs.is_empty());
-        match rig.completions.try_recv() {
-            Ok(Input::EffectComplete(c)) => {
-                assert!(matches!(c.outcome, EffectOutcome::Ok));
-            }
-            other => panic!("expected EffectComplete::Ok; got {other:?}"),
-        }
+        assert_eq!(running.plan.cursor, 1);
+        assert!(state.gate.is_held(key.sub()), "one place at the gate per plan, not per step");
+        assert!(rig.completions.try_recv().is_err(), "no completion mid-plan");
     }
 
-    /// Permit unavailable mid-program: try_spawn_step returns Deferred, the slot's plan_continue is
-    /// set to (effect, cursor+1, diff), the slot is queued for the next pump cycle, no EffectComplete
-    /// is emitted, the per-Sub gate stays held.
+    /// A step reaped Ok whose next finds no permit parks its plan, queued, at the next cursor, its
+    /// Sub's place kept and nothing sent. A submit for the key then replaces `pending` alone.
     #[test]
-    fn step_ok_not_last_with_no_permit_defers_via_plan_continue() {
-        // cap=1 with another job already holding the only permit.
+    fn a_step_reaped_with_no_permit_parks_its_plan() {
         let rig = Rig::new(1);
-        let (mut state, _reaped) = rig.state();
-        let _hold = state.permits.try_acquire().expect("acquire hogs the only permit");
+        let (mut state, reaped) = rig.state();
         let key = perfile_key(13, 13, 13);
-        let sub = unique_sub_id(13);
-        let res = unique_resource_id(13);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 2));
-        let signaler = Arc::new(CountingSignaler::default());
-        let slot = Slot {
-            running: Some(RunningJob {
-                pid: 400,
-                signaler: Arc::clone(&signaler) as Arc<dyn ChildSignaler>,
-                effect: Arc::clone(&effect),
-                cursor: 0,
-                diff_tmp: None,
-            }),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
+        let _taken = park_two_step_plan(&rig, &mut state, &reaped, key, 1, 0);
 
-        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
+        let Live::Parked(plan) = &state.slots[&key].live else { unreachable!("parked above") };
+        assert_eq!(plan.cursor, 1);
+        assert!(state.slots[&key].in_ready_queue);
+        assert_eq!(state.ready_queue, [key]);
+        assert!(state.gate.is_held(key.sub()), "a parked plan keeps its Sub's place");
+        assert!(rig.completions.try_recv().is_err(), "no completion while parked");
 
-        let slot_after = state.slots.get(&key).expect("slot preserved");
-        assert!(slot_after.running.is_none(), "running was taken");
-        let cont = slot_after.plan_continue.as_ref().expect("plan_continue installed");
-        assert_eq!(cont.cursor, 1, "deferred at instruction 1");
-        assert!(slot_after.in_ready_queue);
-        assert_eq!(state.ready_queue.iter().collect::<Vec<_>>(), vec![&key]);
-        assert!(state.running_subs.contains(&sub), "per-Sub gate hold preserved across deferral");
-        assert!(rig.completions.try_recv().is_err(), "no EffectComplete on deferral");
+        state.handle_submit(effect(key, 99, 1));
+        let slot = &state.slots[&key];
+        assert!(matches!(slot.live, Live::Parked(_)), "the parked plan is untouched");
+        assert_eq!(slot.pending.as_ref().map(|e| e.correlation), Some(CorrelationId::from(99)));
     }
 
-    /// `handle_submit` during plan_continue replaces pending only; plan_continue is left intact
-    /// (plan-atomicity invariant).
+    /// At shutdown a reap ends its plan on the step's own outcome, short of the last step or not,
+    /// and the slot goes with the pending Effect behind it.
     #[test]
-    fn submit_during_plan_continue_replaces_pending_only() {
+    fn a_reap_at_shutdown_ends_its_plan_and_drops_the_slot() {
+        let rig = Rig::new(2);
+        let (mut state, reaped) = rig.state();
+        let key = perfile_key(15, 15, 15);
+        state.handle_submit(effect(key, 1, 3));
+        state.handle_submit(effect(key, 2, 1));
+
+        state.handle_reap_drop(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
+
+        assert!(matches!(rig.completion().outcome, EffectOutcome::Ok));
+        assert_eq!(rig.spawner.spawns().len(), 1, "neither a later step nor `pending` spawns");
+        assert!(state.slots.is_empty() && state.ready_queue.is_empty());
+        assert!(!state.gate.is_held(key.sub()));
+    }
+
+    // ---------- the gate hold ----------
+
+    /// A plan dropped while its state lives, outside `finish`, would hold its Sub out of the pool
+    /// for good: its gate hold makes the drop loud.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "dropped before it ended")]
+    fn a_plan_dropped_outside_finish_is_loud() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let _hold = state.permits.try_acquire().expect("acquire");
-        let key = perfile_key(14, 14, 14);
-        let sub = unique_sub_id(14);
-        let res = unique_resource_id(14);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 2));
-        let slot = Slot {
-            plan_continue: Some(PlanContinuation {
-                effect: Arc::clone(&effect),
-                cursor: 1,
-                diff_tmp: None,
-            }),
-            in_ready_queue: true,
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.ready_queue.push_back(key);
-        state.running_subs.insert(sub);
+        let key = perfile_key(30, 30, 30);
+        let doomed = effect(key, 1, 1);
+        let hold = state.gate.take(doomed.sub);
+        let plan = Plan { effect: doomed, cursor: 0, diff: None, hold };
+        state.slots.insert(key, Slot { live: Live::Parked(plan), ..Slot::default() });
 
-        // Submit a new effect for the same key.
-        let new_effect = dummy_effect(key, res, 99);
-        state.handle_submit(new_effect);
-
-        let slot_after = state.slots.get(&key).expect("slot preserved");
-        let cont = slot_after.plan_continue.as_ref().expect("plan_continue NOT touched by submit");
-        assert_eq!(cont.cursor, 1);
-        let pending = slot_after.pending.as_ref().expect("pending set");
-        assert_eq!(pending.correlation, CorrelationId::from(99), "pending replaced by new submit");
+        state.slots.get_mut(&key).expect("the slot").live = Live::Idle;
     }
 
-    /// Drop policy mid-plan: terminal arm runs immediately with the reaped outcome; advance is
-    /// skipped under shutdown so subsequent steps are abandoned.
+    /// A state dropped with live plans — a job running, a plan parked — signals the job SIGTERM then
+    /// SIGKILL, and abandons both plans with no tripwire: the gate and the engine sink end with it.
     #[test]
-    fn step_ok_not_last_under_drop_policy_skips_advance() {
+    fn a_state_dropped_with_live_plans_signals_and_abandons_them() {
         let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(15, 15, 15);
-        let sub = unique_sub_id(15);
-        let res = unique_resource_id(15);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 3));
-        let signaler = Arc::new(CountingSignaler::default());
-        let slot = Slot {
-            running: Some(RunningJob {
-                pid: 500,
-                signaler: Arc::clone(&signaler) as Arc<dyn ChildSignaler>,
-                effect: Arc::clone(&effect),
-                cursor: 0,
-                diff_tmp: None,
-            }),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
+        let (mut state, reaped) = rig.state();
+        let running = perfile_key(31, 31, 31);
+        state.handle_submit(effect(running, 1, 1));
+        let _taken = park_two_step_plan(&rig, &mut state, &reaped, perfile_key(32, 32, 32), 2, 1);
 
-        state.handle_reap_drop(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
+        drop(state);
 
-        assert!(state.slots.is_empty(), "slot removed under Drop");
-        assert!(state.running_subs.is_empty());
-        match rig.completions.try_recv() {
-            Ok(Input::EffectComplete(c)) => {
-                assert!(matches!(c.outcome, EffectOutcome::Ok));
-            }
-            other => panic!("expected EffectComplete::Ok; got {other:?}"),
-        }
+        let job = rig.pid(0);
+        assert_eq!(rig.spawner.signals(), [SignalRecord::Term(job), SignalRecord::Kill(job)]);
     }
-
-    /// Spawn-failure on next step (try_spawn_step returns Failed): terminate_plan runs with
-    /// synthesised `Failed`, the per-Sub gate is released, slot removed.
-    #[test]
-    fn step_ok_not_last_with_spawn_failure_synthesises_failed() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let key = perfile_key(16, 16, 16);
-        let sub = unique_sub_id(16);
-        let res = unique_resource_id(16);
-        let effect = Arc::new(dummy_effect_with_steps(key, res, 1, 2));
-        let signaler = Arc::new(CountingSignaler::default());
-        let slot = Slot {
-            running: Some(RunningJob {
-                pid: 600,
-                signaler: Arc::clone(&signaler) as Arc<dyn ChildSignaler>,
-                effect: Arc::clone(&effect),
-                cursor: 0,
-                diff_tmp: None,
-            }),
-            ..Slot::default()
-        };
-        state.slots.insert(key, slot);
-        state.running_subs.insert(sub);
-        rig.spawner.inject_spawn_error(io::ErrorKind::NotFound);
-
-        state.reap_pump(EffectCompletion { key, sub, outcome: EffectOutcome::Ok });
-
-        assert!(state.slots.is_empty(), "slot removed after synth Failed");
-        assert!(state.running_subs.is_empty(), "per-Sub gate cleared");
-        match rig.completions.try_recv() {
-            Ok(Input::EffectComplete(c)) => {
-                assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
-    }
-
-    // Dispatch is `ProgramOp::target(&outcome)`, which returns a `BranchTarget` directly. Routing
-    // coverage lives in `specter-core::program::op::tests`; end-to-end behaviour is covered by the
-    // multi-step advance/terminate tests above plus the controller-level tests in `pool.rs`.
 
     // ---------- handle_cancel (engine-driven per-profile abandon) ----------
 
-    /// When the engine's `handle_gate_deadline` fires, the actuator must SIGTERM every in-flight
-    /// child for the cancelled profile AND drop queued work so the pump's blocked-scratch invariant
-    /// (`in queue ⇔ flag set ⇔ pending|plan_continue is Some`) holds. `running_subs` stays untouched
-    /// here — `terminate_plan`, driven by the natural reap that follows SIGTERM, owns that lifecycle.
-    ///
-    /// One test pins all three load-bearing invariants in one shot:
-    /// SIGTERM-only-for-matching-profile, ready-queue cleanup, per-Sub gate hold preservation.
+    /// The engine's gate-deadline cancel SIGTERMs every running job of the cancelled Profile and
+    /// drops its queued work, keeping the "in queue ⇔ flag set" invariant the pump's blocked-scratch
+    /// drain pins; a running job's slot and its Sub's place stay, for its reap to end. Another
+    /// Profile's job is untouched.
     #[test]
-    fn handle_cancel_sigterms_matching_profile_cleans_queue_preserves_running_subs() {
+    fn handle_cancel_sigterms_matching_profile_cleans_queue_preserves_running_plans() {
         let rig = Rig::new(4);
         let (mut state, _reaped) = rig.state();
+        let (p1, p2) = (perfile_key(100, 100, 1), perfile_key(100, 100, 2));
+        let q = perfile_key(200, 200, 3);
+        state.handle_submit(effect(p1, 1, 1));
+        state.handle_submit(effect(p2, 2, 1)); // gated behind p1, the same Sub's plan
+        state.handle_submit(effect(q, 3, 1));
 
-        // Profile P: two distinct DedupKeys at the same profile — K1: running (will receive SIGTERM)
-        // K2: pending only, in ready_queue (will be queue-cleaned) Profile Q: one running key
-        // (untouched — different profile)
-        let p_sub = unique_sub_id(100);
-        let p_profile = unique_profile_id(100);
-        let p_k1 =
-            DedupKey::PerFile { sub: p_sub, profile: p_profile, resource: unique_resource_id(1) };
-        let p_k2 =
-            DedupKey::PerFile { sub: p_sub, profile: p_profile, resource: unique_resource_id(2) };
-        let q_sub = unique_sub_id(200);
-        let q_profile = unique_profile_id(200);
-        let q_key =
-            DedupKey::PerFile { sub: q_sub, profile: q_profile, resource: unique_resource_id(3) };
+        state.handle_cancel(p1.profile());
 
-        // P's running slot — carries a counting signaler so we can assert exactly one SIGTERM was
-        // delivered through this child.
-        let p_k1_signaler = Arc::new(CountingSignaler::default());
-        let p_k1_effect = Arc::new(dummy_effect(p_k1, unique_resource_id(1), 1));
-        state.slots.insert(
-            p_k1,
-            Slot {
-                running: Some(stub_running_job(p_k1_effect, Arc::clone(&p_k1_signaler))),
-                ..Slot::default()
-            },
-        );
-
-        // P's queued slot — pending only, in ready_queue. The load-bearing case: handle_cancel MUST
-        // purge this key, else the next pump's `slot.pending.take().expect(...)` panics.
-        let p_k2_pending = dummy_effect(p_k2, unique_resource_id(2), 2);
-        state.slots.insert(
-            p_k2,
-            Slot { pending: Some(p_k2_pending), in_ready_queue: true, ..Slot::default() },
-        );
-        state.ready_queue.push_back(p_k2);
-
-        // Q's running slot — different profile, must not receive a signal. Distinct counting signaler
-        // so cross-profile bleed would show up as a non-zero `term` count.
-        let q_signaler = Arc::new(CountingSignaler::default());
-        let q_effect = Arc::new(dummy_effect(q_key, unique_resource_id(3), 3));
-        state.slots.insert(
-            q_key,
-            Slot {
-                running: Some(stub_running_job(q_effect, Arc::clone(&q_signaler))),
-                ..Slot::default()
-            },
-        );
-
-        // Per-Sub gate holds for both live plans — handle_cancel must preserve both holds;
-        // `terminate_plan` (driven by the post-SIGTERM natural reap) owns the removal.
-        state.running_subs.insert(p_sub);
-        state.running_subs.insert(q_sub);
-
-        state.handle_cancel(p_profile);
-
-        // (1) P's running child got exactly one SIGTERM.
-        assert_eq!(
-            p_k1_signaler.term.load(Ordering::SeqCst),
-            1,
-            "P's running child must receive exactly one SIGTERM",
-        );
-        // (2) Q's running child got NO signal — cross-profile bleed would invert the
-        // cancel-by-profile contract.
-        assert_eq!(
-            q_signaler.term.load(Ordering::SeqCst),
-            0,
-            "Q's running child must not receive a SIGTERM (different profile)",
-        );
-
-        // (3) P's queued slot was cleaned: pending dropped, in_ready_queue cleared, ready_queue
-        // purged. The load-bearing panic-prevention invariant — the next pump's
-        // `pending.take().expect()` would panic if the key remained in the queue with an empty slot.
-        let p_k2_slot = state.slots.get(&p_k2).expect("P-k2 slot preserved");
-        assert!(p_k2_slot.pending.is_none(), "P-k2's pending must be dropped");
-        assert!(
-            !p_k2_slot.in_ready_queue,
-            "P-k2's in_ready_queue must be cleared (pump invariant)",
-        );
-        assert!(
-            !state.ready_queue.iter().any(|k| *k == p_k2),
-            "ready_queue must not contain a P-keyed slot (pump invariant)",
-        );
-
-        // (4) P's running slot still carries the job — terminate_plan (driven by the natural reap
-        // that follows SIGTERM) owns the running-side teardown. Removing it here would race with
-        // the concurrent reap.
-        let p_k1_slot = state.slots.get(&p_k1).expect("P-k1 slot preserved");
-        assert!(
-            p_k1_slot.running.is_some(),
-            "P-k1's running stays in place — terminate_plan owns the take",
-        );
-
-        // (5) `running_subs` UNCHANGED — both live plans keep their per-Sub gate hold across the
-        // cancel. terminate_plan (Pump-policy, via handle_reap) is the sole remover.
-        assert!(
-            state.running_subs.contains(&p_sub),
-            "P's per-Sub gate hold preserved (terminate_plan owns the remove)",
-        );
-        assert!(
-            state.running_subs.contains(&q_sub),
-            "Q's per-Sub gate hold preserved (different profile, untouched)",
-        );
+        assert_eq!(rig.spawner.signals(), [SignalRecord::Term(rig.pid(0))], "P's job alone");
+        let p2_slot = &state.slots[&p2];
+        assert!(p2_slot.pending.is_none() && !p2_slot.in_ready_queue, "P's queued work dropped");
+        assert!(state.ready_queue.is_empty(), "no P-keyed slot stays queued");
+        assert!(matches!(state.slots[&p1].live, Live::Running(_)), "its reap ends P's plan");
+        assert!(state.gate.is_held(p1.sub()) && state.gate.is_held(q.sub()));
     }
 }

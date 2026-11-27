@@ -5,8 +5,8 @@
 //! references diff-derived placeholders (Subtree, optional) or the fire is per-stable-file
 //! (mandatory).
 //!
-//! [`EffectCompletion`] is the engine-facing envelope for one effect completion — built once at the
-//! actuator's wait thread, threaded unchanged through the controller, consumed by the engine via
+//! [`EffectCompletion`] is the engine-facing envelope for one effect completion — built by the
+//! actuator from the Effect it completes, consumed by the engine via
 //! `Input::EffectComplete(EffectCompletion)`.
 
 use crate::diff::Diff;
@@ -261,10 +261,8 @@ pub enum Termination {
     Signal(i32),
 }
 
-/// Engine-facing envelope for one effect completion.
-///
-/// One identity across three layers: the actuator's wait thread builds it, the controller threads
-/// it through unchanged, the engine consumes it via [`crate::Input::EffectComplete`].
+/// Engine-facing envelope for one effect completion: built from the Effect it completes when that
+/// Effect's plan ends ([`Self::of`]), consumed by the engine via [`crate::Input::EffectComplete`].
 ///
 /// `Clone` is derived so [`crate::Input`] (which the bin's wake-bearing adapters lift the value into)
 /// can stay `Clone` symmetric with every other variant — production code moves the envelope by value
@@ -274,6 +272,14 @@ pub struct EffectCompletion {
     pub sub: SubId,
     pub key: DedupKey,
     pub outcome: EffectOutcome,
+}
+
+impl EffectCompletion {
+    /// The completion of `effect`, which ended with `outcome`.
+    #[must_use]
+    pub const fn of(effect: &Effect, outcome: EffectOutcome) -> Self {
+        Self { sub: effect.sub, key: effect.key(), outcome }
+    }
 }
 
 /// Sender-side error vocabulary for every cross-thread sink that lands at the engine boundary.

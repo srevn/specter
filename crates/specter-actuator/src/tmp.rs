@@ -26,12 +26,11 @@
 //! and `sync_data`-flushed (`Ok`), or no file exists on disk (the `Err` arm runs a rollback unlink
 //! before returning). Callers treating `Err` as "no file to track" are correct by construction.
 //!
-//! The handle is shared across plan steps via `Arc<DiffTmpFile>`: every `pool::state::RunningJob` /
-//! `pool::state::PlanContinuation` co-owns the Arc, and the last drop — at plan terminus, after every
-//! step has reaped and `pool::state::ActuatorState::terminate_plan` has returned — fires
-//! [`DiffTmpFile::drop`], which unlinks the file (best-effort, ENOENT-silent). The
-//! leak-on-process-crash case (no `Drop` runs on `process::exit`) is acceptable — a daemon crash is
-//! rare and tmpfiles.d / periodic sweeps catch the orphan.
+//! The handle is owned by its `pool::state::Plan`, which every step of the plan reads it from, and
+//! dropped when the plan ends (`pool::state::ActuatorState::finish`): [`DiffTmpFile::drop`] unlinks
+//! the file (best-effort, ENOENT-silent). The leak-on-process-crash case (no `Drop` runs on
+//! `process::exit`) is acceptable — a daemon crash is rare and tmpfiles.d / periodic sweeps catch
+//! the orphan.
 //!
 //! # Embedded-delimiter limitation
 //!
@@ -57,8 +56,8 @@ const DIFF_FILE_MODE: u32 = 0o600;
 ///
 /// Construction succeeds only when the file is fully written and `sync_data`-flushed; on any I/O
 /// error the partially-written file is rolled back (best-effort unlink) before [`Self::create`]
-/// returns. The handle's `Drop` impl unlinks the file (best-effort, ENOENT-silent) when the last
-/// `Arc<DiffTmpFile>` co-owner is dropped — see the module docs for the per-plan lifecycle.
+/// returns. The handle's `Drop` impl unlinks the file (best-effort, ENOENT-silent) when its plan
+/// ends — see the module docs for the per-plan lifecycle.
 #[derive(Debug)]
 pub(crate) struct DiffTmpFile {
     path: PathBuf,
@@ -83,9 +82,7 @@ impl DiffTmpFile {
         }
     }
 
-    /// Borrow the on-disk path. The returned `&Path` is valid for as long as any `Arc<Self>` co-owner
-    /// of `*self` is alive — the resolver borrows for one `resolve_stage` call; `Slot::running` /
-    /// `Slot::plan_continue` co-own the Arc across the rest of the plan.
+    /// Borrow the on-disk path; the resolver borrows it for one `resolve_stage` call.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
