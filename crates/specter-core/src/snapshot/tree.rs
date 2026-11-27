@@ -1102,6 +1102,9 @@ fn diff_same_name(
                 // user moved the prior file out and a different one in).
                 stage(rel.clone(), pc, true, staged_deleted);
                 stage(rel, nc, true, staged_created);
+            } else if p.kind != n.kind {
+                // An inode never changes kind, so the kernel gave a freed number to a new entry.
+                stage_replaced(rel, pc, nc, staged_created, staged_deleted);
             } else if p.leaf_hash() != n.leaf_hash() {
                 modified.push(EntryRef { segment: rel, kind: n.kind, fs_id: n.fs_id });
             }
@@ -1198,9 +1201,9 @@ fn stage(
 //
 // - `created` / `deleted`: snapshot ↔ empty has a natural meaning (every entry appeared / disappeared
 //   relative to the empty state).
-// - `modified`: pairs entries across two non-empty snapshots by identity (same `(inode, device)`,
-//   different `leaf_hash`). One snapshot alone cannot express "modified relative to what" — there
-//   is no implicit prior identity.
+// - `modified`: pairs entries across two non-empty snapshots by identity (same `(inode, device)`
+//   and kind, different `leaf_hash`). One snapshot alone cannot express "modified relative to what"
+//   — there is no implicit prior identity.
 // - `renamed`: pairs entries across two non-empty snapshots by both `(inode, device)` and `segment`.
 //   Requires both endpoints.
 //

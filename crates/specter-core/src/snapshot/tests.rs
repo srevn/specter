@@ -1294,6 +1294,20 @@ fn diff_tree_same_name_kind_change_with_inode_collision() {
 }
 
 #[test]
+fn diff_tree_same_name_leaf_kind_change_with_inode_collision() {
+    // A FIFO given the inode number a regular file freed at the same name is a new entry, each side
+    // under its own kind — not the file modified.
+    let entries =
+        |kind| BTreeMap::from_iter([(name("p"), ChildEntry::Leaf(leaf(kind, 0, 1, 100, 0)))]);
+    let a = TreeSnapshot::Dir(make_dir(meta(1, 1, 0), 0, entries(EntryKind::File)));
+    let b = TreeSnapshot::Dir(make_dir(meta(2, 1, 0), 0, entries(EntryKind::Other)));
+    let d = diff_tree(&a, &b);
+    assert!(d.modified.is_empty() && d.renamed.is_empty(), "got {d:?}");
+    assert_eq!(d.deleted.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::File]);
+    assert_eq!(d.created.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::Other]);
+}
+
+#[test]
 fn diff_tree_cross_kind_inode_collision_no_phantom_rename() {
     // Different paths, different kinds, same inode (kernel reuse across unrelated rm + mkdir). Must
     // NOT be paired as a "Rename file → dir".
