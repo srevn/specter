@@ -432,10 +432,11 @@ impl ProbeOp {
 ///
 /// `Cancel` is emitted by the engine at the `handle_gate_deadline` edge (the sole abandonment site
 /// — the engine waits for natural completion otherwise). The actuator's `handle_cancel` walks every
-/// slot whose [`crate::DedupKey::profile`] matches, drops its queued `pending` and any plan parked
-/// between its steps (work the engine has given up on), SIGTERMs the running child (if any), and
-/// lets the existing reap pipeline deliver `EffectComplete` naturally. The engine routes that late
-/// completion to `EffectCompleteOutsideAwaiting` (the Profile has already left `Awaiting` by then).
+/// slot whose [`crate::DedupKey::profile`] matches, drops its queued `pending` (work the engine has
+/// given up on), ends a plan parked between its steps with a `Failed` `EffectComplete`, and SIGTERMs
+/// the running child (if any), whose reap delivers its `EffectComplete` naturally. The engine routes
+/// each late completion to `EffectCompleteOutsideAwaiting` (the Profile has already left `Awaiting`
+/// by then).
 ///
 /// **Memory.** `Submit(Effect)` is the dominant variant width; the engine→actuator FIFO channel slot
 /// size is dictated by it. `Cancel { profile }` pays only the discriminant on top of an 8-byte
@@ -447,8 +448,8 @@ pub enum EffectOp {
     /// Engine emits an Effect for the actuator to coalesce + spawn.
     Submit(Effect),
     /// Engine abandons every in-flight effect belonging to `profile`. Actuator SIGTERMs any running
-    /// child for keys whose [`crate::DedupKey::profile`] matches and drops queued `pending` work
-    /// and parked plans for the same key set.
+    /// child for keys whose [`crate::DedupKey::profile`] matches, ends their parked plans as Failed
+    /// and drops their queued `pending` work.
     Cancel { profile: ProfileId },
 }
 

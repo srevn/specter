@@ -40,6 +40,7 @@ use specter_core::program::{BranchTarget, ProgramOp};
 use specter_core::{
     DedupKey, Effect, EffectCompletion, EffectOutcome, ProfileId, SubId, Termination,
 };
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -293,19 +294,19 @@ impl<'a> ActuatorState<'a> {
     ///
     /// **Per matching slot** (slots whose [`DedupKey::profile`] equals `profile`):
     ///
-    /// 1. Drop `pending` — queued work the engine has already given up on; becoming live, it would
-    ///    respawn work the engine doesn't track.
-    /// 2. Drop a plan parked between its steps, with nothing sent; its Sub's place at the gate stays
-    ///    taken.
-    /// 3. Clear `in_ready_queue` — paired with the `ready_queue` `retain` below; together they
-    ///    preserve the "in queue ⇔ flag set" invariant the pump's blocked-scratch drain pins.
-    /// 4. SIGTERM the running job if any, and leave it in place: its reap ends its plan through
-    ///    [`Self::finish`], whose completion the engine routes to `EffectCompleteOutsideAwaiting`
-    ///    (the Profile has left `Awaiting` by then). The signaler short-circuits on `is_dead`, so a
-    ///    race with a natural reap is benign.
+    /// - A running job is sent SIGTERM and left in place, for its reap to end its plan through
+    ///   [`Self::finish`]; the slot's `pending`, work the engine has given up on and would not track,
+    ///   goes. The signaler short-circuits on `is_dead`, so a race with a natural reap is benign.
+    /// - A plan parked between its steps ends at once through [`Self::finish`], `Failed`, giving
+    ///   its Sub's place at the gate back.
+    /// - Every slot but a running one goes, its `pending` with it.
     ///
-    /// **Ready-queue cleanup is load-bearing.** The pump takes a queued idle slot's `pending` with
-    /// an `expect`; a cancelled key left in `ready_queue` with nothing to start would panic it.
+    /// Either completion reaches an engine past its gate deadline, which routes it to
+    /// `EffectCompleteOutsideAwaiting`. Nothing waits on what the cancel frees — a parked plan holds
+    /// no permit, and every key of a Sub is its Profile's — so no pump follows.
+    ///
+    /// **Ready-queue cleanup is load-bearing.** A cancelled key left queued would be queued a second
+    /// time by its slot's next submit, and the pump would find that slot running at the second.
     ///
     /// **Idempotent.** Cancel for a profile with no in-flight effects is a no-op: the filter produces
     /// an empty key set, the `retain` walks the queue with no removals, no signals fire.
@@ -321,28 +322,21 @@ impl<'a> ActuatorState<'a> {
         }
 
         for key in &keys {
-            // `get_mut` rather than `expect`: the snapshot was taken immediately above on the same
-            // controller thread, but the `Option` keeps `handle_cancel` total against any future
+            // A missing slot rather than an `expect`: the snapshot was taken immediately above on
+            // the same controller thread, but this keeps `handle_cancel` total against any future
             // refactor that touches the slot map between snapshot and iteration.
-            let Some(slot) = self.slots.get_mut(key) else {
+            let Entry::Occupied(mut entry) = self.slots.entry(*key) else {
                 continue;
             };
-            slot.pending = None;
-            slot.in_ready_queue = false;
-            match &slot.live {
-                Live::Running(Running { job, .. }) => {
-                    if let Err(e) = job.signaler.signal_term() {
-                        // Best-effort: a closed signaler (already-reaped job) is benign; the natural
-                        // reap still ends the plan.
-                        tracing::debug!(?key, pid = job.pid, ?e, "cancel SIGTERM failed");
-                    }
+            if let Live::Running(Running { job, .. }) = &entry.get().live {
+                if let Err(e) = job.signaler.signal_term() {
+                    // Best-effort: a closed signaler (already-reaped job) is benign; the natural
+                    // reap still ends the plan.
+                    tracing::debug!(?key, pid = job.pid, ?e, "cancel SIGTERM failed");
                 }
-                Live::Parked(_) => {
-                    if let Live::Parked(plan) = std::mem::take(&mut slot.live) {
-                        plan.abandon();
-                    }
-                }
-                Live::Idle => {}
+                entry.get_mut().pending = None;
+            } else if let Live::Parked(plan) = entry.remove().live {
+                self.finish(plan, EffectOutcome::Failed(Termination::Internal));
             }
         }
 
@@ -1070,10 +1064,37 @@ mod tests {
         state.handle_cancel(p1.profile());
 
         assert_eq!(rig.spawner.signals(), [SignalRecord::Term(rig.pid(0))], "P's job alone");
-        let p2_slot = &state.slots[&p2];
-        assert!(p2_slot.pending.is_none() && !p2_slot.in_ready_queue, "P's queued work dropped");
+        assert!(!state.slots.contains_key(&p2), "P's queued work goes with its slot");
         assert!(state.ready_queue.is_empty(), "no P-keyed slot stays queued");
         assert!(matches!(state.slots[&p1].live, Live::Running(_)), "its reap ends P's plan");
         assert!(state.gate.is_held(p1.sub()) && state.gate.is_held(q.sub()));
+    }
+
+    /// At concurrency one, Sub B's job holds the permit Sub A's two-step plan parked for, and A's
+    /// Profile is cancelled: A's plan ends Failed at once, its Sub's place is given back and its
+    /// slot gone, so a fresh Effect of A spawns once B's job ends.
+    #[test]
+    fn a_cancel_ends_a_parked_plan_and_frees_its_sub() {
+        let rig = Rig::new(1);
+        let (mut state, reaped) = rig.state();
+        let (a, b) = (perfile_key(40, 40, 40), perfile_key(41, 41, 41));
+        state.handle_submit(effect(a, 1, 2));
+        state.handle_submit(effect(b, 2, 1));
+        let a_step0 = rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok);
+        state.pump(); // B takes the permit A's first step freed
+        state.handle_reap(a_step0);
+        assert!(matches!(state.slots[&a].live, Live::Parked(_)), "A parks for the permit");
+
+        state.handle_cancel(a.profile());
+
+        let completion = rig.completion();
+        assert_eq!(completion.key, a);
+        assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
+        assert!(!state.gate.is_held(a.sub()), "A's place at the gate is given back");
+        assert!(!state.slots.contains_key(&a) && state.ready_queue.is_empty());
+
+        state.handle_submit(effect(a, 3, 1));
+        state.handle_reap(rig.reap(&reaped, rig.pid(1), EffectOutcome::Ok));
+        assert_eq!(rig.spawner.spawns().len(), 3, "A's fresh Effect spawns once B's job ends");
     }
 }

@@ -198,13 +198,7 @@ impl SubprocessActuator {
             crossbeam::select! {
                 recv(effects_rx) -> msg => match msg {
                     Ok(EffectOp::Submit(effect)) => state.handle_submit(effect),
-                    Ok(EffectOp::Cancel { profile }) => {
-                        // Engine-driven abandon: SIGTERM in-flight effects for `profile`, drop queued
-                        // work for the same profile. The wait threads still drive natural reap →
-                        // handle_reap → finish, which emits EffectComplete; the engine routes that
-                        // late completion to EffectCompleteOutsideAwaiting.
-                        state.handle_cancel(profile);
-                    }
+                    Ok(EffectOp::Cancel { profile }) => state.handle_cancel(profile),
                     Err(crossbeam::channel::RecvError) => {
                         // Bin closed `effects_tx` — the driver's `ActuatorIO` dropped. Distinct
                         // trigger from the `shutdown_rx` / `hard_shutdown_rx` arms below: those are
