@@ -22,13 +22,15 @@
 //!   [`Input::WatchOpRejected`] here; processing them first guarantees the engine sees their
 //!   consequences before any fresh kernel events arrive. The block timeout collapses to
 //!   [`Duration::ZERO`] when the queue is non-empty so replay isn't deferred behind a long wait.
-//! - **Sensor inputs BEFORE effect completions.** The fire-cycle's post-fire tail
-//!   (`PostFirePhase::Awaiting` / `Rebasing`) absorbs `FsEvent`s and folds their disk state into
-//!   the rebase, while `EffectComplete` arrivals transition `Awaiting → Rebasing`. If the order were
-//!   inverted, an `EffectComplete` could move the burst into Rebasing before the engine had seen
-//!   `FsEvent`s queued in the same tick — those events would then route to the wrong burst (or kick
-//!   off a fresh burst against an in-flight rebase). Sensor-first preserves the "fire-tail absorbs
-//!   concurrent edits" contract documented on `PostFirePhase::Awaiting`.
+//! - **Every note queued before a completion or a probe answer was taken is stepped before it.**
+//!   The reactor reads the watcher after the channels in every poll, ready or not
+//!   ([`super::Reactor::poll_and_drain`]), and this tick steps fs events before probe answers and
+//!   completions. A command's notes are queued by the time its process can be reaped, so its own
+//!   writes and the pool's unlink of its diff file are stepped before its completion, as the run's;
+//!   a write made during a walk is stepped before the walk's answer. No order places three things:
+//!   another program's change between the command's exit and the driver taking its completion,
+//!   stepped before the completion and so folded as the run's; on inotify, a close-after-write raised
+//!   at the last close, by whoever holds the descriptor; and a writer the command left behind.
 //! - **Signal dispatch AFTER timers.** A SIGHUP arriving during a timer-driven burst should reload
 //!   after the burst's timer takes effect — the reload's apply runs on the same tick but *after*
 //!   the timer's emission. Timer drains are bounded (the heap has finitely many expired entries); a

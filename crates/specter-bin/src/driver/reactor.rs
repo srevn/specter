@@ -25,7 +25,7 @@
 //! 3. **`config_watcher`** drops (if present) — closes the kqueue / inotify fd that the config-side
 //!    watcher held.
 //! 4. **`watcher`** drops — closes the kqueue / inotify fd.
-//! 5. **`events`** drops — a plain `Vec<event::Event>`; no resource implications.
+//! 5. **`events`** and **`watcher_events`** drop — plain buffers; no resource implications.
 //! 6. **`waker`** drops — releases the Reactor's `Arc<mio::Waker>` reference. Any external clones
 //!    still held in [`WakingSink`](crate::driver::WakingSink)s contribute the remaining refcount;
 //!    the underlying [`mio::Waker`] closes when the last clone drops. Placed BEFORE `poll` in field
@@ -125,6 +125,9 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     /// allocation. `Events::with_capacity(64)` covers the steady-state burst (≤5 static sources +
     /// ≤8 IPC conns × 2 directions); the kernel coalesces ready edges so the worst case is bounded.
     events: Events,
+    /// The watcher's drain buffer, reused: every poll drains the watcher, so a drain that finds the
+    /// queue empty must cost no allocation. Empty between drains.
+    watcher_events: Vec<WatcherEvent>,
     /// Anchored [`WakeHandle`] — the Reactor IS the canonical owner; external wake-bearing sinks
     /// receive clones via [`Self::wake_handle`]. Carries one live `Arc<mio::Waker>` reference for
     /// the Reactor's lifetime, so no permutation of external [`super::WakingSink`] drops can take
@@ -147,10 +150,10 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
 /// Partitioned drain output of one [`Reactor::poll_and_drain`] call.
 ///
 /// The mio reactor's `iter()` yields events in unspecified Token order. `poll_and_drain` dispatches
-/// each event to the appropriate `drain_*` helper, which appends to the matching `DrainedTick` field.
-/// The caller ([`super::EngineDriver::tick`]) then consumes each field in the canonical order —
-/// listener accept → sensor inputs → signals → effects → IPC — to preserve the per-tick drain
-/// discipline the engine's lossy-hint contract depends on.
+/// each ready event to its `drain_*` helper, then drains the watcher, ready or not; each helper
+/// appends to the matching `DrainedTick` field. The caller ([`super::EngineDriver::tick`]) then
+/// consumes each field in the canonical order — listener accept → sensor inputs → signals → effects
+/// → IPC — to preserve the per-tick drain discipline the engine's lossy-hint contract depends on.
 ///
 /// Consumption discipline: every field is drained with `std::mem::take` (or by-value `drain`) so a
 /// second read returns an empty Vec, making "drain each source at most once per tick" structurally
@@ -255,6 +258,7 @@ impl<W: FsWatcher> Reactor<W> {
             config_watcher,
             watcher,
             events: Events::with_capacity(64),
+            watcher_events: Vec::new(),
             waker,
             poll,
             prober_response_rx,
@@ -292,8 +296,8 @@ impl<W: FsWatcher> Reactor<W> {
         self.poll.registry().try_clone()
     }
 
-    /// Block on mio's Poll with `timeout`, drain every ready static Source non-blockingly, and return
-    /// the partitioned drained state.
+    /// Block on mio's Poll with `timeout`, drain every ready static Source non-blockingly, then the
+    /// watcher whether or not it was ready, and return the partitioned drained state.
     ///
     /// `timeout` follows mio's convention: `None` blocks forever; `Some(Duration::ZERO)` polls once
     /// non-blockingly; any positive duration is the upper wait bound.
@@ -336,7 +340,8 @@ impl<W: FsWatcher> Reactor<W> {
             self.events.iter().map(|ev| (ev.token(), ev.is_readable(), ev.is_writable())).collect();
         for (token, readable, writable) in ready {
             match token {
-                TOKEN_WATCHER => self.drain_watcher(&mut out)?,
+                // Drained after the loop, ready or not.
+                TOKEN_WATCHER => {}
                 TOKEN_CONFIG_WATCHER => self.drain_config_watcher(&mut out)?,
                 TOKEN_SIGNAL => self.drain_signals(&mut out),
                 TOKEN_WAKER => {
@@ -362,6 +367,11 @@ impl<W: FsWatcher> Reactor<W> {
                 }
             }
         }
+        // The watcher last, ready or not. A command's notes are queued by the time its process can
+        // be reaped, and the tick steps fs events before probe answers and completions, so every
+        // note queued before a completion or an answer was taken above is stepped before it. Read
+        // any earlier, a write queued in between would be stepped after the completion it preceded.
+        self.drain_watcher(&mut out)?;
         Ok(out)
     }
 
@@ -405,11 +415,9 @@ impl<W: FsWatcher> Reactor<W> {
     /// structurally a syscall failure on the watcher fd. The caller ([`Self::poll_and_drain`])
     /// propagates upward; the Reactor's caller treats any error as terminal.
     fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
-        let mut buf: Vec<WatcherEvent> = Vec::with_capacity(64);
-        self.watcher
-            .drain_ready(&mut buf)
-            .map_err(|f| io::Error::other(format!("watcher drain failed: errno={}", f.errno())))?;
-        for ev in buf {
+        let read = self.watcher.drain_ready(&mut self.watcher_events);
+        // Partitioned before the result is read, so the buffer is empty again even after a failure.
+        for ev in self.watcher_events.drain(..) {
             match ev {
                 WatcherEvent::Fs { resource, event } => {
                     out.fs_events.push((resource, event));
@@ -419,7 +427,8 @@ impl<W: FsWatcher> Reactor<W> {
                 }
             }
         }
-        Ok(())
+        read.map(drop)
+            .map_err(|f| io::Error::other(format!("watcher drain failed: errno={}", f.errno())))
     }
 
     /// Drain the config watcher fd to EAGAIN. Sets `out.config_event_pulse = true` if any substantive
@@ -521,11 +530,11 @@ impl<W: FsWatcher> Drop for Reactor<W> {
         }
         let signal_raw = self.signals.as_fd().as_raw_fd();
         let _ = registry.deregister(&mut SourceFd(&signal_raw));
-        // Field-order drop (signals → config_watcher → watcher → events → waker → poll → receivers)
-        // runs after this method returns. The `waker` field's drop releases the Reactor's
-        // [`Arc<mio::Waker>`] reference while the Poll is still alive — matching mio's "Source dies
-        // before Selector" convention (see the module rustdoc's "Lifetime anchoring" section for
-        // the load-bearing cross-platform rationale).
+        // Field-order drop (signals → config_watcher → watcher → events → watcher_events → waker →
+        // poll → receivers) runs after this method returns. The `waker` field's drop releases the
+        // Reactor's [`Arc<mio::Waker>`] reference while the Poll is still alive — matching mio's
+        // "Source dies before Selector" convention (see the module rustdoc's "Lifetime anchoring"
+        // section for the load-bearing cross-platform rationale).
     }
 }
 
@@ -542,8 +551,13 @@ mod tests {
     use super::*;
     use crate::signals::register_signal_handlers;
     use crossbeam::channel::unbounded;
+    use specter_core::{
+        ClassSet, CorrelationId, DedupKey, EffectCompletion, EffectOutcome, ProbeCorrelation,
+        ProbeOutcome, ProbeResponse, ProfileId, ResourceKind,
+    };
     use specter_sensor::testkit::MockFsWatcher;
-    use std::path::PathBuf;
+    use std::os::fd::BorrowedFd;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -679,6 +693,81 @@ mod tests {
             "wake should unblock immediately, took {elapsed:?}",
         );
         assert_eq!(drained.probe_responses.len(), 1);
+    }
+
+    /// A watcher that notes, at each read, whether the reactor had already emptied its two channels:
+    /// probe answers and completions.
+    struct ReadAfterChannels {
+        inner: MockFsWatcher,
+        probe_answers: Receiver<Input>,
+        completions: Receiver<Input>,
+        reads: Vec<(bool, bool)>,
+    }
+
+    impl FsWatcher for ReadAfterChannels {
+        fn watch(
+            &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
+        ) -> Result<(), WatchFailure> {
+            self.inner.watch(r, path, kind, events)
+        }
+
+        fn unwatch(&mut self, r: ResourceId) {
+            self.inner.unwatch(r);
+        }
+
+        fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+            self.reads.push((self.probe_answers.is_empty(), self.completions.is_empty()));
+            self.inner.drain_ready(out)
+        }
+    }
+
+    impl AsFd for ReadAfterChannels {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.inner.as_fd()
+        }
+    }
+
+    /// A note queued before a probe answer and a completion are taken is drained in the same pass,
+    /// though the poll never reported the watcher: read once, after both channels were emptied.
+    #[test]
+    fn poll_and_drain_reads_the_watcher_after_the_channels_ready_or_not() {
+        let (prober_tx, prober_rx) = unbounded::<Input>();
+        let (effect_tx, effect_rx) = unbounded::<Input>();
+        let mut inner = MockFsWatcher::new();
+        // Queued with no readiness byte, so the poll cannot report the watcher.
+        inner.queued_events.push((ResourceId::default(), FsEvent::ContentChanged));
+        let watcher = ReadAfterChannels {
+            inner,
+            probe_answers: prober_rx.clone(),
+            completions: effect_rx.clone(),
+            reads: Vec::new(),
+        };
+        let signals = register_signal_handlers().expect("signal pipe init");
+        let mut reactor =
+            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
+
+        prober_tx
+            .send(Input::ProbeResponse(ProbeResponse {
+                owner: ProfileId::default(),
+                correlation: ProbeCorrelation::default(),
+                outcome: ProbeOutcome::Vanished,
+            }))
+            .expect("send a probe answer");
+        effect_tx
+            .send(Input::EffectComplete(EffectCompletion {
+                key: DedupKey::default(),
+                correlation: CorrelationId::default(),
+                outcome: EffectOutcome::Ok,
+            }))
+            .expect("send a completion");
+        reactor.wake_handle().wake().expect("wake");
+
+        let drained =
+            reactor.poll_and_drain(Some(Duration::from_secs(5))).expect("poll succeeds after wake");
+        assert_eq!(drained.fs_events, [(ResourceId::default(), FsEvent::ContentChanged)]);
+        assert_eq!(drained.probe_responses.len(), 1);
+        assert_eq!(drained.effect_completions.len(), 1);
+        assert_eq!(reactor.watcher_mut().reads, [(true, true)]);
     }
 
     /// `apply_watch_ops` against the mock watcher emits no rejection for an accepting watcher. The
