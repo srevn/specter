@@ -12,8 +12,7 @@
 // non-FFI helper to either file would inherit the silence — so don't.
 //
 // Per-call-site `#[allow(unsafe_code)]` is reserved for the rare isolated `unsafe` block that lives
-// outside an FFI-only module (currently none in sensor; see `actuator/src/os.rs:325` for the pattern
-// in another crate).
+// outside an FFI-only module: a test helper, or a fixture of `testkit::kernel`.
 #![warn(unsafe_code)]
 
 use specter_core::{ClassSet, FsEvent, ProbeRequest, ProfileId, ResourceId, ResourceKind};

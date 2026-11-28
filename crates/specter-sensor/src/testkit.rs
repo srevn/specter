@@ -1,16 +1,18 @@
-//! Pure-Rust `FsWatcher` test fixture.
+//! Test fixtures: pure-Rust mocks of the watcher and the prober, and [`kernel`], what a test makes
+//! the kernel do that `std` has no call for.
 //!
-//! Records every mutator call into a `Vec<WatcherCall>`; tests inject events for `drain_ready` to
-//! deliver synchronously. The mock owns a `UnixStream::pair()` readiness substrate: every `inject`
-//! / `inject_overflow` writes one byte to the write side, making the read side (the `AsFd` surface)
-//! readable; `drain_ready` reads the substrate to empty before draining the queued events. This pins
-//! the edge-triggered readiness contract `FsWatcher` requires — a reactor (mio::Poll, libc::poll,
-//! etc.) registering [`AsFd::as_fd`] observes the same drain-or-stall semantics as a real kqueue /
-//! inotify fd.
+//! The mock watcher records every mutator call into a `Vec<WatcherCall>`; tests inject events for
+//! `drain_ready` to deliver synchronously. It owns a `UnixStream::pair()` readiness substrate: every
+//! `inject` / `inject_overflow` writes one byte to the write side, making the read side (the `AsFd`
+//! surface) readable; `drain_ready` reads the substrate to empty before draining the queued events.
+//! This pins the edge-triggered readiness contract `FsWatcher` requires — a reactor (mio::Poll,
+//! libc::poll, etc.) registering [`AsFd::as_fd`] observes the same drain-or-stall semantics as a
+//! real kqueue / inotify fd.
 //!
-//! No FFI, no kqueue, no platform gates — compiles on every Unix target (Linux CI, macOS dev, FreeBSD
-//! prod). Production builds opt out via the `testkit` Cargo feature; consumers attach it under
-//! `[dev-dependencies]`.
+//! The mocks hold no FFI, no kqueue and no platform gates — they compile on every Unix target (Linux
+//! CI, macOS dev, FreeBSD prod). Production builds opt out via the `testkit` Cargo feature.
+
+pub mod kernel;
 
 use crate::{FsWatcher, OverflowScope, Prober, WatchFailure, WatcherEvent};
 use slotmap::SecondaryMap;
