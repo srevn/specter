@@ -1,0 +1,411 @@
+//! C: from the command's exit to rest.
+
+use super::{DEFAULT, STRUCTURE, on, primed, w};
+use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
+use specter_core::ClassSet;
+
+/// `a` in the tree, and `trig` made at 1000: one run, at 2002 on the default mask.
+fn triggered(events: ClassSet) -> Scenario {
+    w(events).with(Op::write("w/a", 1)).at(1000, Op::write("w/trig", 1))
+}
+
+/// C1, F1: a command that writes nothing.
+#[test]
+fn c01_a_quiet_command() {
+    triggered(DEFAULT).run().pins(
+        "
+        4 idle
+        2002 #1 held {a=1 trig=1} diff c:[trig]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C2, F1.
+#[test]
+fn c02_a_quiet_command_structure_only() {
+    triggered(STRUCTURE).run().pins(
+        "
+        4 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        4308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C3, F1, H6: the command makes a file and exits; nothing follows.
+#[test]
+fn c03_the_command_makes_a_file() {
+    triggered(DEFAULT).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
+        "
+        4 idle
+        2002 #1 held {a=1 trig=1} diff c:[trig]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C3, F1, H6.
+#[test]
+fn c03_the_command_makes_a_file_structure_only() {
+    triggered(STRUCTURE).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
+        "
+        4 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        4308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// Another program appends from a second into a 3-second command to after its exit.
+#[test]
+fn c04_an_append_across_the_exit() {
+    (0..20)
+        .fold(w(DEFAULT).with(Op::write("w/big.bin", 0)), |s, i| {
+            s.at(At::fire(1, 1000 + 200 * i), Op::append("w/big.bin", 1))
+        })
+        .at(1000, Op::write("w/trigger.txt", 1))
+        .command(1, Command::lasting(3000))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
+            5004 idle
+            7804 #2 held {big.bin=20 trigger.txt=1} diff m:[big.bin]
+            8106 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn c04_a_delete_after_the_exit() {
+    w(DEFAULT)
+        .with(Op::write("w/victim.txt", 1))
+        .at(1000, Op::write("w/trig", 1))
+        .at(At::exit(1, 400), Op::remove("w/victim.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {trig=1 victim.txt=1} diff c:[trig]
+            2304 idle
+            3704 #2 held {trig=1} diff d:[victim.txt]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn c05_a_delete_after_the_exit_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/victim.txt", 1))
+        .at(1000, Op::write("w/trig", 1))
+        .at(At::exit(1, 400), Op::remove("w/victim.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
+            5708 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn c05_a_create_half_a_settle_after_the_exit_structure_only() {
+    triggered(STRUCTURE).at(At::exit(1, 500), Op::write("w/x", 1)).run().pins(
+        "
+        4 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        5808 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C6, F7: `locked/` is unreadable to the exit's first walk; an append lands 490 ms after the exit.
+#[test]
+fn c06_a_change_after_a_refused_exit_read() {
+    w(DEFAULT)
+        .with(Op::mkdir("w/locked"))
+        .with(Op::write("w/big.bin", 1))
+        .at(1000, Op::append("w/big.bin", 1))
+        .at(At::fire(1, 300), Op::chmod("w/locked", 0o000))
+        .at(At::exit(1, 5), Op::chmod("w/locked", 0o755))
+        .at(At::exit(1, 490), Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {big.bin=2 locked/{}} diff m:[big.bin]
+            3794 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `big.bin` appended at 1000, and again `after` the exit: the exit's walk is read at exit + 1.
+fn appended_after_the_exit(after: u64) -> Scenario {
+    w(DEFAULT)
+        .with(Op::write("w/big.bin", 0))
+        .at(1000, Op::append("w/big.bin", 1))
+        .at(At::exit(1, after), Op::append("w/big.bin", 1))
+}
+
+/// C7, F3, C14: the append lands before the exit's walk reads, and the burst it restarts counts its
+/// window from that walk's answer.
+#[test]
+fn c07_an_append_the_exits_walk_reads() {
+    appended_after_the_exit(1).run().pins(
+        "
+        4 idle
+        2002 #1 held {big.bin=1} diff m:[big.bin]
+        3306 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C7's control: the append lands after the exit's walk read.
+#[test]
+fn c07_an_append_the_exits_walk_does_not_read() {
+    appended_after_the_exit(2).run().pins(
+        "
+        4 idle
+        2002 #1 held {big.bin=1} diff m:[big.bin]
+        3306 #2 held {big.bin=2} diff m:[big.bin]
+        3608 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C7, F3.
+#[test]
+fn c07_a_create_the_exits_walk_reads() {
+    triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
+        "
+        4 idle
+        2002 #1 held {a=1 trig=1} diff c:[trig]
+        3306 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The second walk after the exit is emitted at exit + 1002 and reads at exit + 1003.
+#[test]
+fn c07_a_delete_the_second_walk_after_the_exit_reads_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/victim.txt", 1))
+        .at(1000, Op::write("w/trig", 1))
+        .at(At::exit(1, 1003), Op::remove("w/victim.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
+            5310 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A process the command left behind appends after the exit.
+#[test]
+fn c08_a_writer_left_behind() {
+    [200, 500, 800, 1100]
+        .into_iter()
+        .fold(triggered(DEFAULT).with(Op::write("w/log", 1)), |s, after| {
+            s.at(At::exit(1, after), Op::append("w/log", 1))
+        })
+        .at(At::fire(1, 50), Op::write("w/out", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {a=1 log=1 trig=1} diff c:[trig]
+            2304 idle
+            4404 #2 held {a=1 log=5 out=1 trig=1} diff m:[log]
+            4706 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn c09_a_writer_left_behind_creates_structure_only() {
+    triggered(STRUCTURE)
+        .at(At::fire(1, 50), Op::write("w/out", 1))
+        .at(At::exit(1, 400), Op::write("w/c1", 1))
+        .at(At::exit(1, 800), Op::write("w/c2", 1))
+        .at(At::exit(1, 1200), Op::write("w/c3", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {a=1 trig=1} diff c:[trig]
+            6508 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command makes `out/` with `o1`; `out/x` lands after the last walk's read.
+#[test]
+fn c10_a_create_in_a_directory_the_run_made_structure_only() {
+    triggered(STRUCTURE)
+        .at(At::fire(1, 50), Op::mkdir("w/out"))
+        .at(At::fire(1, 60), Op::write("w/out/o1", 1))
+        .at(At::exit(1, 1004), Op::write("w/out/x", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {a=1 trig=1} diff c:[trig]
+            4308 idle
+            end: idle; disk {a=1 out/{o1=1 x=1} trig=1}; view {a=1 out/{o1=1} trig=1}; reference \
+            {a=1 out/{o1=1} trig=1}
+            ",
+        );
+}
+
+/// C11, F9.
+#[test]
+fn c11_a_failed_run_then_a_change() {
+    triggered(DEFAULT)
+        .at(At::fire(1, 50), Op::write("w/out", 1))
+        .command(1, Command::default().failed())
+        .at(6000, Op::write("w/new", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {a=1 trig=1} diff c:[trig]
+            2304 idle
+            7002 #2 held {a=1 new=1 out=1 trig=1} diff c:[new]
+            7304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// C11, F9: a failed run, then a change that nets to nothing.
+#[test]
+fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
+    primed(w(STRUCTURE))
+        .command(1, Command::default().failed())
+        .at(7000, Op::write("w/tmp", 1))
+        .at(7400, Op::remove("w/tmp"))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {prime.txt=1} diff c:[prime.txt]
+            4308 idle
+            9404 #2 held {prime.txt=1} diff ∅
+            10708 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The run makes `out/o1`; `d/` is unreadable from exit + 100 to exit + 6000, past the deadline.
+fn unreadable_after_the_exit() -> Scenario {
+    primed(on(Watch::at("w").events(STRUCTURE).max_settle(4000)).with(Op::mkdir("w/d")))
+        .at(At::fire(1, 50), Op::mkdir("w/out"))
+        .at(At::fire(1, 60), Op::write("w/out/o1", 1))
+        .at(At::exit(1, 100), Op::chmod("w/d", 0o000))
+        .at(At::exit(1, 6000), Op::chmod("w/d", 0o755))
+        .at(At::exit(1, 7000), Op::write("w/out/late.txt", 1))
+}
+
+/// C12, F8.
+#[test]
+fn c12_the_exits_read_unreadable_to_the_ceiling_structure_only() {
+    unreadable_after_the_exit().until(15_000).run().pins(
+        "
+        4 idle
+        3004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
+        7306 idle
+        end: idle; disk {d/{} out/{late.txt=1 o1=1} prime.txt=1}; view {d/{} prime.txt=1}; \
+        reference {d/{}}
+        ",
+    );
+}
+
+/// C12, F8: and a change the tree hears, later.
+#[test]
+fn c12_the_exits_read_unreadable_then_a_later_change_structure_only() {
+    unreadable_after_the_exit()
+        .at(At::exit(1, 9000), Op::write("w/later.txt", 1))
+        .until(17_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
+            7306 idle
+            14308 #2 held {d/{} later.txt=1 out/{late.txt=1 o1=1} prime.txt=1} diff c:[later.txt,\
+            out,out/late.txt,out/o1,prime.txt]
+            15612 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// Two watches, `w` and `w/in`: `in/trig` at 1000, and `in`'s command makes `in/out`.
+fn nested(events: ClassSet) -> Scenario {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::write("w/a", 1))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/in/b", 1))
+        .watch(Watch::at("w").events(events))
+        .watch(Watch::at("w/in").named("in").events(events))
+        .at(1000, Op::write("w/in/trig", 1))
+        .at(At::fire_of("in", 1, 100), Op::write("w/in/out", 1))
+        .until(16_000)
+}
+
+/// C13, F14: the outer watch through the inner's tail.
+#[test]
+fn c13_an_inner_watchs_tail_under_an_outer() {
+    nested(DEFAULT).run().pins(
+        "
+        4 w idle
+        6 in idle
+        2002 in #1 held {b=1 trig=1} diff c:[trig]
+        2304 in idle
+        3104 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
+        3406 w idle
+        end w: idle; view = disk; reference = disk
+        end in: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C13, F14.
+#[test]
+fn c13_an_inner_watchs_tail_under_an_outer_structure_only() {
+    nested(STRUCTURE).run().pins(
+        "
+        4 w idle
+        6 in idle
+        3004 in #1 held {b=1 trig=1} diff c:[trig]
+        4308 in idle
+        5108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
+        6412 w idle
+        end w: idle; view = disk; reference = disk
+        end in: idle; view = disk; reference = disk
+        ",
+    );
+}

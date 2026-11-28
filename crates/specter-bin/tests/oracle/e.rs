@@ -1,0 +1,478 @@
+//! E: what a quiet window may be read as.
+
+use super::{DEFAULT, STRUCTURE, per_watcher, primed, w};
+use specter_bin::testkit::world::{At, Op, Scenario, Watch};
+use specter_core::ClassSet;
+
+#[test]
+fn e04_a_file_created_whole() {
+    w(DEFAULT).at(1000, Op::write("w/new.txt", 11)).run().pins(
+        "
+        4 idle
+        2002 #1 held {new.txt=11} diff c:[new.txt]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn e04_an_atomic_save() {
+    w(DEFAULT)
+        .with(Op::write("w/target.txt", 10))
+        .at(1000, Op::write("w/target.txt.tmp", 16))
+        .at(1001, Op::rename("w/target.txt.tmp", "w/target.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2003 #1 held {target.txt=16} diff c:[target.txt] d:[target.txt]
+            2305 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// An archive unpacked progressively: `pkg/`, then 30 directories of ten 100-byte files, an entry
+/// every 15 ms.
+#[test]
+fn e05_an_archive_unpacked_progressively() {
+    let entries = (0..30).flat_map(|d| {
+        std::iter::once(Op::mkdir(format!("w/pkg/d{d:02}")))
+            .chain((0..10).map(move |f| Op::write(format!("w/pkg/d{d:02}/f{f:02}"), 100)))
+    });
+    w(DEFAULT).at(1000, Op::mkdir("w/pkg")).each(1015, 15, entries).run().pins(
+        "
+        4 idle
+        2002 #1 held {pkg/{d00..d05/{f00..f09=100}}} diff c:[pkg,pkg/d00,pkg/d00/f00..pkg/d00/f09,\
+        pkg/d01,pkg/d01/f00..pkg/d01/f09,pkg/d02,pkg/d02/f00..pkg/d02/f09,pkg/d03,\
+        pkg/d03/f00..pkg/d03/f09,pkg/d04,pkg/d04/f00..pkg/d04/f09,pkg/d05,pkg/d05/f00..pkg/d05/f09]
+        2304 idle
+        6802 #2 held {pkg/{d00..d29/{f00..f09=100}}} diff c:[pkg/d07/f08,pkg/d07/f09,pkg/d08,\
+        pkg/d08/f00..pkg/d08/f09,pkg/d09,pkg/d09/f00..pkg/d09/f09,pkg/d10,pkg/d10/f00..pkg/d10/f09,\
+        pkg/d11,pkg/d11/f00..pkg/d11/f09,pkg/d12,pkg/d12/f00..pkg/d12/f09,pkg/d13,\
+        pkg/d13/f00..pkg/d13/f09,pkg/d14,pkg/d14/f00..pkg/d14/f09,pkg/d15,pkg/d15/f00..pkg/d15/f09,\
+        pkg/d16,pkg/d16/f00..pkg/d16/f09,pkg/d17,pkg/d17/f00..pkg/d17/f09,pkg/d18,\
+        pkg/d18/f00..pkg/d18/f09,pkg/d19,pkg/d19/f00..pkg/d19/f09,pkg/d20,pkg/d20/f00..pkg/d20/f09,\
+        pkg/d21,pkg/d21/f00..pkg/d21/f09,pkg/d22,pkg/d22/f00..pkg/d22/f09,pkg/d23,\
+        pkg/d23/f00..pkg/d23/f09,pkg/d24,pkg/d24/f00..pkg/d24/f09,pkg/d25,pkg/d25/f00..pkg/d25/f09,\
+        pkg/d26,pkg/d26/f00..pkg/d26/f09,pkg/d27,pkg/d27/f00..pkg/d27/f09,pkg/d28,\
+        pkg/d28/f00..pkg/d28/f09,pkg/d29,pkg/d29/f00..pkg/d29/f09]
+        7104 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// Three thousand files into one directory, one every 1.2 ms.
+#[test]
+fn e06_three_thousand_files_into_one_directory() {
+    (0..3000_u64)
+        .fold(w(DEFAULT).with(Op::mkdir("w/flat")), |s, i| {
+            s.at(1000 + i * 6 / 5, Op::write(format!("w/flat/f{i:04}"), 1))
+        })
+        .run()
+        .pins(
+            "
+            4 idle
+            5600 #1 held {flat/{f0000..f2999=1}} diff c:[flat/f0000..flat/f2999]
+            5902 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// Fifty watched files, each appended forty times, a round every 50 ms.
+#[test]
+fn e07_a_storm_on_watched_files() {
+    let files = (0..50).fold(w(DEFAULT), |s, i| s.with(Op::write(format!("w/s{i:02}.log"), 0)));
+    (0..40_u64)
+        .flat_map(|round| (0..50).map(move |i| (1000 + 50 * round, i)))
+        .fold(files, |s, (t, i)| s.at(t, Op::append(format!("w/s{i:02}.log"), 1)))
+        .run()
+        .pins(
+            "
+            4 idle
+            3952 #1 held {s00.log..s49.log=40} diff m:[s00.log..s49.log]
+            4254 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `sub/wo.log` may not be opened (mode 0200), so its watch is refused at the Seed.
+#[test]
+fn e08_a_file_whose_watch_was_refused_written_for_three_seconds() {
+    w(DEFAULT)
+        .with(Op::mkdir("w/sub"))
+        .with(Op::write("w/sub/wo.log", 1))
+        .with(Op::chmod("w/sub/wo.log", 0o200))
+        .with(Op::write("w/top.txt", 1))
+        .at(1300, Op::append("w/top.txt", 1))
+        .every(1000, 3800, 200, &Op::append("w/sub/wo.log", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2302 #1 held {sub/{wo.log=8} top.txt=2} view {sub/{wo.log=1} top.txt=2} diff \
+            m:[top.txt]
+            2604 idle
+            end: idle; disk {sub/{wo.log=16} top.txt=2}; view {sub/{wo.log=10} top.txt=2}; \
+            reference {sub/{wo.log=10} top.txt=2}
+            ",
+        );
+}
+
+#[test]
+fn e09_a_created_file_whose_watch_is_refused() {
+    w(DEFAULT)
+        .at(1000, Op::write("w/ro", 1))
+        .at(1000, Op::chmod("w/ro", 0o200))
+        .every(1200, 4000, 200, &Op::append("w/ro", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {ro=6} diff c:[ro]
+            2304 idle
+            end: idle; disk {ro=16}; view {ro=7}; reference {ro=7}
+            ",
+        );
+}
+
+#[test]
+fn e10_a_temporary_renamed_over_a_watched_file_then_written() {
+    w(DEFAULT)
+        .with(Op::write("w/t", 1))
+        .at(1000, Op::write("w/tmp", 1))
+        .at(1100, Op::rename("w/tmp", "w/t"))
+        .every(1300, 2700, 200, &Op::append("w/t", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2102 #1 held {t=6} diff c:[t] d:[t]
+            2404 idle
+            3702 #2 held {t=9} diff m:[t]
+            4004 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// One byte appended after the first walk that lists `new.bin` read it, before its answer binds the
+/// watch.
+fn written_between_the_read_and_the_watch(events: ClassSet) -> Scenario {
+    w(events)
+        .at(1000, Op::write("w/new.bin", 1))
+        .at(At::read("w/new.bin", 1), Op::append("w/new.bin", 1))
+}
+
+#[test]
+fn e11_a_write_between_the_walks_read_and_the_watch() {
+    written_between_the_read_and_the_watch(DEFAULT).run().pins(
+        "
+        4 idle
+        2002 #1 held {new.bin=2} view {new.bin=1} diff c:[new.bin]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn e11_a_write_between_the_walks_read_and_the_watch_structure_only() {
+    written_between_the_read_and_the_watch(STRUCTURE).run().pins(
+        "
+        4 idle
+        4006 #1 held {new.bin=2} diff c:[new.bin]
+        5310 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// E11's pin: a file the cold Seed reads, appended before its answer binds the file's watch.
+#[test]
+fn e11_a_write_between_a_cold_seeds_read_and_the_watch() {
+    w(DEFAULT)
+        .with(Op::write("w/f", 1))
+        .at(At::read("w/f", 1), Op::append("w/f", 1))
+        .until(4000)
+        .run()
+        .pins(
+            "
+            4 idle
+            end: idle; disk {f=2}; view {f=1}; reference {f=1}
+            ",
+        );
+}
+
+/// A second entry two milliseconds after the first.
+#[test]
+fn e14_a_second_entry_inside_the_first_window() {
+    w(DEFAULT)
+        .with(Op::write("w/a", 1))
+        .at(1000, Op::write("w/x", 1))
+        .at(1002, Op::write("w/y", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a=1 x=1 y=1} diff c:[x,y]
+            2306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// An `O_TRUNC` open with no write.
+#[test]
+fn e15_a_truncation_alone() {
+    w(DEFAULT).with(Op::write("w/a.txt", 13)).at(1000, Op::truncate("w/a.txt")).run().pins(
+        per_watcher(
+            "
+            4 idle
+            end: idle; disk {a.txt=0}; view {a.txt=13}; reference {a.txt=13}
+            ",
+            "
+            4 idle
+            2002 #1 held {a.txt=0} diff m:[a.txt]
+            2304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        ),
+    );
+}
+
+#[test]
+fn e16_a_move_across_directories_content_only() {
+    w(ClassSet::CONTENT)
+        .with(Op::mkdir("w/s1"))
+        .with(Op::mkdir("w/s2"))
+        .with(Op::write("w/s1/a", 1))
+        .at(1000, Op::rename("w/s1/a", "w/s2/a"))
+        .each(3500, 200, (0..3).map(|_| Op::append("w/s2/a", 1)))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {s1/{} s2/{a=1}} view {s1/{} s2/{}} diff d:[s1/a]
+            2304 idle
+            4902 #2 held {s1/{} s2/{a=4}} diff m:[s2/a]
+            5204 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A FIFO in the tree, its traffic beside an append that opens a burst.
+#[test]
+fn e17_a_fifos_traffic_beside_a_change() {
+    w(DEFAULT)
+        .with(Op::fifo("w/p"))
+        .with(Op::write("w/a", 1))
+        .at(1000, Op::traffic("w/p", 3))
+        .at(1000, Op::append("w/a", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {a=2 p(special)} diff m:[a,p]
+            2304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// E17's anchor: a watch named at a FIFO.
+#[test]
+fn e17_a_watch_named_at_a_fifo() {
+    super::Scenario::new().with(Op::fifo("p")).watch(Watch::at("p")).until(3000).run().pins(
+        "
+        3 parked
+        end: parked; view unset; reference unset
+        ",
+    );
+}
+
+/// The masks a regular file holds a watch under, by what they hold beside `structure`.
+#[derive(Clone, Copy)]
+enum Mask {
+    Content,
+    Metadata,
+    Both,
+}
+
+/// `f.txt`, four bytes; the watch runs once and has fired, and rests by 4400 under every mask; at
+/// 6000, `op` on `f.txt`.
+fn after_a_run(mask: Mask, op: Op) -> Scenario {
+    let held = match mask {
+        Mask::Content => ClassSet::CONTENT,
+        Mask::Metadata => ClassSet::METADATA,
+        Mask::Both => ClassSet::CONTENT | ClassSet::METADATA,
+    };
+    primed(w(ClassSet::STRUCTURE | held)).with(Op::write("w/f.txt", 4)).at(6000, op).until(10_000)
+}
+
+#[test]
+fn a_touch_of_a_watched_file_under_content() {
+    after_a_run(Mask::Content, Op::touch("w/f.txt")).run().pins(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        end: idle; disk {f.txt=4 prime.txt=1}; view ~ disk; reference ~ disk
+        ",
+    );
+}
+
+#[test]
+fn a_touch_of_a_watched_file_under_metadata() {
+    after_a_run(Mask::Metadata, Op::touch("w/f.txt")).run().pins(
+        "
+        4 idle
+        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        4308 idle
+        8004 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
+        9308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_touch_of_a_watched_file_under_content_and_metadata() {
+    after_a_run(Mask::Both, Op::touch("w/f.txt")).run().pins(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
+        7304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_chmod_of_a_watched_file_under_content() {
+    after_a_run(Mask::Content, Op::chmod("w/f.txt", 0o600)).run().pins(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_chmod_of_a_watched_file_under_metadata() {
+    after_a_run(Mask::Metadata, Op::chmod("w/f.txt", 0o600)).run().pins(
+        "
+        4 idle
+        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        4308 idle
+        8004 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_chmod_of_a_watched_file_under_content_and_metadata() {
+    after_a_run(Mask::Both, Op::chmod("w/f.txt", 0o600)).run().pins(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        7002 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_mapping_of_a_watched_file_under_content() {
+    after_a_run(Mask::Content, Op::map("w/f.txt")).run().pins(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_mapping_of_a_watched_file_under_metadata() {
+    after_a_run(Mask::Metadata, Op::map("w/f.txt")).run().pins(per_watcher(
+        "
+        4 idle
+        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        4308 idle
+        8004 idle
+        end: idle; view = disk; reference = disk
+        ",
+        "
+        4 idle
+        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        4308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    ));
+}
+
+#[test]
+fn a_mapping_of_a_watched_file_under_content_and_metadata() {
+    after_a_run(Mask::Both, Op::map("w/f.txt")).run().pins(per_watcher(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        7002 idle
+        end: idle; view = disk; reference = disk
+        ",
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    ));
+}
+
+/// A second name made for a watched file at 6000, and removed at 8000.
+#[test]
+fn a_second_link_made_and_removed() {
+    after_a_run(Mask::Content, Op::link("w/f.txt", "w/f2"))
+        .at(8000, Op::remove("w/f2"))
+        .until(12_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+            2304 idle
+            7002 #2 held {f.txt=4 f2=4 prime.txt=1} diff c:[f2]
+            7304 idle
+            9002 #3 held {f.txt=4 prime.txt=1} diff d:[f2]
+            9304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn a_chmod_of_the_watched_directory_under_metadata() {
+    after_a_run(Mask::Metadata, Op::chmod("w", 0o700)).run().pins(
+        "
+        4 idle
+        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        4308 idle
+        8004 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}

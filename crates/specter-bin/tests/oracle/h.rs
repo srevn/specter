@@ -1,0 +1,628 @@
+//! H: the cases met beyond the matrix.
+
+use super::{DEFAULT, STRUCTURE, on, per_watcher, w};
+use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
+
+/// A per-file Sub alone, structure-only, over `a.txt`.
+fn per_file() -> Scenario {
+    on(Watch::at("w").per_file().events(STRUCTURE)).with(Op::write("w/a.txt", 1))
+}
+
+/// `b.txt` made at 3, as the cold Seed's walk reads.
+#[test]
+fn h01_an_event_inside_a_per_file_watchs_first_read() {
+    per_file()
+        .at(3, Op::write("w/b.txt", 1))
+        .at(3000, Op::write("w/c1", 1))
+        .at(6000, Op::write("w/c2", 1))
+        .until(10_000)
+        .run()
+        .pins(
+            "
+            2007 idle
+            5004 idle
+            8004 idle
+            end: idle; disk {a.txt=1 b.txt=1 c1=1 c2=1}; view = disk; reference unset
+            ",
+        );
+}
+
+/// H1's control: nothing inside the first read.
+#[test]
+fn h01_arrivals_after_a_per_file_watchs_first_read() {
+    per_file()
+        .at(3000, Op::write("w/c1", 1))
+        .at(6000, Op::write("w/c2", 1))
+        .until(10_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            5004 #1 held {a.txt=1 c1=1} per-file[c1]
+            8004 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn h03_a_per_file_watchs_anchor_lost_and_restored() {
+    per_file()
+        .at(1000, Op::write("w/b", 1))
+        .at(4000, Op::remove_all("w"))
+        .at(4500, Op::mkdir("w"))
+        .at(7000, Op::write("w/c1", 1))
+        .at(10_000, Op::write("w/c2", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {a.txt=1 b=1} per-file[b]
+            4000 pending
+            6506 idle
+            9004 idle
+            12004 idle
+            end: idle; disk {c1=1 c2=1}; view = disk; reference unset
+            ",
+        );
+}
+
+/// A per-file glob whose match appears after the first pass; files arrive in it.
+fn a_match_appearing(watch: Watch) -> Scenario {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(watch)
+        .at(1000, Op::mkdir("w/m"))
+        .at(3000, Op::write("w/m/a", 1))
+        .at(6000, Op::write("w/m/b", 1))
+        .until(10_000)
+}
+
+#[test]
+fn h02_a_per_file_globs_match_appearing_after_its_first_pass() {
+    a_match_appearing(Watch::pattern("w/*").per_file()).run().pins(
+        "
+        4 w/* idle
+        1152 w/* idle
+        2154 w/*@w/m idle
+        end w/*: idle; view = disk; reference = disk
+        end w/*@w/m: idle; disk {a=1 b=1}; view {}; reference unset
+        ",
+    );
+}
+
+#[test]
+fn h02_a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
+    a_match_appearing(Watch::pattern("w/*").per_file().events(STRUCTURE)).run().pins(
+        "
+        4 w/* idle
+        1152 w/* idle
+        5004 w/*@w/m idle
+        8004 w/*@w/m idle
+        end w/*: idle; view = disk; reference = disk
+        end w/*@w/m: idle; disk {a=1 b=1}; view = disk; reference unset
+        ",
+    );
+}
+
+/// `f.txt` truncated at 1500 and rewritten at 2300, inside the window `g.log` opened.
+#[test]
+fn h04_a_truncation_inside_the_window_then_a_rewrite() {
+    w(DEFAULT)
+        .with(Op::write("w/f.txt", 8))
+        .with(Op::write("w/g.log", 1))
+        .at(1000, Op::append("w/g.log", 1))
+        .at(1500, Op::truncate("w/f.txt"))
+        .at(2300, Op::write("w/f.txt", 16))
+        .command(1, Command::lasting(100))
+        .command(2, Command::lasting(100))
+        .until(6000)
+        .run()
+        .pins(per_watcher(
+            "
+            4 idle
+            2002 #1 held {f.txt=0 g.log=2} diff m:[f.txt,g.log]
+            2104 idle
+            3302 #2 held {f.txt=16 g.log=2} diff m:[f.txt]
+            3404 idle
+            end: idle; view = disk; reference = disk
+            ",
+            "
+            4 idle
+            3302 #1 held {f.txt=16 g.log=2} diff m:[f.txt,g.log]
+            3404 idle
+            end: idle; view = disk; reference = disk
+            ",
+        ));
+}
+
+#[test]
+fn h04_a_truncation_inside_the_window_then_a_rewrite_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/f.txt", 8))
+        .at(1000, Op::write("w/trig.txt", 1))
+        .at(1500, Op::truncate("w/f.txt"))
+        .at(2300, Op::write("w/f.txt", 16))
+        .command(1, Command::lasting(100))
+        .until(7000)
+        .run()
+        .pins(
+            "
+            4 idle
+            4006 #1 held {f.txt=16 trig.txt=1} diff c:[trig.txt] m:[f.txt]
+            5110 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A delete, then an in-place rewrite inside the `settle`.
+#[test]
+fn h05_a_delete_then_a_rewrite_inside_the_settle_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/f.txt", 8))
+        .with(Op::write("w/victim", 1))
+        .at(1000, Op::remove("w/victim"))
+        .at(1500, Op::write("w/f.txt", 16))
+        .run()
+        .pins(
+            "
+            4 idle
+            3004 #1 held {f.txt=16} diff d:[victim] m:[f.txt]
+            4308 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// Two watches, `w` and `w/in`: `in/x` made at 5, as the inner's cold Seed reads.
+#[test]
+fn h08_an_inner_watchs_first_run_under_an_outer() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/in/b", 1))
+        .watch(Watch::at("w").events(DEFAULT))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT))
+        .at(5, Op::write("w/in/x", 1))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            4 w idle
+            1007 w #1 held {in/{b=1 x=1}} diff c:[in/x]
+            1007 in #1 held {b=1 x=1} diff -
+            1309 w idle
+            1309 in idle
+            end w: idle; view = disk; reference = disk
+            end in: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A glob over `*.log`: `app.log`, matched, grows every 100 ms while files the glob does not match
+/// arrive every 300 ms, each a pass of the chain.
+#[test]
+fn h13_a_matched_log_appended_at_every_pass() {
+    super::creates(
+        Scenario::new()
+            .with(Op::mkdir("w"))
+            .with(Op::write("w/app.log", 1))
+            .watch(Watch::pattern("w/*.log"))
+            .every(1000, 4000, 100, &Op::append("w/app.log", 1)),
+        "n",
+        1000,
+        300,
+        10,
+    )
+    .until(8000)
+    .run()
+    .pins(
+        "
+        4 w/*.log idle
+        6 w/*.log@w/app.log idle
+        1152 w/*.log idle
+        1452 w/*.log idle
+        1752 w/*.log idle
+        2052 w/*.log idle
+        2352 w/*.log idle
+        2652 w/*.log idle
+        2952 w/*.log idle
+        3252 w/*.log idle
+        3552 w/*.log idle
+        3852 w/*.log idle
+        5002 w/*.log@w/app.log #1 held file=32 diff m:[.]
+        5304 w/*.log@w/app.log idle
+        end w/*.log: idle; disk {app.log=32}; view {app.log=30}; reference {app.log=30}
+        end w/*.log@w/app.log: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `app.log` rotated at 3500 — renamed away, and a new file made at its name — then appended five
+/// times from 7000; a control append at 1000. Every watch settles in 500 ms.
+fn rotated(watches: impl IntoIterator<Item = Watch>) -> Scenario {
+    watches
+        .into_iter()
+        .fold(
+            Scenario::new().with(Op::mkdir("w")).with(Op::write("w/app.log", 10)),
+            Scenario::watch,
+        )
+        .at(1000, Op::append("w/app.log", 1))
+        .at(3500, Op::rename("w/app.log", "w/app.log.1"))
+        .at(3500, Op::write("w/app.log", 3))
+        .each(7000, 300, (0..5).map(|_| Op::append("w/app.log", 1)))
+        .until(12_000)
+}
+
+/// H10's control: the rotated name under one watch.
+#[test]
+fn h10_a_rotated_log_under_one_watch() {
+    rotated([Watch::at("w").settle(500)]).run().pins(
+        "
+        4 idle
+        1502 #1 held {app.log=11} diff m:[app.log]
+        1804 idle
+        4002 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4304 idle
+        8702 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+        9004 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn h10_a_rotated_log_under_two_watches_of_two_masks() {
+    rotated([Watch::at("w").settle(500), Watch::at("w").named("per").per_file().settle(500)])
+        .run()
+        .pins(per_watcher(
+            "
+            4 w idle
+            4 per idle
+            1502 w #1 held {app.log=11} diff m:[app.log]
+            1502 per #1 held {app.log=11} per-file[app.log]
+            1804 w idle
+            1804 per idle
+            4002 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+            4002 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
+            4304 w idle
+            4304 per idle
+            end w: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
+            {app.log=3 app.log.1=11}
+            end per: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
+            {app.log=3 app.log.1=11}
+            ",
+            "
+            4 w idle
+            4 per idle
+            1502 w #1 held {app.log=11} diff m:[app.log]
+            1502 per #1 held {app.log=11} per-file[app.log]
+            1804 w idle
+            1804 per idle
+            4002 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+            4002 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
+            4304 w idle
+            4304 per idle
+            8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+            8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
+            9004 w idle
+            9004 per idle
+            end w: idle; view = disk; reference = disk
+            end per: idle; view = disk; reference = disk
+            ",
+        ));
+}
+
+#[test]
+fn h10_a_rotated_log_under_two_watches_of_one_mask() {
+    rotated([
+        Watch::at("w").settle(500),
+        Watch::at("w").named("w2").settle(500).max_settle(7_200_000),
+    ])
+    .run()
+    .pins(
+        "
+        4 w idle
+        4 w2 idle
+        1502 w #1 held {app.log=11} diff m:[app.log]
+        1502 w2 #1 held {app.log=11} diff m:[app.log]
+        1804 w idle
+        1804 w2 idle
+        4002 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4002 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4304 w idle
+        4304 w2 idle
+        end w: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
+        {app.log=3 app.log.1=11}
+        end w2: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
+        {app.log=3 app.log.1=11}
+        ",
+    );
+}
+
+/// `w/build` watched, replaced at 4500 — a new directory made, the old one removed, the new one moved
+/// to its name — and a file made in it at 9000; under an outer watch at `w` or alone.
+fn rebuilt(watches: impl IntoIterator<Item = Watch>) -> Scenario {
+    replaced(
+        watches
+            .into_iter()
+            .fold(Scenario::new().with(Op::mkdir("w")).with(Op::mkdir("w/build")), Scenario::watch)
+            .at(1000, Op::write("w/build/first", 0)),
+        |s, op| s.at(4500, op),
+    )
+    .at(9000, Op::write("w/build/second", 0))
+    .until(13_000)
+}
+
+/// H10's control: the rebuilt directory under its own watch alone.
+#[test]
+fn h10_a_watched_directory_rebuilt() {
+    rebuilt([Watch::at("w/build").named("inner").settle(500)]).run().pins(
+        "
+        6 idle
+        1502 #1 held {first=0} diff c:[first]
+        1804 idle
+        4500 pending
+        5004 #2 held {} diff -
+        5306 idle
+        9502 #3 held {second=0} diff c:[second]
+        9804 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
+    rebuilt([
+        Watch::at("w/build").named("inner").settle(500),
+        Watch::at("w").named("outer").settle(500),
+    ])
+    .run()
+    .pins(
+        "
+        4 outer idle
+        6 inner idle
+        1502 inner #1 held {first=0} diff c:[first]
+        1804 inner idle
+        1806 outer #1 held {build/{first=0}} diff c:[build/first]
+        2108 outer idle
+        4500 inner pending
+        5002 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
+        5004 inner #2 held {} diff -
+        5304 outer idle
+        5306 inner idle
+        end inner: idle; disk {second=0}; view {}; reference {}
+        end outer: idle; disk {build/{second=0}}; view {build/{}}; reference {build/{}}
+        ",
+    );
+}
+
+/// `w/build` replaced by `place`: a new directory made beside it, the old one removed, the new one
+/// moved to its name. The new object holds an inode number before the old one's is freed, so no file
+/// system can hand that number back to the name, as ext4 would to a `mkdir` after `rm -rf`.
+fn replaced(scenario: Scenario, place: impl Fn(Scenario, Op) -> Scenario) -> Scenario {
+    [Op::mkdir("w/build.new"), Op::remove_all("w/build"), Op::rename("w/build.new", "w/build")]
+        .into_iter()
+        .fold(scenario, place)
+}
+
+/// A watch at `x/build/out`; `build` holds `aaa` and `zzz` beside the anchor unless `alone`. The
+/// path is removed at 3500 by `removal`, and made again: `build` at 5500, `out` at `out`.
+fn made_again(alone: bool, removal: &[Op], out: u64) -> Scenario {
+    let tree = Scenario::new()
+        .with(Op::mkdir("x"))
+        .with(Op::mkdir("x/build"))
+        .with(Op::mkdir("x/build/out"));
+    let tree = if alone {
+        tree
+    } else {
+        tree.with(Op::write("x/build/aaa", 0)).with(Op::write("x/build/zzz", 0))
+    };
+    removal
+        .iter()
+        .fold(tree.watch(Watch::at("x/build/out").settle(500)), |s, op| s.at(3500, op.clone()))
+        .at(1000, Op::write("x/build/out/first", 0))
+        .at(5500, Op::mkdir("x/build"))
+        .at(out, Op::mkdir("x/build/out"))
+        .at(out + 2500, Op::write("x/build/out/second", 0))
+        .until(out + 6000)
+}
+
+/// The anchor's siblings go first, then the anchor, then its parent.
+fn sibling_first() -> [Op; 5] {
+    [
+        Op::remove("x/build/aaa"),
+        Op::remove("x/build/out/first"),
+        Op::remove_all("x/build/out"),
+        Op::remove("x/build/zzz"),
+        Op::remove_all("x/build"),
+    ]
+}
+
+/// H10: the anchor alone in its parent, the parent made again two seconds before the anchor.
+#[test]
+fn h10_a_watched_path_made_again_under_its_parent_claim() {
+    made_again(true, &[Op::remove_all("x/build")], 7500).run().pins(
+        "
+        8 idle
+        1502 #1 held {first=0} diff c:[first]
+        1804 idle
+        3500 pending
+        end: pending; view unset; reference unset
+        ",
+    );
+}
+
+/// The path made again in one `mkdir -p`.
+#[test]
+fn h10_a_watched_path_made_again_at_once_its_siblings_removed_first() {
+    made_again(false, &sibling_first(), 5500).run().pins(
+        "
+        8 idle
+        1502 #1 held {first=0} diff c:[first]
+        1804 idle
+        3500 pending
+        6006 #2 held {} diff -
+        6308 idle
+        8502 #3 held {second=0} diff c:[second]
+        8804 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn h10_a_watched_path_made_again_at_once_its_anchor_removed_first() {
+    made_again(
+        false,
+        &[
+            Op::remove("x/build/out/first"),
+            Op::remove_all("x/build/out"),
+            Op::remove("x/build/aaa"),
+            Op::remove("x/build/zzz"),
+            Op::remove_all("x/build"),
+        ],
+        5500,
+    )
+    .run()
+    .pins(
+        "
+        8 idle
+        1502 #1 held {first=0} diff c:[first]
+        1804 idle
+        3500 pending
+        6006 #2 held {} diff -
+        6308 idle
+        8502 #3 held {second=0} diff c:[second]
+        8804 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn h10_a_watched_path_made_again_at_once_by_rm_rf() {
+    made_again(false, &[Op::remove_all("x/build")], 5500).run().pins(
+        "
+        8 idle
+        1502 #1 held {first=0} diff c:[first]
+        1804 idle
+        3500 pending
+        6006 #2 held {} diff -
+        6308 idle
+        8502 #3 held {second=0} diff c:[second]
+        8804 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The path made again in two steps, two seconds apart.
+#[test]
+fn h10_a_watched_path_made_again_in_two_steps() {
+    made_again(false, &sibling_first(), 7500).run().pins(
+        "
+        8 idle
+        1502 #1 held {first=0} diff c:[first]
+        1804 idle
+        3500 pending
+        end: pending; view unset; reference unset
+        ",
+    );
+}
+
+/// An inner watch at `w/build`; an outer watch at `w` attaches at 1000. After the drain of the
+/// instant its cold Seed's answer is stepped in, `build` is replaced; a file is made in the new
+/// `build` at 4000.
+#[test]
+fn h10_an_inner_anchor_replaced_before_the_outer_commits_it() {
+    let inner_and_outer = Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/build"))
+        .with(Op::write("w/build/f", 1))
+        .watch(Watch::at("w/build").named("inner"))
+        .watch(Watch::at("w").named("outer").attached(1000));
+    replaced(inner_and_outer, |s, op| s.after_drain(At::read_by("outer", "w/build", 1), op))
+        .at(4000, Op::write("w/build/g", 1))
+        .until(8000)
+        .run()
+        .pins(
+            "
+            6 inner idle
+            1002 outer idle
+            1003 inner pending
+            2005 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
+            2007 inner #1 held {} diff -
+            2307 outer idle
+            2309 inner idle
+            end inner: idle; disk {g=1}; view {}; reference {}
+            end outer: idle; disk {build/{g=1}}; view {build/{}}; reference {build/{}}
+            ",
+        );
+}
+
+/// `app.log` renamed away at 1000 while its writer goes on, a byte every 200 ms to 3000.
+fn renamed_while_written(scenario: Scenario) -> Scenario {
+    scenario.with(Op::write("w/app.log", 1)).at(1000, Op::rename("w/app.log", "w/app.log.1")).every(
+        1200,
+        3000,
+        200,
+        &Op::append("w/app.log.1", 1),
+    )
+}
+
+#[test]
+fn h10_a_renamed_log_whose_writer_goes_on() {
+    renamed_while_written(w(DEFAULT)).run().pins(
+        "
+        4 idle
+        4002 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+        4304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn h10_a_renamed_log_whose_writer_goes_on_under_two_watches() {
+    renamed_while_written(w(DEFAULT).watch(Watch::at("w").named("w2").max_settle(9000)))
+        .run()
+        .pins(
+            "
+            4 w idle
+            4 w2 idle
+            4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4002 w2 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4304 w idle
+            4304 w2 idle
+            end w: idle; view = disk; reference = disk
+            end w2: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A second watch at `w`, `late`, attaches at 1000; the rename lands after the drain of the instant
+/// its cold Seed's answer is stepped in, so its read predates the rename.
+#[test]
+fn h10_a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it() {
+    w(DEFAULT)
+        .watch(Watch::at("w").named("late").max_settle(9000).attached(1000))
+        .with(Op::write("w/app.log", 1))
+        .after_drain(At::read_by("late", "w/app.log", 1), Op::rename("w/app.log", "w/app.log.1"))
+        .every(1200, 3000, 200, &Op::append("w/app.log.1", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            1002 late idle
+            4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4002 late #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4304 w idle
+            4304 late idle
+            end w: idle; view = disk; reference = disk
+            end late: idle; view = disk; reference = disk
+            ",
+        );
+}

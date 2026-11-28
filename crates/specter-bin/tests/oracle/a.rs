@@ -1,0 +1,383 @@
+//! A: from a first event to the fire.
+
+use super::{DEFAULT, STRUCTURE, creates, on, primed, w};
+use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
+use specter_core::{ClassSet, GlobPattern, SubtreeScan};
+
+/// `newfile.bin` made at 1000 and grown a byte every 200 ms to 6800.
+fn created_and_filled(events: ClassSet) -> Scenario {
+    w(events).at(1000, Op::write("w/newfile.bin", 1)).every(
+        1200,
+        6800,
+        200,
+        &Op::append("w/newfile.bin", 1),
+    )
+}
+
+/// A1, E1: the control.
+#[test]
+fn a01_an_append_to_a_covered_file() {
+    w(DEFAULT)
+        .with(Op::write("w/big.bin", 0))
+        .every(1000, 6800, 200, &Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            7802 #1 held {big.bin=30} diff m:[big.bin]
+            8104 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A1 on a structure-only mask.
+#[test]
+fn a02_an_append_to_a_covered_file_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/big.bin", 0))
+        .every(1000, 6800, 200, &Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            end: idle; disk {big.bin=30}; view {big.bin=0}; reference {big.bin=0}
+            ",
+        );
+}
+
+/// A3, E2.
+#[test]
+fn a03_a_file_created_and_filled_past_settle() {
+    created_and_filled(DEFAULT).run().pins(
+        "
+        4 idle
+        2002 #1 held {newfile.bin=6} diff c:[newfile.bin]
+        2304 idle
+        7802 #2 held {newfile.bin=30} diff m:[newfile.bin]
+        8104 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a04_a_file_filled_past_a_command_that_outlasts_it() {
+    created_and_filled(DEFAULT).command(1, Command::lasting(12_000)).until(20_000).run().pins(
+        "
+        4 idle
+        2002 #1 held {newfile.bin=6} diff c:[newfile.bin]
+        14004 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A5, E3.
+#[test]
+fn a05_a_directory_created_and_filled_past_settle() {
+    creates(w(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
+        "
+        4 idle
+        2002 #1 held {d/{f01..f05=1}} diff c:[d,d/f01..d/f05]
+        2304 idle
+        8002 #2 held {d/{f01..f30=1}} diff c:[d/f07..d/f30]
+        8304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a06_a_file_created_and_filled_structure_only() {
+    created_and_filled(STRUCTURE).run().pins(
+        "
+        4 idle
+        8014 #1 held {newfile.bin=30} diff c:[newfile.bin]
+        9318 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A6, E13: ten bytes a file, from 1100.
+#[test]
+fn a06_a_directory_created_and_filled_structure_only() {
+    w(STRUCTURE)
+        .at(1000, Op::mkdir("w/d"))
+        .each(1100, 200, (0..30).map(|i| Op::write(format!("w/d/f{i:02}"), 10)))
+        .until(11_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            8014 #1 held {d/{f00..f29=10}} diff c:[d,d/f00..d/f29]
+            9318 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn a07_a_temporary_filled_and_renamed_over_its_target() {
+    primed(w(DEFAULT).with(Op::write("w/target.txt", 10)))
+        .at(3800, Op::write("w/target.txt.tmp", 1))
+        .every(4000, 9600, 200, &Op::append("w/target.txt.tmp", 1))
+        .at(9800, Op::rename("w/target.txt.tmp", "w/target.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            2304 idle
+            4802 #2 held {prime.txt=1 target.txt=10 target.txt.tmp=6} diff c:[target.txt.tmp]
+            5104 idle
+            10802 #3 held {prime.txt=1 target.txt=30} diff d:[target.txt] \
+            r:[target.txt.tmp>target.txt]
+            11104 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `.target.tmp`, outside the scope, grown a byte every 200 ms from `from` and renamed over
+/// `target.txt` with its last byte.
+fn hidden_temporary(scenario: Scenario, from: impl Fn(u64) -> At) -> Scenario {
+    (0..30)
+        .fold(scenario.with(Op::write("w/target.txt", 10)), |s, i| {
+            s.at(from(200 * i), Op::append("w/.target.tmp", 1))
+        })
+        .at(from(200 * 29), Op::rename("w/.target.tmp", "w/target.txt"))
+}
+
+/// A Sub that never fired.
+#[test]
+fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
+    hidden_temporary(w(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
+        "
+        4 idle
+        2002 #1 held {.target.tmp=6 target.txt=10} view {target.txt=10} diff ∅
+        2304 idle
+        7802 #2 held {target.txt=30} diff c:[target.txt] d:[target.txt]
+        8104 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A Sub that never fired; the entry is excluded by name.
+#[test]
+fn a08_an_excluded_entry_a_sub_never_fired() {
+    let scan =
+        SubtreeScan::builder().exclude(GlobPattern::compile("*.part").expect("a glob")).build();
+    on(Watch::at("w").scan(scan))
+        .with(Op::write("w/target.txt", 10))
+        .every(1000, 6800, 200, &Op::append("w/dl.part", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {dl.part=6 target.txt=10} view {target.txt=10} diff ∅
+            2304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The Sub's last run failed.
+#[test]
+fn a08_an_entry_outside_the_scope_the_last_run_failed() {
+    hidden_temporary(primed(w(DEFAULT)), |after| At::exit(1, 1500 + after))
+        .command(1, Command::default().failed())
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            2304 idle
+            4804 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
+            target.txt=10} diff ∅
+            5106 idle
+            10604 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
+            10906 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+fn deleted(events: ClassSet) -> Scenario {
+    w(events).with(Op::write("w/victim.txt", 1)).at(1000, Op::remove("w/victim.txt"))
+}
+
+#[test]
+fn a09_a_delete() {
+    deleted(DEFAULT).run().pins(
+        "
+        4 idle
+        2002 #1 held {} diff d:[victim.txt]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a09_a_delete_structure_only() {
+    deleted(STRUCTURE).run().pins(
+        "
+        4 idle
+        3004 #1 held {} diff d:[victim.txt]
+        4308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The settle's walk is emitted at 2000 and read at 2001, after the second append.
+#[test]
+fn a10_an_append_inside_the_verifying_walk() {
+    w(DEFAULT)
+        .with(Op::write("w/big.bin", 0))
+        .at(1000, Op::append("w/big.bin", 1))
+        .at(2001, Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            3003 #1 held {big.bin=2} diff m:[big.bin]
+            3305 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn a10_a_create_inside_the_verifying_walk_structure_only() {
+    w(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
+        "
+        4 idle
+        4005 #1 held {a=1 b=1} diff c:[a,b]
+        5309 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A11, E12.
+#[test]
+fn a11_a_single_create_structure_only() {
+    w(STRUCTURE).at(1000, Op::write("w/x", 1)).run().pins(
+        "
+        4 idle
+        3004 #1 held {x=1} diff c:[x]
+        4308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a12_a_writer_past_max_settle() {
+    on(Watch::at("w").max_settle(4000))
+        .with(Op::write("w/big.bin", 0))
+        .at(1000, Op::write("w/trigger.txt", 1))
+        .every(1000, 7800, 200, &Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
+            5304 idle
+            8802 #2 held {big.bin=35 trigger.txt=1} diff m:[big.bin]
+            9104 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn a13_a_writer_past_max_settle_structure_only() {
+    on(Watch::at("w").events(STRUCTURE).max_settle(4000))
+        .with(Op::write("w/big.bin", 0))
+        .at(1000, Op::write("w/trigger.txt", 1))
+        .every(1000, 7800, 200, &Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
+            9304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `log.txt` appended to 3999: the settle's walk is emitted at 4999, and the deadline (5000) falls
+/// while it is read.
+fn deadline() -> Scenario {
+    on(Watch::at("w").max_settle(4000))
+        .with(Op::write("w/log.txt", 1))
+        .each(1000, 500, (0..6).map(|_| Op::append("w/log.txt", 1)))
+        .at(3999, Op::append("w/log.txt", 1))
+}
+
+#[test]
+fn a14_the_deadline_inside_a_walk() {
+    deadline().run().pins(
+        "
+        4 idle
+        5001 #1 forced held {log.txt=8} diff m:[log.txt]
+        5303 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a14_the_deadline_inside_a_walk_then_an_append_every_400_ms() {
+    deadline().every(5001, 11_801, 400, &Op::append("w/log.txt", 1)).run().pins(
+        "
+        4 idle
+        12803 #1 forced held {log.txt=26} diff m:[log.txt]
+        13105 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a15_an_agreeing_answer_at_the_deadline_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/big.bin", 0))
+        .at(1000, Op::write("w/trigger.txt", 1))
+        .every(1500, 7300, 200, &Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            9002 #1 forced held {big.bin=30 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
+            10306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A per-file watch under its default mask.
+#[test]
+fn a16_a_file_created_under_a_per_file_watch() {
+    on(Watch::at("w").per_file())
+        .with(Op::write("w/old.txt", 1))
+        .at(1000, Op::write("w/new.bin", 1))
+        .every(1200, 3800, 200, &Op::append("w/new.bin", 1))
+        .at(6000, Op::append("w/old.txt", 1))
+        .until(10_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            7002 #1 held {new.bin=15 old.txt=2} per-file[old.txt,new.bin]
+            7304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
