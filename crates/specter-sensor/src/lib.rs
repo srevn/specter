@@ -71,7 +71,8 @@ pub trait ProbeFailureExt: Sized {
     /// # Preconditions
     ///
     /// The error comes from a read — an `lstat`, a directory's open or its next entry — so `ENOSPC`
-    /// is never a full disk: a read writes nothing.
+    /// is never a full disk: a read writes nothing. And the read was made through `uninterrupted`,
+    /// so the error is never an interruption.
     fn from_io(e: &io::Error) -> Self;
 }
 
@@ -82,6 +83,18 @@ impl ProbeFailureExt for ProbeFailure {
                 n @ (libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM | libc::EAGAIN),
             ) => Self::Transient { errno: n },
             other => Self::Denied { errno: other.unwrap_or(libc::EIO) },
+        }
+    }
+}
+
+/// What `call` answers once the kernel does not interrupt it. An interruption says nothing of what
+/// was read, so it is no answer: the call is made again, as std makes `open` again, for as long as
+/// it is interrupted.
+pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match call() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            answer => return answer,
         }
     }
 }
@@ -428,9 +441,24 @@ pub fn default_config_watcher(path: &Path) -> io::Result<DefaultConfigWatcher> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProbeFailureExt, WatchFailureExt};
+    use super::{ProbeFailureExt, WatchFailureExt, uninterrupted};
     use specter_core::{ProbeFailure, WatchFailure};
     use std::io;
+
+    /// An interruption is no answer: the call is made again until it answers, and its answer is the
+    /// call's own, a failure as much as a success.
+    #[test]
+    fn an_interrupted_call_is_made_again_until_it_answers() {
+        let interrupted = || Err(io::Error::from(io::ErrorKind::Interrupted));
+        let mut script = [interrupted(), interrupted(), Ok(7)].into_iter();
+        let answered = uninterrupted(|| script.next().expect("made again past its answer"));
+        assert_eq!(answered.ok(), Some(7));
+
+        let mut script =
+            [interrupted(), Err(io::Error::from_raw_os_error(libc::EACCES))].into_iter();
+        let refused = uninterrupted(|| script.next().expect("made again past its answer"));
+        assert_eq!(refused.map_err(|e| e.raw_os_error()), Err(Some(libc::EACCES)));
+    }
 
     /// A read that failed says one of two things: the daemon lacked a resource — nothing about the
     /// path, so the probe retries — or the path refused it. Want of kernel memory is the former.

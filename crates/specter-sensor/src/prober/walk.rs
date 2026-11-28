@@ -21,8 +21,8 @@
 //! its `lstat` has not moved since its earlier listing — and stands on that listing, at every depth.
 //! Symlinks are never followed.
 
-use crate::ProbeFailureExt;
 use crate::prober::PROBER_FAULT;
+use crate::{ProbeFailureExt, uninterrupted};
 use compact_str::CompactString;
 use specter_core::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, LeafEntry, PriorDir,
@@ -172,7 +172,7 @@ impl WalkContext<'_> {
 
 /// One `lstat` of a file anchor. Anything but a regular file is `Vanished`, as is nothing at all.
 pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
-    let meta = match std::fs::symlink_metadata(target_path) {
+    let meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
         Err(e) => return ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
@@ -190,7 +190,7 @@ pub(super) fn probe_subtree(
     target_path: &Path, anchor_path: &Path, config: &ScanConfig, captured_with: u64,
     baseline: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation, forced: bool,
 ) -> ProbeOutcome {
-    let root_meta = match std::fs::symlink_metadata(target_path) {
+    let root_meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
         Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
         Ok(_) => return ProbeOutcome::Vanished,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
@@ -222,11 +222,11 @@ pub(super) fn probe_subtree(
 /// than an absence. The two `lstat`s are not atomic; the next event re-probes whatever the second
 /// saw.
 pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
-    match std::fs::symlink_metadata(prefix.join(segment)) {
+    match uninterrupted(|| std::fs::symlink_metadata(prefix.join(segment))) {
         Ok(meta) => ProbeOutcome::SegmentObserved { kind: Some(EntryKind::from(meta.file_type())) },
         // `ENOTDIR`: a component on the way stopped being a directory.
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-            match std::fs::symlink_metadata(prefix) {
+            match uninterrupted(|| std::fs::symlink_metadata(prefix)) {
                 Ok(meta) if meta.is_dir() => ProbeOutcome::SegmentObserved { kind: None },
                 Ok(_) => ProbeOutcome::Vanished,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => ProbeOutcome::Vanished,
@@ -266,22 +266,18 @@ fn snapshot_dir(
     })
 }
 
-/// Read the level of the directory at `path` whole, through the shape's gates; a leaf inherits its
-/// hash from `prior`'s listing where its identity matches. It takes no denial set, so it can enter
-/// no other directory. The directory is closed when it returns.
+/// Read the level of the directory at `path` whole, through the shape's gates; a leaf is taken from
+/// `prior`'s listing where it holds what the `lstat` reads. It takes no denial set, so it can enter
+/// no other directory. The directory is closed once its listing is read.
 fn read_level(
     ctx: &WalkContext<'_>, path: &Path, prior: PriorDir<'_>,
 ) -> Result<Reached<Level>, ProbeFailure> {
-    let dirents = match std::fs::read_dir(path) {
-        Ok(dirents) => dirents,
+    let children = match uninterrupted(|| listing(path)) {
+        Ok(children) => children,
         Err(e) => return ctx.level_fault(path, &e, prior),
     };
     let mut level = Level::default();
-    for dirent in dirents {
-        let child_path = match dirent {
-            Ok(dirent) => dirent.path(),
-            Err(e) => return ctx.level_fault(path, &e, prior),
-        };
+    for child_path in children {
         // No snapshot key, chain, pattern or attach path is anything but UTF-8, so nothing can name
         // this entry or what lies beneath it: it is out of scope, and the level stays whole.
         let Some(name) = child_path.file_name().and_then(OsStr::to_str) else {
@@ -302,7 +298,7 @@ fn read_level(
             }
             continue;
         }
-        let meta = match std::fs::symlink_metadata(&child_path) {
+        let meta = match uninterrupted(|| std::fs::symlink_metadata(&child_path)) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 tracing::trace!(?child_path, "probe_subtree: gone before its lstat");
@@ -335,6 +331,13 @@ fn read_level(
         }
     }
     Ok(Reached::Listed(level))
+}
+
+/// The paths the directory at `path` lists, read whole — its open and every entry — as one read that
+/// can be made again: std's `ReadDir` ends at an entry read that fails, so that read cannot be made
+/// again alone.
+fn listing(path: &Path) -> io::Result<Vec<PathBuf>> {
+    std::fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.path())).collect()
 }
 
 /// A walker fault — the walk finds its own scope broken, and no filesystem refused anything. Loud
