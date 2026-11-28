@@ -296,6 +296,24 @@ fn e17_a_watch_named_at_a_fifo() {
     );
 }
 
+/// E17's anchor named twice: `q` joins `p`'s Profile in the millisecond `p`'s descent reaches the
+/// FIFO, after the step whose watch the sensor refused.
+#[test]
+fn e17_a_second_watch_named_at_a_fifo_in_its_refusals_millisecond() {
+    Scenario::new()
+        .with(Op::fifo("p"))
+        .watch(Watch::at("p"))
+        .watch(Watch::at("p").named("q").attached(2))
+        .until(3000)
+        .run()
+        .pins(
+            "
+            3 p parked
+            end p: parked; view unset; reference unset
+            ",
+        );
+}
+
 /// The masks a regular file holds a watch under, by what they hold beside `structure`.
 #[derive(Clone, Copy)]
 enum Mask {
