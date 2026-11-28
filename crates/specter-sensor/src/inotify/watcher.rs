@@ -79,6 +79,11 @@ pub struct InotifyWatcher {
     /// to the freshly attached resource.
     draining_wds: BTreeSet<libc::c_int>,
 
+    /// The highest wd the kernel has handed back (`Self::add_watch`). The kernel queues records only
+    /// for the wds its adds returned, so a record for an unmapped wd at or below it belongs to a
+    /// watch this watcher released or the kernel reaped, and one above it is a routing desync.
+    highest_wd: libc::c_int,
+
     /// Drain buffer for inotify event records. Sized at construction and reused across drains —
     /// `drain_ready` performs no allocation on the hot path.
     read_buf: Vec<u8>,
@@ -141,6 +146,7 @@ impl InotifyWatcher {
             by_resource: SecondaryMap::new(),
             by_wd: BTreeMap::new(),
             draining_wds: BTreeSet::new(),
+            highest_wd: 0,
             read_buf: vec![0u8; READ_BUF_BYTES],
             seen: Vec::new(),
         })
@@ -294,7 +300,7 @@ impl InotifyWatcher {
         &mut self, r: ResourceId, fd: &OwnedFd, install_mask: u32, kind: ResourceKind,
         prior: InotifyEntry,
     ) -> io::Result<()> {
-        let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, install_mask)?;
+        let wd = self.add_watch(fd, install_mask)?;
 
         // Inode-swap detection. A different wd means the path now resolves to a different inode
         // (atomic rename swapped the path between the prior install and this re-add). Mark the prior
@@ -347,6 +353,13 @@ impl InotifyWatcher {
         Ok(())
     }
 
+    /// Install or update the kernel's watch on `fd`'s inode: the one way a wd enters the watcher.
+    fn add_watch(&mut self, fd: &OwnedFd, mask: u32) -> io::Result<libc::c_int> {
+        let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, mask)?;
+        self.highest_wd = self.highest_wd.max(wd);
+        Ok(wd)
+    }
+
     /// First-install for `r` on the 0→1 `watch_demand` edge.
     ///
     /// Race-free install via [`ffi::open_o_path`] + `/proc/self/fd/N`: the fd binds to a specific
@@ -397,7 +410,7 @@ impl InotifyWatcher {
         // 5) Install via the fused FFI helper. The kernel's procfs resolver returns the exact inode
         //    `fd` refers to, closing the TOCTOU window between fstat and add_watch that a naive
         //    `inotify_add_watch(path)` would leave open.
-        let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, &fd, install_mask)?;
+        let wd = self.add_watch(&fd, install_mask)?;
 
         // 6) Hardlink aliasing guard — see [`Self::reject_aliased_install`]. `fd` is intentionally
         //    still alive here so the helper can re-use the same `O_PATH` fd for the kernel-side mask
@@ -453,8 +466,7 @@ impl InotifyWatcher {
     ) {
         match self.by_resource.get(existing).copied() {
             Some(existing_entry) => {
-                if let Err(e) = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, existing_entry.mask)
-                {
+                if let Err(e) = self.add_watch(fd, existing_entry.mask) {
                     tracing::warn!(
                         ?r,
                         ?existing,
@@ -577,7 +589,10 @@ impl FsWatcher for InotifyWatcher {
     /// 3. **Stale event on a draining wd** — pre-rm events on a wd whose `IN_IGNORED` hasn't arrived
     ///    yet. Dropped to close the wd-reuse race with a subsequent `inotify_add_watch`.
     /// 4. **Normal event** — resolve `wd → ResourceId`, normalize via
-    ///    [`normalize::mask_to_fs_event`], dedupe via `self.seen`, push as [`WatcherEvent::Fs`].
+    ///    [`normalize::mask_to_fs_event`], dedupe via `self.seen`, push as [`WatcherEvent::Fs`]. A
+    ///    wd no longer mapped is a watch released or reaped: the kernel can queue a record for it
+    ///    after its `IN_IGNORED`, while another task's event on the inode races the removal. Such a
+    ///    record is dropped.
     ///
     /// **Errors.** `EINTR` retry lives inside [`ffi::read_inotify`]. Any other syscall error
     /// classifies through [`WatchFailureExt::from_io`] and terminates the drain mid-stream; `out`
@@ -627,22 +642,18 @@ impl FsWatcher for InotifyWatcher {
                     continue;
                 }
 
-                // 4. Normal event. Resolve wd → ResourceId.
+                // 4. Normal event. Resolve wd → ResourceId; an unmapped wd is a released or reaped
+                //    watch's late record, unless no add ever returned it.
                 let Some(&r) = self.by_wd.get(&rec.wd) else {
-                    // Defensive guard against routing-table desync. Case 2 clears `by_wd`
-                    // synchronously on every `IN_IGNORED`, and `watch_inner` populates it on every
-                    // successful `inotify_add_watch`; a surviving miss means the kernel handed us a
-                    // wd we never registered — a kernel quirk. Drop the event in release; the
-                    // debug_assert is the CI tripwire if this ever fires under tests.
                     debug_assert!(
-                        false,
-                        "inotify event on unmapped wd ({}); routing-table desync",
+                        rec.wd <= self.highest_wd,
+                        "inotify event on a wd no add returned ({}); routing-table desync",
                         rec.wd
                     );
                     tracing::trace!(
                         wd = rec.wd,
                         mask = format_args!("{:#x}", rec.mask),
-                        "inotify event on unmapped wd; dropping"
+                        "inotify record of a released watch; dropping"
                     );
                     continue;
                 };

@@ -19,6 +19,9 @@
 //!
 //! Mirror-style coverage of the watcher-initiated path lives in `inotify_wd_reuse.rs`, which
 //! exercises the same draining-flag lifecycle through its end-to-end re-attribution invariant.
+//!
+//! After either path the kernel can still queue a record for the wd, past its `IN_IGNORED`, when
+//! another task's event on the watched inode races the removal; such a late record is dropped.
 
 #![allow(clippy::iter_with_drain)]
 #![cfg(target_os = "linux")]
@@ -29,6 +32,8 @@ use slotmap::SlotMap;
 use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -179,4 +184,51 @@ fn unwatch_then_redrain_clears_draining_flag() {
     );
 
     drop(w);
+}
+
+/// Four threads make and remove files in a directory without pause while its watch is placed and
+/// released two hundred times. A record the kernel queues after a release's `IN_IGNORED` reaches
+/// the drain as a wd the watcher no longer maps; nothing of the released slot is delivered.
+#[test]
+fn a_record_queued_after_a_released_watchs_ignored_is_dropped() {
+    let tmp = TempDir::new().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let churners: Vec<_> = (0..4)
+        .map(|thread| {
+            let (dir, stop) = (tmp.path().to_path_buf(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                for n in (0..64).cycle() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let path = dir.join(format!("c{thread}-{n}"));
+                    let _ = std::fs::write(&path, "");
+                    let _ = std::fs::remove_file(&path);
+                }
+            })
+        })
+        .collect();
+
+    let mut w = InotifyWatcher::new().unwrap();
+    let mut slots = SlotMap::<ResourceId, ()>::with_key();
+    let mut delivered = Vec::new();
+    for _ in 0..200 {
+        let r = slots.insert(());
+        w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).unwrap();
+        std::thread::sleep(Duration::from_micros(50));
+        w.unwatch(r);
+        let mut buf = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(2);
+        while Instant::now() < deadline {
+            w.drain_ready(&mut buf).unwrap();
+            delivered.extend(buf.drain(..).filter(
+                |note| matches!(note, WatcherEvent::Fs { resource, .. } if *resource == r),
+            ));
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for churner in churners {
+        churner.join().unwrap();
+    }
+    assert!(delivered.is_empty(), "a released slot was delivered {delivered:?}");
 }
