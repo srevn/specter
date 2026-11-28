@@ -1094,9 +1094,9 @@ mod tests {
     // ---------- handle_cancel (engine-driven per-profile abandon) ----------
 
     /// The engine's gate-deadline cancel SIGTERMs every running job of the cancelled Profile and
-    /// drops its queued work, keeping the "in queue ⇔ flag set" invariant the pump's blocked-scratch
-    /// drain pins; a running job's slot and its Sub's place stay, for its reap to end. Another
-    /// Profile's job is untouched.
+    /// drops its queued work unanswered, keeping the "in queue ⇔ flag set" invariant the pump's
+    /// blocked-scratch drain pins; a running job's slot and its Sub's place stay, for its reap to
+    /// end. Another Profile's job is untouched.
     #[test]
     fn handle_cancel_sigterms_matching_profile_cleans_queue_preserves_running_plans() {
         let rig = Rig::new(4);
@@ -1111,6 +1111,7 @@ mod tests {
 
         assert_eq!(rig.spawner.signals(), [SignalRecord::Term(rig.pid(0))], "P's job alone");
         assert!(!state.slots.contains_key(&p2), "P's queued work goes with its slot");
+        assert!(rig.completions.try_recv().is_err(), "and its Effect is never answered");
         assert!(state.ready_queue.is_empty(), "no P-keyed slot stays queued");
         assert!(matches!(state.slots[&p1].live, Live::Running(_)), "its reap ends P's plan");
         assert!(state.gate.is_held(p1.sub()) && state.gate.is_held(q.sub()));

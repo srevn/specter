@@ -24,10 +24,16 @@ use compact_str::CompactString;
 use crossbeam::channel::Sender;
 use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
-use specter_core::testkit::{covered_at, dir_snap_nested, leaf};
-use specter_core::{Diagnostic, EntryKind, Input, ResourceId, StepOutput, Sub, SubId};
+use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf};
+use specter_core::{
+    Diagnostic, EffectOp, EntryKind, FsEvent, Input, ProfileId, ResourceId, StateLabel, StepOutput,
+    Sub, SubAttachAnchor, SubId, SubtreeScan,
+};
 use specter_engine::Engine;
-use specter_engine::testkit::{pid_of, pre_place_dir, seed_to_idle};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach_seeded, drain_due, pid_of, pre_place_dir,
+    rebase_post_fire_to_idle, seed_to_idle, verify,
+};
 use specter_sensor::testkit::{MockFsWatcher, MockProber};
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
@@ -1733,6 +1739,109 @@ fn forward_dispatches_cancel_before_submit_on_effects_tx() {
         "submit dispatches after all cancels; got {:?}",
         received[2],
     );
+}
+
+// ============================================================
+// forward: a full effects channel
+// ============================================================
+
+/// A watch at a pre-placed `/w`, seeded, then fired by an event: its Profile, the fire's output not
+/// yet forwarded, and the fire's instant, which its gate's deadline follows by four `max_settle`.
+fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
+    let engine = &mut rig.driver.engine;
+    let anchor = pre_place_dir(engine, &["w"]);
+    let (_, pid, seeded) = attach_seeded(
+        engine,
+        "w",
+        SubAttachAnchor::Resource(anchor),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        &dir_snap(&[("a", EntryKind::File, 1)]),
+        Instant::now(),
+    );
+    let _ =
+        engine.step(Input::FsEvent { resource: anchor, event: FsEvent::ContentChanged }, seeded);
+    let _ = drain_due(engine, seeded + SETTLE * 2);
+    let Verify { out, at } =
+        verify(engine, pid, &dir_snap(&[("a", EntryKind::File, 2)]), seeded + SETTLE * 2);
+    assert_eq!(out.effects().len(), 1, "the watch fires");
+    (pid, out, at)
+}
+
+/// Fill the effects channel to its cap with cancels of a Profile no watch is on; returns how many.
+fn fill_effects(rig: &TestRig) -> usize {
+    let filler = || EffectOp::Cancel { profile: ProfileId::default() };
+    std::iter::from_fn(|| rig.driver.actuator_io.effects_tx.try_send(filler()).ok()).count()
+}
+
+/// Every op on the wire, taken off it.
+fn take_effects(rig: &TestRig) -> Vec<EffectOp> {
+    rig.actuator_side.effects_rx.try_iter().collect()
+}
+
+/// Step every timer of the rig's engine due at `at`, and forward each step's output.
+fn step_due(rig: &mut TestRig, at: Instant) {
+    while let Some(due) = rig.driver.engine.pop_expired(at) {
+        let timer = Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id };
+        let out = rig.driver.engine.step(timer, at);
+        assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+    }
+}
+
+fn label(rig: &TestRig, pid: ProfileId) -> StateLabel {
+    rig.driver.engine.profiles().get(pid).expect("the watch's Profile").state().label()
+}
+
+/// An Effect the forward finds the effects channel full for is dropped, and nothing answers it: the
+/// watch fired waits on the run, which the gate's deadline alone ends.
+#[test]
+fn an_effect_dropped_at_a_full_channel_is_never_answered() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let (pid, out, _) = fired(&mut rig);
+    let filled = fill_effects(&rig);
+
+    assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+    arm_zero_timeout(&mut rig);
+    let _ = rig.driver.tick();
+
+    let wire = take_effects(&rig);
+    assert_eq!(wire.len(), filled, "the Submit never reaches the wire");
+    assert!(
+        wire.iter().all(
+            |op| matches!(op, EffectOp::Cancel { profile } if *profile == ProfileId::default())
+        )
+    );
+    assert_eq!(label(&rig, pid), StateLabel::Awaiting, "nothing answers the dropped Effect");
+}
+
+/// A cancel the forward finds the effects channel full for is dropped, and is not sent again: the
+/// gate's deadline passes once, its forced read rests the watch, and nothing reaches the wire through
+/// the deadline's second expiry.
+#[test]
+fn a_cancel_dropped_at_a_full_channel_is_never_sent_again() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let (pid, out, fired_at) = fired(&mut rig);
+    assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+    assert!(matches!(take_effects(&rig).as_slice(), [EffectOp::Submit(_)]), "the run is sent");
+    let filled = fill_effects(&rig);
+
+    let deadline = fired_at + MAX_SETTLE * 4;
+    step_due(&mut rig, deadline);
+    assert_eq!(take_effects(&rig).len(), filled, "the gate's cancel never reaches the wire");
+    let rebased = rebase_post_fire_to_idle(
+        &mut rig.driver.engine,
+        pid,
+        &dir_snap(&[("a", EntryKind::File, 2)]),
+        deadline,
+    );
+    assert_eq!(rig.driver.forward(rebased.finish), ControlFlow::Continue(()));
+    assert_eq!(label(&rig, pid), StateLabel::Idle, "the forced read rests the watch");
+
+    step_due(&mut rig, deadline + MAX_SETTLE * 4);
+    assert!(take_effects(&rig).is_empty(), "nothing is sent again");
 }
 
 // ============================================================
