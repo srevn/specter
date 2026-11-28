@@ -312,8 +312,28 @@ fn leaf_hash_idempotent() {
 #[test]
 fn leaf_hash_distinguishes_kind() {
     let a = leaf(EntryKind::File, 10, 1, 7, 0);
-    let b = leaf(EntryKind::Dir, 10, 1, 7, 0);
+    let b = leaf(EntryKind::Symlink, 10, 1, 7, 0);
     assert_ne!(a.leaf_hash(), b.leaf_hash());
+}
+
+/// Traffic through a FIFO moves its size and mtime and changes nothing in the tree.
+#[test]
+fn a_special_leaf_folds_its_identity_alone() {
+    let fifo = |size, mtime_secs, inode| leaf(EntryKind::Other, size, mtime_secs, inode, 0);
+    assert_eq!(fifo(0, 1, 7), fifo(100, 2, 7), "traffic moves nothing a special leaf holds");
+    assert_ne!(fifo(0, 1, 7).leaf_hash(), fifo(0, 1, 8).leaf_hash(), "its identity folds");
+    assert_ne!(
+        leaf(EntryKind::Symlink, 4, 1, 7, 0).leaf_hash(),
+        leaf(EntryKind::Symlink, 4, 2, 7, 0).leaf_hash(),
+        "a symlink folds its stamp",
+    );
+
+    let holding = |fifo| {
+        let entries = BTreeMap::from([(name("p"), ChildEntry::Leaf(fifo))]);
+        TreeSnapshot::Dir(make_dir(meta(1, 1, 0), 0, entries))
+    };
+    let diff = diff_tree(&holding(fifo(0, 1, 7)), &holding(fifo(100, 2, 7)));
+    assert!(diff.is_empty(), "a FIFO whose mtime moved diffs as unchanged: {diff:?}");
 }
 
 #[test]
@@ -363,12 +383,10 @@ const GOLDEN_LEAF_HASH: u128 = 0x8b04_357b_6b61_4546_6947_f1f3_280d_d31b;
 // ---------------------------------------------------------------------------
 // LeafEntry inherit-equivalence (no core unit test by design)
 //
-// `from_metadata_or_inherit` reuses `baseline.leaf_hash` only on a full (kind, size, mtime, fs_id)
-// match. Every `LeafEntry` is built through `from_parts` (or `synthetic`), so `leaf_hash ==
-// compute_leaf_hash(fields)` holds for the baseline too — on an identity match the inherited value
-// is byte-identical to recomputation by the type invariant, not by test. The `&Metadata` entry point
-// cannot be exercised fs-free in `core`; the end-to-end walker inherit path is covered in
-// `specter-sensor::prober::tests` (`cache_transfer_*`).
+// `from_metadata_or_inherit` answers the baseline itself where the `lstat` reads what it holds, so
+// the answer equals recomputation by construction. The `&Metadata` entry point cannot be exercised
+// fs-free in `core`; the walker's inherit path is covered in `specter-sensor::prober::tests`
+// (`cache_transfer_*`).
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

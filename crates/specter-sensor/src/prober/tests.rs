@@ -14,7 +14,7 @@ use slotmap::SlotMap;
 use specter_core::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, GlobPattern, Input,
     LeafEntry, NonEmptyPathSet, PatternSpec, ProbeCorrelation, ProbeFailure, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProfileId, ProofAuthority, ProofObligation, ScanConfig,
+    ProbeRequest, ProbeResponse, ProfileId, ProofAuthority, ProofObligation, ScanConfig, Stamp,
     SubtreeScan,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,7 +130,7 @@ fn probe_anchor_file_returns_leaf_for_regular_file() {
         panic!("expected AnchorOk, got {outcome:?}");
     };
     assert_eq!(leaf.kind(), EntryKind::File);
-    assert_eq!(leaf.size(), 5);
+    assert_eq!(leaf.stamp().map(Stamp::size), Some(5));
 }
 
 #[test]
@@ -792,16 +792,16 @@ fn forced_false_default_path_unaffected() {
 // ---------------------------------------------------------------- walk: leaf-hash cache transfer
 //
 // When mtime-skip fails for a directory but a child leaf is observably unchanged, the walker
-// constructs the fresh leaf via `LeafEntry::from_metadata_or_inherit`, which inherits the baseline
-// leaf's `leaf_hash` when every identity field matches. Under eager construction the inherited value
+// constructs the fresh leaf via `LeafEntry::from_metadata_or_inherit`, which answers the baseline
+// leaf itself where the fresh `lstat` reads what it holds. Under eager construction that leaf's hash
 // is byte-equal to what fresh computation would produce (both are pure functions of the fields), so
 // the inheritance is unobservable at the hash level; these tests pin the integration shape and the
-// identity-gate's negative arm — a baseline whose identity fields disagree must NOT leak its hash
-// into the freshly-stat'd output.
+// gate's negative arm — a baseline whose fields disagree must NOT leak its hash into the
+// freshly-stat'd output.
 
-/// Forge a baseline whose `a.c` entry has the contents `leaf_override` (defaulting to a leaf with
-/// the same identity as the disk file). `root_meta`'s mtime is set to `UNIX_EPOCH` to defeat the
-/// walker's top-level mtime-skip, forcing the per-child cache-transfer path to run.
+/// Forge a baseline whose `a.c` entry has the contents `leaf_override` (defaulting to the disk file's
+/// own leaf). `root_meta`'s mtime is set to `UNIX_EPOCH` to defeat the walker's top-level mtime-skip,
+/// forcing the per-child cache-transfer path to run.
 fn baseline_at_unix_epoch(
     real: &Arc<DirSnapshot>, leaf_override: Option<LeafEntry>,
 ) -> Arc<DirSnapshot> {
@@ -809,14 +809,7 @@ fn baseline_at_unix_epoch(
         ChildEntry::Leaf(l) => l.clone(),
         ChildEntry::Dir(_) => panic!("a.c expected to be a leaf"),
     };
-    let overlay = leaf_override.unwrap_or_else(|| {
-        LeafEntry::synthetic(
-            real_leaf.kind(),
-            real_leaf.size(),
-            real_leaf.mtime(),
-            real_leaf.fs_id(),
-        )
-    });
+    let overlay = leaf_override.unwrap_or(real_leaf);
     let mut entries = real.entries().clone();
     entries.insert(CompactString::new("a.c"), ChildEntry::Leaf(overlay));
     Arc::new(DirSnapshot::new(
@@ -874,10 +867,11 @@ fn cache_transfer_skipped_when_leaf_identity_changes() {
     // the canonical hash of the disk's fields; the walker must NOT inherit the baseline's stale hash
     // — the freshly-stat'd leaf must report its true (real-fields) hash, equal to
     // `real_leaf.leaf_hash()` and unequal to the mismatched baseline's hash.
+    let stamp = real_leaf.stamp().expect("a.c is a regular file");
     let mismatch = LeafEntry::synthetic(
         real_leaf.kind(),
-        real_leaf.size().wrapping_add(1),
-        real_leaf.mtime(),
+        stamp.size().wrapping_add(1),
+        stamp.mtime(),
         real_leaf.fs_id(),
     );
     let mismatch_hash = mismatch.leaf_hash();
@@ -913,26 +907,15 @@ fn cache_transfer_threads_through_recursion() {
         panic!("first probe failed");
     };
     let real_sub = Arc::clone(real.lookup_covered_dir("sub").unwrap());
-    let real_leaf = match real_sub.entries().get("file.c").unwrap() {
-        ChildEntry::Leaf(l) => l.clone(),
+    let baseline_leaf_hash = match real_sub.entries().get("file.c").unwrap() {
+        ChildEntry::Leaf(l) => l.leaf_hash(),
         ChildEntry::Dir(_) => panic!(),
     };
-    let baseline_leaf_hash = real_leaf.leaf_hash();
 
-    let mut sub_entries = real_sub.entries().clone();
-    sub_entries.insert(
-        CompactString::new("file.c"),
-        ChildEntry::Leaf(LeafEntry::synthetic(
-            real_leaf.kind(),
-            real_leaf.size(),
-            real_leaf.mtime(),
-            real_leaf.fs_id(),
-        )),
-    );
     let baseline_sub = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(std::time::UNIX_EPOCH, real_sub.root_meta().fs_id()),
         real_sub.captured_with(),
-        sub_entries,
+        real_sub.entries().clone(),
     ));
     let mut root_entries = real.entries().clone();
     root_entries.insert(

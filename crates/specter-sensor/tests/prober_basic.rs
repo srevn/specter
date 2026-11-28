@@ -7,7 +7,7 @@ use crossbeam::channel::{Sender, unbounded};
 use slotmap::SlotMap;
 use specter_core::{
     EntryKind, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId, ProofObligation,
-    ScanConfig, SubtreeScan,
+    ScanConfig, Stamp, SubtreeScan,
 };
 use specter_sensor::{ProbeResponse, Prober, ProberResponseSender, SendError, WorkerProber};
 use std::num::NonZeroUsize;
@@ -91,7 +91,7 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
         panic!("expected AnchorOk, got {:?}", resp.outcome);
     };
     assert_eq!(leaf.kind(), EntryKind::File);
-    assert_eq!(leaf.size(), 5);
+    assert_eq!(leaf.stamp().map(Stamp::size), Some(5));
 
     let _ = prober.shutdown();
 }

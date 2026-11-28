@@ -4,7 +4,9 @@
 //! a format string.
 
 use compact_str::CompactString;
-use specter_core::{ChildEntry, Diff, DirChild, DirSnapshot, EntryKind, StateLabel, TreeSnapshot};
+use specter_core::{
+    ChildEntry, Diff, DirChild, DirSnapshot, EntryKind, Stamp, StateLabel, TreeSnapshot,
+};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -150,14 +152,14 @@ pub(super) fn state(label: StateLabel) -> String {
 pub(super) fn tree(snapshot: &TreeSnapshot) -> String {
     match snapshot {
         TreeSnapshot::Dir(dir) => listing(dir),
-        TreeSnapshot::File(leaf) => format!("file={}", leaf.size()),
+        TreeSnapshot::File(leaf) => format!("file={}", leaf.stamp().map_or(0, Stamp::size)),
     }
 }
 
 fn listing(dir: &DirSnapshot) -> String {
     braced(dir.entries().iter().map(|(name, child)| {
         let rest = match child {
-            ChildEntry::Leaf(leaf) => rest(leaf.kind(), leaf.size()),
+            ChildEntry::Leaf(leaf) => rest(leaf.kind(), leaf.stamp().map_or(0, Stamp::size)),
             ChildEntry::Dir(DirChild::Covered(dir)) => format!("/{}", listing(dir)),
             ChildEntry::Dir(DirChild::Uncovered(_)) => "/(boundary)".to_owned(),
             ChildEntry::Dir(DirChild::Denied(_)) => "/(denied)".to_owned(),

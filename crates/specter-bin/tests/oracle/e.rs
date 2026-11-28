@@ -278,7 +278,7 @@ fn e17_a_fifos_traffic_beside_a_change() {
         .pins(
             "
             4 idle
-            2002 #1 held {a=2 p(special)} diff m:[a,p]
+            2002 #1 held {a=2 p(special)} diff m:[a]
             2304 idle
             end: idle; view = disk; reference = disk
             ",

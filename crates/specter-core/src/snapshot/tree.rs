@@ -19,8 +19,8 @@
 //!
 //! ## Hashing
 //!
-//! - [`LeafEntry::leaf_hash`] is a 128-bit fingerprint of `(kind, size, mtime, fs_id)`. A leaf's
-//!   mtime is its per-file content fingerprint, so it belongs in the identity.
+//! - [`LeafEntry::leaf_hash`] folds the leaf's kind, its [`Stamp`] where it holds one, and its
+//!   `fs_id`.
 //! - [`DirSnapshot::dir_hash`] folds `captured_with`, the directory's own `fs_id`, an entry-count
 //!   length-prefix, then each `(name, ChildEntry)` pair in lex order, with a per-variant tag
 //!   distinguishing the four child shapes: `Leaf` contributes `leaf_hash`, `Dir(Covered)` contributes
@@ -39,10 +39,6 @@
 //!   discipline (manual `Clone` / `PartialEq` / `Debug` impls, `with_cached_hash` poisoning hazard)
 //!   into a function-of-data invariant: `leaf_hash(l) == compute_leaf_hash(l.fields)` and
 //!   `dir_hash(d) == compute_dir_hash(d.fields)` hold by construction, not by convention.
-//! - The walker may inherit a baseline leaf's hash via [`LeafEntry::from_metadata_or_inherit`] when
-//!   identity fields match — a pure performance optimisation (skips one SipHash24 fold per unchanged
-//!   leaf in a dirent-bumped directory), semantically equivalent to recomputing since the inherited
-//!   value is identical to what recomputation would produce.
 //! - 128-bit width (`siphasher::sip128`): pair-comparison space at scale (`O(levels × bursts ×
 //!   profiles)`) makes 64-bit collision probability uncomfortable; 128 bits is astronomically safe.
 //! - `FsIdentity` folds into a digest only via [`crate::fs_id::encode_into`] (`inode` then `device`,
@@ -148,92 +144,83 @@ impl DirMeta {
 // LeafEntry
 // ---------------------------------------------------------------------------
 
-/// Direct child that is *not* a directory: file, symlink, or other.
+/// Direct child that is *not* a directory: a regular file, a symlink, or a special file.
 ///
-/// `leaf_hash` is the 128-bit fingerprint of `(kind, size, mtime, fs_id)` — see
-/// [`LeafEntry::leaf_hash`]. All five fields are private: every production leaf is built from one
-/// `&Metadata` via [`LeafEntry::from_metadata`] / [`LeafEntry::from_metadata_or_inherit`], so the
-/// four identity fields are atomic (one `lstat`) and `leaf_hash == compute_leaf_hash(fields)` holds
-/// by construction. `Clone` / `PartialEq` / `Debug` auto-derive correctly because the hash is a pure
-/// function of the data.
+/// Every field is private: every production leaf is built from one `&Metadata` via
+/// [`LeafEntry::from_metadata`] / [`LeafEntry::from_metadata_or_inherit`], so what it holds is one
+/// `lstat`'s and `leaf_hash == compute_leaf_hash(body, fs_id)` holds by construction. `Clone` /
+/// `PartialEq` / `Debug` auto-derive correctly because the hash is a pure function of the data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LeafEntry {
-    kind: EntryKind,
-    size: u64,
-    mtime: SystemTime,
+    body: LeafBody,
     fs_id: FsIdentity,
     leaf_hash: u128,
 }
 
+/// What a leaf is, and what it folds beside its identity. A special file — a FIFO, a socket, a device
+/// — folds nothing more: traffic through it moves its size and mtime, and changes nothing in the
+/// tree.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum LeafBody {
+    File(Stamp),
+    Symlink(Stamp),
+    Special,
+}
+
+/// A regular file's or a symlink's size and mtime, from the `lstat` that read it: what a change to
+/// its content moves.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Stamp {
+    size: u64,
+    mtime: SystemTime,
+}
+
 impl LeafEntry {
     /// The single hash-computing constructor: every leaf whose hash is *computed* (rather than
-    /// inherited) routes through here, so the eager-hash invariant `leaf_hash ==
-    /// compute_leaf_hash(fields)` has exactly one production enforcement point. Private — callers
-    /// reach it via `from_metadata` / `synthetic`.
-    fn from_parts(kind: EntryKind, size: u64, mtime: SystemTime, fs_id: FsIdentity) -> Self {
-        Self { kind, size, mtime, fs_id, leaf_hash: compute_leaf_hash(kind, size, mtime, fs_id) }
+    /// inherited) routes through here, so the eager-hash invariant has exactly one production
+    /// enforcement point.
+    fn from_parts(body: LeafBody, fs_id: FsIdentity) -> Self {
+        Self { body, fs_id, leaf_hash: compute_leaf_hash(body, fs_id) }
     }
 
-    /// Construct from a single freshly-`lstat`ed `Metadata`, computing `leaf_hash` eagerly. `kind`
-    /// is derived from `meta.file_type()` (file → `File`, symlink → `Symlink`, else → `Other`).
+    /// Construct from a single freshly-`lstat`ed `Metadata`, computing `leaf_hash` eagerly.
     ///
-    /// **Precondition:** `meta` is *not* a directory. There is no `is_dir` arm — a directory
-    /// `FileType` would degrade to `EntryKind::Other`; the precondition holds by caller contract
-    /// and is not re-checked here.
+    /// **Precondition:** `meta` is *not* a directory. There is no `is_dir` arm — a directory would
+    /// degrade to a special leaf; the precondition holds by caller contract and is not re-checked
+    /// here.
     ///
     /// `Metadata` field reads are not syscalls — consistent with `core`'s no-I/O discipline (I1).
     #[cfg(unix)]
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
-        Self::from_parts(
-            entry_kind_from_file_type(meta.file_type()),
-            meta.len(),
-            meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            FsIdentity::from_metadata(meta),
-        )
+        Self::from_parts(LeafBody::of(meta), FsIdentity::from_metadata(meta))
     }
 
-    /// As [`LeafEntry::from_metadata`], but inherits `baseline`'s `leaf_hash` iff every identity
-    /// field matches — eliding one SipHash24 fold per unchanged leaf in a dirent-bumped directory.
-    /// Observably equivalent to recomputation: `baseline` was itself built through `from_parts` (or
-    /// `synthetic`), so on a full identity match `baseline.leaf_hash == compute_leaf_hash(kind, size,
-    /// mtime, fs_id)` already — the inherited value *is* the recomputed one. This is the single
-    /// deliberate bypass of `from_parts`; the identity gate makes "transferring the wrong hash"
-    /// unrepresentable. Same non-directory precondition as [`LeafEntry::from_metadata`].
+    /// As [`LeafEntry::from_metadata`], but answers `baseline` itself where it holds what this
+    /// `lstat` reads — eliding one SipHash24 fold per unchanged leaf in a dirent-bumped directory.
+    /// Equal to recomputation: `baseline` was built through `from_parts`, so its hash is what its
+    /// fields fold. Same non-directory precondition as [`LeafEntry::from_metadata`].
     #[cfg(unix)]
     #[must_use]
     pub fn from_metadata_or_inherit(meta: &std::fs::Metadata, baseline: Option<&Self>) -> Self {
-        let kind = entry_kind_from_file_type(meta.file_type());
-        let size = meta.len();
-        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let body = LeafBody::of(meta);
         let fs_id = FsIdentity::from_metadata(meta);
-        if let Some(b) = baseline
-            && b.kind == kind
-            && b.size == size
-            && b.mtime == mtime
-            && b.fs_id == fs_id
-        {
-            return Self { kind, size, mtime, fs_id, leaf_hash: b.leaf_hash };
+        match baseline {
+            Some(baseline) if baseline.body == body && baseline.fs_id == fs_id => baseline.clone(),
+            _ => Self::from_parts(body, fs_id),
         }
-        Self::from_parts(kind, size, mtime, fs_id)
     }
 
     /// The leaf's entry kind (file / symlink / other) at `lstat` time.
     #[must_use]
     pub const fn kind(&self) -> EntryKind {
-        self.kind
+        self.body.kind()
     }
 
-    /// The leaf's byte size at `lstat` time.
+    /// A regular file's or a symlink's [`Stamp`]; `None` for a special file, which holds none.
     #[must_use]
-    pub const fn size(&self) -> u64 {
-        self.size
-    }
-
-    /// The leaf's mtime — its per-file content-fingerprint component.
-    #[must_use]
-    pub const fn mtime(&self) -> SystemTime {
-        self.mtime
+    pub const fn stamp(&self) -> Option<Stamp> {
+        self.body.stamp()
     }
 
     /// The leaf's kernel identity observed at `lstat` time.
@@ -242,21 +229,72 @@ impl LeafEntry {
         self.fs_id
     }
 
-    /// 128-bit fingerprint of `(kind, size, mtime, fs_id)`. Computed at construction time; this
-    /// accessor is `const fn` and reads the stored field.
+    /// 128-bit fingerprint of the leaf's kind, its stamp where it holds one, and its identity.
+    /// Computed at construction time; this accessor is `const fn` and reads the stored field.
     #[must_use]
     pub const fn leaf_hash(&self) -> u128 {
         self.leaf_hash
     }
 
-    /// Test-only constructor from explicit identity fields, computing `leaf_hash` so fixtures uphold
-    /// the eager-hash invariant too. Bypasses the single-`lstat` provenance
-    /// [`LeafEntry::from_metadata`] enforces; compiled only under `cfg(test)` or the `testkit`
-    /// feature, mirroring [`FsIdentity::synthetic`].
+    /// Test-only constructor from what an `lstat` of a leaf would read, built as
+    /// [`LeafEntry::from_metadata`] builds one — a special file's `size` and `mtime` are dropped —
+    /// so fixtures uphold the eager-hash invariant too. Bypasses the single-`lstat` provenance;
+    /// compiled only under `cfg(test)` or the `testkit` feature, mirroring [`FsIdentity::synthetic`].
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn synthetic(kind: EntryKind, size: u64, mtime: SystemTime, fs_id: FsIdentity) -> Self {
-        Self::from_parts(kind, size, mtime, fs_id)
+        Self::from_parts(LeafBody::new(kind, Stamp { size, mtime }), fs_id)
+    }
+}
+
+impl LeafBody {
+    /// What a leaf of `kind`, read as `stamp`, holds. A directory read as a leaf is special, as its
+    /// flags make it.
+    const fn new(kind: EntryKind, stamp: Stamp) -> Self {
+        match kind {
+            EntryKind::File => Self::File(stamp),
+            EntryKind::Symlink => Self::Symlink(stamp),
+            EntryKind::Dir | EntryKind::Other => Self::Special,
+        }
+    }
+
+    /// What one `lstat` says a leaf is.
+    #[cfg(unix)]
+    fn of(meta: &std::fs::Metadata) -> Self {
+        let file_type = meta.file_type();
+        Self::new(
+            entry_kind_from_flags(file_type.is_file(), file_type.is_symlink()),
+            Stamp { size: meta.len(), mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) },
+        )
+    }
+
+    const fn kind(self) -> EntryKind {
+        match self {
+            Self::File(_) => EntryKind::File,
+            Self::Symlink(_) => EntryKind::Symlink,
+            Self::Special => EntryKind::Other,
+        }
+    }
+
+    const fn stamp(self) -> Option<Stamp> {
+        match self {
+            Self::File(stamp) | Self::Symlink(stamp) => Some(stamp),
+            Self::Special => None,
+        }
+    }
+}
+
+impl Stamp {
+    /// The leaf's byte size at `lstat` time.
+    #[must_use]
+    pub const fn size(self) -> u64 {
+        self.size
+    }
+
+    /// The leaf's mtime at `lstat` time.
+    #[must_use]
+    pub const fn mtime(self) -> SystemTime {
+        self.mtime
     }
 }
 
@@ -264,21 +302,11 @@ impl LeafEntry {
 // Leaf-kind derivation
 // ---------------------------------------------------------------------------
 
-/// Map a `std::fs::FileType` to the leaf [`EntryKind`] the snapshot stores. **Not total over the
-/// filesystem:** there is deliberately no `is_dir` arm — a directory `FileType` falls through to
-/// `EntryKind::Other`. The contract is that leaf construction is never reached for a directory;
-/// callers of [`LeafEntry::from_metadata`] uphold that precondition.
-#[cfg(unix)]
-#[must_use]
-fn entry_kind_from_file_type(ft: std::fs::FileType) -> EntryKind {
-    entry_kind_from_flags(ft.is_file(), ft.is_symlink())
-}
-
 /// The **total** kind classification of one observed filesystem entity — the answer a structural
 /// query (the walker's descent `lstat`) reports for whatever it found, directory included. Distinct
-/// from the leaf-only `entry_kind_from_file_type` above, whose missing `is_dir` arm is a deliberate
-/// contract (leaf construction is never reached for a directory); a structural query has no such
-/// precondition, so its classification must cover every kind.
+/// from a leaf's, whose missing `is_dir` arm is a deliberate contract (leaf construction is never
+/// reached for a directory); a structural query has no such precondition, so its classification must
+/// cover every kind.
 impl From<std::fs::FileType> for EntryKind {
     fn from(ft: std::fs::FileType) -> Self {
         if ft.is_dir() { Self::Dir } else { entry_kind_from_flags(ft.is_file(), ft.is_symlink()) }
@@ -441,7 +469,7 @@ impl ChildEntry {
     #[must_use]
     pub const fn kind(&self) -> EntryKind {
         match self {
-            Self::Leaf(l) => l.kind,
+            Self::Leaf(l) => l.kind(),
             Self::Dir(_) => EntryKind::Dir,
         }
     }
@@ -633,11 +661,13 @@ const DIR_UNCOVERED_TAG: u8 = 3;
 /// [`DIR_UNCOVERED_TAG`], so a denied directory and a boundary of one identity fold apart.
 const DIR_DENIED_TAG: u8 = 4;
 
-fn compute_leaf_hash(kind: EntryKind, size: u64, mtime: SystemTime, fs_id: FsIdentity) -> u128 {
+fn compute_leaf_hash(body: LeafBody, fs_id: FsIdentity) -> u128 {
     let mut h = hasher_128();
-    h.put_u8(kind as u8);
-    h.put_u64(size);
-    put_systemtime_into(mtime, &mut h);
+    h.put_u8(body.kind() as u8);
+    if let Some(Stamp { size, mtime }) = body.stamp() {
+        h.put_u64(size);
+        put_systemtime_into(mtime, &mut h);
+    }
     encode_into(fs_id, &mut h);
     h.finish_u128()
 }
@@ -667,7 +697,7 @@ fn compute_dir_hash(
     // identically into the parent (vanishingly unlikely under SipHash24, but the tag makes the
     // discrimination structural):
     // - `Leaf`          contributes `leaf_hash` (transitively folds
-    //                   `(kind, size, mtime, fs_id)`).
+    //                   its kind, its stamp where held, and its `fs_id`).
     // - `Dir(Covered)`   contributes `dir_hash` (transitively folds
     //                   `(root_meta.fs_id, entries...)`).
     // - `Dir(Uncovered)` contributes the raw `fs_id` — the walker has no observation beyond the
@@ -1102,11 +1132,11 @@ fn diff_same_name(
                 // user moved the prior file out and a different one in).
                 stage(rel.clone(), pc, true, staged_deleted);
                 stage(rel, nc, true, staged_created);
-            } else if p.kind != n.kind {
+            } else if p.kind() != n.kind() {
                 // An inode never changes kind, so the kernel gave a freed number to a new entry.
                 stage_replaced(rel, pc, nc, staged_created, staged_deleted);
             } else if p.leaf_hash() != n.leaf_hash() {
-                modified.push(EntryRef { segment: rel, kind: n.kind, fs_id: n.fs_id });
+                modified.push(EntryRef { segment: rel, kind: n.kind(), fs_id: n.fs_id });
             }
         }
         (ChildEntry::Dir(p), ChildEntry::Dir(n)) if p.fs_id() == n.fs_id() => match (p, n) {
@@ -1337,7 +1367,7 @@ fn diff_file_pair(b: &LeafEntry, c: &LeafEntry, out: &mut Diff) {
         if b.leaf_hash() != c.leaf_hash() {
             out.modified.push(EntryRef {
                 segment: CompactString::new(""),
-                kind: c.kind,
+                kind: c.kind(),
                 fs_id: c.fs_id,
             });
         }
@@ -1347,12 +1377,12 @@ fn diff_file_pair(b: &LeafEntry, c: &LeafEntry, out: &mut Diff) {
         // name).
         out.deleted.push(EntryRef {
             segment: CompactString::new(""),
-            kind: b.kind,
+            kind: b.kind(),
             fs_id: b.fs_id,
         });
         out.created.push(EntryRef {
             segment: CompactString::new(""),
-            kind: c.kind,
+            kind: c.kind(),
             fs_id: c.fs_id,
         });
     }
