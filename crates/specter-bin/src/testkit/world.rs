@@ -57,15 +57,15 @@ use specter_sensor::{
     DefaultWatcher, FsWatcher, Prober, ProberResponseSender, WatcherEvent, WorkerProber,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, FileTimes, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// How long the world waits for the walker before it calls the walker stuck.
 const WALK_PATIENCE: Duration = Duration::from_secs(60);
@@ -685,39 +685,7 @@ impl World {
             let apart = made + 2 * self.granule;
             std::thread::sleep(apart.saturating_duration_since(Instant::now()));
         }
-        let path = |rel: &CompactString| self.root.0.join(rel.as_str());
-        let done = match op {
-            Op::Write { path: p, bytes } => fs::write(path(p), vec![b'w'; *bytes]),
-            Op::Append { path: p, bytes } => OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(path(p))
-                .and_then(|mut file| file.write_all(&vec![b'a'; *bytes])),
-            Op::Truncate { path: p } => {
-                OpenOptions::new().write(true).truncate(true).open(path(p)).map(drop)
-            }
-            Op::Mkdir { path: p } => fs::create_dir(path(p)),
-            Op::Rename { from, to } => fs::rename(path(from), path(to)),
-            Op::Remove { path: p } => fs::remove_file(path(p)),
-            Op::RemoveAll { path: p } => fs::remove_dir_all(path(p)),
-            Op::Chmod { path: p, mode } => {
-                fs::set_permissions(path(p), fs::Permissions::from_mode(*mode))
-            }
-            Op::Touch { path: p } => File::open(path(p)).and_then(|file| {
-                let now = SystemTime::now();
-                file.set_times(FileTimes::new().set_accessed(now).set_modified(now))
-            }),
-            Op::Link { from, to } => fs::hard_link(path(from), path(to)),
-            Op::Fifo { path: p } => kernel::make_fifo(&path(p)),
-            Op::Traffic { fifo, bytes } => {
-                OpenOptions::new().read(true).write(true).open(path(fifo)).and_then(|mut fifo| {
-                    fifo.write_all(&vec![b't'; *bytes])?;
-                    fifo.read_exact(&mut vec![0; *bytes])
-                })
-            }
-            Op::Map { path: p } => kernel::map(&path(p)),
-        };
-        done.unwrap_or_else(|e| panic!("{op:?} failed: {e}"));
+        op.apply(&self.root.0).unwrap_or_else(|e| panic!("{op:?} failed: {e}"));
         self.changed = Some((self.clock.now, Instant::now()));
     }
 
