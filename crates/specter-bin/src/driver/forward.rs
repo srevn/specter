@@ -26,9 +26,15 @@ use crossbeam::channel::TrySendError;
 use specter_core::{Diagnostic, EffectOp, Input, ProbeOp, StepOutput};
 use specter_sensor::FsWatcher;
 use std::ops::ControlFlow;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 impl<W: FsWatcher> EngineDriver<W> {
+    /// Step `input` at `now`, and forward what it emits.
+    pub(super) fn step(&mut self, input: Input, now: Instant) -> ControlFlow<()> {
+        let out = self.engine.step(input, now);
+        self.forward(out)
+    }
+
     /// Push a [`StepOutput`] to its downstream consumers.
     ///
     /// **`watch_ops` dispatch inline against the owned watcher.** The driver thread owns

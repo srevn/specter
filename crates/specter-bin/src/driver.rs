@@ -39,6 +39,7 @@ use crate::app::CliLogOverrides;
 use crate::loader::Loader;
 use crate::observability::ObservabilityHandle;
 use compact_str::CompactString;
+use specter_config::SubSpec;
 use specter_core::Input;
 use specter_engine::Engine;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
@@ -278,13 +279,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// a thin branch on the `ControlFlow` return.
     pub(crate) fn run_initial_attach(&mut self) -> ControlFlow<()> {
         let now = Instant::now();
-        // Snapshot the active spec list: `self.engine.step` needs `&mut self`, so the `&self` borrow
-        // on `loader.current_config` cannot be held across the loop.
-        let watch_specs: Vec<_> = self.loader.current_config().active_watches().cloned().collect();
-        for spec in watch_specs {
-            let req = spec.to_attach_request();
-            let out = self.engine.step(Input::AttachSub(req), now);
-            if self.forward(out).is_break() {
+        // Built up front: `self.step` needs `&mut self`, so the `&self` borrow on
+        // `loader.current_config` cannot be held across the loop.
+        let requests: Vec<_> =
+            self.loader.current_config().active_watches().map(SubSpec::to_attach_request).collect();
+        for req in requests {
+            if self.step(Input::AttachSub(req), now).is_break() {
                 let _ = self.begin_shutdown();
                 return ControlFlow::Break(());
             }

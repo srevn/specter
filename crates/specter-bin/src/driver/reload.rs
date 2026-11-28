@@ -169,26 +169,16 @@ impl<W: FsWatcher> EngineDriver<W> {
             tracing::info!("config reload: no watch changes");
             ControlFlow::Continue(())
         } else {
-            // Snapshot the change-counts for the post-apply summary log before the diff moves into
-            // the engine. Name-keyed: the engine resolves each name to its live id against its own
-            // registries, so the bin keeps no `name → id` mirror to reconcile afterwards. The Sub
-            // side reports `modified_identity` and `modified_params` separately so triage can see
-            // at a glance whether a reload tore down Profiles (identity) or only rebound per-Sub
-            // fields (params).
-            let added_n = diff.added.len();
-            let removed_n = diff.removed.len();
-            let modified_identity_n = diff.modified_identity.len();
-            let modified_params_n = diff.modified_params.len();
-
-            let out = self.engine.step(Input::ConfigDiff(diff), now);
+            // The two modified counts apart, so triage sees at a glance whether a reload tore
+            // Profiles down (identity) or only rebound a Sub's fields in place (params).
             tracing::info!(
-                added = added_n,
-                removed = removed_n,
-                modified_identity = modified_identity_n,
-                modified_params = modified_params_n,
+                added = diff.added.len(),
+                removed = diff.removed.len(),
+                modified_identity = diff.modified_identity.len(),
+                modified_params = diff.modified_params.len(),
                 "config reload applied",
             );
-            self.forward(out)
+            self.step(Input::ConfigDiff(diff), now)
         };
 
         self.loader.rotate_apply(new_config, applied_log, new_meta);

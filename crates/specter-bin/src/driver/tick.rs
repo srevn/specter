@@ -79,6 +79,7 @@
 use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};
 use specter_core::{FsEvent, Input, ResourceId};
+use specter_engine::TimerEntry;
 use specter_sensor::FsWatcher;
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -163,12 +164,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         // 2. Expired timers — the engine hands back a `TimerEntry` pre-validated against the owning
         //    Profile's burst slot; forward (profile, kind, id) verbatim so the engine's dispatch
         //    routes directly without re-deriving owner/role.
-        while let Some(entry) = self.engine.pop_expired(now) {
-            let out = self.engine.step(
-                Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-                now,
-            );
-            if self.forward(out).is_break() {
+        while let Some(TimerEntry { profile, kind, id, .. }) = self.engine.pop_expired(now) {
+            if self.step(Input::TimerExpired { profile, kind, id }, now).is_break() {
                 return self.begin_shutdown();
             }
         }
@@ -196,8 +193,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // 5. Effect completions — already drained off the TOKEN_WAKER arm into
         //    `drained.effect_completions`. Each entry is an `Input::EffectComplete { .. }` envelope.
         for input in drained.effect_completions.drain(..) {
-            let out = self.engine.step(input, now);
-            if self.forward(out).is_break() {
+            if self.step(input, now).is_break() {
                 return self.begin_shutdown();
             }
         }
@@ -278,8 +274,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// degrade tick latency unbounded.
     pub(super) fn replay_deferred_inputs(&mut self, now: Instant) -> ControlFlow<()> {
         while let Some(input) = self.deferred_inputs.pop_front() {
-            let out = self.engine.step(input, now);
-            if self.forward(out).is_break() {
+            if self.step(input, now).is_break() {
                 return ControlFlow::Break(());
             }
             debug_assert!(
@@ -330,8 +325,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 // not be hidden behind the dedup.
                 seen.clear();
             }
-            let out = self.engine.step(Input::FsEvent { resource, event }, now);
-            if self.forward(out).is_break() {
+            if self.step(Input::FsEvent { resource, event }, now).is_break() {
                 return ControlFlow::Break(());
             }
         }
@@ -340,8 +334,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // in-scope Profiles.
         for scope in drained.sensor_overflows.drain(..) {
             seen.clear();
-            let out = self.engine.step(Input::SensorOverflow { scope }, now);
-            if self.forward(out).is_break() {
+            if self.step(Input::SensorOverflow { scope }, now).is_break() {
                 return ControlFlow::Break(());
             }
         }
@@ -352,8 +345,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // that the response dispatch repays with a postdating probe — so this drain order is not
         // load-bearing for descent correctness; the latch closes the window regardless of order.
         for input in drained.probe_responses.drain(..) {
-            let out = self.engine.step(input, now);
-            if self.forward(out).is_break() {
+            if self.step(input, now).is_break() {
                 return ControlFlow::Break(());
             }
         }

@@ -396,8 +396,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             return ControlFlow::Continue(());
         };
         self.disabled_runtime.insert(name);
-        let out = self.engine.step(Input::DetachSub(sid), now);
-        let outcome = self.forward(out);
+        let outcome = self.step(Input::DetachSub(sid), now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
     }
@@ -444,8 +443,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
             return ControlFlow::Continue(());
         };
-        let out = self.engine.step(Input::AttachSub(spec.to_attach_request()), now);
-        let outcome = self.forward(out);
+        let outcome = self.step(Input::AttachSub(spec.to_attach_request()), now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
     }
@@ -474,8 +472,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             return ControlFlow::Continue(());
         };
         let duration = duration_ms.map(|ms| Duration::from_millis(ms).min(MAX_ABSORB_WINDOW));
-        let out = self.engine.step(Input::ArmAbsorb { sub, duration }, now);
-        let outcome = self.forward(out);
+        let outcome = self.step(Input::ArmAbsorb { sub, duration }, now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
     }
