@@ -1,4 +1,7 @@
-//! Fixtures the bin's unit tests share, behind the `testkit` Cargo feature.
+//! Fixtures the bin's tests share, behind the `testkit` Cargo feature; the oracle's stepped world
+//! is [`world`].
+
+pub mod world;
 
 use specter_config::Config;
 use specter_core::testkit::dir_snap;

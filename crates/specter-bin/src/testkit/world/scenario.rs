@@ -1,0 +1,431 @@
+//! What a world is made of, and what happens to it: a tree, the watches on it, and its changes, each
+//! at its instant. Every path is relative to the world's root.
+
+use super::answer::Answer;
+use compact_str::CompactString;
+use specter_core::{ClassSet, EffectOutcome, EffectScope, SubtreeScan, Termination};
+use std::path::{Path, PathBuf};
+
+/// A world, and the instants at which it changes. [`Scenario::run`] steps it and answers what the
+/// daemon did; an instant is a millisecond after the world's origin (`super`'s *The clock*).
+#[derive(Debug, Clone)]
+pub struct Scenario {
+    pub(super) tree: Vec<Op>,
+    pub(super) watches: Vec<Watch>,
+    pub(super) changes: Vec<Change>,
+    pub(super) commands: Vec<(u32, Command)>,
+    pub(super) until: u64,
+    pub(super) under: Option<PathBuf>,
+}
+
+impl Default for Scenario {
+    fn default() -> Self {
+        Self {
+            tree: Vec::new(),
+            watches: Vec::new(),
+            changes: Vec::new(),
+            commands: Vec::new(),
+            until: 14_000,
+            under: None,
+        }
+    }
+}
+
+impl Scenario {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The tree holds `op`'s result before any watch attaches.
+    #[must_use]
+    pub fn with(mut self, op: Op) -> Self {
+        self.tree.push(op);
+        self
+    }
+
+    #[must_use]
+    pub fn watch(mut self, watch: Watch) -> Self {
+        self.watches.push(watch);
+        self
+    }
+
+    /// `op` at `at`, before the instant's drain: its notes are stepped in its own instant.
+    #[must_use]
+    pub fn at(mut self, at: impl Into<At>, op: Op) -> Self {
+        self.changes.push(Change { at: at.into(), placed: Placed::BeforeDrain, op });
+        self
+    }
+
+    /// `op` at `at`, after the instant's drain: its notes are stepped an instant later, and every
+    /// walk read and step of its instant meets the tree it leaves.
+    #[must_use]
+    pub fn after_drain(mut self, at: impl Into<At>, op: Op) -> Self {
+        self.changes.push(Change { at: at.into(), placed: Placed::AfterDrain, op });
+        self
+    }
+
+    /// `op` at `from`, then every `step` ms through `to`.
+    #[must_use]
+    pub fn every(self, from: u64, to: u64, step: u64, op: &Op) -> Self {
+        (from..=to)
+            .step_by(usize::try_from(step).expect("a step fits a usize"))
+            .fold(self, |s, t| s.at(t, op.clone()))
+    }
+
+    /// Each of `ops` in turn, the first at `from` and the next `step` ms after the one before.
+    #[must_use]
+    pub fn each(self, from: u64, step: u64, ops: impl IntoIterator<Item = Op>) -> Self {
+        ops.into_iter()
+            .zip((from..).step_by(usize::try_from(step).expect("a step fits a usize")))
+            .fold(self, |s, (op, t)| s.at(t, op))
+    }
+
+    /// How the first watch's `k`-th command (1-based) runs; a command not given lasts
+    /// [`Command::default`].
+    #[must_use]
+    pub fn command(mut self, k: u32, command: Command) -> Self {
+        self.commands.push((k, command));
+        self
+    }
+
+    /// The last instant stepped; the answer's end states are read after it.
+    #[must_use]
+    pub const fn until(mut self, ms: u64) -> Self {
+        self.until = ms;
+        self
+    }
+
+    /// Make the world's root under `dir` rather than the system's temporary directory.
+    #[must_use]
+    pub fn under(mut self, dir: impl AsRef<Path>) -> Self {
+        self.under = Some(dir.as_ref().to_path_buf());
+        self
+    }
+
+    /// Step the world through the scenario and answer what the daemon did.
+    #[must_use]
+    pub fn run(self) -> Answer {
+        super::World::run(self)
+    }
+}
+
+/// One `[[watch]]`: a path or a pattern, with every knob a row turns.
+#[derive(Debug, Clone)]
+pub struct Watch {
+    pub(super) name: CompactString,
+    pub(super) target: Target,
+    pub(super) events: Option<ClassSet>,
+    pub(super) settle: u64,
+    pub(super) max_settle: u64,
+    pub(super) scope: EffectScope,
+    pub(super) scan: SubtreeScan,
+    pub(super) attached: Option<At>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Target {
+    Path(CompactString),
+    Pattern(CompactString),
+}
+
+impl Watch {
+    /// A watch at `path`, named for it; `settle` 1 s and `max_settle` 8 s.
+    #[must_use]
+    pub fn at(path: &str) -> Self {
+        Self::of(Target::Path(path.into()), path)
+    }
+
+    /// A dynamic watch: one Sub minted per match of `glob`, named for it.
+    #[must_use]
+    pub fn pattern(glob: &str) -> Self {
+        Self::of(Target::Pattern(glob.into()), glob)
+    }
+
+    fn of(target: Target, name: &str) -> Self {
+        Self {
+            name: name.into(),
+            target,
+            events: None,
+            settle: 1000,
+            max_settle: 8000,
+            scope: EffectScope::SubtreeRoot,
+            scan: SubtreeScan::builder().build(),
+            attached: None,
+        }
+    }
+
+    #[must_use]
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// The event mask; the scope's default where none is given, as in a config.
+    #[must_use]
+    pub const fn events(mut self, events: ClassSet) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    #[must_use]
+    pub const fn settle(mut self, ms: u64) -> Self {
+        self.settle = ms;
+        self
+    }
+
+    #[must_use]
+    pub const fn max_settle(mut self, ms: u64) -> Self {
+        self.max_settle = ms;
+        self
+    }
+
+    #[must_use]
+    pub const fn per_file(mut self) -> Self {
+        self.scope = EffectScope::PerStableFile;
+        self
+    }
+
+    #[must_use]
+    pub fn scan(mut self, scan: SubtreeScan) -> Self {
+        self.scan = scan;
+        self
+    }
+
+    /// Attach at `at`, where the driver's reload would: after the instant's timers. A watch attaches
+    /// before the origin otherwise.
+    #[must_use]
+    pub fn attached(mut self, at: impl Into<At>) -> Self {
+        self.attached = Some(at.into());
+        self
+    }
+}
+
+/// When a change or an input is due.
+#[derive(Debug, Clone)]
+pub enum At {
+    /// `ms` after the origin.
+    Origin(u64),
+    /// `after` ms past the instant the `k`-th command (1-based) of `sub` was fired; the first watch's
+    /// where `sub` is `None`.
+    Fire { sub: Option<CompactString>, k: u32, after: u64 },
+    /// `after` ms past the instant that command's completion was stepped.
+    Exit { sub: Option<CompactString>, k: u32, after: u64 },
+    /// `after` ms past the instant the first walk to list `path` read it: of any watch where `sub`
+    /// is `None`, else of the Profile the Sub named `sub` stands on.
+    Read { sub: Option<CompactString>, path: CompactString, after: u64 },
+}
+
+impl From<u64> for At {
+    fn from(ms: u64) -> Self {
+        Self::Origin(ms)
+    }
+}
+
+impl At {
+    #[must_use]
+    pub const fn fire(k: u32, after: u64) -> Self {
+        Self::Fire { sub: None, k, after }
+    }
+
+    #[must_use]
+    pub fn fire_of(sub: &str, k: u32, after: u64) -> Self {
+        Self::Fire { sub: Some(sub.into()), k, after }
+    }
+
+    #[must_use]
+    pub const fn exit(k: u32, after: u64) -> Self {
+        Self::Exit { sub: None, k, after }
+    }
+
+    #[must_use]
+    pub fn read(path: &str, after: u64) -> Self {
+        Self::Read { sub: None, path: path.into(), after }
+    }
+
+    #[must_use]
+    pub fn read_by(sub: &str, path: &str, after: u64) -> Self {
+        Self::Read { sub: Some(sub.into()), path: path.into(), after }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Change {
+    pub(super) at: At,
+    pub(super) placed: Placed,
+    pub(super) op: Op,
+}
+
+/// Where in its instant a change is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placed {
+    BeforeDrain,
+    AfterDrain,
+}
+
+/// An operation on the world's tree.
+#[derive(Debug, Clone)]
+pub enum Op {
+    /// Create or truncate `path`, then write `bytes` bytes in one call.
+    Write {
+        path: CompactString,
+        bytes: usize,
+    },
+    Append {
+        path: CompactString,
+        bytes: usize,
+    },
+    /// Open `path` with `O_TRUNC` and write nothing.
+    Truncate {
+        path: CompactString,
+    },
+    Mkdir {
+        path: CompactString,
+    },
+    Rename {
+        from: CompactString,
+        to: CompactString,
+    },
+    Remove {
+        path: CompactString,
+    },
+    /// Remove a directory and everything under it.
+    RemoveAll {
+        path: CompactString,
+    },
+    Chmod {
+        path: CompactString,
+        mode: u32,
+    },
+    /// Set both of `path`'s stamps to now.
+    Touch {
+        path: CompactString,
+    },
+    /// Give `from`'s object the second name `to`.
+    Link {
+        from: CompactString,
+        to: CompactString,
+    },
+    Fifo {
+        path: CompactString,
+    },
+    /// Write `bytes` bytes into a FIFO and read them back out.
+    Traffic {
+        fifo: CompactString,
+        bytes: usize,
+    },
+    /// Map `path` read-only, read through it, and let it go.
+    Map {
+        path: CompactString,
+    },
+}
+
+impl Op {
+    #[must_use]
+    pub fn write(path: impl Into<CompactString>, bytes: usize) -> Self {
+        Self::Write { path: path.into(), bytes }
+    }
+
+    #[must_use]
+    pub fn append(path: impl Into<CompactString>, bytes: usize) -> Self {
+        Self::Append { path: path.into(), bytes }
+    }
+
+    #[must_use]
+    pub fn truncate(path: impl Into<CompactString>) -> Self {
+        Self::Truncate { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn mkdir(path: impl Into<CompactString>) -> Self {
+        Self::Mkdir { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn rename(from: impl Into<CompactString>, to: impl Into<CompactString>) -> Self {
+        Self::Rename { from: from.into(), to: to.into() }
+    }
+
+    #[must_use]
+    pub fn remove(path: impl Into<CompactString>) -> Self {
+        Self::Remove { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn remove_all(path: impl Into<CompactString>) -> Self {
+        Self::RemoveAll { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn chmod(path: impl Into<CompactString>, mode: u32) -> Self {
+        Self::Chmod { path: path.into(), mode }
+    }
+
+    #[must_use]
+    pub fn touch(path: impl Into<CompactString>) -> Self {
+        Self::Touch { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn link(from: impl Into<CompactString>, to: impl Into<CompactString>) -> Self {
+        Self::Link { from: from.into(), to: to.into() }
+    }
+
+    #[must_use]
+    pub fn fifo(path: impl Into<CompactString>) -> Self {
+        Self::Fifo { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn traffic(fifo: impl Into<CompactString>, bytes: usize) -> Self {
+        Self::Traffic { fifo: fifo.into(), bytes }
+    }
+
+    #[must_use]
+    pub fn map(path: impl Into<CompactString>) -> Self {
+        Self::Map { path: path.into() }
+    }
+}
+
+/// How one command runs: it is not spawned; its completion is stepped `lasts` ms after its fire.
+#[derive(Debug, Clone, Copy)]
+pub struct Command {
+    pub(super) lasts: u64,
+    pub(super) exits: Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Exit {
+    Ok,
+    Failed,
+}
+
+impl Exit {
+    /// How each Effect of the command completes: a failure is an exit status of 1.
+    pub(super) const fn outcome(self) -> EffectOutcome {
+        match self {
+            Self::Ok => EffectOutcome::Ok,
+            Self::Failed => EffectOutcome::Failed(Termination::Exit(1)),
+        }
+    }
+}
+
+impl Default for Command {
+    /// 300 ms, and `Ok`.
+    fn default() -> Self {
+        Self { lasts: 300, exits: Exit::Ok }
+    }
+}
+
+impl Command {
+    #[must_use]
+    pub fn lasting(ms: u64) -> Self {
+        Self { lasts: ms, ..Self::default() }
+    }
+
+    #[must_use]
+    pub const fn failed(mut self) -> Self {
+        self.exits = Exit::Failed;
+        self
+    }
+}

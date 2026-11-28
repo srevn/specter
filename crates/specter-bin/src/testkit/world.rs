@@ -1,0 +1,890 @@
+//! The stepped world: the engine over the platform's real watcher and a real walker, on a real
+//! directory, one simulated millisecond at a time in the driver's order.
+//!
+//! A [`Scenario`] says what the world holds and what happens to it; its [`Answer`] is what the daemon
+//! did, and the oracle's rows pin it.
+//!
+//! # What it mirrors, and what it does not
+//!
+//! An instant steps its inputs in the driver's tick order (`World::instant`), its notes through the
+//! recency horizon of the driver's sensor drain (`World::drain`), and a step's watch ops as the
+//! driver's forward applies them, each refusal stepped at the next instant's start
+//! (`World::apply_watch_ops`). A command is not spawned: its completion is stepped when the scenario
+//! says it ends, and a gate's cancel reaches nothing. The reactor's wake is not modelled: a note is
+//! stepped in the instant it was raised. A walk emitted at t is read by the walker at t + 1 and
+//! answered at t + 2; one cancelled or displaced before its read is never read, and one read before
+//! its cancel is answered, for the engine's gate to drop.
+//!
+//! # The clock
+//!
+//! The origin is the instant the first attach's descent stands at the world's root: the descent takes
+//! a walk a path segment, so an instant counted from the attach would move with the depth at which
+//! the root was made. An instant with nothing due is skipped. That is sound because nothing but the
+//! scenario changes the root, and a note queued after an instant's drain makes the next instant due,
+//! as it wakes the driver's next tick.
+//!
+//! # Stamps and descriptors
+//!
+//! A simulated millisecond is tens of microseconds of real time, so changes made at different
+//! instants are made twice the volume's stamp granule apart: a read between them sees a stamp move
+//! on every volume, as on one that stamps finely. The world holds a watch on each entry its masks
+//! ask for, and a kqueue watch is a descriptor, so it raises its soft open-file limit to the hard
+//! one when it is built. A watch refused and a walk failed for want of a resource both panic: an
+//! answer taken short is wrong in silence.
+
+mod answer;
+mod scenario;
+#[cfg(test)]
+mod tests;
+
+pub use answer::Answer;
+pub use scenario::{At, Command, Op, Scenario, Watch};
+
+use answer::{Did, End, Event, Side};
+use compact_str::CompactString;
+use scenario::{Change, Placed, Target};
+use specter_core::testkit::single_exec_program;
+use specter_core::{
+    ArgPart, ArgTemplate, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectScope,
+    EffectTarget, Input, PatternSpec, Placeholder, ProbeCorrelation, ProbeFailure, ProbeOp,
+    ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority, ProofObligation,
+    ResourceId, SendError, SpawnSpec, StateLabel, Sub, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubId, SubParams, TreeSnapshot, WatchFailure, WatchOp,
+};
+use specter_engine::Engine;
+use specter_sensor::testkit::kernel;
+use specter_sensor::{
+    DefaultWatcher, FsWatcher, Prober, ProberResponseSender, WatcherEvent, WorkerProber,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io::{Read as _, Write as _};
+use std::num::NonZeroUsize;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime};
+
+/// How long the world waits for the walker before it calls the walker stuck.
+const WALK_PATIENCE: Duration = Duration::from_secs(60);
+
+struct World {
+    clock: Clock,
+    engine: Engine,
+    watcher: DefaultWatcher,
+    walker: Walker,
+    /// Walks the engine emitted that the walker has not read, in the order they were emitted.
+    unread: Vec<Walk>,
+    unanswered: Vec<Read>,
+    /// Walks emitted from the origin on, which the trace numbers.
+    numbered: usize,
+    /// Notes the watcher queued after an instant's drain, which the next instant steps first.
+    queued: Vec<WatcherEvent>,
+    /// Refusals the next instant steps first, as the driver's deferred inputs are.
+    deferred: Vec<Input>,
+    completions: Vec<Completion>,
+    commands: BTreeMap<u32, Command>,
+    marks: Marks,
+    tracked: Vec<Tracked>,
+    /// Every Sub attached, by the name the answer shows it under.
+    subs: BTreeMap<CompactString, SubId>,
+    events: Vec<(i64, Event)>,
+    trace: Vec<String>,
+    granule: Duration,
+    /// The last change: its instant, and when it was made.
+    changed: Option<(u64, Instant)>,
+    /// Last, so the tree goes once the watcher and the walker have let it go.
+    root: Root,
+}
+
+/// The world's clock: whole milliseconds, each a real instant counted from its start.
+struct Clock {
+    start: Instant,
+    now: u64,
+    origin: Option<u64>,
+}
+
+impl Clock {
+    fn at(&self, ms: u64) -> Instant {
+        self.start + Duration::from_millis(ms)
+    }
+
+    /// The millisecond holding `deadline`, rounded up.
+    fn ms(&self, deadline: Instant) -> u64 {
+        let since = deadline.saturating_duration_since(self.start);
+        let whole = u64::try_from(since.as_millis()).expect("a world lasts fewer than 2^64 ms");
+        whole + u64::from(!since.subsec_nanos().is_multiple_of(1_000_000))
+    }
+
+    /// Now, counted from the origin once there is one.
+    fn since_origin(&self) -> Option<i64> {
+        let ms = |t: u64| i64::try_from(t).expect("an instant fits an i64");
+        self.origin.map(|origin| ms(self.now) - ms(origin))
+    }
+}
+
+/// The real walker, waited on: one walk at a time, read when the world hands it over.
+struct Walker {
+    prober: WorkerProber,
+    answers: Receiver<ProbeResponse>,
+}
+
+impl Walker {
+    fn new() -> Self {
+        let (sink, answers) = mpsc::channel();
+        let prober = WorkerProber::new(Arc::new(Sink(sink)), NonZeroUsize::MIN)
+            .expect("the walker's worker starts");
+        Self { prober, answers }
+    }
+
+    fn walk(&self, request: ProbeRequest) -> ProbeResponse {
+        let correlation = request.correlation();
+        self.prober.submit(request);
+        let response = self.answers.recv_timeout(WALK_PATIENCE).expect("the walker answers");
+        assert_eq!(response.correlation, correlation, "the walker answers the walk it was handed");
+        if let ProbeOutcome::Failed(ProbeFailure::Transient { errno }) = response.outcome {
+            panic!("a walk wanted a resource (errno {errno}): the world ran short");
+        }
+        response
+    }
+}
+
+/// A walk the engine emitted, before the walker reads it.
+struct Walk {
+    n: usize,
+    owner: ProfileId,
+    emitted: u64,
+    request: ProbeRequest,
+}
+
+/// A walk the walker read, before its answer is stepped.
+struct Read {
+    n: usize,
+    emitted: u64,
+    response: ProbeResponse,
+}
+
+struct Completion {
+    at: u64,
+    sub: CompactString,
+    k: u32,
+    effects: Vec<Effect>,
+    command: Command,
+}
+
+/// The instants a change can be placed after: each command's fire and exit, and the first read of
+/// each path a change waits on.
+#[derive(Default)]
+struct Marks {
+    first: CompactString,
+    fires: BTreeMap<(CompactString, u32), u64>,
+    exits: BTreeMap<(CompactString, u32), u64>,
+    reads: BTreeMap<(Option<CompactString>, CompactString), u64>,
+}
+
+/// A Profile the scenario's Subs stand on, named for the first of them.
+struct Tracked {
+    profile: ProfileId,
+    name: CompactString,
+    gone: bool,
+}
+
+/// What the scenario has still to make or attach.
+struct Ahead {
+    changes: Vec<Change>,
+    attaches: Vec<Watch>,
+}
+
+impl World {
+    fn run(scenario: Scenario) -> Answer {
+        let Scenario { tree, watches, changes, commands, until, under } = scenario;
+        let first = watches.first().expect("a scenario holds a watch").name.clone();
+        let mut world = Self::new(under.as_deref(), first, commands.into_iter().collect());
+        for op in &tree {
+            world.make(op);
+        }
+        let (attaches, now): (Vec<Watch>, Vec<Watch>) =
+            watches.into_iter().partition(|watch| watch.attached.is_some());
+        assert!(!now.is_empty(), "a watch attaches before the origin");
+        for watch in &now {
+            world.attach(watch);
+        }
+        let mut ahead = Ahead { changes, attaches };
+        while let Some(t) = world.next(&ahead, until) {
+            world.instant(t, &mut ahead);
+        }
+        for change in &ahead.changes {
+            world.trace.push(format!("never made: {:?} at {:?}", change.op, change.at));
+        }
+        world.into_answer()
+    }
+
+    fn new(under: Option<&Path>, first: CompactString, commands: BTreeMap<u32, Command>) -> Self {
+        kernel::raise_open_file_limit().expect("the world raises its open-file limit");
+        let root = Root::new(under);
+        Self {
+            clock: Clock { start: Instant::now(), now: 0, origin: None },
+            engine: Engine::new(),
+            watcher: specter_sensor::default_watcher().expect("the platform's watcher opens"),
+            walker: Walker::new(),
+            unread: Vec::new(),
+            unanswered: Vec::new(),
+            numbered: 0,
+            queued: Vec::new(),
+            deferred: Vec::new(),
+            completions: Vec::new(),
+            commands,
+            marks: Marks { first, ..Marks::default() },
+            tracked: Vec::new(),
+            subs: BTreeMap::new(),
+            events: Vec::new(),
+            trace: Vec::new(),
+            granule: root.granule(),
+            changed: None,
+            root,
+        }
+    }
+
+    /// The next instant something is due at, while it is within the scenario.
+    fn next(&self, ahead: &Ahead, until: u64) -> Option<u64> {
+        let after = self.clock.now + 1;
+        let placed = ahead
+            .changes
+            .iter()
+            .map(|change| &change.at)
+            .chain(ahead.attaches.iter().filter_map(|watch| watch.attached.as_ref()))
+            .filter_map(|at| self.resolve(at))
+            .inspect(|&t| assert!(t >= after, "something came due at {t}, an instant stepped"));
+        let t = (!self.deferred.is_empty() || !self.queued.is_empty())
+            .then_some(after)
+            .into_iter()
+            .chain(self.unread.iter().map(|walk| walk.emitted + 1))
+            .chain(self.unanswered.iter().map(|read| read.emitted + 2))
+            .chain(self.engine.next_deadline().map(|deadline| self.clock.ms(deadline).max(after)))
+            .chain(self.completions.iter().map(|completion| completion.at))
+            .chain(placed)
+            .min()?;
+        match self.clock.origin {
+            Some(origin) if t > origin + until => None,
+            _ => Some(t),
+        }
+    }
+
+    /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
+    /// its inputs: the refusals its last forward queued; the watcher's notes; the walks' answers;
+    /// the timers; a reload's attach; the completions. A change is made before the drain or after
+    /// it, and the walker reads between the drain and the answers.
+    fn instant(&mut self, t: u64, ahead: &mut Ahead) {
+        self.clock.now = t;
+        for refusal in std::mem::take(&mut self.deferred) {
+            self.step("the refusal", refusal);
+        }
+        self.make_due(ahead, Placed::BeforeDrain);
+        self.drain();
+        self.make_due(ahead, Placed::AfterDrain);
+        self.read_walks(ahead);
+        let answers: Vec<Read> =
+            self.unanswered.extract_if(.., |read| read.emitted + 2 == t).collect();
+        for read in answers {
+            self.step_answer(read);
+        }
+        while let Some(timer) = self.engine.pop_expired(self.clock.at(t)) {
+            let input =
+                Input::TimerExpired { profile: timer.profile, kind: timer.kind, id: timer.id };
+            self.step(&format!("timer {:?}", timer.kind), input);
+        }
+        let attaches: Vec<Watch> = ahead
+            .attaches
+            .extract_if(.., |watch| {
+                watch.attached.as_ref().and_then(|at| self.resolve(at)) == Some(t)
+            })
+            .collect();
+        for watch in &attaches {
+            self.attach(watch);
+        }
+        let completions: Vec<Completion> =
+            self.completions.extract_if(.., |completion| completion.at == t).collect();
+        for completion in completions {
+            self.complete(completion);
+        }
+        // A note queued after the drain wakes the driver's next tick.
+        self.watcher.drain_ready(&mut self.queued).expect("the watcher drains");
+    }
+
+    fn make_due(&mut self, ahead: &mut Ahead, placed: Placed) {
+        let t = self.clock.now;
+        let due: Vec<Change> = ahead
+            .changes
+            .extract_if(.., |change| change.placed == placed && self.resolve(&change.at) == Some(t))
+            .collect();
+        for change in due {
+            self.make(&change.op);
+            let after = match placed {
+                Placed::BeforeDrain => "",
+                Placed::AfterDrain => ", after the drain",
+            };
+            self.note(&format!("change {:?}{after}", change.op));
+        }
+    }
+
+    /// The watcher's notes, through the recency horizon of the driver's sensor drain
+    /// (`EngineDriver::drain_sensor_inputs`): a recency event repeated for one slot inside a drain
+    /// is stepped once, an identity event clears the horizon, and the overflows follow the events.
+    fn drain(&mut self) {
+        let mut notes = std::mem::take(&mut self.queued);
+        self.watcher.drain_ready(&mut notes).expect("the watcher drains");
+        let mut overflows = Vec::new();
+        let mut horizon = BTreeSet::new();
+        for note in notes {
+            match note {
+                WatcherEvent::Fs { resource, event } => {
+                    if event.is_recency() {
+                        if !horizon.insert((resource, event)) {
+                            continue;
+                        }
+                    } else {
+                        horizon.clear();
+                    }
+                    let at = self.slot(resource);
+                    self.step(
+                        &format!("event {event:?} @ {at}"),
+                        Input::FsEvent { resource, event },
+                    );
+                }
+                WatcherEvent::Overflow { scope } => overflows.push(scope),
+            }
+        }
+        for scope in overflows {
+            self.step("an overflow", Input::SensorOverflow { scope });
+        }
+    }
+
+    fn read_walks(&mut self, ahead: &Ahead) {
+        let t = self.clock.now;
+        let due: Vec<Walk> = self.unread.extract_if(.., |walk| walk.emitted + 1 == t).collect();
+        for Walk { n, owner, emitted, request } in due {
+            let target = request.target_path().to_path_buf();
+            let response = self.walker.walk(request);
+            if let ProbeOutcome::SubtreeProven { snapshot, .. } = &response.outcome {
+                self.mark_reads(ahead, owner, &target, snapshot);
+            }
+            self.unanswered.push(Read { n, emitted, response });
+        }
+    }
+
+    /// Mark the first read of each path a change waits on that `owner`'s walk of `target` lists.
+    fn mark_reads(&mut self, ahead: &Ahead, owner: ProfileId, target: &Path, read: &DirSnapshot) {
+        for change in &ahead.changes {
+            let At::Read { sub, path, .. } = &change.at else { continue };
+            let key = (sub.clone(), path.clone());
+            let by = sub.as_deref().is_none_or(|sub| self.profile_of(sub) == Some(owner));
+            let path = self.root.0.join(path.as_str());
+            let listed = path.strip_prefix(target).is_ok_and(|rel| lists(read, rel));
+            if by && listed && !self.marks.reads.contains_key(&key) {
+                self.marks.reads.insert(key, self.clock.now);
+            }
+        }
+    }
+
+    fn step_answer(&mut self, Read { n, response, .. }: Read) {
+        let what = match &response.outcome {
+            ProbeOutcome::SubtreeProven { snapshot, authority } => {
+                let read = answer::tree(&TreeSnapshot::Dir(Arc::clone(snapshot)));
+                match authority {
+                    ProofAuthority::Authoritative => format!("walk#{n} answers {read}"),
+                    ProofAuthority::Undischarged { .. } => {
+                        format!("walk#{n} answers {read}, undischarged")
+                    }
+                }
+            }
+            outcome => format!("walk#{n} answers {}", variant(outcome)),
+        };
+        self.step(&what, Input::ProbeResponse(response));
+    }
+
+    fn complete(&mut self, Completion { sub, k, effects, command, .. }: Completion) {
+        self.marks.exits.insert((sub.clone(), k), self.clock.now);
+        for effect in &effects {
+            let completion = EffectCompletion::of(effect, command.exits.outcome());
+            let what = format!("{sub} #{k} exits {:?}", command.exits);
+            self.step(&what, Input::EffectComplete(completion));
+        }
+    }
+
+    fn attach(&mut self, watch: &Watch) {
+        let target = match &watch.target {
+            Target::Path(path) => {
+                SubAttachTarget::At(SubAttachAnchor::Path(self.root.0.join(path.as_str())))
+            }
+            Target::Pattern(glob) => {
+                let glob = self.root.0.join(glob.as_str());
+                let glob = glob.to_str().expect("the world's root is UTF-8");
+                SubAttachTarget::Pattern(Arc::new(PatternSpec::parse(glob).expect("a pattern")))
+            }
+        };
+        let events = watch.events.unwrap_or(match watch.scope {
+            EffectScope::SubtreeRoot => ClassSet::DEFAULT_SUBTREE_ROOT,
+            EffectScope::PerStableFile => ClassSet::DEFAULT_PER_FILE,
+        });
+        // A program that names what the change created is handed the diff, which the answer shows.
+        let program = single_exec_program([
+            ArgTemplate::new([ArgPart::literal("true")]),
+            ArgTemplate::new([ArgPart::Placeholder(Placeholder::Created)]),
+        ]);
+        let request = SubAttachRequest {
+            name: watch.name.clone(),
+            target,
+            scan: watch.scan.clone(),
+            max_settle: Duration::from_millis(watch.max_settle),
+            events,
+            params: SubParams {
+                settle: Duration::from_millis(watch.settle),
+                spawn: SpawnSpec::new(program, watch.scope),
+            },
+        };
+        self.step(&format!("attach {}", watch.name), Input::AttachSub(request));
+    }
+
+    /// Step `input`, and take its output where the driver's forward would.
+    fn step(&mut self, what: &str, input: Input) {
+        let before: Vec<Option<StateLabel>> =
+            self.tracked.iter().map(|tracked| self.label(tracked.profile)).collect();
+        let out = self.engine.step(input, self.clock.at(self.clock.now));
+        let (watch_ops, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
+        let mut notes = Vec::new();
+        self.apply_watch_ops(&watch_ops, &mut notes);
+        for op in probe_ops.into_values() {
+            self.probe_op(op, &mut notes);
+        }
+        let mut runs: Vec<Vec<Effect>> = Vec::new();
+        for effect in effects {
+            match runs.last_mut() {
+                Some(run) if run[0].sub == effect.sub => run.push(effect),
+                _ => runs.push(vec![effect]),
+            }
+        }
+        for run in runs {
+            self.fire(run, &mut notes);
+        }
+        if !cancel_effects.is_empty() {
+            notes.push("cancels a command".to_owned());
+        }
+        for diagnostic in &diagnostics {
+            self.diagnostic(diagnostic, &mut notes);
+        }
+        let mut said = self.observe(&before);
+        if !notes.is_empty() {
+            said.push(format!("[{}]", notes.join("; ")));
+        }
+        self.note(&format!("{what}: {}", said.join(" ")));
+    }
+
+    /// A step's watch ops, as the driver's forward applies them: in the step's order, each refusal
+    /// queued for the next instant's start (`EngineDriver::deferred_inputs`).
+    fn apply_watch_ops(&mut self, ops: &[WatchOp], notes: &mut Vec<String>) {
+        for op in ops {
+            match op {
+                WatchOp::Watch { resource, path, kind, events } => {
+                    if let Err(failure) = self.watcher.watch(*resource, path, *kind, *events) {
+                        assert!(
+                            !matches!(failure, WatchFailure::Pressure { .. }),
+                            "a watch wanted a resource ({failure:?}): the world ran short",
+                        );
+                        notes.push(format!("{} refused {failure:?}", self.root.show(path)));
+                        self.deferred.push(Input::WatchOpRejected { resource: *resource, failure });
+                    }
+                }
+                WatchOp::Unwatch { resource } => self.watcher.unwatch(*resource),
+            }
+        }
+    }
+
+    fn probe_op(&mut self, op: ProbeOp, notes: &mut Vec<String>) {
+        let owner = match &op {
+            ProbeOp::Probe { request } => request.owner(),
+            ProbeOp::Cancel { owner } => *owner,
+        };
+        // An unread walk is the prober's to skip: a cancel clears its owner's expectation, and a
+        // newer walk for the owner displaces it.
+        for walk in self.unread.extract_if(.., |walk| walk.owner == owner) {
+            notes.push(format!("walk#{} dropped", walk.n));
+        }
+        let ProbeOp::Probe { request } = op else { return };
+        if self.clock.origin.is_none() && descends_from(&request, &self.root.0) {
+            self.clock.origin = Some(self.clock.now);
+        }
+        let n = if self.clock.origin.is_some() {
+            self.numbered += 1;
+            self.numbered
+        } else {
+            0
+        };
+        notes.push(format!("walk#{n} {}", self.shape(&request)));
+        self.unread.push(Walk { n, owner, emitted: self.clock.now, request });
+    }
+
+    /// The command `run`'s Effects start: one Sub's, fired in one step.
+    fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
+        let lead = &run[0];
+        let sub = self.root.shorten(&lead.sub_name);
+        let k = 1 + self.marks.fires.keys().filter(|(fired, _)| *fired == sub).count();
+        let k = u32::try_from(k).expect("a world fires fewer than 2^32 times");
+        let held = answer::disk(&lead.anchor_path);
+        let view = self
+            .engine
+            .profiles()
+            .get(lead.profile)
+            .and_then(Profile::current)
+            .map(|current| answer::tree(&current))
+            .filter(|view| *view != held);
+        let forced = run.iter().any(|effect| effect.forced);
+        let did = match &lead.target {
+            EffectTarget::Subtree { diff } => Did::Subtree(answer::diff(diff.as_deref())),
+            EffectTarget::PerFile { .. } => Did::PerFile(
+                run.iter()
+                    .filter_map(|effect| match &effect.target {
+                        EffectTarget::PerFile { segment, .. } => Some(segment.clone()),
+                        EffectTarget::Subtree { .. } => None,
+                    })
+                    .collect(),
+            ),
+        };
+        let command = if sub == self.marks.first {
+            self.commands.get(&k).copied().unwrap_or_default()
+        } else {
+            Command::default()
+        };
+        notes.push(format!("{sub} #{k} fires, for {} ms", command.lasts));
+        self.marks.fires.insert((sub.clone(), k), self.clock.now);
+        let t = self.clock.since_origin().expect("a run comes after the origin");
+        self.events.push((t, Event::Run { sub: sub.clone(), k, forced, held, view, did }));
+        let at = self.clock.now + command.lasts;
+        self.completions.push(Completion { at, sub, k, effects: run, command });
+    }
+
+    fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
+        match diagnostic {
+            Diagnostic::SubAttached { sub, name, .. } => {
+                let shown = self.root.shorten(name);
+                self.subs.insert(shown.clone(), *sub);
+                if let Some(profile) = self.engine.subs().get(*sub).map(Sub::profile)
+                    && !self.tracked.iter().any(|tracked| tracked.profile == profile)
+                {
+                    self.tracked.push(Tracked { profile, name: shown, gone: false });
+                }
+            }
+            Diagnostic::SubFired { .. }
+            | Diagnostic::StaleTimer { .. }
+            | Diagnostic::EventClassDropped { .. }
+            | Diagnostic::EventNoConsumer { .. } => {}
+            other => notes.push(variant(other)),
+        }
+    }
+
+    /// Each tracked Profile's move since `before`, and each arrival at rest once the origin is known.
+    fn observe(&mut self, before: &[Option<StateLabel>]) -> Vec<String> {
+        let t = self.clock.since_origin();
+        let mut moves = Vec::new();
+        for (i, tracked) in self.tracked.iter_mut().enumerate() {
+            if tracked.gone {
+                continue;
+            }
+            let was = before.get(i).copied().flatten();
+            let Some(label) =
+                self.engine.profiles().get(tracked.profile).map(|p| p.state().label())
+            else {
+                tracked.gone = true;
+                moves.push(format!("{} gone", tracked.name));
+                if let Some(t) = t {
+                    self.events.push((t, Event::Gone { who: tracked.name.clone() }));
+                }
+                continue;
+            };
+            if Some(label) == was {
+                continue;
+            }
+            let from = was.map_or_else(|| "-".to_owned(), answer::state);
+            moves.push(format!("{} {from}->{}", tracked.name, answer::state(label)));
+            if let Some(t) = t
+                && matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked)
+            {
+                self.events.push((t, Event::Rest { who: tracked.name.clone(), label }));
+            }
+        }
+        moves
+    }
+
+    /// The pin: what came, then each watch's end against a fresh whole read.
+    fn into_answer(mut self) -> Answer {
+        let walking: BTreeSet<ProfileId> = self
+            .tracked
+            .iter()
+            .map(|tracked| tracked.profile)
+            .filter(|&profile| self.engine.pending_probe_for(profile).is_some())
+            .collect();
+        let _ = self.engine.cancel_all_in_flight_probes();
+        let ends: Vec<End> = self
+            .tracked
+            .iter()
+            .filter(|tracked| !tracked.gone)
+            .map(|tracked| self.end(tracked, walking.contains(&tracked.profile)))
+            .collect();
+        let lines = answer::render(&self.events, &ends, self.subs.len() > 1);
+        Answer { lines, trace: std::mem::take(&mut self.trace) }
+    }
+
+    fn end(&self, tracked: &Tracked, walking: bool) -> End {
+        let profile = self.engine.profiles().get(tracked.profile).expect("a tracked Profile lives");
+        let (view, reference) = (profile.current(), profile.baseline());
+        let disk = view.as_ref().or(reference.as_ref()).and_then(|read| {
+            let anchor = self.engine.tree().path_of(profile.resource())?;
+            let correlation = ProbeCorrelation::from(u64::MAX);
+            let request = match read {
+                TreeSnapshot::Dir(_) => ProbeRequest::Subtree {
+                    owner: tracked.profile,
+                    correlation,
+                    target_path: Arc::clone(&anchor),
+                    anchor_path: anchor,
+                    scan_config: Arc::clone(profile.config_shared()),
+                    captured_with: profile.config_hash(),
+                    baseline_subtree: None,
+                    obligation: ProofObligation::WholeSubtree,
+                    forced: true,
+                },
+                TreeSnapshot::File(_) => ProbeRequest::AnchorFile {
+                    owner: tracked.profile,
+                    correlation,
+                    target_path: anchor,
+                },
+            };
+            match self.walker.walk(request).outcome {
+                ProbeOutcome::SubtreeProven { snapshot, .. } => Some(TreeSnapshot::Dir(snapshot)),
+                ProbeOutcome::AnchorOk(leaf) => Some(TreeSnapshot::File(leaf)),
+                ProbeOutcome::Vanished => None,
+                outcome => panic!("the end's read answered {outcome:?}"),
+            }
+        });
+        End {
+            who: tracked.name.clone(),
+            label: profile.state().label(),
+            walking,
+            view: Side::of(view.as_ref(), disk.as_ref()),
+            reference: Side::of(reference.as_ref(), disk.as_ref()),
+            disk: disk.as_ref().map(answer::tree),
+        }
+    }
+
+    /// Make `op` on the tree, twice the granule after the last change where that was made at another
+    /// instant.
+    fn make(&mut self, op: &Op) {
+        if let Some((t, made)) = self.changed
+            && t < self.clock.now
+        {
+            let apart = made + 2 * self.granule;
+            std::thread::sleep(apart.saturating_duration_since(Instant::now()));
+        }
+        let path = |rel: &CompactString| self.root.0.join(rel.as_str());
+        let done = match op {
+            Op::Write { path: p, bytes } => fs::write(path(p), vec![b'w'; *bytes]),
+            Op::Append { path: p, bytes } => OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path(p))
+                .and_then(|mut file| file.write_all(&vec![b'a'; *bytes])),
+            Op::Truncate { path: p } => {
+                OpenOptions::new().write(true).truncate(true).open(path(p)).map(drop)
+            }
+            Op::Mkdir { path: p } => fs::create_dir(path(p)),
+            Op::Rename { from, to } => fs::rename(path(from), path(to)),
+            Op::Remove { path: p } => fs::remove_file(path(p)),
+            Op::RemoveAll { path: p } => fs::remove_dir_all(path(p)),
+            Op::Chmod { path: p, mode } => {
+                fs::set_permissions(path(p), fs::Permissions::from_mode(*mode))
+            }
+            Op::Touch { path: p } => File::open(path(p)).and_then(|file| {
+                let now = SystemTime::now();
+                file.set_times(FileTimes::new().set_accessed(now).set_modified(now))
+            }),
+            Op::Link { from, to } => fs::hard_link(path(from), path(to)),
+            Op::Fifo { path: p } => kernel::make_fifo(&path(p)),
+            Op::Traffic { fifo, bytes } => {
+                OpenOptions::new().read(true).write(true).open(path(fifo)).and_then(|mut fifo| {
+                    fifo.write_all(&vec![b't'; *bytes])?;
+                    fifo.read_exact(&mut vec![0; *bytes])
+                })
+            }
+            Op::Map { path: p } => kernel::map(&path(p)),
+        };
+        done.unwrap_or_else(|e| panic!("{op:?} failed: {e}"));
+        self.changed = Some((self.clock.now, Instant::now()));
+    }
+
+    fn resolve(&self, at: &At) -> Option<u64> {
+        let key =
+            |sub: Option<&CompactString>, k: u32| (sub.unwrap_or(&self.marks.first).clone(), k);
+        match at {
+            At::Origin(ms) => self.clock.origin.map(|origin| origin + ms),
+            At::Fire { sub, k, after } => {
+                self.marks.fires.get(&key(sub.as_ref(), *k)).map(|t| t + after)
+            }
+            At::Exit { sub, k, after } => {
+                self.marks.exits.get(&key(sub.as_ref(), *k)).map(|t| t + after)
+            }
+            At::Read { sub, path, after } => {
+                self.marks.reads.get(&(sub.clone(), path.clone())).map(|t| t + after)
+            }
+        }
+    }
+
+    /// The Profile the Sub shown as `sub` stands on.
+    fn profile_of(&self, sub: &str) -> Option<ProfileId> {
+        self.engine.subs().get(*self.subs.get(sub)?).map(Sub::profile)
+    }
+
+    fn label(&self, profile: ProfileId) -> Option<StateLabel> {
+        self.engine.profiles().get(profile).map(|p| p.state().label())
+    }
+
+    fn slot(&self, resource: ResourceId) -> String {
+        self.engine.tree().path_of(resource).map_or_else(|| "?".to_owned(), |p| self.root.show(&p))
+    }
+
+    fn shape(&self, request: &ProbeRequest) -> String {
+        match request {
+            ProbeRequest::Subtree { target_path, obligation, forced, .. } => {
+                let read = match obligation {
+                    ProofObligation::Chains(chains) => format!("chains×{}", chains.iter().count()),
+                    ProofObligation::WholeSubtree => "whole".to_owned(),
+                };
+                let forced = if *forced { ", forced" } else { "" };
+                format!("@{} {read}{forced}", self.root.show(target_path))
+            }
+            ProbeRequest::Descent { target_path, segment, .. } => {
+                format!("descent @{} for {segment}", self.root.show(target_path))
+            }
+            ProbeRequest::AnchorFile { target_path, .. } => {
+                format!("anchor file @{}", self.root.show(target_path))
+            }
+        }
+    }
+
+    /// Trace `line` at this instant, once the origin is known.
+    fn note(&mut self, line: &str) {
+        if let Some(t) = self.clock.since_origin() {
+            self.trace.push(format!("{t} {line}"));
+        }
+    }
+}
+
+/// Whether `request` is a descent standing at `dir`.
+fn descends_from(request: &ProbeRequest, dir: &Path) -> bool {
+    matches!(request, ProbeRequest::Descent { target_path, .. } if **target_path == *dir)
+}
+
+/// Whether `dir` lists `rel`, a path below it.
+fn lists(dir: &DirSnapshot, rel: &Path) -> bool {
+    let mut at = dir;
+    let mut segments = rel.iter().peekable();
+    while let Some(segment) = segments.next() {
+        let Some(child) = segment.to_str().and_then(|name| at.entries().get(name)) else {
+            return false;
+        };
+        if segments.peek().is_none() {
+            return true;
+        }
+        let specter_core::ChildEntry::Dir(specter_core::DirChild::Covered(below)) = child else {
+            return false;
+        };
+        at = below;
+    }
+    false
+}
+
+/// A value's variant name, as its `Debug` opens.
+fn variant(value: &dyn std::fmt::Debug) -> String {
+    let debug = format!("{value:?}");
+    debug.split([' ', '{', '(']).next().unwrap_or_default().to_owned()
+}
+
+/// The world's root: made fresh under a scratch directory, and removed with everything in it.
+struct Root(PathBuf);
+
+impl Root {
+    fn new(under: Option<&Path>) -> Self {
+        static WORLDS: AtomicUsize = AtomicUsize::new(0);
+        let under = under.map_or_else(std::env::temp_dir, Path::to_path_buf);
+        let n = WORLDS.fetch_add(1, Ordering::Relaxed);
+        let dir = under.join(format!("specter-world-{}-{n}", std::process::id()));
+        fs::create_dir(&dir).expect("the world's root is made fresh");
+        Self(fs::canonicalize(&dir).expect("the world's root resolves"))
+    }
+
+    /// The volume's stamp granule: from one stamp's move to the next, under writes with a stat
+    /// between each, as a walk's read stands between two changes.
+    fn granule(&self) -> Duration {
+        let path = self.0.join(".granule");
+        let mut file = File::create(&path).expect("the granule's file is made");
+        let mut stamp = || {
+            file.write_all(b"g").expect("the granule's file is written");
+            file.metadata().and_then(|meta| meta.modified()).expect("the granule's file stats")
+        };
+        let patience = Instant::now() + Duration::from_secs(1);
+        let mut last = stamp();
+        let mut moved: Option<Instant> = None;
+        let granule = loop {
+            let now = stamp();
+            if now != last {
+                match moved {
+                    None => moved = Some(Instant::now()),
+                    Some(at) => break at.elapsed(),
+                }
+                last = now;
+            }
+            assert!(Instant::now() < patience, "the volume's stamps never moved in a second");
+        };
+        fs::remove_file(&path).expect("the granule's file is removed");
+        granule
+    }
+
+    /// `path` as the trace names it: from the root, which is `.`.
+    fn show(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.0) {
+            Ok(rel) if rel.as_os_str().is_empty() => ".".to_owned(),
+            Ok(rel) => rel.display().to_string(),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
+    /// A Sub's name as the answer shows it: a minted Sub's path from the root.
+    fn shorten(&self, name: &str) -> CompactString {
+        name.replace(&format!("{}/", self.0.display()), "").into()
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        // A row may leave a directory its owner cannot list; give each one back before the removal.
+        let mut dirs = vec![self.0.clone()];
+        while let Some(dir) = dirs.pop() {
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The walker's answers, onto the world's channel.
+struct Sink(Sender<ProbeResponse>);
+
+impl ProberResponseSender for Sink {
+    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
+        self.0.send(response).map_err(|_| SendError::Disconnected)
+    }
+}

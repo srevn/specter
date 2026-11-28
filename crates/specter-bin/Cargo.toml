@@ -43,7 +43,7 @@ specter-engine   = { path = "../specter-engine", features = ["testkit"] }
 specter-sensor   = { path = "../specter-sensor", features = ["testkit"] }
 
 [features]
-testkit = ["specter-core/testkit", "specter-engine/testkit"]
+testkit = ["specter-core/testkit", "specter-engine/testkit", "specter-sensor/testkit"]
 
 [lints]
 workspace = true
