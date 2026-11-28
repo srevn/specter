@@ -9,6 +9,7 @@ use crate::snapshot::tree::{DirSnapshot, LeafEntry};
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -54,9 +55,14 @@ impl NonEmptyPathSet {
     }
 
     /// True iff some path is at-or-under `frame`, component-wise: `/a` holds `/a/b/c` and not `/ab`.
+    /// `Path` orders by component, so the paths at or under `frame` sort together from `frame` on:
+    /// the least path not before `frame` is one of them if any is.
     #[must_use]
     pub fn any_at_or_under(&self, frame: &Path) -> bool {
-        self.0.iter().any(|p| p.starts_with(frame))
+        self.0
+            .range::<Path, _>((Bound::Included(frame), Bound::Unbounded))
+            .next()
+            .is_some_and(|path| path.starts_with(frame))
     }
 }
 
@@ -473,5 +479,18 @@ mod non_empty_path_set_tests {
         let wrapped = NonEmptyPathSet::new(populated).expect("non-empty wraps");
         assert_eq!(wrapped.len(), 2);
         assert_eq!(wrapped.first().as_ref(), Path::new("/w/a"), "first is the least path");
+    }
+
+    /// A frame holds what lies at or under it by component, whatever sorts beside it by name.
+    #[test]
+    fn a_frame_holds_the_paths_at_and_under_it_by_component() {
+        let set = |paths: &[&str]| {
+            NonEmptyPathSet::new(paths.iter().map(|p| Arc::from(Path::new(p))).collect())
+                .expect("non-empty")
+        };
+        let frame = Path::new("/a");
+        assert!(set(&["/a"]).any_at_or_under(frame), "the frame itself");
+        assert!(set(&["/a!", "/a/b", "/ab"]).any_at_or_under(frame), "a path under it");
+        assert!(!set(&["/a!", "/ab"]).any_at_or_under(frame), "names that only begin with its own");
     }
 }
