@@ -9,11 +9,12 @@
 //! An instant steps its inputs in the driver's tick order (`World::instant`), its notes through the
 //! recency horizon of the driver's sensor drain (`World::drain`), and a step's watch ops through
 //! the driver's own loop (`driver::forward::answer_watch_ops`), each refusal stepped in the forward
-//! of the step that asked. A command is not spawned: its completion is stepped when the scenario
-//! says it ends, and a gate's cancel reaches nothing. The reactor's wake is not modelled: a note is
-//! stepped in the instant it was raised. A walk emitted at t is read by the walker at t + 1 and
-//! answered at t + 2; one cancelled or displaced before its read is never read, and one read before
-//! its cancel is answered, for the engine's gate to drop.
+//! of the step that asked. A forward is observed whole: a rest it passes through is no arrival, since
+//! nothing outside the forward could see it. A command is not spawned: its completion is stepped
+//! when the scenario says it ends, and a gate's cancel reaches nothing. The reactor's wake is not
+//! modelled: a note is stepped in the instant it was raised. A walk emitted at t is read by the
+//! walker at t + 1 and answered at t + 2; one cancelled or displaced before its read is never read,
+//! and one read before its cancel is answered, for the engine's gate to drop.
 //!
 //! # The clock
 //!
