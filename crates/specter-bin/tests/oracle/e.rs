@@ -231,18 +231,12 @@ fn e14_a_second_entry_inside_the_first_window() {
 #[test]
 fn e15_a_truncation_alone() {
     w(DEFAULT).with(Op::write("w/a.txt", 13)).at(1000, Op::truncate("w/a.txt")).run().pins(
-        per_watcher(
-            "
-            4 idle
-            end: idle; disk {a.txt=0}; view {a.txt=13}; reference {a.txt=13}
-            ",
-            "
-            4 idle
-            2002 #1 held {a.txt=0} diff m:[a.txt]
-            2304 idle
-            end: idle; view = disk; reference = disk
-            ",
-        ),
+        "
+        4 idle
+        2002 #1 held {a.txt=0} diff m:[a.txt]
+        2304 idle
+        end: idle; view = disk; reference = disk
+        ",
     );
 }
 
@@ -359,14 +353,22 @@ fn after_a_run(mask: Mask, op: Op) -> Scenario {
 
 #[test]
 fn a_touch_of_a_watched_file_under_content() {
-    after_a_run(Mask::Content, Op::touch("w/f.txt")).run().pins(
+    after_a_run(Mask::Content, Op::touch("w/f.txt")).run().pins(per_watcher(
+        "
+        4 idle
+        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
+        7304 idle
+        end: idle; view = disk; reference = disk
+        ",
         "
         4 idle
         2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         end: idle; disk {f.txt=4 prime.txt=1}; view ~ disk; reference ~ disk
         ",
-    );
+    ));
 }
 
 #[test]
@@ -449,40 +451,26 @@ fn a_mapping_of_a_watched_file_under_content() {
 
 #[test]
 fn a_mapping_of_a_watched_file_under_metadata() {
-    after_a_run(Mask::Metadata, Op::map("w/f.txt")).run().pins(per_watcher(
-        "
-        4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        4308 idle
-        8004 idle
-        end: idle; view = disk; reference = disk
-        ",
+    after_a_run(Mask::Metadata, Op::map("w/f.txt")).run().pins(
         "
         4 idle
         3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         4308 idle
         end: idle; view = disk; reference = disk
         ",
-    ));
+    );
 }
 
 #[test]
 fn a_mapping_of_a_watched_file_under_content_and_metadata() {
-    after_a_run(Mask::Both, Op::map("w/f.txt")).run().pins(per_watcher(
-        "
-        4 idle
-        2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        2304 idle
-        7002 idle
-        end: idle; view = disk; reference = disk
-        ",
+    after_a_run(Mask::Both, Op::map("w/f.txt")).run().pins(
         "
         4 idle
         2002 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         end: idle; view = disk; reference = disk
         ",
-    ));
+    );
 }
 
 /// A second name made for a watched file at 6000, and removed at 8000.
@@ -538,7 +526,13 @@ fn a_second_link_of_a_watched_file_made_and_removed() {
 
 #[test]
 fn a_chmod_of_the_watched_directory_under_metadata() {
-    after_a_run(Mask::Metadata, Op::chmod("w", 0o700)).run().pins(
+    after_a_run(Mask::Metadata, Op::chmod("w", 0o700)).run().pins(per_watcher(
+        "
+        4 idle
+        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        4308 idle
+        end: idle; view = disk; reference = disk
+        ",
         "
         4 idle
         3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
@@ -546,5 +540,5 @@ fn a_chmod_of_the_watched_directory_under_metadata() {
         8004 idle
         end: idle; view = disk; reference = disk
         ",
-    );
+    ));
 }

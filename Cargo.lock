@@ -882,6 +882,7 @@ dependencies = [
  "nix",
  "slotmap",
  "specter-core",
+ "specter-sensor",
  "tempfile",
  "tracing",
 ]

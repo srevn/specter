@@ -18,10 +18,11 @@
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
 use crate::bind::{self, Kind};
+use crate::held::{Held, Notes};
 use crate::kqueue::{ffi, normalize, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, EntryStat, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -36,23 +37,22 @@ const EVENT_BATCH: usize = 64;
 
 #[derive(Debug)]
 pub struct KqueueWatcher {
-    /// `ResourceId → KqueueEntry`: the slot's descriptor and what it is registered for.
+    /// `ResourceId → KqueueEntry`: the slot's descriptor and what its watch holds.
     by_resource: SecondaryMap<ResourceId, KqueueEntry>,
+    notes: Notes,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
     kq: OwnedFd,
 }
 
 /// A slot's watch: the descriptor the kernel's vnode registration hangs off (closing it removes the
-/// registration), the fflags last passed to `EV_ADD`, and the object's kind and identity as the stat
-/// that followed its registration saw them. The descriptor is bound to that object, so neither can
-/// go stale while the entry lives.
+/// registration), and what the watch holds of the object the descriptor is bound to, whose identity
+/// so never goes stale while the entry lives. It is registered for the flags its held classes
+/// translate to.
 #[derive(Debug)]
 struct KqueueEntry {
     file: File,
-    fflags: u32,
-    kind: Kind,
-    id: FsIdentity,
+    held: Held,
 }
 
 impl KqueueWatcher {
@@ -60,33 +60,33 @@ impl KqueueWatcher {
     /// are the only cases — the bin should treat startup failures as fatal).
     pub fn new() -> io::Result<Self> {
         let kq = ffi::kqueue_new()?;
-        Ok(Self { by_resource: SecondaryMap::new(), kq })
+        Ok(Self { by_resource: SecondaryMap::new(), notes: Notes::default(), kq })
     }
 
     /// Put `r`'s watch on what `path` names, looked at first: nothing but a regular file or a
     /// directory is opened. Where the slot's descriptor is on the object the look finds, the watch
-    /// is kept, and registered again only where its fflags moved. Otherwise the name's object is
-    /// opened and registered, and the descriptor the slot held is let go for it where the name still
-    /// holds that object once the registration stands ([`bind::placed`]). Where the bind places no
-    /// watch, the slot keeps what it held, and a new descriptor closes.
+    /// is kept for `events`, and registered again only where their fflags moved. Otherwise the name's
+    /// object is opened and registered, and the descriptor the slot held is let go for it where the
+    /// name still holds that object once the registration stands ([`bind::placed`]). Where the bind
+    /// places no watch, the slot keeps what it held, and a new descriptor closes.
     fn bind(
         &mut self, r: ResourceId, path: &Path, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
-        let seen = look(path)?;
-        let kind = Kind::of(seen);
+        let found = look(path)?;
+        let kind = Kind::of(found);
         let fflags = translate::class_set_to_fflags(events, kind);
-        if let Some(held) = self.by_resource.get_mut(r)
-            && held.id == seen.fs_id()
+        if let Some(entry) = self.by_resource.get_mut(r)
+            && entry.held.id() == found.fs_id()
         {
-            if held.fflags != fflags {
-                register(&self.kq, held.file.as_fd(), r, fflags)?;
-                held.fflags = fflags;
+            if fflags != translate::class_set_to_fflags(entry.held.events(), kind) {
+                register(&self.kq, entry.file.as_fd(), r, fflags)?;
             }
-            return bind::stat(&held.file).map(WatchOutcome::Kept);
+            entry.held.set_events(events);
+            return bind::stat(&entry.file).map(|(stat, _)| WatchOutcome::Kept(stat));
         }
         let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
         register(&self.kq, file.as_fd(), r, fflags)?;
-        let stat = bind::placed(&file, path, kind)?;
+        let (stat, meta) = bind::placed(&file, path, kind)?;
         tracing::debug!(
             ?r,
             ?path,
@@ -95,14 +95,28 @@ impl KqueueWatcher {
             fflags = format_args!("{fflags:#x}"),
             "kqueue watch"
         );
-        self.by_resource.insert(r, KqueueEntry { file, fflags, kind, id: stat.fs_id() });
+        self.by_resource.insert(r, KqueueEntry { file, held: Held::new(stat, &meta, events) });
         Ok(WatchOutcome::Placed(stat))
+    }
+}
+
+impl KqueueEntry {
+    /// What the notes a drain read for this watch, carrying `fflags` between them, say of its object:
+    /// the departure they say, or the classes they stand for, judged against the descriptor's stat.
+    fn event(&mut self, fflags: u32) -> Option<FsEvent> {
+        if let Some(departure) = normalize::departure(fflags) {
+            return Some(FsEvent::Gone(departure));
+        }
+        let classes = self
+            .held
+            .classes(normalize::said(fflags), || uninterrupted(|| self.file.metadata()).ok());
+        FsEvent::changed(classes)
     }
 }
 
 /// What `path` holds, looked at without following or opening it.
 fn look(path: &Path) -> Result<EntryStat, WatchOutcome> {
-    bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path)))
+    bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path))).map(|(stat, _)| stat)
 }
 
 /// Register `fd` on `kq` for `fflags`, its notes carrying `r`.
@@ -125,9 +139,11 @@ impl FsWatcher for KqueueWatcher {
     }
 
     /// Non-blocking drain-to-empty of the kqueue queue. Loops on `ffi::kevent_drain` (zero
-    /// `timespec`) until the kernel returns `0`, normalising each event to [`WatcherEvent::Fs`] in
-    /// the process. kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR` coalesces but never
-    /// silently drops; overflow is an inotify-only concept.
+    /// `timespec`) until the kernel returns `0`, gathering each watch's notes, then makes one
+    /// [`WatcherEvent::Fs`] a watch of them, in the order the watches were first named. A watch's
+    /// descriptor fires again once it is drained, so one drain can read several notes of one watch.
+    /// kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR` coalesces but never silently drops;
+    /// overflow is an inotify-only concept.
     ///
     /// The drain-to-empty loop is the structural enforcement of the edge-triggered contract: with
     /// the kqueue fd registered in the reactor's edge-triggered mode, residual records would strand
@@ -136,41 +152,37 @@ impl FsWatcher for KqueueWatcher {
     /// guaranteeing the queue is empty.
     ///
     /// `EINTR` retry lives inside `ffi::kevent_drain`. Any other syscall error classifies through
-    /// [`WatchFailureExt::from_io`] and terminates the drain mid-stream; `out` may be partially
-    /// populated on `Err`.
+    /// [`WatchFailureExt::from_io`] and terminates the drain before it makes an event.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
         let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
-        let mut total_emitted = 0usize;
         loop {
             let n =
                 ffi::kevent_drain(&self.kq, &mut events).map_err(|e| WatchFailure::from_io(&e))?;
             if n == 0 {
-                // Kernel queue drained; edge-triggered contract satisfied. One log per drain_ready
-                // call — per-iteration logging would explode on bursts.
-                tracing::trace!(total = total_emitted, "kqueue drain complete");
-                return Ok(total_emitted);
+                break;
             }
             for ev in &events[..n] {
-                let raw = ev.udata();
-                if raw == 0 {
-                    tracing::trace!(?ev, "kevent with zero udata; dropped");
-                    continue;
+                match ev.udata() {
+                    0 => tracing::trace!(?ev, "kevent with zero udata; dropped"),
+                    raw => self.notes.gather(ResourceId::from(KeyData::from_ffi(raw)), ev.fflags()),
                 }
-                let r = ResourceId::from(KeyData::from_ffi(raw));
-                // Closing a descriptor removes the notes queued on it, so a note's slot holds the
-                // descriptor that raised it.
-                let held = self.by_resource.get(r);
-                debug_assert!(held.is_some(), "a kqueue note for {r:?}, which holds no descriptor");
-                let Some(held) = held else {
-                    continue;
-                };
-                let Some(fs_event) = normalize::kevent_to_fs_event(ev.fflags(), held.kind) else {
-                    continue;
-                };
-                out.push(WatcherEvent::Fs { resource: r, event: fs_event });
-                total_emitted += 1;
             }
         }
+        let before = out.len();
+        for (r, fflags) in self.notes.take() {
+            // Closing a descriptor removes the notes queued on it, so a note's slot holds the
+            // descriptor that raised it.
+            let entry = self.by_resource.get_mut(r);
+            debug_assert!(entry.is_some(), "a kqueue note for {r:?}, which holds no descriptor");
+            if let Some(event) = entry.and_then(|entry| entry.event(fflags)) {
+                out.push(WatcherEvent::Fs { resource: r, event });
+            }
+        }
+        let total = out.len() - before;
+        // Kernel queue drained; edge-triggered contract satisfied. One log per drain_ready call —
+        // per-iteration logging would explode on bursts.
+        tracing::trace!(total, "kqueue drain complete");
+        Ok(total)
     }
 }
 

@@ -1,23 +1,16 @@
-//! Translator: `(ClassSet, Kind) → kqueue NOTE_* fflags`.
+//! `(ClassSet, Kind) → kqueue NOTE_* fflags`: what a watch registers for its slot's classes.
 //!
-//! Single platform-specific translation point. Backend-agnostic [`ClassSet`] enters; kqueue-specific
-//! `u32` fflags leave. The identity floor is OR-ed unconditionally onto every registration so the
-//! engine's reconciler always sees terminal events (delete / rename / revoke), independent of the
-//! user's class mask.
+//! | Class      | Dir bits                                  | File bits                                 |
+//! |------------|-------------------------------------------|-------------------------------------------|
+//! | `STRUCTURE`| `NOTE_WRITE \| NOTE_EXTEND \| NOTE_LINK`  | ∅                                         |
+//! | `CONTENT`  | ∅                                         | `NOTE_WRITE \| NOTE_EXTEND \| NOTE_ATTRIB` |
+//! | `METADATA` | ∅                                         | `NOTE_ATTRIB \| NOTE_LINK`                 |
 //!
-//! Inotify's analogue would live in a sibling module `sensor::inotify::translate`; the engine surface
-//! is unchanged.
-//!
-//! ## Mapping table
-//!
-//! | Class      | Dir bits                                  | File bits                          |
-//! |------------|-------------------------------------------|------------------------------------|
-//! | `STRUCTURE`| `NOTE_WRITE \| NOTE_EXTEND \| NOTE_LINK`  | ∅ (file-irrelevant)                |
-//! | `CONTENT`  | ∅ (dir-irrelevant)                        | `NOTE_WRITE \| NOTE_EXTEND`        |
-//! | `METADATA` | `NOTE_ATTRIB`                             | `NOTE_ATTRIB \| NOTE_LINK`         |
-//!
-//! `NOTE_LINK` placement is kind-aware: on a Dir it's a structural signal (subdirectory `..` backref
-//! count change); on a File it's a metadata signal (hardlink count change).
+//! A truncation, an `O_TRUNC` open and a modification time set by hand raise the attribute flag
+//! alone, so `content` registers it on a file, and the drain judges the flag by what moved. A
+//! directory registers it under no mask: its own attributes are no part of what a read compares.
+//! The link flag is a file's link count, and on a directory the `..` of a subdirectory its listing
+//! gained or lost.
 
 use crate::bind::Kind;
 use libc::{
@@ -25,43 +18,29 @@ use libc::{
 };
 use specter_core::ClassSet;
 
-/// Identity floor — OR-ed onto every kqueue vnode registration regardless of the user's `events`
-/// mask. These three NOTE bits drive **Tree integrity** (slot vacate on delete) and **watch
-/// lifecycle** (re-register on rename) and must always reach the engine even when the user opted
-/// out of CONTENT / STRUCTURE / METADATA. The engine's entry filter then folds terminal events into
-/// the appropriate class for per-Profile filtering (CONTENT for files, STRUCTURE for dirs); see
-/// `engine::transitions::fs_event_to_class`.
+/// A watch's own departure — its deletion, its rename, its revoke — registered whatever its slot's
+/// classes: the engine is owed every departure.
 pub(super) const IDENTITY_FLOOR: u32 = NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE;
 
-/// Compute the kqueue fflags mask for a vnode registration given the user's [`ClassSet`] and the
-/// kind of the object watched. The result always contains [`IDENTITY_FLOOR`].
-///
-/// Pure function: no I/O, no allocation, branches only on its inputs. `const` so the call in
-/// `KqueueWatcher::watch` can be inlined and constant-folded for fixture cases.
+/// The fflags a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`].
 #[must_use]
 pub(super) const fn class_set_to_fflags(events: ClassSet, kind: Kind) -> u32 {
     let mut fflags = IDENTITY_FLOOR;
-
-    // STRUCTURE — Dir-only. NOTE_LINK lands here on Dirs.
-    if events.intersects(ClassSet::STRUCTURE) && matches!(kind, Kind::Dir) {
-        fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_LINK;
-    }
-
-    // CONTENT — File-only.
-    if events.intersects(ClassSet::CONTENT) && matches!(kind, Kind::File) {
-        fflags |= NOTE_WRITE | NOTE_EXTEND;
-    }
-
-    // METADATA — both kinds. NOTE_LINK lands here on Files; Dir's NOTE_LINK is in the STRUCTURE
-    // branch above and we don't re-add it here even when STRUCTURE isn't set, because LINK on a Dir
-    // is not a metadata signal.
-    if events.intersects(ClassSet::METADATA) {
-        fflags |= NOTE_ATTRIB;
-        if matches!(kind, Kind::File) {
-            fflags |= NOTE_LINK;
+    match kind {
+        Kind::Dir => {
+            if events.intersects(ClassSet::STRUCTURE) {
+                fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_LINK;
+            }
+        }
+        Kind::File => {
+            if events.intersects(ClassSet::CONTENT) {
+                fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB;
+            }
+            if events.intersects(ClassSet::METADATA) {
+                fflags |= NOTE_ATTRIB | NOTE_LINK;
+            }
         }
     }
-
     fflags
 }
 
@@ -121,12 +100,12 @@ mod tests {
 
     // ── CONTENT ──────────────────────────────────────────────────────
 
+    /// A truncation raises the attribute flag alone: content registers it on a file, and not the
+    /// link flag.
     #[test]
-    fn content_on_file_adds_write_extend() {
+    fn content_on_file_adds_write_extend_attrib() {
         let f = class_set_to_fflags(ClassSet::CONTENT, Kind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND);
-        assert_eq!(f & NOTE_LINK, 0, "CONTENT must not register LINK on File");
-        assert_eq!(f & NOTE_ATTRIB, 0, "CONTENT must not register ATTRIB");
+        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
     }
 
     #[test]
@@ -137,13 +116,10 @@ mod tests {
 
     // ── METADATA ─────────────────────────────────────────────────────
 
+    /// A directory registers no attribute flag under any mask, and its link flag is structure's.
     #[test]
-    fn metadata_on_dir_adds_attrib_only() {
-        // NOTE_LINK on a Dir is STRUCTURE, not METADATA. So a METADATA-only Dir does NOT register
-        // LINK.
-        let f = class_set_to_fflags(ClassSet::METADATA, Kind::Dir);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_ATTRIB);
-        assert_eq!(f & NOTE_LINK, 0, "METADATA on Dir must not register LINK");
+    fn metadata_on_dir_is_noop() {
+        assert_eq!(class_set_to_fflags(ClassSet::METADATA, Kind::Dir), IDENTITY_FLOOR);
     }
 
     #[test]
@@ -167,8 +143,7 @@ mod tests {
         // STRUCTURE | CONTENT on File: CONTENT wins; STRUCTURE is no-op. This is the
         // `DEFAULT_SUBTREE_ROOT` × file-leaf case.
         let f = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, Kind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND);
-        assert_eq!(f & NOTE_LINK, 0);
+        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
     }
 
     #[test]
@@ -182,16 +157,15 @@ mod tests {
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let f = class_set_to_fflags(all, Kind::Dir);
-        // Dir gets STRUCTURE (W|E|L) + METADATA (A); CONTENT is no-op.
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK | NOTE_ATTRIB);
+        // Dir gets STRUCTURE (W|E|L); CONTENT and METADATA are no-ops.
+        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
     }
 
     #[test]
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let f = class_set_to_fflags(all, Kind::File);
-        // File gets CONTENT (W|E) + METADATA (A|L); STRUCTURE is no-op. NOTE_LINK lands once via
-        // METADATA — same result.
+        // File gets CONTENT (W|E|A) + METADATA (A|L); STRUCTURE is no-op.
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
     }
 

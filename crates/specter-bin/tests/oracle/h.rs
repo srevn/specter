@@ -1,6 +1,6 @@
 //! H: the cases met beyond the matrix.
 
-use super::{DEFAULT, STRUCTURE, on, per_watcher, w};
+use super::{DEFAULT, STRUCTURE, on, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 
 /// A per-file Sub alone, structure-only, over `a.txt`.
@@ -118,22 +118,14 @@ fn h04_a_truncation_inside_the_window_then_a_rewrite() {
         .command(2, Command::lasting(100))
         .until(6000)
         .run()
-        .pins(per_watcher(
-            "
-            4 idle
-            2002 #1 held {f.txt=0 g.log=2} diff m:[f.txt,g.log]
-            2104 idle
-            3302 #2 held {f.txt=16 g.log=2} diff m:[f.txt]
-            3404 idle
-            end: idle; view = disk; reference = disk
-            ",
+        .pins(
             "
             4 idle
             3302 #1 held {f.txt=16 g.log=2} diff m:[f.txt,g.log]
             3404 idle
             end: idle; view = disk; reference = disk
             ",
-        ));
+        );
 }
 
 #[test]

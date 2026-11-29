@@ -50,25 +50,30 @@ fn absent(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
-/// What `file` is on.
-pub(crate) fn stat(file: &File) -> Result<EntryStat, WatchOutcome> {
+/// What `file` is on, beside the whole stat that says it.
+pub(crate) fn stat(file: &File) -> Result<(EntryStat, Metadata), WatchOutcome> {
     watchable(uninterrupted(|| file.metadata()))
 }
 
-/// What a stat says a watch can be on, or the bind's answer where it says anything else.
-pub(crate) fn watchable(meta: io::Result<Metadata>) -> Result<EntryStat, WatchOutcome> {
-    EntryStat::from_metadata(&meta.map_err(|e| unbound(&e))?).ok_or(UNWATCHABLE_KIND)
+/// What a stat says a watch can be on, beside the stat itself, or the bind's answer where it says
+/// anything else.
+pub(crate) fn watchable(meta: io::Result<Metadata>) -> Result<(EntryStat, Metadata), WatchOutcome> {
+    let meta = meta.map_err(|e| unbound(&e))?;
+    let stat = EntryStat::from_metadata(&meta).ok_or(UNWATCHABLE_KIND)?;
+    Ok((stat, meta))
 }
 
-/// The stat a watch just registered through `file`, its flags picked for `kind`, answers with: that
-/// of the object `file` is on, where it is of `kind` and `path` still holds it once the registration
-/// stands. The name was resolved before the registration stood, and a change of hands in between is
-/// no change the registration reports: where the name holds another object, or none, the object the
-/// bind found has left it.
-pub(crate) fn placed(file: &File, path: &Path, kind: Kind) -> Result<EntryStat, WatchOutcome> {
-    let stat = stat(file)?;
+/// The stat a watch just registered through `file`, its flags picked for `kind`, answers with, beside
+/// the whole stat that says it: that of the object `file` is on, where it is of `kind` and `path`
+/// still holds it once the registration stands. The name was resolved before the registration stood,
+/// and a change of hands in between is no change the registration reports: where the name holds
+/// another object, or none, the object the bind found has left it.
+pub(crate) fn placed(
+    file: &File, path: &Path, kind: Kind,
+) -> Result<(EntryStat, Metadata), WatchOutcome> {
+    let (stat, meta) = stat(file)?;
     if Kind::of(stat) == kind && names(path, stat.fs_id()).map_err(|e| failed(&e))? {
-        Ok(stat)
+        Ok((stat, meta))
     } else {
         Err(WatchOutcome::Vanished)
     }
@@ -119,18 +124,17 @@ mod tests {
         fs::write(&path, "x").unwrap();
         let file = File::open(&path).unwrap();
 
-        let held = placed(&file, &path, Kind::File);
+        let placed = |kind| placed(&file, &path, kind).map(|(stat, _)| stat);
+        let held = placed(Kind::File);
         assert!(matches!(held, Ok(EntryStat::File { .. })), "{held:?}");
-        let other_kind = placed(&file, &path, Kind::Dir);
+        let other_kind = placed(Kind::Dir);
         assert_eq!(other_kind, Err(WatchOutcome::Vanished), "flags picked for another kind");
 
         fs::rename(&path, tmp.path().join("g")).unwrap();
-        let nothing = placed(&file, &path, Kind::File);
-        assert_eq!(nothing, Err(WatchOutcome::Vanished), "nothing at the name");
+        assert_eq!(placed(Kind::File), Err(WatchOutcome::Vanished), "nothing at the name");
 
         fs::write(&path, "y").unwrap();
-        let another = placed(&file, &path, Kind::File);
-        assert_eq!(another, Err(WatchOutcome::Vanished), "another object at the name");
+        assert_eq!(placed(Kind::File), Err(WatchOutcome::Vanished), "another object at the name");
     }
 
     /// A closing look the name refuses fails with what it met: the bind cannot tell the name's
@@ -145,7 +149,7 @@ mod tests {
         let file = File::open(&path).unwrap();
 
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = placed(&file, &path, Kind::File);
+        let refused = placed(&file, &path, Kind::File).map(|(stat, _)| stat);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let met = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EACCES });
         assert_eq!(refused, Err(met));

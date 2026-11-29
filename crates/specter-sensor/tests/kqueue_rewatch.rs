@@ -1,9 +1,9 @@
 //! A slot asked again: [`KqueueWatcher::watch`] on a resource that already holds a descriptor.
 //!
-//! The watcher looks at the name first. On the object its descriptor is on, it diffs the cached
-//! fflags against the translator's output for the new `(events, kind)` and re-registers via `EV_ADD`
-//! when they differ; on another object it places a new watch, and where nothing is it keeps the
-//! descriptor it held. macOS / FreeBSD only.
+//! The watcher looks at the name first. On the object its descriptor is on, it keeps the watch for
+//! the new classes, registered again via `EV_ADD` where their flags differ from the old ones'; on
+//! another object it places a new watch; where nothing is, it keeps the descriptor it held. macOS /
+//! FreeBSD only.
 
 #![cfg(any(target_os = "macos", target_os = "freebsd"))]
 
@@ -153,27 +153,22 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     drop(w);
 }
 
-/// Re-watch with a narrowed mask should drop classes from the registration. Specifically: an initial
-/// `STRUCTURE | METADATA` registration on a Dir delivers both a `structure` change on child write
-/// and a `metadata` change on chmod. Re-registering with `STRUCTURE` only must remove `NOTE_ATTRIB`,
-/// so chmod no longer fires.
+/// Re-watch with a narrowed mask reports only the classes left: a file watched for `content` and
+/// `metadata` is told of a chmod; narrowed to `content`, it is told of a write and not of a chmod.
 #[test]
 fn rewatch_with_narrowed_mask_drops_classes() {
     let tmp = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    std::fs::write(&path, "x").unwrap();
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    // First: STRUCTURE | METADATA on the dir.
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let first = w.watch(r, &dir, ClassSet::STRUCTURE | ClassSet::METADATA);
+    let first = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
-    // Verify METADATA is currently registered: chmod fires.
-    let mut perms = std::fs::metadata(tmp.path()).unwrap().permissions();
-    perms.set_mode(0o700);
-    std::fs::set_permissions(tmp.path(), perms).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let pre = drain_until(
         &mut w,
         |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA),
@@ -184,34 +179,57 @@ fn rewatch_with_narrowed_mask_drops_classes() {
         "pre-narrow: chmod should fire a metadata change; got {pre:?}"
     );
 
-    // Narrow to STRUCTURE only. Re-watch path: re-registers without NOTE_ATTRIB.
-    let narrowed = w.watch(r, &dir, ClassSet::STRUCTURE);
+    let narrowed = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(narrowed, WatchOutcome::Kept(_)), "{narrowed:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
-    // chmod again — must NOT fire a metadata change anymore.
-    let mut perms = std::fs::metadata(tmp.path()).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(tmp.path(), perms).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let post = drain_for(&mut w, Duration::from_millis(300));
     assert!(
         !post.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA)),
-        "post-narrow: METADATA dropped, chmod must not fire a metadata change; got {post:?}"
+        "post-narrow: chmod must not fire a metadata change; got {post:?}"
     );
 
-    // STRUCTURE still works — child write fires a structure change.
-    std::fs::write(tmp.path().join("child.txt"), "x").unwrap();
-    let post_struct = drain_until(
+    std::fs::write(&path, "y").unwrap();
+    let written = drain_until(
         &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::STRUCTURE),
+        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
         Duration::from_secs(2),
     );
     assert!(
-        post_struct.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::STRUCTURE)),
-        "post-narrow: STRUCTURE still active, child write should fire a structure change; got {post_struct:?}"
+        written.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
+        "post-narrow: a write should still fire a content change; got {written:?}"
     );
+}
 
-    drop(w);
+/// A watch kept by a re-ask keeps the stat its notes are judged against: a truncation queued before
+/// a re-ask that moves its flags is still content when the drain judges it.
+#[test]
+fn a_truncation_queued_before_a_reask_is_judged_against_the_stat_before_it() {
+    let tmp = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    std::fs::write(&path, "abcd").unwrap();
+    let mut w = KqueueWatcher::new().unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let r = sm.insert(());
+
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
+    let _ = drain_for(&mut w, Duration::from_millis(100));
+
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(0).unwrap();
+    let kept = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    assert!(matches!(kept, WatchOutcome::Kept(_)), "{kept:?}");
+
+    let out = drain_until(
+        &mut w,
+        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
+        Duration::from_secs(2),
+    );
+    assert!(
+        out.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
+        "the truncation is content: {out:?}"
+    );
 }
 
 /// Re-watch with the same mask keeps the watch and registers nothing again: a normal write still

@@ -1,105 +1,72 @@
-//! kqueue `(fflags, kind)` → [`FsEvent`].
+//! kqueue's flags, read: a note's flags are those raised since its last drain (`EV_CLEAR`), and a
+//! drain gathers each watch's notes into one set, so one set can say several things.
 //!
-//! A note's flags are those raised since its last drain (`EV_CLEAR`), so one note can say several
-//! things. A departure outranks the rest: `NOTE_REVOKE`, then `NOTE_DELETE`, then `NOTE_RENAME`.
-//! Otherwise the note is every class its flags stand for: a write or an extend is a file's `content`
-//! and a directory's `structure`; `NOTE_LINK` a file's `metadata` (its link count) and a directory's
-//! `structure` (a subdirectory's `..` came or went); `NOTE_ATTRIB` `metadata`.
+//! A flag that rides one hint with a registered one is raised though unregistered: an unlink raises
+//! `NOTE_DELETE | NOTE_LINK` on a watch that registered the delete alone.
 
-use crate::bind::Kind;
+use crate::held::Said;
 use libc::{
     NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
 };
-use specter_core::{ClassSet, Departure, FsEvent};
+use specter_core::Departure;
 
-/// What a note carrying `fflags` says of the object of `kind` it was raised on, where it says
-/// anything.
-pub(super) fn kevent_to_fs_event(fflags: u32, kind: Kind) -> Option<FsEvent> {
+/// The departure `fflags` say, where they say one: a revoke, then a delete, then a rename.
+pub(super) const fn departure(fflags: u32) -> Option<Departure> {
     if fflags & NOTE_REVOKE != 0 {
-        return Some(FsEvent::Gone(Departure::Revoked));
+        Some(Departure::Revoked)
+    } else if fflags & NOTE_DELETE != 0 {
+        Some(Departure::Removed)
+    } else if fflags & NOTE_RENAME != 0 {
+        Some(Departure::Renamed)
+    } else {
+        None
     }
-    if fflags & NOTE_DELETE != 0 {
-        return Some(FsEvent::Gone(Departure::Removed));
-    }
-    if fflags & NOTE_RENAME != 0 {
-        return Some(FsEvent::Gone(Departure::Renamed));
-    }
-    let (write, link) = match kind {
-        Kind::File => (ClassSet::CONTENT, ClassSet::METADATA),
-        Kind::Dir => (ClassSet::STRUCTURE, ClassSet::STRUCTURE),
-    };
-    let mut classes = ClassSet::EMPTY;
+}
+
+/// What `fflags` say outright: a write or an extend writes the object's data, the attribute flag
+/// changes an attribute, and the link flag makes or lets go of a link — on a directory, the `..` of
+/// a subdirectory its listing gained or lost.
+pub(super) fn said(fflags: u32) -> Said {
+    let mut said = Said::default();
     if fflags & (NOTE_WRITE | NOTE_EXTEND) != 0 {
-        classes |= write;
-    }
-    if fflags & NOTE_LINK != 0 {
-        classes |= link;
+        said |= Said::WRITE;
     }
     if fflags & NOTE_ATTRIB != 0 {
-        classes |= ClassSet::METADATA;
+        said |= Said::ATTRIBUTE;
     }
-    FsEvent::changed(classes)
+    if fflags & NOTE_LINK != 0 {
+        said |= Said::LINK;
+    }
+    said
 }
 
 #[cfg(test)]
 mod tests {
-    use super::kevent_to_fs_event;
-    use crate::bind::Kind;
+    use super::{departure, said};
+    use crate::held::Said;
     use libc::{
         NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
     };
-    use specter_core::{ClassSet, Departure, FsEvent};
+    use specter_core::Departure;
 
-    /// A departure outranks whatever else the note carries: a revoke, then a delete, then a rename.
+    /// A revoke outranks a delete, and a delete a rename; the other flags say no departure.
     #[test]
-    fn a_departure_outranks_the_rest_of_its_note() {
-        let note = |fflags| kevent_to_fs_event(fflags, Kind::File);
-        let gone = |departure| Some(FsEvent::Gone(departure));
-        assert_eq!(note(NOTE_REVOKE | NOTE_DELETE | NOTE_WRITE), gone(Departure::Revoked));
-        assert_eq!(note(NOTE_DELETE | NOTE_RENAME | NOTE_LINK), gone(Departure::Removed));
-        assert_eq!(note(NOTE_RENAME | NOTE_WRITE | NOTE_ATTRIB), gone(Departure::Renamed));
+    fn a_departure_is_a_revoke_then_a_delete_then_a_rename() {
+        assert_eq!(departure(NOTE_REVOKE | NOTE_DELETE | NOTE_RENAME), Some(Departure::Revoked));
+        assert_eq!(departure(NOTE_DELETE | NOTE_RENAME | NOTE_LINK), Some(Departure::Removed));
+        assert_eq!(departure(NOTE_RENAME | NOTE_WRITE), Some(Departure::Renamed));
+        assert_eq!(departure(NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK), None);
     }
 
-    /// A write or an extend is a file's content and a directory's structure; a link is a file's
-    /// metadata and a directory's structure; an attribute note is metadata.
+    /// A write and an extend each write the object's data; the attribute and link flags say their
+    /// own word; a departure flag says none of them.
     #[test]
-    fn each_flag_is_its_class_by_the_kind_it_was_raised_on() {
-        for write in [NOTE_WRITE, NOTE_EXTEND] {
-            assert_eq!(
-                kevent_to_fs_event(write, Kind::File),
-                Some(FsEvent::Changed(ClassSet::CONTENT))
-            );
-            assert_eq!(
-                kevent_to_fs_event(write, Kind::Dir),
-                Some(FsEvent::Changed(ClassSet::STRUCTURE))
-            );
-        }
-        assert_eq!(
-            kevent_to_fs_event(NOTE_LINK, Kind::File),
-            Some(FsEvent::Changed(ClassSet::METADATA))
-        );
-        assert_eq!(
-            kevent_to_fs_event(NOTE_LINK, Kind::Dir),
-            Some(FsEvent::Changed(ClassSet::STRUCTURE))
-        );
-        assert_eq!(
-            kevent_to_fs_event(NOTE_ATTRIB, Kind::File),
-            Some(FsEvent::Changed(ClassSet::METADATA))
-        );
-    }
-
-    /// A note that carries flags of two classes is both: a link and a write on a file are its content
-    /// and its metadata.
-    #[test]
-    fn a_note_of_two_classes_is_both() {
-        let both = Some(FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA));
-        assert_eq!(kevent_to_fs_event(NOTE_LINK | NOTE_WRITE, Kind::File), both);
-        assert_eq!(kevent_to_fs_event(NOTE_ATTRIB | NOTE_EXTEND, Kind::File), both);
-    }
-
-    #[test]
-    fn a_note_with_no_flag_says_nothing() {
-        assert_eq!(kevent_to_fs_event(0, Kind::File), None);
-        assert_eq!(kevent_to_fs_event(0, Kind::Dir), None);
+    fn each_flag_says_its_word() {
+        assert_eq!(said(NOTE_WRITE), Said::WRITE);
+        assert_eq!(said(NOTE_EXTEND), Said::WRITE);
+        assert_eq!(said(NOTE_ATTRIB), Said::ATTRIBUTE);
+        assert_eq!(said(NOTE_LINK | NOTE_DELETE), Said::LINK);
+        assert_eq!(said(NOTE_WRITE | NOTE_ATTRIB), Said::WRITE | Said::ATTRIBUTE);
+        assert_eq!(said(NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE), Said::default());
     }
 }

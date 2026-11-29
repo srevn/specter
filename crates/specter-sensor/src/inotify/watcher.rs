@@ -101,7 +101,7 @@ impl InotifyWatcher {
         &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
-        let kind = Kind::of(bind::stat(&file)?);
+        let kind = Kind::of(bind::stat(&file)?.0);
         let mask = compute_install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(
@@ -118,17 +118,17 @@ impl InotifyWatcher {
                 if let Some(held) = self.watches.get_mut(r) {
                     held.mask = mask;
                 }
-                return bind::stat(&file).map(WatchOutcome::Kept);
+                return bind::stat(&file).map(|(stat, _)| WatchOutcome::Kept(stat));
             }
             // That watch stood before this name was resolved: it reports every move of the inode
             // since, so the takeover needs no look at the name once more.
-            Some(other) if self.watches.get(other).is_some_and(left) => bind::stat(&file)?,
+            Some(other) if self.watches.get(other).is_some_and(left) => bind::stat(&file)?.0,
             Some(other) => {
                 self.give_mask_back(other, wd, file.as_fd());
                 return Err(SECOND_LINK);
             }
             None => match bind::placed(&file, path, kind) {
-                Ok(stat) => stat,
+                Ok((stat, _)) => stat,
                 Err(unplaced) => {
                     self.watches.unroute(wd);
                     self.release(wd);

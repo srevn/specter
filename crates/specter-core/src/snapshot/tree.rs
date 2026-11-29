@@ -264,7 +264,7 @@ impl LeafBody {
         let file_type = meta.file_type();
         Self::new(
             entry_kind_from_flags(file_type.is_file(), file_type.is_symlink()),
-            Stamp::of(meta),
+            Stamp::from_metadata(meta),
         )
     }
 
@@ -287,7 +287,8 @@ impl LeafBody {
 impl Stamp {
     /// The size and mtime one stat read.
     #[cfg(unix)]
-    fn of(meta: &std::fs::Metadata) -> Self {
+    #[must_use]
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         Self { size: meta.len(), mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) }
     }
 
@@ -334,7 +335,10 @@ impl EntryStat {
     pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
         let file_type = meta.file_type();
         if file_type.is_file() {
-            Some(Self::File { fs_id: FsIdentity::from_metadata(meta), stamp: Stamp::of(meta) })
+            Some(Self::File {
+                fs_id: FsIdentity::from_metadata(meta),
+                stamp: Stamp::from_metadata(meta),
+            })
         } else if file_type.is_dir() {
             Some(Self::Dir(DirMeta::from_metadata(meta)))
         } else {
