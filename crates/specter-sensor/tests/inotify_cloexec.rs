@@ -1,20 +1,18 @@
 //! CLOEXEC discipline.
 //!
-//! The actuator's spawn path uses fork+exec; any fd without `CLOEXEC` leaks into every spawned
-//! command. The watcher's single persistent fd — `inotify_fd` — must carry the flag: if leaked, the
-//! child holds an unrelated inotify instance that prevents kernel-side cleanup at watcher drop. (Wake
-//! / reactor fds live on the caller's side under the mio integration and are not the watcher's
-//! responsibility.)
+//! A descriptor without `CLOEXEC` leaks into every command the actuator spawns. The watcher's single
+//! persistent fd — `inotify_fd` — must carry the flag: if leaked, the child holds an unrelated
+//! inotify instance that prevents kernel-side cleanup at watcher drop. (Wake / reactor fds live on
+//! the caller's side under the mio integration and are not the watcher's responsibility.)
 //!
-//! This test forks a child via `Command::new` with the actuator's `pre_exec`-driven discipline
-//! (forces fork+exec on Linux), then reads `/proc/<child_pid>/fd/` and asserts no symlink target
-//! matches the `anon_inode:inotify` magic string — the kernel-side proc class for the watcher's fd.
-//! The child execs `/bin/sleep` with a brief argument so the introspection window is stable.
+//! This test spawns a child as the actuator spawns one on Linux, with no `pre_exec` hook, then reads
+//! `/proc/<child_pid>/fd/` and asserts no symlink target matches the `anon_inode:inotify` magic
+//! string — the kernel-side proc class for the watcher's fd. The child execs `/bin/sleep` with a
+//! brief argument so the introspection window is stable.
 
 #![cfg(target_os = "linux")]
 
 use specter_sensor::InotifyWatcher;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -45,17 +43,13 @@ fn watcher_fds_are_cloexec() {
          got parent fds: {parent_targets:?}"
     );
 
-    // Spawn-and-introspect a long-running child. The pre_exec hook mirrors `OsSpawner::spawn` so
-    // the spawn path is fork+exec rather than posix_spawn (the actuator's production discipline).
-    let mut cmd = Command::new("/bin/sleep");
-    cmd.arg("2").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // SAFETY: pre_exec hook is an empty `Ok(())`; matches the actuator's `OsSpawner::spawn`
-    // discipline. The hook performs no I/O, no allocation, no signal-unsafe work.
-    #[allow(unsafe_code)]
-    unsafe {
-        cmd.pre_exec(|| Ok(()));
-    }
-    let mut child = cmd.spawn().expect("spawn /bin/sleep");
+    let mut child = Command::new("/bin/sleep")
+        .arg("2")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn /bin/sleep");
     let child_pid = child.id();
 
     // Give the child a moment to reach `sleep` (post-exec). Without the sleep, `/proc/<pid>/fd/`
