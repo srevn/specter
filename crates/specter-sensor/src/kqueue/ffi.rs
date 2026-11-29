@@ -22,6 +22,7 @@
 
 #![allow(unsafe_code)]
 
+use crate::uninterrupted;
 use libc::{c_int, kevent, kqueue, timespec};
 use std::ffi::CString;
 use std::io::{self, Error};
@@ -149,31 +150,38 @@ pub(super) fn kevent_drain(kq: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize
 }
 
 /// Apply one vnode change (register / disable / enable). Single-shot: `kevent` with `nchanges = 1`
-/// and `nevents = 0`.
+/// and `nevents = 0`, made again where interrupted.
 fn kevent_change(kq: &OwnedFd, ev: &libc::kevent) -> io::Result<()> {
-    // SAFETY: `ev` is a valid `*const libc::kevent` (single element); `nchanges = 1`, `nevents =
-    // 0`, so the kernel reads but does not write. `timeout = NULL` makes the call non-blocking for
-    // changes.
-    let n = unsafe {
-        kevent(kq.as_raw_fd(), std::ptr::from_ref(ev), 1, std::ptr::null_mut(), 0, std::ptr::null())
-    };
-    if n < 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(())
+    uninterrupted(|| {
+        // SAFETY: `ev` is a valid `*const libc::kevent` (single element); `nchanges = 1`, `nevents =
+        // 0`, so the kernel reads but does not write. `timeout = NULL` makes the call non-blocking
+        // for changes.
+        let n = unsafe {
+            kevent(
+                kq.as_raw_fd(),
+                std::ptr::from_ref(ev),
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if n < 0 { Err(Error::last_os_error()) } else { Ok(()) }
+    })
 }
 
-/// Open `path` with the kqueue-friendly flag set for the current target. macOS uses `O_EVTONLY`
-/// (Darwin-private flag for "open for event monitoring only" — won't pin the file against `unlink`);
-/// FreeBSD falls back to `O_RDONLY`. Both unconditionally apply `O_NOFOLLOW` — symlinks at the anchor
-/// path fail with `ELOOP` rather than silently traversing. v1 has no follow-symlinks opt-in. Both
-/// close on exec: every command the daemon spawns would otherwise inherit one descriptor per watched
-/// entry. Both open non-blocking, since the `open` of a FIFO otherwise waits for a writer on the
-/// thread that applies every watch op; the descriptor is only registered and `fstat`ed, so nothing
-/// else reads the flag.
+/// Open `path` with the kqueue-friendly flag set for the current target, made again where
+/// interrupted. macOS uses `O_EVTONLY` (Darwin-private flag for "open for event monitoring only" —
+/// won't pin the file against `unlink`); FreeBSD falls back to `O_RDONLY`. Both unconditionally apply
+/// `O_NOFOLLOW` — a symlink fails the open rather than being followed. v1 has no follow-symlinks
+/// opt-in. Both close on exec: every command the daemon spawns would otherwise inherit one descriptor
+/// per watched entry. Both open non-blocking: a bind opens no FIFO it has looked at, but one made
+/// at the name in the instant between would otherwise make the `open` wait for a writer on the thread
+/// that applies every watch op; the descriptor is only registered and `fstat`ed, so nothing else
+/// reads the flag.
 ///
 /// Errors propagate verbatim: `EMFILE` / `ENFILE` want of a descriptor, `ENOENT` nothing at the name,
-/// `EACCES` an entry the daemon may not open, `ELOOP` a symlink.
+/// `EACCES` an entry the daemon may not open, `ELOOP` a symlink (`EMLINK` on FreeBSD).
 pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
     let cstr = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::other("path contains NUL byte"))?;
@@ -186,14 +194,16 @@ pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
 
     let flags = access | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
 
-    // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call; `flags` is a
-    // valid `O_*` bit set. `open` returns a non-negative fd or -1 on error.
-    let raw = unsafe { libc::open(cstr.as_ptr(), flags) };
-    if raw < 0 {
-        return Err(Error::last_os_error());
-    }
-    // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
-    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    uninterrupted(|| {
+        // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call; `flags`
+        // is a valid `O_*` bit set. `open` returns a non-negative fd or -1 on error.
+        let raw = unsafe { libc::open(cstr.as_ptr(), flags) };
+        if raw < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
+        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    })
 }
 
 #[cfg(test)]
@@ -201,6 +211,21 @@ mod tests {
     use super::{Kevent, kevent_drain, kqueue_new, open_for_watch};
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use std::time::{Duration, Instant};
+
+    /// A FIFO with no writer opens at once: the open is non-blocking, so a FIFO made at a name in
+    /// the instant after a bind looked at it cannot hold the thread that applies the watch ops.
+    #[test]
+    fn open_for_watch_of_a_fifo_with_no_writer_returns_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_for_watch(&fifo).map(drop));
+        });
+        let opened = rx.recv_timeout(Duration::from_secs(5)).expect("the open returns at once");
+        assert!(opened.is_ok(), "{opened:?}");
+    }
 
     #[test]
     fn open_for_watch_closes_on_exec() {

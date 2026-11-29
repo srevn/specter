@@ -56,7 +56,7 @@ pub(crate) fn stat(file: &File) -> Result<EntryStat, WatchOutcome> {
 }
 
 /// What a stat says a watch can be on, or the bind's answer where it says anything else.
-fn watchable(meta: io::Result<Metadata>) -> Result<EntryStat, WatchOutcome> {
+pub(crate) fn watchable(meta: io::Result<Metadata>) -> Result<EntryStat, WatchOutcome> {
     EntryStat::from_metadata(&meta.map_err(|e| unbound(&e))?).ok_or(UNWATCHABLE_KIND)
 }
 

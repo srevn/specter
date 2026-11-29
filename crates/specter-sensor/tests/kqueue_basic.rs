@@ -22,9 +22,11 @@ use slotmap::SlotMap;
 use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure, WatcherEvent};
 use std::ffi::OsStr;
+use std::fs::OpenOptions;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -268,22 +270,28 @@ fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
     assert_eq!(w.watch(r, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
 }
 
-/// A watch named at a FIFO: the watch opens what is there — non-blocking, so it does not wait for a
-/// writer — finds no regular file and no directory, and refuses it. On a thread with a deadline, so
-/// an `open` that waits for a writer fails the test rather than hanging the run.
+/// A symlink, a socket and a FIFO are refused before anything is opened: the watch looks at the name
+/// first. An open would have refused the first two with what it met (`ELOOP`, `EOPNOTSUPP`), and
+/// the FIFO is left with no reader.
 #[test]
-fn watch_of_a_fifo_is_refused() {
+fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
     let tmp = TempDir::new().unwrap();
-    let fifo: Arc<Path> = Arc::from(tmp.path().join("fifo"));
-    nix::unistd::mkfifo(&*fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
-    let r = fresh_id(&mut SlotMap::with_key());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut w = KqueueWatcher::new().unwrap();
-        tx.send(w.watch(r, &fifo, ClassSet::CONTENT)).unwrap();
-    });
-    let res = rx.recv_timeout(Duration::from_secs(5)).expect("the watch returns at once");
-    assert_eq!(res, WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP }));
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+    let socket = tmp.path().join("socket");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let fifo = tmp.path().join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+
+    let mut w = KqueueWatcher::new().unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    for path in [&link, &socket, &fifo] {
+        let answer = w.watch(fresh_id(&mut sm), &Arc::from(path.as_path()), ClassSet::CONTENT);
+        let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
+        assert_eq!(answer, refused, "{path:?}");
+    }
+    let writer = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    assert_eq!(writer.map_err(|e| e.raw_os_error()).err(), Some(Some(libc::ENXIO)), "a reader");
 }
 
 /// A note queued on a descriptor goes with it: a write's note, queued before its slot's unwatch, is

@@ -2,7 +2,7 @@
 //!
 //! Layered (mirror of `crate::inotify`):
 //! - [`ffi`]: thin libc wrappers (the only `unsafe` surface). Holds both the `kevent`-side primitives
-//!   and the path → `OwnedFd` / `fstat`-kind helpers.
+//!   and the path → `OwnedFd` open.
 //! - [`normalize`]: kqueue flags → `FsEvent`.
 //! - [`watcher`]: state-bearing `FsWatcher` impl (engine-side).
 //! - [`config_watch`]: state-bearing `ConfigWatcher` impl (auto-reload).

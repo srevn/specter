@@ -6,8 +6,9 @@
 //! call (satisfying the edge-triggered contract without caller discipline).
 //!
 //! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a name whose
-//! object is replaced keeps its old descriptor until the slot is bound again, so a bind first asks
-//! whether the name still holds the object the slot's descriptor is on ([`KqueueWatcher::bind`]).
+//! object is replaced keeps its old descriptor until the slot is bound again. So a bind looks at
+//! the name before it opens anything, and the look tells whether the slot's descriptor is on the
+//! object the name holds ([`KqueueWatcher::bind`]).
 //!
 //! # Drop semantics
 //!
@@ -18,9 +19,9 @@
 
 use crate::bind::{self, Kind};
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
+use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, FsIdentity, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -62,32 +63,28 @@ impl KqueueWatcher {
         Ok(Self { by_resource: SecondaryMap::new(), kq })
     }
 
-    /// Put `r`'s watch on what `path` names. Where the slot holds a descriptor, the name is looked
-    /// at first: on the object the descriptor is on, the watch is kept, and registered again only
-    /// where its fflags moved. Otherwise the name's object is opened and registered, and the
-    /// descriptor the slot held is let go for it where the name still holds that object once the
-    /// registration stands ([`bind::placed`]). Where the bind places no watch, the slot keeps what
-    /// it held, and a new descriptor closes.
+    /// Put `r`'s watch on what `path` names, looked at first: nothing but a regular file or a
+    /// directory is opened. Where the slot's descriptor is on the object the look finds, the watch
+    /// is kept, and registered again only where its fflags moved. Otherwise the name's object is
+    /// opened and registered, and the descriptor the slot held is let go for it where the name still
+    /// holds that object once the registration stands ([`bind::placed`]). Where the bind places no
+    /// watch, the slot keeps what it held, and a new descriptor closes.
     fn bind(
         &mut self, r: ResourceId, path: &Path, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
+        let seen = look(path)?;
+        let kind = Kind::of(seen);
+        let fflags = translate::class_set_to_fflags(events, kind);
         if let Some(held) = self.by_resource.get_mut(r)
-            && FsIdentity::from_metadata(
-                &std::fs::symlink_metadata(path).map_err(|e| bind::unbound(&e))?,
-            ) == held.id
+            && held.id == seen.fs_id()
         {
-            let fflags = translate::class_set_to_fflags(events, held.kind);
-            if fflags != held.fflags {
+            if held.fflags != fflags {
                 register(&self.kq, held.file.as_fd(), r, fflags)?;
                 held.fflags = fflags;
             }
             return bind::stat(&held.file).map(WatchOutcome::Kept);
         }
         let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
-        // The open is non-blocking, so a FIFO it reaches does not wait for a writer; closing it here
-        // keeps the daemon no reader of it.
-        let kind = Kind::of(bind::stat(&file)?);
-        let fflags = translate::class_set_to_fflags(events, kind);
         register(&self.kq, file.as_fd(), r, fflags)?;
         let stat = bind::placed(&file, path, kind)?;
         tracing::debug!(
@@ -101,6 +98,11 @@ impl KqueueWatcher {
         self.by_resource.insert(r, KqueueEntry { file, fflags, kind, id: stat.fs_id() });
         Ok(WatchOutcome::Placed(stat))
     }
+}
+
+/// What `path` holds, looked at without following or opening it.
+fn look(path: &Path) -> Result<EntryStat, WatchOutcome> {
+    bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path)))
 }
 
 /// Register `fd` on `kq` for `fflags`, its notes carrying `r`.
