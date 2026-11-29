@@ -200,7 +200,7 @@ impl FsWatcher for InotifyWatcher {
         }
     }
 
-    /// A slot whose watch another took is owed its departure ([`Watches::place`]).
+    /// A slot whose watch another took is owed its departure (`Watches::place`).
     fn owes(&self) -> bool {
         self.watches.owes()
     }
