@@ -17,7 +17,7 @@
 //!   its vnode registration on close.
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
-use crate::bind::{self, Kind};
+use crate::bind::{self, Kind, PressureWarning};
 use crate::held::{Held, Notes, Said};
 use crate::kqueue::{ffi, normalize, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
@@ -47,6 +47,7 @@ pub struct KqueueWatcher {
     /// The descriptors the slots may hold. A rebind opens the name's new object before it lets the
     /// old one go, so the watcher holds one past it for that moment.
     share: usize,
+    pressure_warning: PressureWarning,
     notes: Notes,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
@@ -69,7 +70,13 @@ impl KqueueWatcher {
     /// should treat startup failures as fatal).
     pub fn new(share: usize) -> io::Result<Self> {
         let kq = ffi::kqueue_new()?;
-        Ok(Self { by_resource: SecondaryMap::new(), share, notes: Notes::default(), kq })
+        Ok(Self {
+            by_resource: SecondaryMap::new(),
+            share,
+            pressure_warning: PressureWarning::new(),
+            notes: Notes::default(),
+            kq,
+        })
     }
 
     /// Put `r`'s watch on what `path` names, looked at first: nothing but a regular file or a
@@ -153,7 +160,9 @@ fn register(
 
 impl FsWatcher for KqueueWatcher {
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.bind(r, path, events).unwrap_or_else(identity)
+        let outcome = self.bind(r, path, events).unwrap_or_else(identity);
+        self.pressure_warning.note(&outcome);
+        outcome
     }
 
     fn unwatch(&mut self, r: ResourceId) {

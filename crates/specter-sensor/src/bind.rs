@@ -1,11 +1,13 @@
 //! What both backends' binds share: the stat of what a descriptor is on, the look at its name once
-//! a watch is registered through it, and the answers a bind gives where it places no watch.
+//! a watch is registered through it, the answers a bind gives where it places no watch, and the
+//! warning a watcher gives at its first refusal for want of a resource.
 
 use crate::{WatchFailure, WatchFailureExt, uninterrupted};
 use specter_core::{EntryStat, FsIdentity, WatchOutcome};
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
+use std::sync::Once;
 
 /// What a watch is on. A bind puts one on a regular file or a directory and on nothing else, so no
 /// other kind reaches a translator or a normalizer.
@@ -30,6 +32,29 @@ impl Kind {
 /// failed, so the `errno` says what was refused: the operation is not supported.
 pub(crate) const UNWATCHABLE_KIND: WatchOutcome =
     WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
+
+/// A watcher's warning that it refuses watches for want of a resource — a descriptor, a kernel watch,
+/// memory — given at its first such refusal and never again; the daemon writes each refusal on a
+/// line of its own besides. At its limit a watcher places and refuses in turn, a replaced object
+/// bound again in its slot's place, so a line at each placement would come back with every save
+/// there, and say nothing of the entries it refused, which stay unwatched.
+#[derive(Debug)]
+pub(crate) struct PressureWarning(Once);
+
+impl PressureWarning {
+    pub(crate) const fn new() -> Self {
+        Self(Once::new())
+    }
+
+    /// Warn where `outcome`, a bind's answer, is the watcher's first refusal for want of a resource.
+    pub(crate) fn note(&self, outcome: &WatchOutcome) {
+        if let WatchOutcome::Failed(WatchFailure::Pressure { errno }) = *outcome {
+            self.0.call_once(|| {
+                tracing::warn!(errno, "the watcher refuses watches for want of a resource");
+            });
+        }
+    }
+}
 
 /// What a bind answers where a read of its name, or of the object it found there, failed with `e`:
 /// nothing at the name where the read found none — the name empty, or its object gone — else what

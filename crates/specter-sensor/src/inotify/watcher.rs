@@ -26,7 +26,7 @@
 //! that slot's inode, or the inode moved from that slot's name to its own, which the watch then
 //! follows, the slot it leaves told so at the next drain.
 
-use crate::bind::{self, Kind};
+use crate::bind::{self, Kind, PressureWarning};
 use crate::held::{Held, Notes, Said};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
@@ -60,6 +60,7 @@ pub struct InotifyWatcher {
     inotify_fd: OwnedFd,
 
     watches: Watches,
+    pressure_warning: PressureWarning,
     notes: Notes,
 
     /// Drain buffer for inotify event records. Sized at construction and reused across drains —
@@ -77,6 +78,7 @@ impl InotifyWatcher {
         Ok(Self {
             inotify_fd,
             watches: Watches::default(),
+            pressure_warning: PressureWarning::new(),
             notes: Notes::default(),
             read_buf: vec![0u8; READ_BUF_BYTES],
         })
@@ -178,7 +180,9 @@ impl InotifyWatcher {
 
 impl FsWatcher for InotifyWatcher {
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.bind(r, path, events).unwrap_or_else(identity)
+        let outcome = self.bind(r, path, events).unwrap_or_else(identity);
+        self.pressure_warning.note(&outcome);
+        outcome
     }
 
     /// Let go of `r`'s kernel watch ([`InotifyWatcher::release`]). Idempotent on stale ids.
