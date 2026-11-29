@@ -297,12 +297,13 @@ fn e17_a_watch_named_at_a_fifo() {
     );
 }
 
-/// E17's anchor named twice: `q` joins `p`'s Profile in the millisecond `p`'s descent reaches the
-/// FIFO, after the step whose watch the sensor refused.
+/// A watch named at a file the daemon may not read, named twice: `q` joins `p`'s Profile in the
+/// millisecond `p`'s descent reaches the file, after the step whose watch the sensor refused.
 #[test]
-fn e17_a_second_watch_named_at_a_fifo_in_its_refusals_millisecond() {
+fn a_second_watch_named_at_an_unreadable_file_in_its_refusals_millisecond() {
     Scenario::new()
-        .with(Op::fifo("p"))
+        .with(Op::write("p", 1))
+        .with(Op::chmod("p", 0o200))
         .watch(Watch::at("p"))
         .watch(Watch::at("p").named("q").attached(2))
         .until(3000)
