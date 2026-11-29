@@ -59,7 +59,7 @@ pub(crate) enum CoverageClass {
 }
 
 /// True iff `profile` would scan `target` given its `ScanConfig` — the boolean projection of
-/// [`classify`] (`!= Outside`).
+/// `classify` (`!= Outside`).
 ///
 /// The chain queries (`nearest_covering_ancestor` / `chain_reaches`) and cross-crate consumers read
 /// coverage at this granularity.
