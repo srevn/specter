@@ -212,6 +212,7 @@ impl FsWatcher for InotifyWatcher {
             event: FsEvent::Gone(Departure::Renamed),
         }));
         let mut overflowed = false;
+        let mut read = 0;
         loop {
             let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)
                 .map_err(|e| WatchFailure::from_io(&e))?;
@@ -219,6 +220,7 @@ impl FsWatcher for InotifyWatcher {
                 break;
             }
             for rec in record::parse(&self.read_buf[..n_bytes]) {
+                read += 1;
                 if rec.mask & IN_Q_OVERFLOW != 0 {
                     overflowed = true;
                 } else if let Some(r) = self.watches.route(rec.wd, rec.mask) {
@@ -251,7 +253,7 @@ impl FsWatcher for InotifyWatcher {
         if total > 0 {
             tracing::trace!(total, "inotify drain complete");
         }
-        Ok(total)
+        Ok(read)
     }
 }
 

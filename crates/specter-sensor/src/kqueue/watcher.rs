@@ -182,12 +182,14 @@ impl FsWatcher for KqueueWatcher {
     /// [`WatchFailureExt::from_io`] and terminates the drain before it makes an event.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
         let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
+        let mut read = 0;
         loop {
             let n =
                 ffi::kevent_drain(&self.kq, &mut events).map_err(|e| WatchFailure::from_io(&e))?;
             if n == 0 {
                 break;
             }
+            read += n;
             for ev in &events[..n] {
                 match ev.udata() {
                     0 => tracing::trace!(?ev, "kevent with zero udata; dropped"),
@@ -209,7 +211,7 @@ impl FsWatcher for KqueueWatcher {
         if total > 0 {
             tracing::trace!(total, "kqueue drain complete");
         }
-        Ok(total)
+        Ok(read)
     }
 }
 

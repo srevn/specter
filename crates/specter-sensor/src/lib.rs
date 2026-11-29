@@ -199,7 +199,7 @@ pub trait FsWatcher: Send + AsFd {
 
     /// Read every record queued on the kqueue or inotify fd, until the kernel has none left
     /// (`EAGAIN`, or a zero-`timespec` `kevent(2)` returning `0`), and push the [`WatcherEvent`]s
-    /// they make into `out`. Returns how many it pushed.
+    /// they make into `out`. Returns how many records it read, whether or not one made an event.
     ///
     /// # Why drain-to-empty internally
     ///
