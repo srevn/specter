@@ -1,34 +1,11 @@
-//! Covered-descendants reconciliation via `Diff`.
-//!
-//! Every `ProbeResponse(Ok(snapshot))` for a Dir-shaped Profile flows through [`graft`]: splice the
-//! response into `Profile.current`, then apply the resulting [`Diff`] to the engine's `Tree`. The
-//! Diff is the **single representation of a snapshot change** consumed inside the engine — the same
-//! `diff_tree` algorithm core uses for Effect dispatch is the only classifier that mutates Tree
-//! state.
-//!
-//! An entry that leaves the view gives back whatever [`ContribKey::ProfileDescendant`] contribution
-//! the Profile holds at its slot ([`release_deleted`]), and an entry that joins it takes one where
-//! [`wants_descendant_watch`] holds ([`claim_created`]); `diff.modified` moves nothing in the Tree.
-//! The Watch ops appear in `StepOutput.watch_ops`, resealed by `ResourceId` at emission.
-//!
-//! **Empty-prior path.** When `Profile.current` is `None` — the Seed burst's first probe — [`graft`]
-//! synthesises the Diff via [`Diff::all_created`](specter_core::Diff::all_created) on the response.
-//! Equivalent to diffing against an empty `DirSnapshot`, no empty-snapshot allocation.
-//!
-//! **Releases before claims.** [`graft`] releases before it claims, and the order is load-bearing
-//! for the **same-segment kind change** (`rm foo (File)` then `mkdir foo (Dir)`): `diff_tree` stages
-//! both delete and create with `pair_eligible: false`. The release reaps the prior slot (generation
-//! incremented on remove); the claim's `ensure_child` returns a fresh slot at the new generation.
-//! Claimed first, the slot would be re-typed to Dir, and the release would look up the same slot
-//! (now Dir) and emit Unwatch — silently breaking the new directory's watch.
-//!
-//! **Reap discipline.** [`Tree::try_reap`] is gated by the slot's `has_anchors`, so the multi-Profile
-//! case (where another Profile still contributes) does not prematurely tear down a still-live slot.
+//! A walk's answer committed to its Profile's view, and the claims of the entries under the walk's
+//! target brought to that view.
 
 use crate::coverage::{CoverageClass, classify};
 use crate::watch::{claim_watch, release_watch};
+use smallvec::SmallVec;
 use specter_core::{
-    ContribKey, Diagnostic, Diff, DirSnapshot, EntryKind, Profile, ProfileId, ProfileMap,
+    ClassSet, ContribKey, Diagnostic, Diff, DirSnapshot, EntryKind, Profile, ProfileId, ProfileMap,
     ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree, diff_dir_pair, splice,
     subtree_at_dir,
 };
@@ -183,10 +160,29 @@ fn claim_created(
     }
 }
 
+/// Ask again for the watch of each slot at or under `base` whose object left its name while
+/// `profile_id`'s view kept the entry: a commit that still shows it claims it again, at the mask it
+/// holds there, and the slot's mark is what asks ([`Tree::claim`]). Identity cannot tell two objects
+/// under one name apart where the file system hands a freed inode number back, so an entry made again
+/// diffs as modified, or not at all, and no claim of it leaves or arrives.
+fn claim_departed(profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput) {
+    let key = ContribKey::ProfileDescendant(profile_id);
+    let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
+        .departed()
+        .filter(|&r| r == base || tree.ancestors(r).any(|above| above == base))
+        .filter_map(|r| Some((r, *tree.get(r)?.contributions().get(&key)?)))
+        .collect();
+    for (r, mask) in departed {
+        claim_watch(tree, r, key, mask, out);
+    }
+}
+
 /// Commit `answer`, a walk's answer at `target`, to `profile_id`'s view: splice it in, whatever its
-/// hash ([`splice`]); bring the Tree to the entries it changed — their releases, then their claims;
-/// and install the view ([`specter_core::Profile::install_dir_current`]). A splice that cannot reach
-/// `target` changes nothing.
+/// hash ([`splice`]); bring the claims under `target` to the view — the entries it dropped release
+/// theirs ([`release_deleted`]), those it added claim theirs ([`claim_created`]), and those it still
+/// shows whose object left its name ask again ([`claim_departed`]); and install the view
+/// ([`specter_core::Profile::install_dir_current`]). A splice that cannot reach `target` changes
+/// nothing.
 pub(crate) fn graft(
     profile_id: ProfileId, target: ResourceId, answer: Arc<DirSnapshot>, tree: &mut Tree,
     profiles: &mut ProfileMap, out: &mut StepOutput, scratch: &mut PathBuf,
@@ -213,8 +209,13 @@ pub(crate) fn graft(
             return;
         }
     };
+    // Releases before claims: a name whose kind changed is a delete and a create of one segment,
+    // and the release reaps the old slot, so the claim takes a fresh one; claimed first, the slot
+    // would be re-typed and the release would then let the new watch go. The departed slots come
+    // last, once they are the entries the view still shows.
     release_deleted(&diff, profile_id, target, tree, out);
     claim_created(&diff, profile, profile_id, target, tree, out, scratch);
+    claim_departed(profile_id, target, tree, out);
     if let Some(p) = profiles.get_mut(profile_id) {
         p.install_dir_current(view);
     }
@@ -222,13 +223,14 @@ pub(crate) fn graft(
 
 #[cfg(test)]
 mod tests {
-    use super::{claim_created, graft, release_deleted};
+    use super::{claim_created, graft, lookup_descendant, release_deleted};
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::{
-        ChildEntry, ClassSet, Diff, DirChild, DirMeta, DirSnapshot, EntryKind, EntryRef,
-        FsIdentity, LeafEntry, Profile, ProfileIdentity, ProfileMap, ResourceId, ResourceKind,
-        ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot, WatchOp,
+        ChildEntry, ClassSet, ContribKey, Diff, DirChild, DirMeta, DirSnapshot, EntryKind,
+        EntryRef, FsIdentity, LeafEntry, Profile, ProfileId, ProfileIdentity, ProfileMap,
+        ResourceId, ResourceKind, ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot,
+        WatchOp,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
@@ -654,6 +656,67 @@ mod tests {
             panic!("one watch given back, one taken: {:?}", second.watch_ops);
         };
         assert_eq!((released, watched), (file, tree.lookup(Some(root), "r").expect("a slot")));
+    }
+
+    // ---------------------------------------------------------------------------
+    // graft — the departed slots its view still shows
+    // ---------------------------------------------------------------------------
+
+    /// A commit asks again for each slot at or under its target — the target's own included — whose
+    /// object departed while its view kept the entry, at an equal hash too, by its claim and at the
+    /// mask that claim holds; not for one under another target, one refused, or one only another
+    /// Profile's view claims.
+    #[test]
+    fn graft_asks_again_for_the_departed_slots_its_view_still_shows() {
+        let (mut tree, mut profiles, root, pid) = anchor(false);
+        let listing = || {
+            dir_snap(
+                2,
+                vec![
+                    ("below", dir_covered(dir_snap(3, vec![]))),
+                    ("refused", dir_covered(dir_snap(4, vec![]))),
+                    ("theirs", leaf(EntryKind::File, 5)),
+                ],
+            )
+        };
+        let view = dir_snap(
+            1,
+            vec![
+                ("target", dir_covered(listing())),
+                (
+                    "other",
+                    dir_covered(dir_snap(6, vec![("elsewhere", dir_covered(dir_snap(7, vec![])))])),
+                ),
+            ],
+        );
+        let mut seeded = StepOutput::default();
+        graft(pid, root, view, &mut tree, &mut profiles, &mut seeded, &mut PathBuf::new());
+        let slot = |rel| lookup_descendant(&tree, root, rel).expect("a slot the view holds");
+        let [target, below, refused, theirs, elsewhere] =
+            ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
+                .map(slot);
+        let another = ContribKey::ProfileDescendant(ProfileId::default());
+        crate::watch::claim_watch(&mut tree, theirs, another, ClassSet::CONTENT, &mut seeded);
+        for departed in [target, below, theirs, elsewhere] {
+            tree.depart(departed);
+        }
+        tree.refuse(refused);
+
+        let mut out = StepOutput::default();
+        graft(pid, target, listing(), &mut tree, &mut profiles, &mut out, &mut PathBuf::new());
+        let watched: Vec<_> = out
+            .watch_ops
+            .iter()
+            .map(|op| match *op {
+                WatchOp::Watch { resource, events, asker, .. } => (resource, events, asker),
+                WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
+            })
+            .collect();
+        let claim = Some(ContribKey::ProfileDescendant(pid));
+        assert_eq!(
+            watched,
+            [(target, ClassSet::STRUCTURE, claim), (below, ClassSet::STRUCTURE, claim)]
+        );
     }
 
     // ---------------------------------------------------------------------------

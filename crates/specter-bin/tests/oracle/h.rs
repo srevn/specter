@@ -618,3 +618,119 @@ fn h10_a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it(
             ",
         );
 }
+
+/// `f` renamed away at 1000 and back at 1500, then appended at 5000: the commit that still shows it
+/// asks for its watch again, which still stands on it.
+fn renamed_away_and_back(scenario: Scenario) -> Scenario {
+    scenario
+        .with(Op::write("w/f", 1))
+        .at(1000, Op::rename("w/f", "w/g"))
+        .at(1500, Op::rename("w/g", "w/f"))
+        .at(5000, Op::append("w/f", 1))
+        .until(9000)
+}
+
+#[test]
+fn a_watched_file_renamed_away_and_back() {
+    renamed_away_and_back(w(DEFAULT)).run().pins(
+        "
+        4 idle
+        2502 #1 held {f=1} diff ∅
+        2804 idle
+        6002 #2 held {f=2} diff m:[f]
+        6304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_watched_file_renamed_away_and_back_per_file() {
+    renamed_away_and_back(on(Watch::at("w").per_file())).run().pins(
+        "
+        4 idle
+        2502 idle
+        6002 #1 held {f=2} per-file[f]
+        6304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `f` removed at 1000 and made again at `again`, then appended at 5000, under a per-file watch.
+/// Where the file system hands the freed inode number back, as ext4 does, the new file is the view's
+/// own entry modified, and only the commit's ask for its departed slot watches it again.
+fn file_made_again(again: u64) -> Scenario {
+    on(Watch::at("w").per_file())
+        .with(Op::write("w/f", 1))
+        .at(1000, Op::remove("w/f"))
+        .at(again, Op::write("w/f", 2))
+        .at(5000, Op::append("w/f", 1))
+        .until(9000)
+}
+
+#[test]
+fn a_watched_file_made_again_at_once_per_file() {
+    file_made_again(1000).run().pins(
+        "
+        4 idle
+        2002 #1 held {f=2} per-file[f]
+        2304 idle
+        6002 #2 held {f=3} per-file[f]
+        6304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_watched_file_made_again_in_two_drains_per_file() {
+    file_made_again(1500).run().pins(
+        "
+        4 idle
+        2002 #1 held {f=2} per-file[f]
+        2304 idle
+        6002 #2 held {f=3} per-file[f]
+        6304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `d` removed at 1000 and made again at `again`, then a file made in it at 5000, under a per-file
+/// watch that hears arrivals. An empty directory made again under its freed number answers at the
+/// view's own hash.
+fn directory_made_again(again: u64) -> Scenario {
+    on(Watch::at("w").per_file().events(DEFAULT))
+        .with(Op::mkdir("w/d"))
+        .at(1000, Op::remove_all("w/d"))
+        .at(again, Op::mkdir("w/d"))
+        .at(5000, Op::write("w/d/x", 1))
+        .until(9000)
+}
+
+#[test]
+fn a_watched_directory_made_again_at_once_per_file() {
+    directory_made_again(1000).run().pins(
+        "
+        4 idle
+        2002 idle
+        6002 #1 held {d/{x=1}} per-file[d/x]
+        6304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_watched_directory_made_again_in_two_drains_per_file() {
+    directory_made_again(1500).run().pins(
+        "
+        4 idle
+        2502 idle
+        6002 #1 held {d/{x=1}} per-file[d/x]
+        6304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}

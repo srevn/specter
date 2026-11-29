@@ -411,6 +411,11 @@ impl Tree {
         }
     }
 
+    /// The claimed slots whose object left its name, and that no ask has bound since.
+    pub fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
+        self.unbound.iter().filter_map(|(&r, &why)| (why == Unbound::Departed).then_some(r))
+    }
+
     /// Remove the slot iff [`Resource::has_anchors`] is `false`, then cascade the same check up the
     /// parent chain. Returns `true` iff the **caller's** slot was removed (the cascade past it is
     /// best-effort hygiene); the caller's `ResourceId` becomes stale on a `true` return.
@@ -707,6 +712,42 @@ mod tests {
         let _ = tree.claim(r, key, ClassSet::CONTENT);
         tree.depart(r);
         assert_eq!(tree.release(r, key), Release::Emptied, "a departed slot");
+    }
+
+    /// A claimed slot is departed from its departure to the ask that binds it, or the release that
+    /// leaves it unclaimed; a slot no claim holds never is.
+    #[test]
+    fn a_slot_is_departed_until_an_ask_or_its_last_release() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let key = ContribKey::ProfileDescendant(ProfileId::default());
+        let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
+        tree.depart(r);
+        assert_eq!(departed(&tree), [], "a slot no claim holds");
+        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        tree.depart(r);
+        assert_eq!(departed(&tree), [r]);
+        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        assert_eq!(departed(&tree), [], "an ask binds it");
+        tree.depart(r);
+        let _ = tree.release(r, key);
+        assert_eq!(departed(&tree), [], "the last release");
+    }
+
+    /// A refusal overwrites a departure, and a departure no refusal: the refused slot's kept watch
+    /// reporting its old object gone says nothing of the object the sensor would not watch.
+    #[test]
+    fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let _ =
+            tree.claim(r, ContribKey::ProfileDescendant(ProfileId::default()), ClassSet::CONTENT);
+        tree.depart(r);
+        assert_eq!(tree.departed().count(), 1);
+        tree.refuse(r);
+        assert_eq!(tree.departed().count(), 0, "refused over departed");
+        tree.depart(r);
+        assert_eq!(tree.departed().count(), 0, "still refused");
     }
 
     #[test]
