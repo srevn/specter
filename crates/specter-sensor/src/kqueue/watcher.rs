@@ -150,18 +150,11 @@ impl FsWatcher for KqueueWatcher {
         tracing::debug!(?r, removed, "kqueue unwatch");
     }
 
-    /// Non-blocking drain-to-empty of the kqueue queue. Loops on `ffi::kevent_drain` (zero
-    /// `timespec`) until the kernel returns `0`, gathering each watch's notes, then makes one
-    /// [`WatcherEvent::Fs`] a watch of them, in the order the watches were first named. A watch's
-    /// descriptor fires again once it is drained, so one drain can read several notes of one watch.
-    /// kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR` coalesces but never silently drops;
-    /// overflow is an inotify-only concept.
-    ///
-    /// The drain-to-empty loop is the structural enforcement of the edge-triggered contract: with
-    /// the kqueue fd registered in the reactor's edge-triggered mode, residual records would strand
-    /// future events until the next edge transition. Excess events past `EVENT_BATCH` sit in the
-    /// kernel queue across loop iterations; the loop terminates only when the kernel returns `0`,
-    /// guaranteeing the queue is empty.
+    /// Loops on `ffi::kevent_drain` (zero `timespec`) until the kernel returns `0`, gathering each
+    /// watch's notes: a watch's descriptor fires again once it is drained, so one drain can read
+    /// several notes of one watch, and events past `EVENT_BATCH` wait in the kernel queue for the
+    /// loop's next call. kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR` coalesces but
+    /// never silently drops.
     ///
     /// `EINTR` retry lives inside `ffi::kevent_drain`. Any other syscall error classifies through
     /// [`WatchFailureExt::from_io`] and terminates the drain before it makes an event.
@@ -191,9 +184,9 @@ impl FsWatcher for KqueueWatcher {
             }
         }
         let total = out.len() - before;
-        // Kernel queue drained; edge-triggered contract satisfied. One log per drain_ready call —
-        // per-iteration logging would explode on bursts.
-        tracing::trace!(total, "kqueue drain complete");
+        if total > 0 {
+            tracing::trace!(total, "kqueue drain complete");
+        }
         Ok(total)
     }
 }

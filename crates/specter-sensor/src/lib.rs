@@ -179,10 +179,6 @@ pub enum WatcherEvent {
 ///     // Apply pending WatchOps between drains — same thread.
 /// }
 /// ```
-///
-/// Coalescing under `EV_CLEAR`: multiple writes between drains are reported as one event. The
-/// engine's `Settling` state already debounces by rescheduling on every event, so callers must not
-/// assume per-write delivery — only "at least one event when something changed."
 pub trait FsWatcher: Send + AsFd {
     /// Put `r`'s watch on what `path` names, registered for `events` — the slot's class union;
     /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found
@@ -200,20 +196,9 @@ pub trait FsWatcher: Send + AsFd {
     /// sensor-internal and never cross the trait boundary.
     fn unwatch(&mut self, r: ResourceId);
 
-    /// Drain every record currently queued on the underlying kqueue / inotify fd into `out`, looping
-    /// internally until the kernel reports `EAGAIN` (or `EAGAIN`-equivalent: a `kevent(2)` call with
-    /// a zero `timespec` returning `n == 0`). Returns the count of [`WatcherEvent`]s pushed *this
-    /// call*.
-    ///
-    /// Non-blocking by contract. The caller owns blocking via a reactor on [`AsFd::as_fd`]; this
-    /// method translates "kernel says fd readable" into "here are the events."
-    ///
-    /// Two variants ride `out`:
-    ///
-    /// - [`Fs`](WatcherEvent::Fs) — per-resource filesystem event; the dominant variant.
-    /// - [`Overflow`](WatcherEvent::Overflow) — kernel-level "events were dropped" signal carrying
-    ///   an [`OverflowScope`]. inotify emits `Global` on `IN_Q_OVERFLOW`; FSEvents would emit
-    ///   per-stream; kqueue never emits this under v1.
+    /// Read every record queued on the kqueue or inotify fd, until the kernel has none left
+    /// (`EAGAIN`, or a zero-`timespec` `kevent(2)` returning `0`), and push the [`WatcherEvent`]s
+    /// they make into `out`. Returns how many it pushed.
     ///
     /// # Why drain-to-empty internally
     ///
@@ -223,15 +208,12 @@ pub trait FsWatcher: Send + AsFd {
     /// not fire and the new record is silently stranded. Pinning the loop *inside* the watcher makes
     /// the invariant a structural property of the trait, not a caller discipline.
     ///
-    /// # Lifecycle invariants the implementor must honour
+    /// # One event a slot
     ///
-    /// - **Intra-batch order independence.** Recovery decisions that span a single drained batch
-    ///   (e.g., the post-loop reopen after an atomic-save coalesces terminal + parent records into
-    ///   one drain) must be made *after* the per-record loop, against the batch's final state. The
-    ///   kernel's record order within one drain is unspecified across both backends; per-arm
-    ///   decisions that read intermediate state are order-sensitive bugs. The drain-to-empty loop
-    ///   further widens this guarantee across multiple syscall batches within a single invocation —
-    ///   the decision still belongs *after* the outer loop, not per inner batch.
+    /// Each kernel backend reads its whole queue before it makes an event: a slot's records make at
+    /// most one [`Fs`](WatcherEvent::Fs) event a drain, judged once against what the drain finds of
+    /// its object, whatever order the kernel queued them in. The slots' events come in the order
+    /// the slots were first named, and an [`Overflow`](WatcherEvent::Overflow) after them, once.
     ///
     /// # Errors
     ///

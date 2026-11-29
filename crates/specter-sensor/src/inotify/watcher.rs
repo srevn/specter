@@ -188,16 +188,9 @@ impl FsWatcher for InotifyWatcher {
         }
     }
 
-    /// Non-blocking drain-to-empty of the inotify queue. Loops on [`ffi::read_inotify`] (which under
-    /// `IN_NONBLOCK` returns `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`, gathering
-    /// each watch's records, then makes one [`WatcherEvent::Fs`] a watch of them, in the order the
-    /// watches were first named: the kernel merges no records of two files, so one drain can read
-    /// thousands of one watch's.
-    ///
-    /// The drain-to-empty loop is the structural enforcement of the edge-triggered contract: with
-    /// the inotify fd registered in the reactor's edge-triggered mode, residual records would strand
-    /// future events until the next edge transition. The loop terminates only when
-    /// [`ffi::read_inotify`] returns `0`, guaranteeing the kernel-side queue is empty.
+    /// Loops on [`ffi::read_inotify`] (which under `IN_NONBLOCK` returns `Ok(0)` on an empty queue)
+    /// until the kernel signals `EAGAIN`, gathering each watch's records: the kernel merges no
+    /// records of two files, so one drain can read thousands of one watch's.
     ///
     /// A slot whose watch another took is told its departure first ([`Watches::place`]). An
     /// `IN_Q_OVERFLOW` — the per-instance event queue overflowed — lifts to one
@@ -250,9 +243,9 @@ impl FsWatcher for InotifyWatcher {
             out.push(WatcherEvent::Overflow { scope: OverflowScope::Global });
         }
         let total = out.len() - before;
-        // EAGAIN under IN_NONBLOCK ⇒ kernel queue drained; edge-triggered contract satisfied. One
-        // log per drain_ready call — per-iteration logging would explode on bursts.
-        tracing::trace!(total, "inotify drain complete");
+        if total > 0 {
+            tracing::trace!(total, "inotify drain complete");
+        }
         Ok(total)
     }
 }
