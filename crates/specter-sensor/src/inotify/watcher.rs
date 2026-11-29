@@ -12,9 +12,9 @@
 //! - `inotify_fd` ([`OwnedFd`]) drops first → the kernel reaps every per-watch descriptor on this
 //!   instance (per `inotify(7)`) and queues the corresponding `IN_IGNORED` records on a stream no
 //!   consumer reads (benign).
-//! - `by_resource`, `by_wd`, `draining_wds`, `read_buf`, `seen` — heap drops; no syscalls. The
-//!   per-resource bookkeeping has no kernel obligation of its own — closing the `inotify_fd` is the
-//!   sole deregister signal for every wd on it.
+//! - `watches`, `read_buf`, `seen` — heap drops; no syscalls. The per-resource bookkeeping has no
+//!   kernel obligation of its own — closing the `inotify_fd` is the sole deregister signal for every
+//!   wd on it.
 //!
 //! # A slot's watch
 //!
@@ -25,11 +25,10 @@
 //! ([`InotifyWatcher::bind`]).
 
 use crate::bind::{self, Kind};
+use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
-use slotmap::SecondaryMap;
 use specter_core::{ClassSet, FsEvent, OverflowScope, ResourceId, WatchOutcome};
-use std::collections::{BTreeMap, BTreeSet};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -51,28 +50,7 @@ pub struct InotifyWatcher {
     /// every queued event.
     inotify_fd: OwnedFd,
 
-    /// `ResourceId → InotifyEntry`: the slot's watch descriptor and what it is registered for.
-    by_resource: SecondaryMap<ResourceId, InotifyEntry>,
-
-    /// `wd → ResourceId`. inotify events don't carry userdata (kqueue's `udata` analogue), so the
-    /// watcher pays the storage to route a record's `wd` back to the slot it belongs to. wd values
-    /// are dense small integers; at typical watch counts `BTreeMap`'s `O(log n)` lookup sits well
-    /// below the per-event syscall cost (`read` / `inotify_add_watch` dominate by orders of
-    /// magnitude), and deterministic iteration is free for the drain-time tracing.
-    by_wd: BTreeMap<libc::c_int, ResourceId>,
-
-    /// `wd`s in the "draining" state: `inotify_rm_watch` has been called but the kernel's
-    /// `IN_IGNORED` for that wd has not yet arrived in our read buffer. Events on draining wds are
-    /// dropped during `drain_ready`; the `IN_IGNORED` consumption reaps the flag. This closes a
-    /// wd-reuse race — a subsequent `inotify_add_watch` may return the same wd before userspace
-    /// observes the `IN_IGNORED`, and pre-rm events on the old inode would otherwise mis-attribute
-    /// to the freshly attached resource.
-    draining_wds: BTreeSet<libc::c_int>,
-
-    /// The highest wd the kernel has handed back (`Self::add_watch`). The kernel queues records only
-    /// for the wds its adds returned, so a record for an unmapped wd at or below it belongs to a
-    /// watch this watcher released or the kernel reaped, and one above it is a routing desync.
-    highest_wd: libc::c_int,
+    watches: Watches,
 
     /// Drain buffer for inotify event records. Sized at construction and reused across drains —
     /// `drain_ready` performs no allocation on the hot path.
@@ -92,17 +70,6 @@ pub struct InotifyWatcher {
     seen: Vec<(ResourceId, FsEvent)>,
 }
 
-/// A slot's watch: its watch descriptor; the mask last passed to `inotify_add_watch` (directional
-/// flags such as `IN_ONLYDIR` included), which an add through a second link replaces and
-/// [`InotifyWatcher::give_mask_back`] restores; and the watched inode's kind, as the stat before
-/// its add saw it, which never changes while the entry lives.
-#[derive(Debug, Clone, Copy)]
-struct InotifyEntry {
-    wd: libc::c_int,
-    mask: u32,
-    kind: Kind,
-}
-
 impl InotifyWatcher {
     /// Create a fresh inotify instance. Returns the syscall error on `inotify_init1` failure
     /// (`EMFILE` / `ENFILE` / `ENOMEM` are the only realistic cases — the bin should treat startup
@@ -111,10 +78,7 @@ impl InotifyWatcher {
         let inotify_fd = ffi::inotify_init()?;
         Ok(Self {
             inotify_fd,
-            by_resource: SecondaryMap::new(),
-            by_wd: BTreeMap::new(),
-            draining_wds: BTreeSet::new(),
-            highest_wd: 0,
+            watches: Watches::default(),
             read_buf: vec![0u8; READ_BUF_BYTES],
             seen: Vec::new(),
         })
@@ -142,9 +106,9 @@ impl InotifyWatcher {
             mask = format_args!("{mask:#x}"),
             "inotify add"
         );
-        match self.by_wd.get(&wd).copied() {
+        match self.watches.owner(wd) {
             Some(owner) if owner == r => {
-                if let Some(held) = self.by_resource.get_mut(r) {
+                if let Some(held) = self.watches.get_mut(r) {
                     held.mask = mask;
                 }
                 bind::stat(&file).map(WatchOutcome::Kept)
@@ -155,14 +119,13 @@ impl InotifyWatcher {
             }
             None => match bind::placed(&file, path, kind) {
                 Ok(stat) => {
-                    self.by_wd.insert(wd, r);
-                    if let Some(held) = self.by_resource.insert(r, InotifyEntry { wd, mask, kind })
-                    {
-                        self.release(held.wd);
+                    if let Some(held) = self.watches.place(r, InotifyEntry { wd, mask, kind }) {
+                        self.release(held);
                     }
                     Ok(WatchOutcome::Placed(stat))
                 }
                 Err(unplaced) => {
+                    self.watches.unroute(wd);
                     self.release(wd);
                     Err(unplaced)
                 }
@@ -173,7 +136,7 @@ impl InotifyWatcher {
     /// Install or update the kernel's watch on `fd`'s inode: the one way a wd enters the watcher.
     fn add_watch(&mut self, fd: BorrowedFd<'_>, mask: u32) -> io::Result<libc::c_int> {
         let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, mask)?;
-        self.highest_wd = self.highest_wd.max(wd);
+        self.watches.added(wd);
         Ok(wd)
     }
 
@@ -182,7 +145,7 @@ impl InotifyWatcher {
     /// asker's descriptor on that inode. Best effort: where it fails, `other` keeps the asker's mask
     /// until its next bind.
     fn give_mask_back(&mut self, other: ResourceId, wd: libc::c_int, fd: BorrowedFd<'_>) {
-        let Some(mask) = self.by_resource.get(other).map(|entry| entry.mask) else {
+        let Some(mask) = self.watches.get(other).map(|entry| entry.mask) else {
             tracing::error!(
                 ?other,
                 wd,
@@ -195,12 +158,10 @@ impl InotifyWatcher {
         }
     }
 
-    /// Let go of the kernel watch `wd`: it routes nowhere, and its records are dropped until the
-    /// kernel's `IN_IGNORED` for it. `EINVAL` means the kernel had reaped it already (its inode was
-    /// deleted), its `IN_IGNORED` queued then; anything else is unexpected.
-    fn release(&mut self, wd: libc::c_int) {
-        self.draining_wds.insert(wd);
-        self.by_wd.remove(&wd);
+    /// Have the kernel remove the watch `wd`, which routes nowhere already. `EINVAL` means the kernel
+    /// had reaped it (its inode was deleted), its `IN_IGNORED` queued then; anything else is
+    /// unexpected.
+    fn release(&self, wd: libc::c_int) {
         if let Err(e) = ffi::inotify_rm_watch(&self.inotify_fd, wd)
             && e.raw_os_error() != Some(libc::EINVAL)
         {
@@ -216,9 +177,9 @@ impl FsWatcher for InotifyWatcher {
 
     /// Let go of `r`'s kernel watch ([`InotifyWatcher::release`]). Idempotent on stale ids.
     fn unwatch(&mut self, r: ResourceId) {
-        if let Some(entry) = self.by_resource.remove(r) {
-            self.release(entry.wd);
-            tracing::debug!(?r, wd = entry.wd, "inotify unwatch");
+        if let Some(wd) = self.watches.remove(r) {
+            self.release(wd);
+            tracing::debug!(?r, wd, "inotify unwatch");
         }
     }
 
@@ -238,23 +199,11 @@ impl FsWatcher for InotifyWatcher {
     /// correctly. First-write wins; the natural FIFO order from the kernel matches the emission
     /// order.
     ///
-    /// **Per-record demux.** Each record routes by mask:
-    ///
-    /// 1. **`IN_Q_OVERFLOW`** — kernel signal that the per-instance event queue overflowed. Lift to
-    ///    [`WatcherEvent::Overflow`] with [`OverflowScope::Global`]; the engine reseeds every
-    ///    in-scope Profile.
-    /// 2. **`IN_IGNORED`** — kernel cleanup signal; the wd is being reaped. Two legitimate paths
-    ///    reach here, distinguished by `draining_wds` membership: a watcher-initiated
-    ///    `inotify_rm_watch` (the flag is cleared here), or a kernel-side spontaneous reap (the
-    ///    watched inode was deleted/unmounted — clear per-resource state so the engine's eventual
-    ///    `Unwatch` finds a clean slate).
-    /// 3. **Stale event on a draining wd** — pre-rm events on a wd whose `IN_IGNORED` hasn't arrived
-    ///    yet. Dropped to close the wd-reuse race with a subsequent `inotify_add_watch`.
-    /// 4. **Normal event** — resolve `wd → ResourceId`, normalize via
-    ///    [`normalize::mask_to_fs_event`], dedupe via `self.seen`, push as [`WatcherEvent::Fs`]. A
-    ///    wd no longer mapped is a watch released or reaped: the kernel can queue a record for it
-    ///    after its `IN_IGNORED`, while another task's event on the inode races the removal. Such a
-    ///    record is dropped.
+    /// **Per-record demux.** An `IN_Q_OVERFLOW` — the per-instance event queue overflowed — lifts
+    /// to [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], and the engine reseeds every
+    /// in-scope Profile. Any other record is routed to its slot ([`Watches::route`]), normalized
+    /// via [`normalize::mask_to_fs_event`], deduped via `self.seen` and pushed as
+    /// [`WatcherEvent::Fs`].
     ///
     /// **Errors.** `EINTR` retry lives inside [`ffi::read_inotify`]. Any other syscall error
     /// classifies through [`WatchFailureExt::from_io`] and terminates the drain mid-stream; `out`
@@ -275,65 +224,16 @@ impl FsWatcher for InotifyWatcher {
                 return Ok(total_emitted);
             }
             for rec in record::parse(&self.read_buf[..n_bytes]) {
-                // 1. IN_Q_OVERFLOW: queue-wide kernel-side overflow signal.
                 if rec.mask & libc::IN_Q_OVERFLOW != 0 {
                     out.push(WatcherEvent::Overflow { scope: OverflowScope::Global });
                     total_emitted += 1;
                     continue;
                 }
-
-                // 2. IN_IGNORED: cleanup signal for this wd.
-                if rec.mask & libc::IN_IGNORED != 0 {
-                    let was_draining = self.draining_wds.remove(&rec.wd);
-                    if !was_draining && let Some(r) = self.by_wd.remove(&rec.wd) {
-                        // Spontaneous reap: the kernel destroyed the watch because the watched inode
-                        // was deleted/unmounted (the preceding IN_DELETE_SELF / IN_UNMOUNT already
-                        // emitted Removed / Revoked to the engine). Clear the entry so a subsequent
-                        // `unwatch(r)` from the engine's tear-down sees the stale-id branch and
-                        // short-circuits, and so a future kernel-side wd reuse cannot mis-attribute
-                        // events through a stale `by_wd[wd]` mapping.
-                        self.by_resource.remove(r);
-                    }
-                    continue;
-                }
-
-                // 3. Stale event on a draining wd: the rm_watch was issued but IN_IGNORED hasn't
-                //    arrived yet. Pre-rm events on this wd belong to the prior inode; drop. Engine's
-                //    reconcile-on-next-probe corrects any state drift.
-                if self.draining_wds.contains(&rec.wd) {
-                    continue;
-                }
-
-                // 4. Normal event. Resolve wd → ResourceId; an unmapped wd is a released or reaped
-                //    watch's late record, unless no add ever returned it.
-                let Some(&r) = self.by_wd.get(&rec.wd) else {
-                    debug_assert!(
-                        rec.wd <= self.highest_wd,
-                        "inotify event on a wd no add returned ({}); routing-table desync",
-                        rec.wd
-                    );
-                    tracing::trace!(
-                        wd = rec.wd,
-                        mask = format_args!("{:#x}", rec.mask),
-                        "inotify record of a released watch; dropping"
-                    );
+                let Some((r, kind)) = self.watches.route(rec.wd, rec.mask) else {
                     continue;
                 };
-
-                // `by_wd` and `by_resource` move together, so a mapped wd's slot holds its entry.
-                let held = self.by_resource.get(r);
-                debug_assert!(
-                    held.is_some(),
-                    "inotify wd {} maps to {r:?}, which holds no entry",
-                    rec.wd
-                );
-                let Some(held) = held else {
-                    continue;
-                };
-                let Some(fs_event) = normalize::mask_to_fs_event(rec.mask, held.kind) else {
-                    // No actionable bit — registration ack with only orientation flags (IN_ISDIR),
-                    // or a defensive IN_IGNORED slip the case-2 branch should have caught. Drop
-                    // silently; not a routing fault.
+                // No actionable bit — a record with only orientation flags (`IN_ISDIR`).
+                let Some(fs_event) = normalize::mask_to_fs_event(rec.mask, kind) else {
                     continue;
                 };
 

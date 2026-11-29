@@ -5,6 +5,7 @@
 //! - [`record`]: parser for the `inotify_event` record format.
 //! - [`translate`]: `(ClassSet, Kind) → mask`.
 //! - [`normalize`]: `(mask, kind) → FsEvent`.
+//! - [`watches`]: each slot's watch, and each watch descriptor's way back to its slot.
 //! - [`watcher`]: state-bearing `FsWatcher` impl (engine-side).
 //! - [`config_watch`]: state-bearing `ConfigWatcher` impl (auto-reload).
 //!
@@ -32,6 +33,7 @@ mod normalize;
 mod record;
 mod translate;
 mod watcher;
+mod watches;
 
 pub use config_watch::InotifyConfigWatcher;
 pub use watcher::InotifyWatcher;
