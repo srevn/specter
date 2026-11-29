@@ -2,11 +2,11 @@
 //! new inbound-path work lands in.
 //!
 //! [`EngineDriver::tick`] consults the [`super::Reactor`] for the multi-source mio poll, then drains
-//! the partitioned [`super::reactor::DrainedTick`] in canonical order: deferred-replay → listener
-//! accept → sensor inputs → expired timers → signals → config-event + settle expiry → effect
-//! completions → actuator-gone gate → operator-IPC verbs → WRITABLE drain / interest rearm. The
-//! settle-expiry filter and `dispatch_reload` itself live in [`super::reload`]; downstream dispatch
-//! in [`super::forward`]; IPC dispatch in [`super::ipc`]; per-conn state machinery on [`super::Hub`].
+//! the partitioned [`super::reactor::DrainedTick`] in canonical order: listener accept → sensor
+//! inputs → expired timers → signals → config-event + settle expiry → effect completions →
+//! actuator-gone gate → operator-IPC verbs → WRITABLE drain / interest rearm. The settle-expiry
+//! filter and `dispatch_reload` itself live in [`super::reload`]; downstream dispatch in
+//! [`super::forward`]; IPC dispatch in [`super::ipc`]; per-conn state machinery on [`super::Hub`].
 //!
 //! # IPC drain placement
 //!
@@ -18,10 +18,6 @@
 //!
 //! # Drain order rationale
 //!
-//! - **Deferred-input replay BEFORE the mio poll.** `forward()` in the prior tick may have queued
-//!   [`Input::WatchOpRejected`] here; processing them first guarantees the engine sees their
-//!   consequences before any fresh kernel events arrive. The block timeout collapses to
-//!   [`Duration::ZERO`] when the queue is non-empty so replay isn't deferred behind a long wait.
 //! - **Every note queued before a completion or a probe answer was taken is stepped before it.**
 //!   The reactor reads the watcher after the channels in every poll, ready or not
 //!   ([`super::Reactor::poll_and_drain`]), and this tick steps fs events before probe answers and
@@ -95,13 +91,6 @@ use std::time::{Duration, Instant};
 /// 100ms). Fixed, not operator-tunable, under the "minimal config surface" rule.
 const CONFIG_SETTLE: Duration = Duration::from_millis(100);
 
-/// Soft cap on the [`super::EngineDriver::deferred_inputs`] queue. The queue is unbounded by type;
-/// the debug assertion fires if it ever approaches this size, signaling that the engine's emission
-/// shape changed in a way that produces unbounded same-tick rejections. The floor is comfortably
-/// above the worst-case fan-out from a single rejected watch op (a Profile claim purge can cascade
-/// O(claim count) at most a few dozen entries in practice).
-const DEFERRED_INPUTS_SOFT_CAP: usize = 256;
-
 impl<W: FsWatcher> EngineDriver<W> {
     /// One pass through the drain order. Public for unit tests (sibling tests drive a single tick
     /// with synthetic Hub state).
@@ -117,12 +106,6 @@ impl<W: FsWatcher> EngineDriver<W> {
     #[must_use]
     pub fn tick(&mut self) -> TickOutcome {
         let now = Instant::now();
-
-        // Replay deferred inputs BEFORE the mio poll. Same-tick engine consequences from the prior
-        // tick's rejections land before any fresh kernel arrival is admitted.
-        if self.replay_deferred_inputs(now).is_break() {
-            return self.begin_shutdown();
-        }
 
         // Compute the block-until timeout. `None` blocks forever (mio honors `None` directly);
         // `Some(ZERO)` polls once non-blockingly so the next iteration's drains run without a
@@ -242,49 +225,18 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Compute the block-until duration handed to [`super::Reactor::poll_and_drain`].
     ///
-    /// Three cases:
-    /// - **`deferred_inputs` non-empty**: `Some(ZERO)` — return immediately so the next iteration
-    ///   runs the replay before re-blocking.
-    /// - **No deadline armed**: `None` — mio blocks forever until any Source readies. No
-    ///   `FOREVER_TIMEOUT` workaround is needed; the previous epoch's crossbeam
-    ///   `Select::ready_timeout` required a finite `Duration` (1 day fallback) because the API didn't
-    ///   accept "wait indefinitely."
+    /// Two cases:
+    /// - **No deadline armed**: `None` — mio blocks until any Source readies.
     /// - **Deadline armed (engine timer or settle expiry)**: the `min` of the active deadlines,
     ///   clamped to a non-negative duration from `now`. `saturating_duration_since` returns `ZERO`
     ///   if the deadline already elapsed — the next poll is non-blocking, and the body's drain pass
     ///   fires the timer / settle-expiry immediately.
     pub(super) fn compute_block_timeout(&self, now: Instant) -> Option<Duration> {
-        if !self.deferred_inputs.is_empty() {
-            return Some(Duration::ZERO);
-        }
         [self.engine.next_deadline(), self.config_settle_until]
             .into_iter()
             .flatten()
             .min()
             .map(|d| d.saturating_duration_since(now))
-    }
-
-    /// Drain the deferred-input queue through `engine.step`. The queue is the producer-side
-    /// counterpart of the inline `apply_watch_ops` rejection collector — a rejected op queues here,
-    /// the next tick's pre-poll pass runs the rejection through the engine, and the resulting
-    /// `forward` cycle dispatches the claim-purge.
-    ///
-    /// The debug-only soft cap catches a hypothetical future engine emission shape that produces
-    /// unbounded same-tick rejections — the queue is unbounded by type, but a runaway producer would
-    /// degrade tick latency unbounded.
-    pub(super) fn replay_deferred_inputs(&mut self, now: Instant) -> ControlFlow<()> {
-        while let Some(input) = self.deferred_inputs.pop_front() {
-            if self.step(input, now).is_break() {
-                return ControlFlow::Break(());
-            }
-            debug_assert!(
-                self.deferred_inputs.len() < DEFERRED_INPUTS_SOFT_CAP,
-                "deferred_inputs growing unboundedly ({} entries) — \
-                 engine emission shape changed?",
-                self.deferred_inputs.len(),
-            );
-        }
-        ControlFlow::Continue(())
     }
 
     /// Drain sensor inputs (fs events + overflows + probe responses) through `engine.step`,

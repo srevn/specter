@@ -290,7 +290,7 @@ fn e17_a_fifos_traffic_beside_a_change() {
 fn e17_a_watch_named_at_a_fifo() {
     super::Scenario::new().with(Op::fifo("p")).watch(Watch::at("p")).until(3000).run().pins(
         "
-        3 parked
+        2 parked
         end: parked; view unset; reference unset
         ",
     );
@@ -308,7 +308,9 @@ fn e17_a_second_watch_named_at_a_fifo_in_its_refusals_millisecond() {
         .run()
         .pins(
             "
-            3 p parked
+            2 p parked
+            2 p pending
+            4 p parked
             end p: parked; view unset; reference unset
             ",
         );

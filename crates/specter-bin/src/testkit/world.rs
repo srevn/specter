@@ -7,9 +7,9 @@
 //! # What it mirrors, and what it does not
 //!
 //! An instant steps its inputs in the driver's tick order (`World::instant`), its notes through the
-//! recency horizon of the driver's sensor drain (`World::drain`), and a step's watch ops as the
-//! driver's forward applies them, each refusal stepped at the next instant's start
-//! (`World::apply_watch_ops`). A command is not spawned: its completion is stepped when the scenario
+//! recency horizon of the driver's sensor drain (`World::drain`), and a step's watch ops through
+//! the driver's own loop (`driver::forward::answer_watch_ops`), each refusal stepped in the forward
+//! of the step that asked. A command is not spawned: its completion is stepped when the scenario
 //! says it ends, and a gate's cancel reaches nothing. The reactor's wake is not modelled: a note is
 //! stepped in the instant it was raised. A walk emitted at t is read by the walker at t + 1 and
 //! answered at t + 2; one cancelled or displaced before its read is never read, and one read before
@@ -40,6 +40,7 @@ mod tests;
 pub use answer::Answer;
 pub use scenario::{At, Command, Op, Scenario, Watch};
 
+use crate::driver::forward::answer_watch_ops;
 use answer::{Did, End, Event, Side};
 use compact_str::CompactString;
 use scenario::{Change, Placed, Target};
@@ -49,7 +50,7 @@ use specter_core::{
     EffectTarget, Input, PatternSpec, Placeholder, ProbeCorrelation, ProbeFailure, ProbeOp,
     ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority, ProofObligation,
     ResourceId, SendError, SpawnSpec, StateLabel, Sub, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubId, SubParams, TreeSnapshot, WatchFailure, WatchOp,
+    SubAttachTarget, SubId, SubParams, TreeSnapshot, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_sensor::testkit::kernel;
@@ -82,8 +83,6 @@ struct World {
     numbered: usize,
     /// Notes the watcher queued after an instant's drain, which the next instant steps first.
     queued: Vec<WatcherEvent>,
-    /// Refusals the next instant steps first, as the driver's deferred inputs are.
-    deferred: Vec<Input>,
     completions: Vec<Completion>,
     commands: BTreeMap<u32, Command>,
     marks: Marks,
@@ -233,7 +232,6 @@ impl World {
             unanswered: Vec::new(),
             numbered: 0,
             queued: Vec::new(),
-            deferred: Vec::new(),
             completions: Vec::new(),
             commands,
             marks: Marks { first, ..Marks::default() },
@@ -257,7 +255,7 @@ impl World {
             .chain(ahead.attaches.iter().filter_map(|watch| watch.attached.as_ref()))
             .filter_map(|at| self.resolve(at))
             .inspect(|&t| assert!(t >= after, "something came due at {t}, an instant stepped"));
-        let t = (!self.deferred.is_empty() || !self.queued.is_empty())
+        let t = (!self.queued.is_empty())
             .then_some(after)
             .into_iter()
             .chain(self.unread.iter().map(|walk| walk.emitted + 1))
@@ -273,14 +271,11 @@ impl World {
     }
 
     /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
-    /// its inputs: the refusals its last forward queued; the watcher's notes; the walks' answers;
-    /// the timers; a reload's attach; the completions. A change is made before the drain or after
-    /// it, and the walker reads between the drain and the answers.
+    /// its inputs: the watcher's notes; the walks' answers; the timers; a reload's attach; the
+    /// completions. A change is made before the drain or after it, and the walker reads between the
+    /// drain and the answers.
     fn instant(&mut self, t: u64, ahead: &mut Ahead) {
         self.clock.now = t;
-        for refusal in std::mem::take(&mut self.deferred) {
-            self.step("the refusal", refusal);
-        }
         self.make_due(ahead, Placed::BeforeDrain);
         self.drain();
         self.make_due(ahead, Placed::AfterDrain);
@@ -447,14 +442,16 @@ impl World {
         self.step(&format!("attach {}", watch.name), Input::AttachSub(request));
     }
 
-    /// Step `input`, and take its output where the driver's forward would.
+    /// Step `input`, answer its watch ops through the driver's own loop, and take the rest where
+    /// the driver's forward would.
     fn step(&mut self, what: &str, input: Input) {
         let before: Vec<Option<StateLabel>> =
             self.tracked.iter().map(|tracked| self.label(tracked.profile)).collect();
-        let out = self.engine.step(input, self.clock.at(self.clock.now));
-        let (watch_ops, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
+        let now = self.clock.at(self.clock.now);
+        let mut out = self.engine.step(input, now);
+        answer_watch_ops(&mut self.engine, &mut self.watcher, &mut out, now);
+        let (_, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
         let mut notes = Vec::new();
-        self.apply_watch_ops(&watch_ops, &mut notes);
         for op in probe_ops.into_values() {
             self.probe_op(op, &mut notes);
         }
@@ -479,26 +476,6 @@ impl World {
             said.push(format!("[{}]", notes.join("; ")));
         }
         self.note(&format!("{what}: {}", said.join(" ")));
-    }
-
-    /// A step's watch ops, as the driver's forward applies them: in the step's order, each refusal
-    /// queued for the next instant's start (`EngineDriver::deferred_inputs`).
-    fn apply_watch_ops(&mut self, ops: &[WatchOp], notes: &mut Vec<String>) {
-        for op in ops {
-            match op {
-                WatchOp::Watch { resource, path, kind, events } => {
-                    if let Err(failure) = self.watcher.watch(*resource, path, *kind, *events) {
-                        assert!(
-                            !matches!(failure, WatchFailure::Pressure { .. }),
-                            "a watch wanted a resource ({failure:?}): the world ran short",
-                        );
-                        notes.push(format!("{} refused {failure:?}", self.root.show(path)));
-                        self.deferred.push(Input::WatchOpRejected { resource: *resource, failure });
-                    }
-                }
-                WatchOp::Unwatch { resource } => self.watcher.unwatch(*resource),
-            }
-        }
     }
 
     fn probe_op(&mut self, op: ProbeOp, notes: &mut Vec<String>) {
@@ -574,6 +551,13 @@ impl World {
                 {
                     self.tracked.push(Tracked { profile, name: shown, gone: false });
                 }
+            }
+            Diagnostic::WatchOpRejected { resource, failure } => {
+                assert!(
+                    !matches!(failure, WatchFailure::Pressure { .. }),
+                    "a watch wanted a resource ({failure:?}): the world ran short",
+                );
+                notes.push(format!("{} refused {failure:?}", self.slot(*resource)));
             }
             Diagnostic::SubFired { .. }
             | Diagnostic::StaleTimer { .. }

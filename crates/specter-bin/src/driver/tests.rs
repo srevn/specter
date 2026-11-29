@@ -26,13 +26,14 @@ use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf};
 use specter_core::{
-    Diagnostic, EffectOp, EntryKind, FsEvent, Input, ProfileId, ResourceId, StateLabel, StepOutput,
-    Sub, SubAttachAnchor, SubId, SubtreeScan,
+    ClassSet, Diagnostic, EffectOp, EntryKind, FsEvent, Input, ProbeOp, ProbeOutcome,
+    ProbeResponse, ProfileId, ResourceId, StateLabel, StepOutput, Sub, SubAttachAnchor, SubId,
+    SubtreeScan, WatchFailure, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach_seeded, drain_due, pid_of, pre_place_dir,
-    rebase_post_fire_to_idle, seed_to_idle, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach, attach_returning, attach_seeded, drain_due,
+    pid_of, pre_place_dir, rebase_post_fire_to_idle, seed_to_idle, verify,
 };
 use specter_sensor::testkit::{MockFsWatcher, MockProber};
 use std::io::{Read, Write};
@@ -610,13 +611,13 @@ fn run_initial_attach_attaches_static_sub_and_emits_watch_op() {
     let sid = rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
     assert!(rig.driver.engine.subs().get(sid).is_some());
 
-    // The attach emitted a Watch op inline (via `forward`'s `apply_watch_ops`). The Seed burst
-    // emitted a probe forwarded to the prober's `submit` recording.
+    // No read has shown the path yet, so the attach descends from `/`: the prober is handed the
+    // descent's walk.
     let submitted = rig.prober.take_submitted();
-    assert_eq!(submitted.len(), 1, "Seed burst emits one probe");
+    assert_eq!(submitted.len(), 1, "the descent's walk");
 
-    // begin_shutdown drains the armed Seed probe so the rig drops silently; production loops to a
-    // Shutdown tick which would do the same.
+    // begin_shutdown drains the armed descent probe so the rig drops silently; production loops to
+    // a Shutdown tick which would do the same.
     let _ = rig.driver.begin_shutdown();
 }
 
@@ -1716,7 +1717,7 @@ fn forward_dispatches_cancel_before_submit_on_effects_tx() {
     out.push_effect(submit_effect);
     out.sort_for_emission();
 
-    let outcome = rig.driver.forward(out);
+    let outcome = rig.driver.forward(out, Instant::now());
     assert_eq!(outcome, ControlFlow::Continue(()));
 
     let mut received: Vec<EffectOp> = Vec::new();
@@ -1784,8 +1785,7 @@ fn take_effects(rig: &TestRig) -> Vec<EffectOp> {
 fn step_due(rig: &mut TestRig, at: Instant) {
     while let Some(due) = rig.driver.engine.pop_expired(at) {
         let timer = Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id };
-        let out = rig.driver.engine.step(timer, at);
-        assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+        assert_eq!(rig.driver.step(timer, at), ControlFlow::Continue(()));
     }
 }
 
@@ -1799,10 +1799,10 @@ fn label(rig: &TestRig, pid: ProfileId) -> StateLabel {
 fn an_effect_dropped_at_a_full_channel_is_never_answered() {
     let tmp = tempfile::TempDir::new().unwrap();
     let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
-    let (pid, out, _) = fired(&mut rig);
+    let (pid, out, fired_at) = fired(&mut rig);
     let filled = fill_effects(&rig);
 
-    assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+    assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
     arm_zero_timeout(&mut rig);
     let _ = rig.driver.tick();
 
@@ -1824,7 +1824,7 @@ fn a_cancel_dropped_at_a_full_channel_is_never_sent_again() {
     let tmp = tempfile::TempDir::new().unwrap();
     let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
     let (pid, out, fired_at) = fired(&mut rig);
-    assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+    assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
     assert!(matches!(take_effects(&rig).as_slice(), [EffectOp::Submit(_)]), "the run is sent");
     let filled = fill_effects(&rig);
 
@@ -1837,7 +1837,7 @@ fn a_cancel_dropped_at_a_full_channel_is_never_sent_again() {
         &dir_snap(&[("a", EntryKind::File, 2)]),
         deadline,
     );
-    assert_eq!(rig.driver.forward(rebased.finish), ControlFlow::Continue(()));
+    assert_eq!(rig.driver.forward(rebased.finish, rebased.finish_at), ControlFlow::Continue(()));
     assert_eq!(label(&rig, pid), StateLabel::Idle, "the forced read rests the watch");
 
     step_due(&mut rig, deadline + MAX_SETTLE * 4);
@@ -1882,49 +1882,114 @@ fn drop_after_begin_shutdown_is_silent_with_armed_probe() {
 }
 
 // ============================================================
-// Deferred-input queue: WatchOpRejected replay
+// forward: a watch op's answer is stepped at once
 // ============================================================
 
-/// A rejected watch op queues into `deferred_inputs` and replays on the next tick before the mio
-/// Poll re-blocks. The replay drives the engine's claim-purge path in the SAME tick the original
-/// `forward` cycle ran, so an `Input::WatchOpRejected` never lingers across the block boundary even
-/// though the watcher's rejection is observed synchronously inside `apply_watch_ops`.
+/// The step in which a watch's descent finds its anchor asks for the anchor's watch beside the Seed's
+/// walk. The sensor refuses the watch, and the walk never reaches the prober: the refusal is stepped
+/// in that forward, parks the watch and cancels the walk in its place.
 #[test]
-fn watch_op_rejection_queues_deferred_input_and_replays_next_tick() {
+fn a_refused_anchors_walk_is_never_submitted() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let cfg_path = tmp.path().join("specter.toml");
-    let config = config_with_one_watch(tmp.path());
-    let mut rig = rig_for(config, cfg_path);
-
-    // Arm a one-shot Watch failure on the MockFsWatcher. The next `WatchOp::Watch` returns
-    // `Err(Pressure { errno: 24 (EMFILE) })`, forward queues an `Input::WatchOpRejected` onto
-    // deferred_inputs.
-    rig.driver
-        .reactor
-        .watcher_mut()
-        .fail_next_watch(specter_sensor::WatchFailure::Pressure { errno: 24 });
-
-    let _ = rig.driver.run_initial_attach();
-
-    assert_eq!(rig.driver.deferred_inputs.len(), 1, "rejected watch op queued for replay");
-    match &rig.driver.deferred_inputs[0] {
-        Input::WatchOpRejected { failure, .. } => {
-            assert_eq!(*failure, specter_sensor::WatchFailure::Pressure { errno: 24 });
-        }
-        other => panic!("expected Input::WatchOpRejected, got {other:?}"),
-    }
-
-    // Drive one tick. `replay_deferred_inputs` runs first, consuming the queued `WatchOpRejected`;
-    // the engine's claim-purge fires. Pre-arm `config_settle_until` so the tick's block timeout is
-    // ZERO and we don't wait on an actual deadline.
-    arm_zero_timeout(&mut rig);
-    let _ = rig.driver.tick();
-
-    assert!(
-        rig.driver.deferred_inputs.is_empty(),
-        "deferred input consumed by replay_deferred_inputs",
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let now = Instant::now();
+    let engine = &mut rig.driver.engine;
+    let _ = pre_place_dir(engine, &["w"]);
+    let (_, pid, attach) = attach_returning(
+        engine,
+        "a",
+        SubAttachAnchor::Path(PathBuf::from("/w/a")),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
     );
+    assert_eq!(rig.driver.forward(attach, now), ControlFlow::Continue(()));
+    let correlation = rig.driver.engine.pending_probe_for(pid).expect("the descent walks at w");
+    let _ = rig.prober.take_submitted();
 
+    let found = rig.driver.engine.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation,
+            outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
+        }),
+        now,
+    );
+    let anchor = rig.driver.engine.profiles().get(pid).expect("the watch's Profile").resource();
+    assert!(
+        matches!(found.watch_ops.as_slice(), [WatchOp::Watch { resource, .. }] if *resource == anchor),
+        "the anchor's watch is the step's one op: {:?}",
+        found.watch_ops,
+    );
+    assert!(
+        found.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+        "the Seed's walk is emitted beside it",
+    );
+    rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
+
+    assert_eq!(rig.driver.forward(found, now), ControlFlow::Continue(()));
+    assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
+    assert_eq!(label(&rig, pid), StateLabel::Parked);
+    let _ = rig.driver.begin_shutdown();
+}
+
+/// An outer watch's first read widens what an inner watch's anchor and one of its files are watched
+/// for, in one batch; the sensor refuses the anchor's. Its answer parks the inner watch, which lets
+/// its claim on the file go: that narrowing lands after the batch's widening of the same file, so
+/// the file is left watched for what the outer watch asks alone.
+#[test]
+fn an_answers_release_lands_after_the_op_of_its_batch_it_narrows() {
+    let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let now = Instant::now();
+    let engine = &mut rig.driver.engine;
+    let w = pre_place_dir(engine, &["p", "w"]);
+    let p = engine.tree().parent(w).expect("w's parent");
+    let (_, inner, _) = attach_seeded(
+        engine,
+        "inner",
+        SubAttachAnchor::Resource(w),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        &dir_snap(&[("f", EntryKind::File, 7)]),
+        now,
+    );
+    let f = engine.tree().lookup(Some(w), "f").expect("the inner watch's read holds f");
+    let (_, outer) = attach(
+        engine,
+        "outer",
+        SubAttachAnchor::Resource(p),
+        SubtreeScan::builder().build(),
+        outer_mask,
+        MAX_SETTLE,
+        now,
+    );
+    let correlation = engine.pending_probe_for(outer).expect("the outer Seed walks");
+    let read = dir_snap_nested(&[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))]);
+    let first_read = engine.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: outer,
+            correlation,
+            outcome: specter_core::testkit::proven(read),
+        }),
+        now,
+    );
+    let asked: Vec<ResourceId> = first_read.watch_ops.iter().map(WatchOp::resource).collect();
+    assert_eq!(asked, [w, f], "the batch widens the inner anchor, then its file");
+    rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
+
+    assert_eq!(rig.driver.forward(first_read, now), ControlFlow::Continue(()));
+    assert_eq!(label(&rig, inner), StateLabel::Parked);
+    let watcher = rig.driver.reactor.watcher_mut();
+    assert!(!watcher.installed.contains_key(w), "the refused anchor holds no watch");
+    assert_eq!(
+        watcher.installed.get(f).map(|entry| entry.events),
+        Some(outer_mask),
+        "the file is watched for what the outer watch asks alone",
+    );
     let _ = rig.driver.begin_shutdown();
 }
 
@@ -3014,7 +3079,7 @@ fn subscribe_ack_precedes_diag_on_wire() {
         name: CompactString::const_new("build"),
         minted_by: None,
     });
-    let _ = rig.driver.forward(out);
+    let _ = rig.driver.forward(out, Instant::now());
 
     // Drive ticks to flush the diag.
     let deadline_diag = Instant::now() + Duration::from_secs(2);

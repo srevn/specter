@@ -1,15 +1,14 @@
 //! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`], the [`Diagnostic`] →
 //! tracing map, and the diagnostic fan-out to operator-IPC subscribers.
 //!
-//! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` →
-//! [`crate::driver::Reactor::apply_watch_ops`] (inline against the owned watcher; rejected ops queue
-//! as [`Input::WatchOpRejected`] in the deferred-input replay queue); `probe_ops` → `prober.submit`
-//! / `cancel`; `cancel_effects` + `effects` → `actuator_io.effects_tx` (lifted to
-//! [`EffectOp::Cancel`] / [`EffectOp::Submit`], cancels first so a defensive same-step cancel +
-//! submit for one profile would kill stale before spawn new); `diagnostics` → [`log_diagnostic`]
-//! AND [`crate::driver::Hub::dispatch_to_subscribers`] (fan-out to live IPC subscribers, with a
-//! single `SystemTime::now()` capture per `StepOutput` so every subscriber sees byte-identical `at`
-//! for the same emission).
+//! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → [`answer_watch_ops`]
+//! (inline against the owned watcher, each refusal stepped at once and its output taken in);
+//! `probe_ops` → `prober.submit` / `cancel`; `cancel_effects` + `effects` → `actuator_io.effects_tx`
+//! (lifted to [`EffectOp::Cancel`] / [`EffectOp::Submit`], cancels first so a defensive same-step
+//! cancel + submit for one profile would kill stale before spawn new); `diagnostics` →
+//! [`log_diagnostic`] AND [`crate::driver::Hub::dispatch_to_subscribers`] (fan-out to live IPC
+//! subscribers, with a single `SystemTime::now()` capture per `StepOutput` so every subscriber sees
+//! byte-identical `at` for the same emission).
 //!
 //! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
 //! [`super::EngineDriver::dispatch_signal`], and a wedged effects channel surfaces through `try_send`
@@ -23,26 +22,26 @@ use super::EngineDriver;
 use super::ipc::conns::DiagSub;
 use crate::ipc::wire::WireTime;
 use crossbeam::channel::TrySendError;
-use specter_core::{Diagnostic, EffectOp, Input, ProbeOp, StepOutput};
+use specter_core::{Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchOp};
+use specter_engine::Engine;
 use specter_sensor::FsWatcher;
+use std::mem;
 use std::ops::ControlFlow;
 use std::time::{Instant, SystemTime};
 
 impl<W: FsWatcher> EngineDriver<W> {
-    /// Step `input` at `now`, and forward what it emits.
+    /// Step `input` at `now`, and forward what it emits at the same instant.
     pub(super) fn step(&mut self, input: Input, now: Instant) -> ControlFlow<()> {
         let out = self.engine.step(input, now);
-        self.forward(out)
+        self.forward(out, now)
     }
 
-    /// Push a [`StepOutput`] to its downstream consumers.
+    /// Push a [`StepOutput`], emitted at `now`, to its downstream consumers.
     ///
-    /// **`watch_ops` dispatch inline against the owned watcher.** The driver thread owns
-    /// [`crate::driver::Reactor`]'s watcher directly — no channel, no consumer-side disconnect to
-    /// race. Rejected ops surface as `(resource, failure)` pairs which we queue into
-    /// [`super::EngineDriver::deferred_inputs`] as [`Input::WatchOpRejected`]; the next tick's
-    /// `replay_deferred_inputs` runs each rejection through `engine.step` BEFORE the mio Poll
-    /// re-blocks, so the engine's claim-purge fires this tick's cycle.
+    /// **`watch_ops` are answered first, at `now`** ([`answer_watch_ops`]), against the watcher the
+    /// driver thread owns — no channel between them. No later input is stepped by an engine that
+    /// holds a watch the sensor refused, and what leaves below carries the refusals' outputs: a walk
+    /// emitted beside a refused watch never leaves, its refusal's cancel in its place.
     ///
     /// **`effects_tx` is `try_send` with advisory drop on `Full`.** The engine's `gate_deadline`
     /// recovery contract covers a missed Submit identically to "actuator wedged" — both produce a
@@ -60,19 +59,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// **Diagnostic fan-out lives on [`Self::forward_diagnostics`].** The wall-clock + per-subscriber
     /// byte-identical `at` contract is documented there; the call site below is one line so the
     /// terminal-drain ordering above is unobstructed by it.
-    pub(super) fn forward(&mut self, out: StepOutput) -> ControlFlow<()> {
+    pub(super) fn forward(&mut self, mut out: StepOutput, now: Instant) -> ControlFlow<()> {
+        answer_watch_ops(&mut self.engine, self.reactor.watcher_mut(), &mut out, now);
         // Terminal-consumer drain: `out` is already resealed (every `StepOutput`-returning entry
         // point sorts before returning), so a single by-value destructure preserves the sort and
         // the dispatch order below without one clone per Effect.
-        let (watch_ops, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
-
-        // Apply watch ops inline against the Reactor-owned watcher. The rejected list is the producer
-        // side of the `Input::WatchOpRejected` replay queue — every rejection runs through
-        // `engine.step` on the next tick's `replay_deferred_inputs` pass, so the engine's claim-purge
-        // dispatch fires within one tick of the failure.
-        for (resource, failure) in self.reactor.apply_watch_ops(&watch_ops) {
-            self.deferred_inputs.push_back(Input::WatchOpRejected { resource, failure });
-        }
+        let (_, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
 
         for op in probe_ops.into_values() {
             match op {
@@ -165,6 +157,48 @@ impl<W: FsWatcher> EngineDriver<W> {
         for diag in diagnostics {
             log_diagnostic(diag);
             self.ipc.dispatch_to_subscribers(diag, wall_now, &wire_at, diag_sub(diag));
+        }
+    }
+}
+
+/// Apply `out`'s watch ops to `watcher`, and step each refusal they meet at `now`, until no op is
+/// left: a refusal's output is taken into `out` (`StepOutput`'s [`Extend`]), and its watch ops are
+/// the next round's.
+///
+/// A round applies its whole batch before it steps a refusal: a refusal's step may let go of what a
+/// later op of its batch asked for, and its op for that slot must land after the batch's.
+///
+/// It ends: a refusal's step asks for no watch. It lets claims go, and lets any go only where its
+/// slot still held one, which it empties; nothing in the loop fills a slot again. So each round past
+/// the first follows one that emptied a slot, and the loop runs at most one round more than the slots
+/// it began with.
+pub(crate) fn answer_watch_ops<W: FsWatcher>(
+    engine: &mut Engine, watcher: &mut W, out: &mut StepOutput, now: Instant,
+) {
+    let slots = engine.tree().len();
+    let mut rounds = 0;
+    while !out.watch_ops.is_empty() {
+        rounds += 1;
+        debug_assert!(
+            rounds <= slots + 1,
+            "a refusal's step asked for a watch: {rounds} rounds over {slots} slots",
+        );
+        let refusals: Vec<Input> =
+            mem::take(&mut out.watch_ops).into_iter().filter_map(|op| apply(watcher, op)).collect();
+        out.extend(refusals.into_iter().map(|refusal| engine.step(refusal, now)));
+    }
+}
+
+/// Apply `op` to `watcher`: the refusal to step, where the sensor refused the watch it asks for.
+fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<Input> {
+    match op {
+        WatchOp::Watch { resource, path, kind, events } => watcher
+            .watch(resource, &path, kind, events)
+            .err()
+            .map(|failure| Input::WatchOpRejected { resource, failure }),
+        WatchOp::Unwatch { resource } => {
+            watcher.unwatch(resource);
+            None
         }
     }
 }

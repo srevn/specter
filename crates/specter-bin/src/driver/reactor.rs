@@ -68,14 +68,14 @@
 //! Every export is `pub(super)` or `pub(crate)`. The crate-visible surface is [`Reactor::new`] +
 //! [`Reactor::wake_handle`] + [`Reactor::registry_clone`] (all called by `App::run`); every other
 //! method is `pub(super)` — only the surrounding `driver` module reaches them. `tick.rs` drives
-//! [`Reactor::poll_and_drain`]; `forward.rs` drives [`Reactor::apply_watch_ops`]; the static token
-//! constants are imported by [`super::ipc::hub`] for the listener registration.
+//! [`Reactor::poll_and_drain`]; `forward.rs` applies watch ops through [`Reactor::watcher_mut`];
+//! the static token constants are imported by [`super::ipc::hub`] for the listener registration.
 
 use crate::driver::WakeHandle;
 use crossbeam::channel::Receiver;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Registry, Token};
-use specter_core::{FsEvent, Input, OverflowScope, ResourceId, WatchFailure, WatchOp};
+use specter_core::{FsEvent, Input, OverflowScope, ResourceId};
 use specter_sensor::{
     ConfigWatcher, DefaultConfigWatcher, DefaultWatcher, FsWatcher, WatcherEvent,
 };
@@ -375,45 +375,15 @@ impl<W: FsWatcher> Reactor<W> {
         Ok(out)
     }
 
-    /// Apply a slice of [`WatchOp`]s to the owned watcher inline. Returns the rejected ops as
-    /// `(resource, failure)` pairs so the caller can queue each as a deferred
-    /// `Input::WatchOpRejected` for the next tick's engine step.
-    ///
-    /// The engine emits ops, the driver applies them against the owned watcher, the rejected ops
-    /// queue for replay — all on one thread, without a `watch_ops` channel between any two of them.
-    ///
-    /// # Why a deferred-queue return rather than inline engine step
-    ///
-    /// `Input::WatchOpRejected` is a sensor-class barrier input that drives the engine's claim-purge
-    /// path; routing it through the deferred-inputs queue (per the same-tick replay discipline)
-    /// preserves the tick's drain ordering — the next tick's `replay_deferred_inputs` call runs the
-    /// rejection through `engine.step` BEFORE the mio poll re-blocks, so the engine's claim-purge
-    /// fires this tick's `forward` cycle.
-    pub(super) fn apply_watch_ops(&mut self, ops: &[WatchOp]) -> Vec<(ResourceId, WatchFailure)> {
-        let mut rejected = Vec::new();
-        for op in ops {
-            match op {
-                WatchOp::Watch { resource, path, kind, events } => {
-                    if let Err(failure) = self.watcher.watch(*resource, path, *kind, *events) {
-                        rejected.push((*resource, failure));
-                    }
-                }
-                WatchOp::Unwatch { resource } => {
-                    self.watcher.unwatch(*resource);
-                }
-            }
-        }
-        rejected
-    }
-
     /// Drain the watcher fd to EAGAIN. Pushes each [`WatcherEvent`] into the matching [`DrainedTick`]
     /// field.
     ///
     /// # Errors
     ///
-    /// Maps [`WatchFailure`] to [`io::Error`] via the failure's `errno()` — every drain error is
-    /// structurally a syscall failure on the watcher fd. The caller ([`Self::poll_and_drain`])
-    /// propagates upward; the Reactor's caller treats any error as terminal.
+    /// Maps [`WatchFailure`](specter_core::WatchFailure) to [`io::Error`] via the failure's `errno()`
+    /// — every drain error is structurally a syscall failure on the watcher fd. The caller
+    /// ([`Self::poll_and_drain`]) propagates upward; the Reactor's caller treats any error as
+    /// terminal.
     fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
         let read = self.watcher.drain_ready(&mut self.watcher_events);
         // Partitioned before the result is read, so the buffer is empty again even after a failure.
@@ -495,15 +465,8 @@ impl<W: FsWatcher> Reactor<W> {
         }
     }
 
-    /// Test-only mutable borrow of the owned watcher. Lets the driver's `mod tests` reach into a
-    /// [`specter_sensor::testkit::MockFsWatcher`] to inject events between tick passes — the
-    /// production seam (kernel-side fd → mio readiness → `drain_watcher`) is the same; only the
-    /// *source* of the readiness edge differs.
-    ///
-    /// Gated behind `#[cfg(test)]` so production builds carry no extra surface; production never
-    /// reaches into the watcher outside Reactor. `pub(super)` keeps the accessor scoped to the
-    /// `driver` module.
-    #[cfg(test)]
+    /// The owned watcher, for the driver to apply a step's watch ops on in the thread that steps
+    /// their answers ([`super::forward`]). Its drain stays [`Self::poll_and_drain`]'s.
     pub(super) const fn watcher_mut(&mut self) -> &mut W {
         &mut self.watcher
     }
@@ -553,12 +516,11 @@ mod tests {
     use crossbeam::channel::unbounded;
     use specter_core::{
         ClassSet, CorrelationId, DedupKey, EffectCompletion, EffectOutcome, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, ResourceKind,
+        ProbeOutcome, ProbeResponse, ProfileId, ResourceKind, WatchFailure,
     };
     use specter_sensor::testkit::MockFsWatcher;
     use std::os::fd::BorrowedFd;
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::path::Path;
     use std::time::Instant;
 
     /// `poll_and_drain(Some(ZERO))` returns immediately with no events queued. Pins the non-blocking
@@ -768,59 +730,5 @@ mod tests {
         assert_eq!(drained.probe_responses.len(), 1);
         assert_eq!(drained.effect_completions.len(), 1);
         assert_eq!(reactor.watcher_mut().reads, [(true, true)]);
-    }
-
-    /// `apply_watch_ops` against the mock watcher emits no rejection for an accepting watcher. The
-    /// MockFsWatcher accepts every `watch` call by default; pins the no-rejection path.
-    #[test]
-    fn apply_watch_ops_no_rejection_on_accepting_watcher() {
-        let watcher = MockFsWatcher::new();
-        let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded::<Input>();
-        let (_effect_tx, effect_rx) = unbounded::<Input>();
-
-        let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
-
-        let mut slotmap: slotmap::SlotMap<ResourceId, ()> = slotmap::SlotMap::with_key();
-        let r = slotmap.insert(());
-        let path: Arc<std::path::Path> = Arc::from(PathBuf::from("/tmp").as_path());
-        let rejected = reactor.apply_watch_ops(&[WatchOp::Watch {
-            resource: r,
-            path,
-            kind: specter_core::ResourceKind::Unknown,
-            events: specter_core::ClassSet::EMPTY,
-        }]);
-        assert!(rejected.is_empty(), "MockFsWatcher accepts by default");
-    }
-
-    /// `apply_watch_ops` surfaces a rejection when the watcher returns `Err`. The MockFsWatcher's
-    /// `fail_next_watch` arms a one-shot failure for the next call.
-    #[test]
-    fn apply_watch_ops_surfaces_rejection_on_watcher_error() {
-        let mut watcher = MockFsWatcher::new();
-        // EMFILE = 24 on every supported target; hardcoded to avoid a libc dev-dep in the bin's test
-        // surface.
-        let failure = WatchFailure::Pressure { errno: 24 };
-        watcher.fail_next_watch(failure);
-        let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded::<Input>();
-        let (_effect_tx, effect_rx) = unbounded::<Input>();
-
-        let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
-
-        let mut slotmap: slotmap::SlotMap<ResourceId, ()> = slotmap::SlotMap::with_key();
-        let r = slotmap.insert(());
-        let path: Arc<std::path::Path> = Arc::from(PathBuf::from("/tmp").as_path());
-        let rejected = reactor.apply_watch_ops(&[WatchOp::Watch {
-            resource: r,
-            path,
-            kind: specter_core::ResourceKind::Unknown,
-            events: specter_core::ClassSet::EMPTY,
-        }]);
-        assert_eq!(rejected.len(), 1);
-        assert_eq!(rejected[0].0, r);
-        assert_eq!(rejected[0].1, failure);
     }
 }

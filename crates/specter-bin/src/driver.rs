@@ -2,17 +2,18 @@
 //!
 //! [`EngineDriver`] owns the [`Engine`], the [`Loader`], a [`state::DriverState`] (process-level
 //! facts: start instants + reload counters + socket path), an operator-runtime disable override set,
-//! the actuator-coordination channels, the prober [`Arc`] clone, the deferred-input queue, and the
-//! two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC sources) and [`ipc::Hub`]
-//! (the operator-IPC listener + per-conn map). This module holds the struct and its lifecycle
-//! ([`EngineDriver::new`], [`EngineDriver::run_initial_attach`], [`EngineDriver::run`]) plus the
-//! cancel-first shutdown drain (`begin_shutdown`). The load-bearing work lives next to it:
+//! the actuator-coordination channels, the prober [`Arc`] clone, and the two mio-reactor halves:
+//! [`reactor::Reactor`] (kernel-driven non-IPC sources) and [`ipc::Hub`] (the operator-IPC listener +
+//! per-conn map). This module holds the struct and its lifecycle ([`EngineDriver::new`],
+//! [`EngineDriver::run_initial_attach`], [`EngineDriver::run`]) plus the cancel-first shutdown drain
+//! (`begin_shutdown`). The load-bearing work lives next to it:
 //!
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the SIGHUP + auto-reload settle pipeline.
-//! - [`forward`] — ships a `StepOutput` downstream, maps a `Diagnostic` to tracing, and fans
-//!   diagnostics out to live IPC subscribers via [`ipc::Hub::dispatch_to_subscribers`].
+//! - [`forward`] — steps an input and ships its `StepOutput` downstream, the watch ops' answers
+//!   stepped first; maps a `Diagnostic` to tracing, and fans diagnostics out to live IPC subscribers
+//!   via [`ipc::Hub::dispatch_to_subscribers`].
 //! - [`state`] — driver-owned process facts (startup instants, reload counters, socket path) consumed
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
@@ -26,7 +27,7 @@
 //! forwarding the resulting output immediately so the watcher / prober see work as it lands. `run`
 //! wraps [`EngineDriver::tick`] until shutdown. All file I/O is on this thread — no Mutex.
 
-mod forward;
+pub(crate) mod forward;
 mod ipc;
 mod reactor;
 mod reload;
@@ -43,7 +44,7 @@ use specter_config::SubSpec;
 use specter_core::Input;
 use specter_engine::Engine;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,19 +159,6 @@ pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// of truth — adding a parallel `shutdown_in_flight: bool` would shadow this field's semantics;
     /// the time-window math and the gate share the same `Some(_)` discriminant by construction.
     first_term: Option<Instant>,
-    /// Replay queue for engine [`Input`]s the driver wants the next tick to process *before* the
-    /// mio Poll re-blocks.
-    ///
-    /// Lifecycle: `forward()`'s inline `apply_watch_ops` returns the rejected ops; each is queued
-    /// here as `Input::WatchOpRejected { resource, failure }`. The next tick's
-    /// `replay_deferred_inputs` (called at the top of `tick`, before any fresh mio drain) runs
-    /// `engine.step` on each in FIFO order. When the queue is non-empty the block timeout collapses
-    /// to `Duration::ZERO` so the replay isn't deferred behind a long wait.
-    ///
-    /// The queue is unbounded by type but soft-capped in `replay_deferred_inputs` (debug-asserted
-    /// against a sane upper bound) so pathological engine emission shape that produced unbounded
-    /// rejections would fail loud rather than silently grow.
-    deferred_inputs: VecDeque<Input>,
     /// The operator-IPC kernel surface — bound listener + per-conn map + per-conn Token allocator +
     /// a [`mio::Registry::try_clone()`] handle pointing at the [`reactor::Reactor`]'s Poll selector.
     /// Owned by the driver for the lifetime of the daemon; constructed once in `App::run` from the
@@ -247,7 +235,6 @@ impl<W: FsWatcher> EngineDriver<W> {
             disabled_runtime: BTreeSet::new(),
             actuator_io,
             first_term: None,
-            deferred_inputs: VecDeque::new(),
             ipc,
             reactor,
         }
@@ -383,17 +370,17 @@ impl<W: FsWatcher> EngineDriver<W> {
         let out = self.engine.cancel_all_in_flight_probes();
         // INVARIANT: cancel_all_in_flight_probes emits exclusively `ProbeOp::Cancel` ops (see
         // `engine::probe::cancel_owner_probe` — the disarm-then-`Cancel` choke this drain iterates
-        // over). `watch_ops`, `effects`, and `cancel_effects` are therefore structurally empty, so
-        // `forward`'s outbound `crossbeam::select!` arms never execute on this `StepOutput`; the
-        // `ControlFlow` return is structurally `Continue`. The cancels dispatch through `forward`'s
-        // probe arm directly to the prober (no channel, no shutdown race), so the discard is
-        // intentional. A future refactor adding non-probe ops to `cancel_all_in_flight_probes` must
-        // thread `Break` here.
+        // over). `watch_ops`, `effects`, and `cancel_effects` are therefore structurally empty:
+        // `forward` answers no watch op, so the instant it is handed is never read, and sends nothing
+        // to the actuator, so its `ControlFlow` is structurally `Continue`. The cancels dispatch
+        // through `forward`'s probe arm directly to the prober (no channel, no shutdown race), so
+        // the discard is intentional. A future refactor adding non-probe ops to
+        // `cancel_all_in_flight_probes` must thread `Break` here.
         debug_assert!(
             out.watch_ops.is_empty() && out.effects().is_empty() && out.cancel_effects().is_empty(),
             "cancel_all_in_flight_probes must emit only ProbeOp::Cancel",
         );
-        let _ = self.forward(out);
+        let _ = self.forward(out, Instant::now());
         TickOutcome::Shutdown
     }
 }

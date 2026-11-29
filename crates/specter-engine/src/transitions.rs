@@ -973,9 +973,9 @@ impl Engine {
     /// watch-root parent of Q, descent prefix of R — so the fan-out walks every claim slot
     /// independently.
     ///
-    /// Stale resources (already Unwatched, queue-race) are a no-op + `WatchOpRejected` diagnostic;
-    /// the per-claim walk yields nothing because owner back-references would have been cleared at
-    /// reap.
+    /// A slot let go since its op was emitted — by the step that emitted it, or by a refusal stepped
+    /// before this one in the same forward — is a no-op beside the `WatchOpRejected` diagnostic:
+    /// its claims left with their flags, so the per-claim walk finds none.
     pub(crate) fn on_watch_op_rejected(
         &mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput,
     ) {

@@ -23,9 +23,9 @@
 //! induce.
 //!
 //! Residual discipline: every `StepOutput`-returning entry point calls
-//! [`StepOutput::sort_for_emission`] before returning. Pinned at the engine boundary by
-//! `tests/integration.rs` — `step_output_is_sorted` and
-//! `cancel_all_in_flight_probes_returns_sealed_output`.
+//! [`StepOutput::sort_for_emission`] before returning, and so does taking a later step's output in
+//! (`StepOutput`'s [`Extend`]). Pinned at the engine boundary by `tests/integration.rs` —
+//! `step_output_is_sorted` and `cancel_all_in_flight_probes_returns_sealed_output`.
 
 use crate::diag::Diagnostic;
 use crate::effect::Effect;
@@ -236,6 +236,23 @@ impl StepOutput {
     }
 }
 
+/// Takes later steps' outputs into this one, in their order: their watch ops, Effects and diagnostics
+/// after these, their cancels beside these, and a later op for an owner in the place of an earlier
+/// one — submission is displacement ([`StepOutput::push_probe_op`]). Then reseals, and the sort is
+/// stable, so a slot's watch ops stay in the order their steps emitted them.
+impl Extend<Self> for StepOutput {
+    fn extend<I: IntoIterator<Item = Self>>(&mut self, later: I) {
+        for Self { watch_ops, probe_ops, effects, cancel_effects, diagnostics } in later {
+            self.watch_ops.extend(watch_ops);
+            self.probe_ops.0.extend(probe_ops.0);
+            self.effects.0.extend(effects.0);
+            self.cancel_effects.0.extend(cancel_effects.0);
+            self.diagnostics.extend(diagnostics);
+        }
+        self.sort_for_emission();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,6 +416,53 @@ mod tests {
         assert_eq!(out.probe_ops().len(), 2);
         let owners: Vec<ProfileId> = out.probe_ops().iter().map(ProbeOp::owner).collect();
         assert_eq!(owners, vec![p1, p2]);
+    }
+
+    /// A later step's output follows this one's: its watch ops after these on a slot, its op for an
+    /// owner in the place of this one's, its diagnostics after these.
+    #[test]
+    fn extend_takes_a_later_steps_output_in_after_this_ones() {
+        let (r1, r2, p) = (rid(1), rid(2), pidn(1));
+        let mut out = StepOutput::default();
+        out.watch_ops.push(WatchOp::Unwatch { resource: r2 });
+        out.push_probe_op(ProbeOp::Probe {
+            request: ProbeRequest::AnchorFile {
+                owner: p,
+                correlation: ProbeCorrelation::from(7),
+                target_path: Arc::from(std::path::Path::new("/y")),
+            },
+        });
+        out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: r2 });
+        let mut later = StepOutput::default();
+        later.watch_ops.push(WatchOp::Watch {
+            resource: r2,
+            path: Arc::from(std::path::Path::new("/x")),
+            kind: ResourceKind::Unknown,
+            events: ClassSet::EMPTY,
+        });
+        later.watch_ops.push(WatchOp::Unwatch { resource: r1 });
+        later.push_probe_op(ProbeOp::Cancel { owner: p });
+        later.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: r1 });
+
+        out.extend([later]);
+
+        let ops: Vec<(ResourceId, bool)> = out
+            .watch_ops
+            .iter()
+            .map(|op| (op.resource(), matches!(op, WatchOp::Watch { .. })))
+            .collect();
+        assert_eq!(ops, [(r1, false), (r2, false), (r2, true)], "r2's ops in their steps' order");
+        let probe_ops: Vec<&ProbeOp> = out.probe_ops().iter().collect();
+        assert!(matches!(probe_ops.as_slice(), [ProbeOp::Cancel { owner }] if *owner == p));
+        let unwatched: Vec<ResourceId> = out
+            .diagnostics
+            .iter()
+            .filter_map(|d| match d {
+                Diagnostic::EventOnUnwatchedResource { resource } => Some(*resource),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unwatched, [r2, r1]);
     }
 
     /// `sort_for_emission` orders mixed-arm effects by `(sub, target)`. Mixing `PerFile` and
