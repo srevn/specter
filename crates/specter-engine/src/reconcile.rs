@@ -97,9 +97,9 @@ pub(crate) fn ensure_descendant(
 ///
 /// **Empty-`rel_path` discipline.** `Diff` entry segments (`EntryRef.segment: CompactString`) are
 /// non-empty by walker construction in v1, but the type admits empty. Returning `Some(anchor)` on
-/// the empty case would cascade into [`release_deleted`] issuing a `release_watch` at the anchor
-/// itself — risking anchor reap from a malformed diff entry. The `peek` short-circuit removes that
-/// hazard at the entry gate.
+/// the empty case would cascade into [`release_deleted`] releasing and reaping at the anchor itself
+/// — risking anchor reap from a malformed diff entry. The `peek` short-circuit removes that hazard
+/// at the entry gate.
 pub(crate) fn lookup_descendant(
     tree: &Tree, anchor: ResourceId, rel_path: &str,
 ) -> Option<ResourceId> {
@@ -160,6 +160,7 @@ pub(crate) fn release_deleted(
     for entry in deleted.rev() {
         if let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) {
             release_watch(tree, resource, key, out);
+            tree.try_reap(resource, out);
         }
     }
 }

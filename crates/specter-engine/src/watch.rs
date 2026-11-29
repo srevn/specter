@@ -47,30 +47,28 @@ pub(crate) fn claim_watch(
 }
 
 /// `key` lets go of `r`'s watch: the sensor lets the watch go where no claim is left, and is asked
-/// again, by no claim, where the union moved. Then the slot goes where nothing holds it any more
-/// ([`Tree::try_reap`], cascading up through the parents it orphans): a slot a child, a Profile's
-/// back-reference or another claim holds stays. A key `r` does not hold, or a stale `r`, sends
-/// nothing — reachable after [`Tree::vacate`], or a release earlier in the same step. The owner's
-/// bookkeeping, and the cancel of a probe that may be in flight, are the caller's.
+/// again, by no claim, where the union moved. The slot stays: what else holds it is the Tree's to
+/// weigh ([`Tree::try_reap`]), where a holder lets go of it. A key `r` does not hold, or a stale
+/// `r`, is a no-op — reachable after [`Tree::vacate`], or a release earlier in the same step.
 pub(crate) fn release_watch(tree: &mut Tree, r: ResourceId, key: ContribKey, out: &mut StepOutput) {
-    if let Some(res) = tree.get_mut(r) {
-        let prev_union = res.events_union();
-        if res.remove_contribution(key).is_some() {
-            let new_union = res.events_union();
-            if res.contributions().is_empty() {
-                out.watch_ops.push(WatchOp::Unwatch { resource: r });
-            } else if new_union != prev_union {
-                let path = tree.path_of(r).unwrap_or_else(empty_path);
-                out.watch_ops.push(WatchOp::Watch {
-                    resource: r,
-                    path,
-                    events: new_union,
-                    asker: None,
-                });
-            }
-        }
+    let Some(res) = tree.get_mut(r) else {
+        return;
+    };
+    let prev_union = res.events_union();
+    if res.remove_contribution(key).is_none() {
+        return;
     }
-    tree.try_reap(r, out);
+
+    if res.contributions().is_empty() {
+        out.watch_ops.push(WatchOp::Unwatch { resource: r });
+        return;
+    }
+
+    let new_union = res.events_union();
+    if new_union != prev_union {
+        let path = tree.path_of(r).unwrap_or_else(empty_path);
+        out.watch_ops.push(WatchOp::Watch { resource: r, path, events: new_union, asker: None });
+    }
 }
 
 /// The Profiles waiting at a slot for what its watch says ([`Engine::classify_event_carriers`]).
@@ -908,8 +906,9 @@ mod tests {
         assert_eq!(last_watch_events(&out), Some(ClassSet::EMPTY));
     }
 
+    /// The last claim's release lets the watch go, and leaves the slot to whatever else holds it.
     #[test]
-    fn release_watch_of_the_last_claim_lets_the_watch_go_and_reaps_the_slot() {
+    fn release_watch_of_the_last_claim_lets_the_watch_go() {
         let (mut tree, r) = fresh();
         let mut out = StepOutput::default();
         let key = ContribKey::ProfileAnchor(ProfileId::default());
@@ -918,27 +917,8 @@ mod tests {
 
         release_watch(&mut tree, r, key, &mut out);
 
-        assert!(tree.get(r).is_none(), "nothing holds the slot any more");
+        assert_eq!(tree.get(r).map(Resource::watch_demand), Some(0), "the slot stays");
         assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource }] if resource == r));
-    }
-
-    /// A slot whose last claim goes, but which a child still holds, stays: the release sends the
-    /// sensor the same `Unwatch` and reaps nothing.
-    #[test]
-    fn release_watch_of_the_last_claim_keeps_a_slot_a_child_holds() {
-        let mut tree = Tree::new();
-        let parent = tree.ensure_root("parent", ResourceRole::WatchRootParent);
-        let _anchor =
-            tree.ensure_child(parent, "anchor", ResourceRole::User).expect("test live parent");
-        let mut out = StepOutput::default();
-        let key = ContribKey::ProfileParent(ProfileId::default());
-        claim_watch(&mut tree, parent, key, ClassSet::STRUCTURE, &mut out);
-        out.watch_ops.clear();
-
-        release_watch(&mut tree, parent, key, &mut out);
-
-        assert!(tree.get(parent).is_some(), "the child holds the slot");
-        assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource }] if resource == parent));
     }
 
     /// Another claim left on the slot holds it, and the sensor is asked again for the narrowed union.
@@ -975,15 +955,13 @@ mod tests {
         assert!(out.watch_ops.is_empty());
     }
 
-    /// A key the slot does not hold — released earlier in the step — sends nothing, and the slot
-    /// still goes where nothing holds it.
+    /// A key the slot does not hold — released earlier in the step — sends nothing.
     #[test]
     fn release_watch_of_a_key_the_slot_does_not_hold_sends_nothing() {
         let (mut tree, r) = fresh();
         let mut out = StepOutput::default();
         release_watch(&mut tree, r, ContribKey::ProfileAnchor(ProfileId::default()), &mut out);
         assert!(out.watch_ops.is_empty());
-        assert!(tree.get(r).is_none());
     }
 
     #[test]

@@ -530,8 +530,6 @@ impl crate::Engine {
     ///    precondition holds).
     /// 3. Release the old prefix's STRUCTURE contribution; install the new prefix's.
     /// 4. Emit the fresh descent probe at the new prefix.
-    ///
-    /// The release reaps nothing: the old prefix holds `new_prefix` as its child.
     fn advance_descent(
         &mut self, owner: ProfileId, old_prefix: ResourceId, new_prefix: ResourceId,
         out: &mut StepOutput,
@@ -717,10 +715,10 @@ impl crate::Engine {
                 self.emit_owner_probe(owner, out);
             }
             None => {
-                // Root prefix vanished — no rewind target. Delegate to the release helper (park
-                // terminal + counter-aware sub + try_reap). Its preconditions hold here: the descent
-                // probe slot was disarmed by `on_probe_response` before dispatch (cancel-first
-                // contract) and descent state is unflipped at entry.
+                // Root prefix vanished — no rewind target. Delegate to the release helper (the park,
+                // then the prefix claim's release). Its preconditions hold here: the descent probe
+                // slot was disarmed by `on_probe_response` before dispatch (cancel-first contract)
+                // and descent state is unflipped at entry.
                 //
                 // The Profile parks loudly without a usable descent path — recovery via the park's
                 // own doors (overflow, re-attach) or operator action.

@@ -19,6 +19,11 @@
 //! graft's diff; both release here too, because teardown (`reap_profile`, `discard_anchor_state`)
 //! crosses every claim at once.
 //!
+//! A release gives back the claim, never the slot. While the Profile lives its anchor's slot holds
+//! every ancestor, the parent and any descent prefix among them, and `reap_profile`'s reap of the
+//! anchor at detach cascades up through them; a covered descendant's slot goes with its entry
+//! ([`crate::reconcile::release_deleted`]).
+//!
 //! The contribution map is the source of truth for refcounting; attribution is by key, not by
 //! registry walk, so a flag and its `claim_watch` / `release_watch` can be written in either order.
 //! This module writes the flag first throughout, one order for every helper.
@@ -58,9 +63,6 @@ impl Engine {
 
     /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op). Safe
     /// on a post-vacate slot — [`crate::watch::release_watch`] silently skips an absent key.
-    ///
-    /// The release reaps nothing: the Profile's own back-reference holds the anchor's slot until
-    /// the Profile detaches, and `reap_profile` reaps it then.
     pub(crate) fn release_anchor_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get_mut(pid) else {
             return;
@@ -126,11 +128,7 @@ impl Engine {
     }
 
     /// Release the Profile's watch-root parent contribution if held. Idempotent; safe in any
-    /// post-vacate state. With this Profile's [`ContribKey::ProfileParent`] removed, the release
-    /// reaps the parent slot unless something still holds it (a sibling child, another Profile
-    /// parented here). Under [`Engine::reap_profile`] the anchor is still the parent's child, so
-    /// nothing is reaped here; the anchor's own reap cascades back up and frees the parent in that
-    /// same step.
+    /// post-vacate state.
     pub(crate) fn release_watch_root_parent_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         // `take_watch_root_parent` reads and clears the cached id in one move, under one `get_mut`.
         let Some(parent) =
@@ -149,12 +147,7 @@ impl Engine {
     /// teardowns (watch rejection, root-vanish abandon, walker-contract abandon — each narrating
     /// one [`specter_core::Diagnostic::ProfileParked`] inside the helper, so the three callers cannot
     /// drift apart) from `reap_profile`'s same-step teardown (silent — the reap narrates instead).
-    /// Idempotent (non-Pending ⇒ no-op); safe in any counter state. With this Profile's
-    /// [`ContribKey::ProfileDescent`] removed, the release reaps the prefix slot unless something
-    /// else still claims it (most often a child slot in the descent chain toward the anchor, or
-    /// another descent's contribution at the shared prefix). The prefix's role tag (`DescentScaffold`
-    /// from initial `ensure_path`, or `User` / `WatchRootParent` if a peer Profile previously
-    /// promoted it) is metadata; it does not affect this reap.
+    /// Idempotent (non-Pending ⇒ no-op); safe in any counter state.
     ///
     /// **Cancel-first contract.** Callers that may have an in-flight probe (e.g., `reap_profile`,
     /// `refused` descent purge) MUST invoke [`Engine::cancel_owner_probe`] before this helper.
