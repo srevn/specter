@@ -325,24 +325,15 @@ impl World {
         }
     }
 
-    /// The watcher's notes, through the recency horizon of the driver's sensor drain
-    /// (`EngineDriver::drain_sensor_inputs`): a recency event repeated for one slot inside a drain
-    /// is stepped once, an identity event clears the horizon, and the overflows follow the events.
+    /// The watcher's notes, in the order of the driver's sensor drain
+    /// (`EngineDriver::drain_sensor_inputs`): the events as they came, then the overflows.
     fn drain(&mut self) {
         let mut notes = std::mem::take(&mut self.queued);
         self.watcher.drain_ready(&mut notes).expect("the watcher drains");
         let mut overflows = Vec::new();
-        let mut horizon = BTreeSet::new();
         for note in notes {
             match note {
                 WatcherEvent::Fs { resource, event } => {
-                    if event.is_recency() {
-                        if !horizon.insert((resource, event)) {
-                            continue;
-                        }
-                    } else {
-                        horizon.clear();
-                    }
                     let at = self.slot(resource);
                     self.step(
                         &format!("event {event:?} @ {at}"),

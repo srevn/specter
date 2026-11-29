@@ -682,9 +682,8 @@ mod tests {
     #[test]
     fn pattern_applies_to_unprobed_kind_targets() {
         // An FsEvent on a descendant whose kind hasn't been classified yet (Resource::kind() == None)
-        // must still be filtered by the user's pattern. The prior raw-`kind` form in `covers` let
-        // Unknown-kind slots bypass the pattern entirely. The new `kind_or_file()` accessor collapses
-        // unprobed to File-shape, matching the convention shared by `fs_event_to_class`.
+        // must still be filtered by the user's pattern: `kind_or_file()` reads an unprobed slot as
+        // File-shape.
         let mut tree = Tree::new();
         let (root, profile) =
             anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("*.rs")));

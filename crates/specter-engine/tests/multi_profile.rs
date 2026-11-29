@@ -117,7 +117,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // baseline before the child attach so the child's Seed has a clean settle window.
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
 
-    // Child: recursive @ /src/foo, CONTENT mask so a ContentChanged at /src/foo/bar reaches the
+    // Child: recursive @ /src/foo, CONTENT mask so a content change at /src/foo/bar reaches the
     // post-fire absorb arm.
     let out_c = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
@@ -141,8 +141,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // Child Standard burst FIRST (so it gates the parent), then the parent's own Standard burst.
     // Both Seeds consumed their settle windows above; rebase the Standard timeline past them.
     let t1 = child_seed_done + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: foo, event: FsEvent::ContentChanged }, t1);
-    e.step(Input::FsEvent { resource: src, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Drain settle timers → both Profiles reach their Verifying probe.
     let t2 = t1 + SETTLE * 2;
@@ -230,8 +230,10 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // the restart. `last_event_time` is also updated; no PostFireSettle is in flight while Rebasing,
     // so the absorb writes purely into the residual.
     let t_absorb = child_parked_at + SETTLE;
-    let absorb_out =
-        e.step(Input::FsEvent { resource: bar, event: FsEvent::ContentChanged }, t_absorb);
+    let absorb_out = e.step(
+        Input::FsEvent { resource: bar, event: FsEvent::Changed(ClassSet::CONTENT) },
+        t_absorb,
+    );
     assert!(
         !reconfirm_probed(&absorb_out, pid_parent) && parent_is_draining(&e),
         "parent does not reconfirm while the residual is absorbed",
@@ -382,8 +384,8 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // Child Standard burst FIRST (so it gates the parent), then parent's. The Seed drives pushed
     // the clock past `now`; rebase the Standard timeline past them.
     let t1 = child_seed_done + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: foo, event: FsEvent::ContentChanged }, t1);
-    e.step(Input::FsEvent { resource: src, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
@@ -499,9 +501,9 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // re-checks A directly and reconfirms it.
     //
     // Event isolation is by the anchor-bypass / class-filter rule, not by coverage tricks: a
-    // `ContentChanged` event is CONTENT-class, and a NO_EVENTS Profile only bursts from an event at
-    // its *own anchor* (descendant events of an unmatched class are dropped). So the `foo` event
-    // drives only P, and the `src` event only A.
+    // `content` change is CONTENT-class, and a NO_EVENTS Profile only bursts from an event at its
+    // *own anchor* (descendant events of an unmatched class are dropped). So the `foo` event drives
+    // only P, and the `src` event only A.
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(src, ResourceKind::Dir);
@@ -539,7 +541,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let a_seed_done = seed_to_idle(&mut e, pid_a, &dir_snap(&[]), now);
 
     // B @ /src/mid (recursive): covers /src/mid/foo, so it sits on P's chain (P → B → A). It never
-    // bursts — the only event under it is the `foo` ContentChanged, a descendant CONTENT event its
+    // bursts — the only event under it is the `foo` content change, a descendant CONTENT event its
     // NO_EVENTS mask drops — so DetachSub reaps it immediately.
     let out_b = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
@@ -584,8 +586,8 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // its anchor `src`. The three Seed drives pushed the clock past `now`; rebase the Standard
     // timeline past them.
     let t1 = p_seed_done + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: foo, event: FsEvent::ContentChanged }, t1);
-    e.step(Input::FsEvent { resource: src, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     assert!(
         matches!(e.profiles().get(pid_b).unwrap().state(), ProfileState::Idle),
         "B stays Idle (the foo event is a descendant CONTENT event its \
@@ -742,7 +744,7 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     // One FsEvent on the shared anchor fans to both Profiles; each opens its own Standard burst
     // seeded with the resource. The Seed drives pushed the clock past `now`; rebase past them.
     let t0 = b_seed_done + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t0);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
     let r_path = e.tree().get(r).unwrap().path().clone();
     for pid in [pid_a, pid_b] {
         let pre = match e.profiles().get(pid).unwrap().state() {
@@ -765,7 +767,7 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     // to each Profile independently. No Profile's in-flight burst removes the resource's path from
     // another's provenance (obligation basis).
     let t1 = t0 + SETTLE / 2;
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     for pid in [pid_a, pid_b] {
         let pre = match e.profiles().get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
@@ -869,8 +871,8 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     // `src`. A NO_EVENTS Profile only bursts from an event at its own anchor, so the two events stay
     // isolated. The Seed drives pushed the clock past `now`; rebase the Standard timeline past them.
     let t1 = parent_seed_done + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: child_dir, event: FsEvent::ContentChanged }, t1);
-    e.step(Input::FsEvent { resource: src, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: child_dir, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Drain settle timers → both Profiles reach their Verify probe.
     let t2 = t1 + SETTLE * 2;

@@ -30,7 +30,7 @@ use crate::bind::{self, Kind};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
-use specter_core::{ClassSet, FsEvent, OverflowScope, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, OverflowScope, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -63,11 +63,10 @@ pub struct InotifyWatcher {
     /// `drain_ready` performs no allocation on the hot path.
     read_buf: Vec<u8>,
     /// Per-drain dedup horizon. Cleared at the start of every [`FsWatcher::drain_ready`] call so
-    /// the kernel's `IN_MODIFY` + `IN_CLOSE_WRITE` pair (both normalising to
-    /// [`FsEvent::ContentChanged`] for the same resource) collapses to one emitted event — including
-    /// when the kernel splits the pair across separate `read_inotify` calls within the same
-    /// drain-to-empty loop (the dedup horizon spans every batch in one `drain_ready` invocation,
-    /// not per batch).
+    /// the kernel's `IN_MODIFY` + `IN_CLOSE_WRITE` pair (both normalising to a `content` change for
+    /// the same resource) collapses to one emitted event — including when the kernel splits the pair
+    /// across separate `read_inotify` calls within the same drain-to-empty loop (the dedup horizon
+    /// spans every batch in one `drain_ready` invocation, not per batch).
     ///
     /// `Vec` rather than `BTreeSet`: a typical burst yields ~20–50 distinct `(ResourceId, FsEvent)`
     /// pairs, well inside the "linear scan beats logarithmic node-walk" regime — the comparisons
@@ -204,9 +203,9 @@ impl FsWatcher for InotifyWatcher {
     /// [`ffi::read_inotify`] returns `0`, guaranteeing the kernel-side queue is empty.
     ///
     /// **Dedup horizon ([`Self::seen`]).** Cleared at entry, then scanned per emitted record so the
-    /// kernel's `IN_MODIFY` + `IN_CLOSE_WRITE` pair (both normalising to [`FsEvent::ContentChanged`]
-    /// for the same resource) collapses to one emitted event. The horizon spans every `read_inotify`
-    /// call within this `drain_ready` invocation — kernel-split fragments of one logical burst dedup
+    /// kernel's `IN_MODIFY` + `IN_CLOSE_WRITE` pair (both normalising to a `content` change for the
+    /// same resource) collapses to one emitted event. The horizon spans every `read_inotify` call
+    /// within this `drain_ready` invocation — kernel-split fragments of one logical burst dedup
     /// correctly. First-write wins; the natural FIFO order from the kernel matches the emission
     /// order.
     ///
@@ -227,7 +226,7 @@ impl FsWatcher for InotifyWatcher {
         self.seen.clear();
         let mut total_emitted = 0usize;
         for resource in self.watches.take_owed() {
-            out.push(WatcherEvent::Fs { resource, event: FsEvent::Renamed });
+            out.push(WatcherEvent::Fs { resource, event: FsEvent::Gone(Departure::Renamed) });
             total_emitted += 1;
         }
         loop {

@@ -23,7 +23,7 @@
 
 use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven};
 use specter_core::{
-    AnchorClaim, ClassSet, Diagnostic, EntryKind, FsEvent, Input, ProbeFailure, ProbeOp,
+    AnchorClaim, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input, ProbeFailure, ProbeOp,
     ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind,
     ResourceRole, StepOutput, SubAttachAnchor, SubId, SubtreeScan,
 };
@@ -84,7 +84,8 @@ fn replace_cycle(
 ) -> (StepOutput, Instant) {
     let anchor = e.profiles().get(pid).unwrap().resource();
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
     {
         let p = e.profiles().get(pid).expect("profile survives anchor loss");
         assert!(
@@ -96,7 +97,10 @@ fn replace_cycle(
     // Parent STRUCTURE event (the rename's dir notification): the live descent absorbs it — the latch
     // is already set and the I5 gate drops the re-probe.
     let t2 = t1 + Duration::from_millis(1);
-    let _ = e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, t2);
+    let _ = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t2,
+    );
     // Descent finds the replacement file -> materialize -> triggered Seed (Batching-first).
     let out = descent_advance(e, pid, Some(EntryKind::File), t2);
     assert!(out.effects().is_empty(), "descent itself never fires");
@@ -357,8 +361,10 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     // event-scan recovery arm (which selects a `Parked` Profile whose own anchor slot is the event
     // resource) into a Pending descent — the descent probe materializes at the parent prefix.
     let recovery_t0 = p_at + SETTLE;
-    let recovery_out =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::ContentChanged }, recovery_t0);
+    let recovery_out = e.step(
+        Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
+        recovery_t0,
+    );
     assert!(
         matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)),
         "recovery from a probe-Failed park re-enters descent",
@@ -458,14 +464,18 @@ fn parent_event_before_terminal_still_recovers_and_fires() {
 
     // The parent notification lands FIRST: the Profile is still healthy, so nothing moves.
     let t2 = t1 + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, t2);
+    let _ = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t2,
+    );
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
     assert!(e.pending_probe_for(pid).is_none());
 
     // The terminal lands second — and is itself the recovery driver. No further parent event is
     // delivered for the rest of the test.
     let t3 = t2 + Duration::from_millis(1);
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t3);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t3);
     assert!(out.effects().is_empty());
@@ -495,7 +505,8 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
     // A change at the child opens a Standard burst whose dirty-LCA — and probe target — is the child
     // itself.
     let t1 = t0 + SETTLE;
-    let _ = e.step(Input::FsEvent { resource: child, event: FsEvent::ContentChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let corr = e.pending_probe_for(pid).expect("verify probe in flight");
@@ -555,7 +566,8 @@ fn replace_storm_within_settle_window_fires_once() {
     let mut fired_during_storm = 0;
     for _ in 0..3 {
         t += Duration::from_millis(10);
-        let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t);
+        let _ = e
+            .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t);
         assert!(
             matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
             "every terminal in the storm re-enters descent",
@@ -593,7 +605,8 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     // First replace: descend, materialize (inode 2), drain the settle window -> Verifying with an
     // armed probe slot.
     let t1 = t0 + SETTLE;
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
@@ -602,7 +615,8 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     // Second terminal lands mid-Verifying: cancel the armed slot, re-enter descent with a fresh
     // correlation.
     let t3 = t2 + Duration::from_millis(1);
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t3);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
     let descent_corr = e.pending_probe_for(pid).expect("descent probe re-armed by the second loss");
     assert_ne!(descent_corr, stale_corr, "fresh correlation minted");
@@ -657,7 +671,8 @@ fn delete_then_write_parks_narrated_then_recovers() {
     // The delete: the loss step re-enters descent witnessed; the write hasn't landed yet, so the
     // parent listing lacks the segment — the descent parks, narrated.
     let t1 = t0 + SETTLE;
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
     let parked = descent_advance(&mut e, pid, None, t1);
     assert!(
         parked.diagnostics.iter().any(|d| matches!(
@@ -674,7 +689,10 @@ fn delete_then_write_parks_narrated_then_recovers() {
     // The write lands: the parent notification re-probes; the advancing response materialises the
     // triggered Seed (Batching-first) without narrating a park.
     let t2 = t1 + Duration::from_millis(5);
-    let _ = e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, t2);
+    let _ = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t2,
+    );
     let advanced = descent_advance(&mut e, pid, Some(EntryKind::File), t2);
     assert!(
         !advanced

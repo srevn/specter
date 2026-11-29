@@ -45,10 +45,6 @@ impl Kevent {
         Self(unsafe { MaybeUninit::zeroed().assume_init() })
     }
 
-    pub(super) const fn flags(&self) -> u16 {
-        self.0.flags
-    }
-
     pub(super) const fn fflags(&self) -> u32 {
         self.0.fflags
     }
@@ -242,7 +238,6 @@ mod tests {
         // pattern that we never treat as a real filter, confirming the zero-init is "untriggered".
         // `udata` of zero is the "no payload" sentinel — consumers skip the event on a zero
         // round-trip.
-        assert_eq!(ev.flags(), 0);
         assert_eq!(ev.fflags(), 0);
         assert_eq!(ev.udata(), 0, "zero-init udata round-trips to zero");
     }

@@ -1780,13 +1780,13 @@ pub struct DescentState {
     /// re-entered from attach-time descents today, but that is incidental — the latch states the
     /// semantics.
     witness: DescentWitness,
-    /// Epoch debt: a signal (a prefix `StructureChanged`, or a sensor overflow) arrived while this
-    /// descent's probe was in flight. "In flight" at the engine means only that the response is
-    /// unprocessed — the walk behind it may have completed *before* the signal, so it cannot witness
-    /// the signal's change. The correlation gate fences out *superseded* probes, but a probe whose
-    /// walk merely predates a dropped signal was never superseded: its response would pass the gate,
-    /// park the descent, and the signal (often the awaited segment's own creation) would never
-    /// re-arrive — a permanent wedge.
+    /// Epoch debt: a signal (a `structure` change at the prefix, or a sensor overflow) arrived while
+    /// this descent's probe was in flight. "In flight" at the engine means only that the response
+    /// is unprocessed — the walk behind it may have completed *before* the signal, so it cannot
+    /// witness the signal's change. The correlation gate fences out *superseded* probes, but a probe
+    /// whose walk merely predates a dropped signal was never superseded: its response would pass
+    /// the gate, park the descent, and the signal (often the awaited segment's own creation) would
+    /// never re-arrive — a permanent wedge.
     ///
     /// The latch closes that hole. A signal arriving mid-flight sets it ([`Self::note_reprobe_owed`])
     /// instead of being dropped; the descent response dispatch repays the debt
@@ -1806,8 +1806,8 @@ pub struct DescentState {
     reprobe_owed: bool,
     /// Signal-bearing retry budget. A *signal-bearing* descent probe is one emitted by
     /// `engine::descent::try_emit_descent_probe` — the single choke for the two cases where a probe
-    /// is the only observer of a structural signal that will not re-arrive on its own: a prefix
-    /// `StructureChanged` / overflow re-trigger, and the re-probe-owed repay of a signal that raced
+    /// is the only observer of a structural signal that will not re-arrive on its own: a prefix's
+    /// `structure` change / overflow re-trigger, and the re-probe-owed repay of a signal that raced
     /// an earlier probe. (The descent-entry, forward-advance, and rewind probes go through
     /// `emit_owner_probe` directly and are *not* signal-bearing — they re-trigger through their own
     /// channels, so a transient blip there merely parks the descent for the next event.)

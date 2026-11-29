@@ -4,7 +4,7 @@
 use compact_str::CompactString;
 use specter_core::testkit::{dir_snap, empty_program, proven, single_exec_program};
 use specter_core::{
-    ArgPart, ArgTemplate, BurstFinish, CorrelationId, DedupKey, DetachReason, Diagnostic,
+    ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DedupKey, DetachReason, Diagnostic,
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Input,
     MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
     SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRegistryDiff, SubtreeScan,
@@ -150,7 +150,7 @@ fn config_diff_mid_burst_remove_defers_reap() {
 
     // Drive a Standard burst (after the Seed's two settle windows).
     let t1 = seed_done + SETTLE;
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Mid-burst ConfigDiff: remove A (by operator watch name).
     let mut diff = SubRegistryDiff::default();
@@ -206,7 +206,7 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
 
     // Drive a Standard burst (after the Seed's two settle windows).
     let t1 = seed_done + SETTLE;
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let watch_demand_before = e.tree().get(r).unwrap().watch_demand();
 
     // Mid-burst ConfigDiff: rebind the watch "A" via `modified_params` (same identity; different
@@ -706,7 +706,8 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     assert_eq!(minted_subs_of(&e, template), minted, "every minted Sub keeps its id");
 
     let (&a, &a_sub) = minted.iter().next().expect("two matches");
-    let _ = e.step(Input::FsEvent { resource: a, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let a_pid = pid_of(&e, a_sub);
@@ -717,7 +718,8 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
         fired.effects(),
     );
 
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, t2);
+    let _ =
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
     let t3 = t2 + SETTLE * 2;
     drain_due(&mut e, t3);
     let grown = [listing[0], listing[1], ("c", EntryKind::Dir, 4)];

@@ -18,11 +18,11 @@
 //!
 //! ## What v1 keeps and what it throws away
 //!
-//! v1 collapses every name-bearing structure event into [`specter_core::FsEvent::StructureChanged`]
-//! and re-discovers the delta via a parent probe — `cookie` and `name` are never consumed. The parser
-//! preserves them anyway so a future optimization that mints a typed `Input::ChildEvent { parent,
-//! name, kind }` directly from inotify does not have to reshape the record API. Cost is one
-//! byte-slice borrow per record on the hot path.
+//! v1 collapses every name-bearing structure event into a directory's `structure` change
+//! ([`specter_core::FsEvent::Changed`]) and re-discovers the delta via a parent probe — `cookie`
+//! and `name` are never consumed. The parser preserves them anyway so a future optimization that
+//! mints a typed `Input::ChildEvent { parent, name, kind }` directly from inotify does not have to
+//! reshape the record API. Cost is one byte-slice borrow per record on the hot path.
 //!
 //! ## Truncation discipline
 //!
@@ -51,7 +51,7 @@ pub(super) struct Record<'a> {
     /// Bit set of `IN_*` flags; consumed by [`super::normalize`].
     pub mask: u32,
     /// Pairing token for `IN_MOVED_FROM` ↔ `IN_MOVED_TO`. v1 does not match move pairs (the engine
-    /// probes the parent on `StructureChanged`); preserved for v3+ named-event handling.
+    /// reads the parent at its `structure` change); preserved for v3+ named-event handling.
     #[allow(dead_code)]
     pub cookie: u32,
     /// Basename portion (NUL padding stripped). Empty for non-name events. Borrows from the watcher's

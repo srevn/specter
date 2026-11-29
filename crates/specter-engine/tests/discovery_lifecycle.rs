@@ -14,9 +14,9 @@ use specter_core::testkit::{
     file_leaf, leaf, proven, uncovered,
 };
 use specter_core::{
-    ActiveBurst, ChildEntry, ClassSet, ContribKey, DetachReason, Diagnostic, DirChild, DirSnapshot,
-    EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input,
-    MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId,
+    ActiveBurst, ChildEntry, ClassSet, ContribKey, Departure, DetachReason, Diagnostic, DirChild,
+    DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
+    Input, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId,
     ProfileState, ProofAuthority, Resource, ResourceId, ResourceKind, SpawnSpec, StepOutput,
     SubAttachAnchor, SubId, SubtreeScan, TimerKind, WatchFailure, WatchOp,
 };
@@ -46,12 +46,12 @@ fn respond(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant)
     )
 }
 
-/// Open a Standard burst with a `StructureChanged` at `resource`, drain the settle window, answer
+/// Open a Standard burst with a `structure` change at `resource`, drain the settle window, answer
 /// the verify probe with `snap` — one event, one probe, one reconcile (`EventsReliable`, N = 1).
 fn burst_and_respond(
     e: &mut Engine, pid: ProfileId, resource: ResourceId, snap: &Arc<DirSnapshot>, now: Instant,
 ) -> (StepOutput, Instant) {
-    let _ = e.step(Input::FsEvent { resource, event: FsEvent::StructureChanged }, now);
+    let _ = e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     let at = now + SETTLE * 2;
     drain_due(e, at);
     (respond(e, pid, snap, at), at)
@@ -553,7 +553,10 @@ fn storm_coalesces_to_one_probe_and_one_reconcile() {
     // Three events, 10ms apart — all inside the 100ms settle window.
     let mut at = now + Duration::from_millis(10);
     for _ in 0..3 {
-        let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, at);
+        let _ = e.step(
+            Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+            at,
+        );
         assert!(
             e.pending_probe_for(pid).is_none(),
             "still Batching mid-storm — no probe until the window settles",
@@ -595,7 +598,8 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
     // Churn inside the terminus surfaces as STRUCTURE at the terminus slot — the minted Profile's
     // anchor FD (the discovery Profile holds no contribution at its boundary).
     let t1 = now + Duration::from_millis(10);
-    let out = e.step(Input::FsEvent { resource: log, event: FsEvent::StructureChanged }, t1);
+    let out =
+        e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,
@@ -651,7 +655,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     // the minted Profile (loss-step descent); identity-at-boundary for the discovery Profile (drives
     // the reconcile — removal authority stays with the reconcile, not the terminal).
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: log, event: FsEvent::Removed }, t1);
+    let _ = e.step(Input::FsEvent { resource: log, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
         matches!(e.profiles().get(minted_pid).unwrap().state(), ProfileState::Pending(_)),
         "the minted Profile re-enters descent in the loss step",
@@ -876,10 +880,11 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     let minted_pid = pid_of(&e, old_mid);
 
     // Kernel-faithful vanish pair: `Removed` on the terminus FD (anchor-terminal for the minted
-    // Profile; class CONTENT for a File, so the discovery mask drops it as a descendant event) +
-    // `StructureChanged` on the parent (drives the discovery reconcile).
+    // Profile; class CONTENT for a File, so the discovery mask drops it as a descendant event) + a
+    // `structure` change on the parent (drives the discovery reconcile).
     let t1 = now + Duration::from_millis(10);
-    let rm = e.step(Input::FsEvent { resource: terminus, event: FsEvent::Removed }, t1);
+    let rm =
+        e.step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
         matches!(e.profiles().get(minted_pid).unwrap().state(), ProfileState::Pending(_)),
         "the loss step re-enters descent — removal authority is the reconcile, not the terminal",
@@ -1055,7 +1060,8 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
 
     // Atomic replace: the terminal re-enters descent in the loss step — Sub and Profile survive.
     let t2 = t1 + Duration::from_millis(10);
-    let out = e.step(Input::FsEvent { resource: terminus, event: FsEvent::Removed }, t2);
+    let out =
+        e.step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t2);
     assert!(out.effects().is_empty());
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
@@ -1070,7 +1076,8 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     // The rename's parent STRUCTURE event drives the discovery burst; the minted Profile's live
     // descent absorbs the same event (I5 — its probe is already in flight).
     let t3 = t2 + Duration::from_millis(1);
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, t3);
+    let _ =
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
     // The minted descent finds the replacement (a fire-worthy change) and materializes into a
     // triggered Seed, Batching-first.
     let out = descent_advance(&mut e, minted_pid, Some(EntryKind::File), t3);
@@ -1351,18 +1358,22 @@ fn prefix_rm_rf_recovery_preserves_minted_sub_without_per_file_warning() {
     // watch_root_parent is preserved either way).
     let t1 = now + Duration::from_millis(10);
     let mut outs: Vec<StepOutput> = Vec::new();
-    outs.push(e.step(Input::FsEvent { resource: x, event: FsEvent::Removed }, t1));
-    outs.push(e.step(Input::FsEvent { resource: data, event: FsEvent::Removed }, t1));
+    outs.push(e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1));
+    outs.push(
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Gone(Departure::Removed) }, t1),
+    );
     assert!(
         e.subs().get(old_mid).is_some(),
         "minted Sub survives the loss window — reconcile is the removal authority",
     );
     assert!(e.subs().get(sid).is_some(), "template survives anchor loss");
 
-    // Reappearance: the parent's StructureChanged re-enters descent; one hop materialises the anchor
+    // Reappearance: the parent's structure change re-enters descent; one hop materialises the anchor
     // and opens the recovery Seed.
     let t2 = t1 + Duration::from_millis(10);
-    outs.push(e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, t2));
+    outs.push(
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2),
+    );
     outs.push(descent_advance(&mut e, pid, Some(EntryKind::Dir), t2));
     // The witnessed loss re-entry materializes into a triggered Seed — Batching-first; drain the
     // settle window to surface the verify probe.
@@ -1429,7 +1440,8 @@ fn overflow_reseed_recovers_missed_mints() {
 
     // Mid-burst arm: overflow lands while Batching — disarm, finish, reseed, same recovery.
     let t2 = t1 + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, t2);
+    let _ =
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
     assert!(e.pending_probe_for(pid).is_none());
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     assert!(e.pending_probe_for(pid).is_some(), "mid-burst overflow arm reseeds immediately");
@@ -1571,7 +1583,8 @@ fn forced_ceiling_reconciles_and_seals() {
     let _ = respond(&mut e, pid, &dir_snap(&[]), now);
 
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     // Drain at the burst-deadline horizon: the settle expiry fires first (Verifying), then the
     // ceiling forces a fresh probe through `force_pending`.
     let horizon = t1 + MAX_SETTLE;
@@ -1615,7 +1628,8 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     // Profile (deeper) stays Idle. Answer the outer verify first, while discovery is still mid-burst
     // Verifying.
     let t1 = seed_done + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: apps, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: apps, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     assert!(e.pending_probe_for(disc_pid).is_some(), "discovery mid-burst at the outer verdict");
@@ -1654,7 +1668,8 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
 
     // One event at the minted anchor opens all three bursts (anchor bypass for the minted one).
     let t1 = seed_done + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: log, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let minted_pid = pid_of(&e, *minted_subs_of(&e, tpl_sid).values().next().unwrap());
@@ -1701,7 +1716,7 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
     assert_eq!(co_pid, pid_of(&e, mid), "static Sub joins the minted Profile");
 
     let t1 = now + Duration::from_millis(10);
-    let rm = e.step(Input::FsEvent { resource: x, event: FsEvent::Removed }, t1);
+    let rm = e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
         e.subs().get(mid).is_some(),
         "anchor loss re-enters descent — the minted Sub survives the terminal",
@@ -1924,7 +1939,8 @@ fn a_prefix_found_at_once_enumerates_cold() {
     // A change at the prefix's parent while the attach-time probe is in flight; the probe then finds
     // the prefix present, never having seen it absent.
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
@@ -1963,7 +1979,8 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
     assert_eq!(pid, joined, "beta joins the descent after it saw the absence");
 
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
@@ -2185,8 +2202,8 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     // descents (the minted Sub stays attached throughout — reconcile is its removal authority, and
     // the terminus reappears below).
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: x, event: FsEvent::Removed }, t1);
-    let loss = e.step(Input::FsEvent { resource: c, event: FsEvent::Removed }, t1);
+    let _ = e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let loss = e.step(Input::FsEvent { resource: c, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(e.subs().get(old_mid).is_some(), "minted Sub survives the cascade's terminals");
 
     // The loss step itself re-enters descent at the watch_root_parent — no entry event needed. /a/b
@@ -2269,9 +2286,16 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
         at += Duration::from_millis(10);
         let anchor = e.tree().lookup(Some(root), "data").expect("anchor slot live this cycle");
         let x = e.tree().lookup(Some(anchor), "x").expect("terminus slot");
-        let _ = e.step(Input::FsEvent { resource: x, event: FsEvent::Removed }, at);
-        let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, at);
-        let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, at);
+        let _ =
+            e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, at);
+        let _ = e.step(
+            Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) },
+            at,
+        );
+        let _ = e.step(
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+            at,
+        );
         let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), at);
         // Witnessed loss re-entry ⇒ triggered Seed, Batching-first: drain the settle window to
         // surface the verify probe.

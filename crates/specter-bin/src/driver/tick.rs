@@ -74,10 +74,9 @@
 
 use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};
-use specter_core::{FsEvent, Input, ResourceId};
+use specter_core::Input;
 use specter_engine::TimerEntry;
 use specter_sensor::FsWatcher;
-use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -239,68 +238,25 @@ impl<W: FsWatcher> EngineDriver<W> {
             .map(|d| d.saturating_duration_since(now))
     }
 
-    /// Drain sensor inputs (fs events + overflows + probe responses) through `engine.step`,
-    /// collapsing same-tick redundant recency hints into a single emission.
+    /// Step the sensor's inputs, in the order the tick reads them: the watcher's fs events, then
+    /// its overflows, then the prober's answers, each an [`Input`] as it came.
     ///
-    /// The drain visits three [`super::reactor::DrainedTick`] fields:
-    /// 1. `fs_events` — per-resource recency hints + identity-class edges from the watcher fd.
-    /// 2. `sensor_overflows` — kernel-level overflow markers (inotify's `IN_Q_OVERFLOW`; kqueue never
-    ///    emits).
-    /// 3. `probe_responses` — already-lifted `Input::ProbeResponse(_)` envelopes from the wake'd
-    ///    channel.
-    ///
-    /// Recency-class [`FsEvent`]s (`ContentChanged` / `MetadataChanged` / `StructureChanged`) are
-    /// lossy hints whose sole truth is the next probe — same-tick duplicates collapse via a per-tick
-    /// `BTreeSet<(ResourceId, FsEvent)>` horizon. Every other input is a barrier (identity-class
-    /// lifecycle facts, probe responses, overflow markers) — barriers clear the horizon and step
-    /// verbatim. The split is exhaustive over the [`FsEvent`] enum, so any future variant defaults
-    /// to the safe (barrier) side via the `is_recency()` projection.
-    ///
-    /// Soundness rests on the engine's lossy-hint contract, not a fragile bit-for-bit `StepOutput`
-    /// identity. A dropped same-tick duplicate, had it been delivered, would have either no-op'd an
-    /// idempotent dispatch guard or elided only re-work the next probe re-establishes regardless —
-    /// it can never change a fire/no-fire verdict, probe target, timer deadline, or baseline.
+    /// Overflows follow the events, so the reseed an `IN_Q_OVERFLOW` starts sees the freshest engine
+    /// state for the Profiles in its scope. Answers follow the overflows, so an overflow that arrived
+    /// mid-burst reseeds before the answer is stepped: for an Active burst the reseed supersedes
+    /// the walk in flight and its late answer is fenced by the correlation gate; for a Pending
+    /// descent the reseed latches a re-probe the answer's dispatch repays, so the descent holds in
+    /// either order.
     fn drain_sensor_inputs(
         &mut self, drained: &mut super::reactor::DrainedTick, now: Instant,
     ) -> ControlFlow<()> {
-        let mut seen: BTreeSet<(ResourceId, FsEvent)> = BTreeSet::new();
-        for (resource, event) in drained.fs_events.drain(..) {
-            if event.is_recency() {
-                // First occurrence drives the engine; a later same-`(resource, event)` recency hint
-                // is provably redundant — dropped before step/forward.
-                if !seen.insert((resource, event)) {
-                    continue;
-                }
-            } else {
-                // Barrier: identity FsEvent. Drop the horizon so the next same-`(resource, event)`
-                // recency hint reaches the engine — a `Removed` between two `ContentChanged`s must
-                // not be hidden behind the dedup.
-                seen.clear();
-            }
-            if self.step(Input::FsEvent { resource, event }, now).is_break() {
-                return ControlFlow::Break(());
-            }
-        }
-        // Overflows AFTER fs events: an `IN_Q_OVERFLOW` reseed covers the kernel-lost edges; running
-        // it after the visible-edge drain means the reseed sees the freshest engine state for the
-        // in-scope Profiles.
-        for scope in drained.sensor_overflows.drain(..) {
-            seen.clear();
-            if self.step(Input::SensorOverflow { scope }, now).is_break() {
-                return ControlFlow::Break(());
-            }
-        }
-        // Probe responses AFTER overflow: an overflow that arrived mid-burst should reseed before
-        // its response is processed. For an Active burst the reseed supersedes the in-flight probe,
-        // so the late response stale-fences against the correlation gate. For a Pending descent the
-        // reseed (and any prefix fs-event drained earlier this tick) latches a re-probe-owed debt
-        // that the response dispatch repays with a postdating probe — so this drain order is not
-        // load-bearing for descent correctness; the latch closes the window regardless of order.
-        for input in drained.probe_responses.drain(..) {
-            if self.step(input, now).is_break() {
-                return ControlFlow::Break(());
-            }
-        }
-        ControlFlow::Continue(())
+        let events =
+            drained.fs_events.drain(..).map(|(resource, event)| Input::FsEvent { resource, event });
+        let overflows =
+            drained.sensor_overflows.drain(..).map(|scope| Input::SensorOverflow { scope });
+        events
+            .chain(overflows)
+            .chain(drained.probe_responses.drain(..))
+            .try_for_each(|input| self.step(input, now))
     }
 }

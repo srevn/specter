@@ -49,27 +49,27 @@ use std::time::{Duration, Instant};
 pub(crate) const CHANGE_OUTSIDE_MASK_RETRY_FLOOR: u32 = 3;
 
 impl Engine {
-    /// Dispatch a normalized [`FsEvent`] for `resource`.
+    /// Dispatch an [`FsEvent`] for `resource`.
     ///
     /// Routing:
     /// 1. Idempotence guard — `watch_demand == 0` ⇒ `EventOnUnwatchedResource` + drop (race between
     ///    `Unwatch` and the Sensor's drain).
-    /// 2. The slot's carriers ([`Self::classify_event_carriers`]): an identity event is the departure
-    ///    of the slot's object ([`Self::depart`]), any other has them look again
-    ///    ([`Self::reobserve`]). Descent prefix and parent watches register STRUCTURE-only, so
-    ///    carrier dispatch is unfiltered.
+    /// 2. The slot's carriers ([`Self::classify_event_carriers`]): a departure is the slot's object
+    ///    leaving its name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]).
+    ///    Descent prefix and parent watches register STRUCTURE-only, so carrier dispatch is
+    ///    unfiltered.
     /// 3. Per-covering-Profile dispatch with class-aware filter:
     ///    - Anchor events bypass the filter unconditionally — lifecycle signal continuity trumps
     ///      user opt-out.
-    ///    - Descendant events whose class (per [`fs_event_to_class`]) is not in the Profile's
-    ///      `events` drop with `EventClassDropped` BEFORE driving the burst — the class filter sits
-    ///      before dirty-set bumps.
-    ///    - Mask-admitted descendant events that cannot move the Profile's proof object — boundary
-    ///      Dirs and Dir-METADATA — drop with `EventOutsideProofObject`, identity events exempted
-    ///      (the proof-relevance guard below).
-    ///    - Terminal-on-anchor → [`Self::finalize_anchor_lost_and_descend`] — anchor loss is uniform
-    ///      across static, mixed, and minted Profiles. Anything else that passes the filter →
-    ///      `drive_burst`.
+    ///    - A descendant's event whose classes — a departure's by [`departure_class`] — the Profile's
+    ///      `events` hold none of drops with `EventClassDropped` BEFORE driving the burst: the class
+    ///      filter sits before dirty-set bumps.
+    ///    - Mask-admitted descendant changes that cannot move the Profile's proof object — boundary
+    ///      Dirs and Dir-METADATA — drop with `EventOutsideProofObject`, departures exempted (the
+    ///      proof-relevance guard below).
+    ///    - A departure at the anchor → [`Self::finalize_anchor_lost_and_descend`] — anchor loss is
+    ///      uniform across static, mixed, and minted Profiles. Anything else that passes the filter
+    ///      → `drive_burst`.
     pub(crate) fn on_fs_event(
         &mut self, resource: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
     ) {
@@ -97,11 +97,16 @@ impl Engine {
         let resource_kind = r.kind_or_file();
 
         let carriers = self.classify_event_carriers(resource);
-        if event.is_identity() {
-            self.depart(&carriers, now, out);
-        } else {
-            self.reobserve(&carriers, out);
-        }
+        let classes = match event {
+            FsEvent::Changed(classes) => {
+                self.reobserve(&carriers, out);
+                classes
+            }
+            FsEvent::Gone(_) => {
+                self.depart(&carriers, now, out);
+                departure_class(resource_kind)
+            }
+        };
 
         // Find covering Profiles (anchor or any covering ancestor). For P4 single-Profile this
         // resolves to 0 or 1; P5 multi-Profile dispatches to each in encounter order.
@@ -121,13 +126,8 @@ impl Engine {
             return;
         }
 
-        // Class-aware routing. The event's class folds once from the head-captured `resource_kind`
-        // (read off the proven-live slot above) and the event; per-Profile dispatch then consults
-        // the Profile's `events` (every Sub on a Profile shares the same mask, so the union is each
-        // Sub's mask).
-        let event_class = fs_event_to_class(event, resource_kind);
-        let is_identity = event.is_identity();
-
+        // Class-aware routing: per-Profile dispatch reads `classes` against the Profile's `events`
+        // (every Sub on a Profile shares the same mask, so the union is each Sub's mask).
         for (profile_id, class) in covering {
             let Some((is_anchor, profile_events)) =
                 self.profiles.get(profile_id).map(|p| (p.resource() == resource, p.events()))
@@ -136,10 +136,10 @@ impl Engine {
             };
 
             // Anchor events bypass the class filter unconditionally (lifecycle: anchor disappearance
-            // recovery, anchor reappearance detection, etc.). Descendant events whose class is not
-            // in the Profile's `events` drop here, before `drive_burst` notes into the pre-fire or
-            // post-fire burst's `dirty`.
-            if !is_anchor && !profile_events.intersects(event_class) {
+            // recovery, anchor reappearance detection, etc.). Descendant events whose classes the
+            // Profile's `events` hold none of drop here, before `drive_burst` notes into the pre-fire
+            // or post-fire burst's `dirty`.
+            if !is_anchor && !profile_events.intersects(classes) {
                 out.diagnostics.push(Diagnostic::EventClassDropped {
                     resource,
                     event,
@@ -163,42 +163,46 @@ impl Engine {
             //   mkdir/rmdir backrefs (`NOTE_LINK`) as STRUCTURE, so dropping Dir-METADATA loses no
             //   structural signal.
             //
-            // Identity events are exempt: a boundary Dir's own identity folds into the proof object
-            // where its parent lists it, so its deletion or rename moves the proof even though churn
-            // inside it cannot. A discovery terminus is the common case — a Dir terminus's deletion
-            // drives the discovery burst beside its parent chain directory's own STRUCTURE event,
-            // while a File terminus's folds to CONTENT and is class-dropped above. Driving a burst
-            // on a proof-irrelevant event could only end in a `nothing_changed` verdict — which a
+            // Departures are exempt: a boundary Dir's own identity folds into the proof object where
+            // its parent lists it, so its deletion or rename moves the proof even though churn inside
+            // it cannot. A discovery terminus is the common case — a Dir terminus's deletion drives
+            // the discovery burst beside its parent chain directory's own STRUCTURE event, while a
+            // File terminus's folds to CONTENT and is class-dropped above. Driving a burst on a
+            // proof-irrelevant event could only end in a `nothing_changed` verdict — which a
             // never-fired Sub converts into a spurious first fire — and the guard sits before
             // `drive_burst`, so post-fire absorbs are equally stopped (a proof-irrelevant event must
             // not extend a settle loop).
-            if !is_anchor && !is_identity {
-                let dir_kinded = matches!(resource_kind, ResourceKind::Dir);
-                if matches!(class, CoverageClass::Boundary)
-                    || (dir_kinded && event_class == ClassSet::METADATA)
-                {
-                    out.diagnostics.push(Diagnostic::EventOutsideProofObject {
-                        resource,
-                        event,
-                        profile: profile_id,
-                    });
-                    continue;
-                }
+            if !is_anchor
+                && matches!(event, FsEvent::Changed(_))
+                && (matches!(class, CoverageClass::Boundary)
+                    || (matches!(resource_kind, ResourceKind::Dir)
+                        && (classes & profile_events) == ClassSet::METADATA))
+            {
+                out.diagnostics.push(Diagnostic::EventOutsideProofObject {
+                    resource,
+                    event,
+                    profile: profile_id,
+                });
+                continue;
             }
 
-            if is_identity && is_anchor {
-                self.finalize_anchor_lost_and_descend(profile_id, out);
-            } else {
-                // ContentChanged/StructureChanged/MetadataChanged anywhere that passes the filter,
-                // or terminal at a covered descendant whose class matches: drive the burst forward.
-                // Descendant terminal events drive the burst; the next probe response reconciles
-                // the slot via the diff-against-prior pass.
-                if self.drive_burst(profile_id, resource, &event_path, now, out) == Driven::Folded {
-                    out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
-                        profile: profile_id,
-                        resource,
-                        event,
-                    });
+            match event {
+                FsEvent::Gone(_) if is_anchor => {
+                    self.finalize_anchor_lost_and_descend(profile_id, out);
+                }
+                // A change that passes the filter, or a covered descendant's departure, drives the
+                // burst; the next probe response reconciles a departed slot through the
+                // diff-against-prior pass.
+                FsEvent::Gone(_) | FsEvent::Changed(_) => {
+                    if self.drive_burst(profile_id, resource, &event_path, now, out)
+                        == Driven::Folded
+                    {
+                        out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
+                            profile: profile_id,
+                            resource,
+                            event,
+                        });
+                    }
                 }
             }
         }
@@ -206,7 +210,7 @@ impl Engine {
 
     /// Re-enter recovery descent for a [`ProfileState::Parked`] Profile — the single park exit every
     /// recovery trigger converges on: the event-scan arm of [`Self::classify_event_carriers`] (a
-    /// `StructureChanged` at `watch_root_parent` or at the co-claimed anchor slot),
+    /// `structure` change at `watch_root_parent` or at the co-claimed anchor slot),
     /// `on_sensor_overflow`'s Parked arm, and `join_profile`'s `Join::Parked` re-arm. **Every park
     /// exit is a descent entry, never a Seed** — a parked anchor may be gone or refused, so its exit
     /// probes for it first, and only the descent's terminus, finding it, runs the tail that
@@ -1230,7 +1234,7 @@ impl Engine {
     ///
     /// **`watch_root_parent` is intentionally preserved.** It is both the descent prefix the
     /// observed-loss wrapper re-enters against immediately, and — for the parked terminals — the
-    /// channel through which a later parent `StructureChanged` re-enters descent
+    /// channel through which a later `structure` change at the parent re-enters descent
     /// (`start_pending_recovery`); releasing it here would close recovery in both shapes. The
     /// contribution is released only when the Profile itself reaps (`reap_profile` →
     /// `release_watch_root_parent_claim`). Sibling helpers — anchor, descendants, descent prefix —
@@ -1336,7 +1340,7 @@ impl Engine {
     ///
     /// The park is the typed home of "anchorless, awaiting recovery or operator action": the Profile
     /// leaves every burst-routing surface (`covering_profiles` filters `Parked`) and gains the
-    /// recovery doors — a `StructureChanged` at `watch_root_parent` or at the co-claimed anchor slot,
+    /// recovery doors — a `structure` change at `watch_root_parent` or at the co-claimed anchor slot,
     /// a sensor overflow, an operator re-attach — each re-entering descent, never a Seed.
     pub(crate) fn finalize_anchor_lost_and_park(
         &mut self, profile_id: ProfileId, out: &mut StepOutput,
@@ -3010,33 +3014,10 @@ enum CompletionRoute {
     Diagnose,
 }
 
-/// Event-class assignment. Maps an [`FsEvent`] + the resource's [`ResourceKind`] to the [`ClassSet`]
-/// bit it represents.
-///
-/// Non-terminal events have a fixed class regardless of kind:
-/// - [`FsEvent::ContentChanged`] → [`ClassSet::CONTENT`]
-/// - [`FsEvent::MetadataChanged`] → [`ClassSet::METADATA`]
-/// - [`FsEvent::StructureChanged`] → [`ClassSet::STRUCTURE`]
-///
-/// Identity events ([`FsEvent::Removed`] / [`FsEvent::Renamed`] / [`FsEvent::Revoked`]) fold by kind:
-/// - `Dir` → [`ClassSet::STRUCTURE`] (the directory's place in its parent changed).
-/// - `File` (and `Unknown` via [`ResourceKind::effective`]) → [`ClassSet::CONTENT`] (the file's
-///   identity changed — kqexec mapping).
-///
-/// Pure / `const fn`; consulted at the entry filter in [`Engine::on_fs_event`].
-const fn fs_event_to_class(event: FsEvent, kind: ResourceKind) -> ClassSet {
-    match event {
-        FsEvent::ContentChanged => ClassSet::CONTENT,
-        FsEvent::MetadataChanged => ClassSet::METADATA,
-        FsEvent::StructureChanged => ClassSet::STRUCTURE,
-        FsEvent::Removed | FsEvent::Renamed | FsEvent::Revoked => {
-            if matches!(kind.effective(), ResourceKind::Dir) {
-                ClassSet::STRUCTURE
-            } else {
-                ClassSet::CONTENT
-            }
-        }
-    }
+/// The class a departure from a slot of `kind` is filtered by, as [`ClassSet`] defines it: a
+/// directory's place in its parent changed, `structure`; a file's identity changed, `content`.
+const fn departure_class(kind: ResourceKind) -> ClassSet {
+    if matches!(kind, ResourceKind::Dir) { ClassSet::STRUCTURE } else { ClassSet::CONTENT }
 }
 
 #[cfg(test)]

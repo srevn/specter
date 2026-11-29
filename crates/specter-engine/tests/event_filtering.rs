@@ -10,9 +10,9 @@
 
 use specter_core::testkit::{covered, dir_snap, dir_snap_nested, proven};
 use specter_core::{
-    AnchorClaim, BurstFinish, ClassSet, DedupKey, Diagnostic, DirMeta, DirSnapshot, EntryKind,
-    FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, WatchOp,
+    AnchorClaim, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta, DirSnapshot,
+    EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -248,13 +248,13 @@ fn it_ef_2b_profile_events_invariant_across_sub_attach_detach() {
 
 #[test]
 fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
-    // Concrete chmod scenario: Sub A wants CONTENT, Sub B wants METADATA. After a `MetadataChanged`
+    // Concrete chmod scenario: Sub A wants CONTENT, Sub B wants METADATA. After a `metadata` change
     // at the anchor, Profile B drives a burst; Profile A's class filter would drop it… EXCEPT anchor
     // events bypass the filter unconditionally. So both Profiles drive bursts — the differentiation
     // happens at probe time / dedup, not at routing.
     //
     // This test pins the routing semantics (both Profiles get the event because of the anchor-bypass)
-    // and the registration semantics (METADATA-only kernel mask wouldn't even fire MetadataChanged
+    // and the registration semantics (METADATA-only kernel mask wouldn't even fire a metadata change
     // for the CONTENT Sub if the class filter applied — but it doesn't, due to the anchor-bypass).
     //
     // The descendant case (where the filter DOES apply) is covered in
@@ -287,10 +287,12 @@ fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
     let _ = seed_to_idle(&mut e, pid_a, &snap, t0_a);
     let _ = seed_to_idle(&mut e, pid_b, &snap, t0_b);
 
-    // MetadataChanged at the anchor — anchor events bypass class filter for both Profiles. Both
+    // A metadata change at the anchor — anchor events bypass class filter for both Profiles. Both
     // should drive bursts.
-    let out =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::MetadataChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::METADATA) },
+        Instant::now(),
+    );
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
         "anchor events bypass class filter for ALL covering Profiles",
@@ -300,7 +302,7 @@ fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
     for pid in [pid_a, pid_b] {
         assert!(
             matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)),
-            "anchor MetadataChanged drives a burst on Profile {pid:?} regardless of mask",
+            "anchor metadata change drives a burst on Profile {pid:?} regardless of mask",
         );
     }
 }
@@ -399,7 +401,10 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
     // `Removed` on the anchor (a Dir) folds to STRUCTURE — not in mask. Without the anchor-bypass,
     // this event would drop with EventClassDropped. With the anchor-bypass, it routes through
     // on_anchor_terminal_event.
-    let out = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
         "anchor terminal events bypass the class filter",
@@ -428,12 +433,11 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-6 — `MetadataChanged` on a CONTENT-only Sub does not fire
+// IT-EF-6 — a `metadata` change on a CONTENT-only Sub does not fire
 //
-// Descendant `MetadataChanged` events on a Sub whose mask excludes METADATA drop with
-// `EventClassDropped` and do NOT extend the pre-fire or post-fire burst's `dirty` provenance (the
-// class filter sits before dirty-provenance notes). The Profile remains in its prior state; no Effect
-// emerges.
+// Descendant `metadata` changes on a Sub whose mask excludes METADATA drop with `EventClassDropped`
+// and do NOT extend the pre-fire or post-fire burst's `dirty` provenance (the class filter sits
+// before dirty-provenance notes). The Profile remains in its prior state; no Effect emerges.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -463,9 +467,11 @@ fn it_ef_6_descendant_metadata_drops_on_content_only_sub() {
         .unwrap()
         .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
 
-    // chmod on the descendant file → MetadataChanged.
-    let out =
-        e.step(Input::FsEvent { resource: child, event: FsEvent::MetadataChanged }, Instant::now());
+    // chmod on the descendant file → a metadata change.
+    let out = e.step(
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
+        Instant::now(),
+    );
 
     // The class filter drops with EventClassDropped.
     assert!(
@@ -473,11 +479,11 @@ fn it_ef_6_descendant_metadata_drops_on_content_only_sub() {
             d,
             Diagnostic::EventClassDropped {
                 resource,
-                event: FsEvent::MetadataChanged,
+                event: FsEvent::Changed(ClassSet::METADATA),
                 profile,
             } if *resource == child && *profile == pid,
         )),
-        "MetadataChanged on a CONTENT-only Sub's descendant must drop with EventClassDropped",
+        "a metadata change on a CONTENT-only Sub's descendant must drop with EventClassDropped",
     );
 
     // No state mutation: Profile remains Idle; no probe queued, no Effect.
@@ -491,7 +497,7 @@ fn it_ef_6_descendant_metadata_drops_on_content_only_sub() {
 
 #[test]
 fn it_ef_6_descendant_content_changed_drives_burst_on_content_sub() {
-    // Positive control: ContentChanged on a descendant of a CONTENT-only Sub DOES drive the burst
+    // Positive control: a content change on a descendant of a CONTENT-only Sub DOES drive the burst
     // (CONTENT class matches mask).
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
@@ -516,12 +522,51 @@ fn it_ef_6_descendant_content_changed_drives_burst_on_content_sub() {
         .unwrap()
         .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
 
-    let _ =
-        e.step(Input::FsEvent { resource: child, event: FsEvent::ContentChanged }, Instant::now());
+    let _ = e.step(
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
+        Instant::now(),
+    );
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)),
-        "ContentChanged on a CONTENT-class child drives a burst",
+        "a content change on a CONTENT-class child drives a burst",
     );
+}
+
+/// Two watches on one directory, of a `content` and a `metadata` mask, share each file's slot, whose
+/// watch registers both. A change in both classes drives both Profiles; a change in one drives only
+/// the Profile whose mask holds it, and the other drops it.
+#[test]
+fn it_ef_6_two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
+    let heard = |event: FsEvent| {
+        let mut e = Engine::new();
+        let root = anchor_dir(&mut e, "src");
+        let t0 = Instant::now();
+        let scan = SubtreeScan::builder().build();
+        let snap = dir_snap(&[("f", EntryKind::File, 1)]);
+        let profiles = [("content", ClassSet::CONTENT), ("metadata", ClassSet::METADATA)].map(
+            |(name, mask)| {
+                let at = SubAttachAnchor::Resource(root);
+                let (_, pid, _) =
+                    attach_returning(&mut e, name, at, scan.clone(), mask, MAX_SETTLE, t0);
+                let _ = seed_to_idle(&mut e, pid, &snap, t0);
+                pid
+            },
+        );
+        let f = e.tree().lookup(Some(root), "f").expect("the file's slot, the two Profiles' own");
+        let out = e.step(Input::FsEvent { resource: f, event }, t0 + SETTLE);
+        profiles.map(|pid| {
+            let dropped = out.diagnostics.iter().any(
+                |d| matches!(d, Diagnostic::EventClassDropped { profile, .. } if *profile == pid),
+            );
+            let driven =
+                matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _));
+            assert_ne!(dropped, driven, "{pid:?} neither drops nor drives {event:?}");
+            driven
+        })
+    };
+    assert_eq!(heard(FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA)), [true, true]);
+    assert_eq!(heard(FsEvent::Changed(ClassSet::METADATA)), [false, true]);
+    assert_eq!(heard(FsEvent::Changed(ClassSet::CONTENT)), [true, false]);
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -555,7 +600,7 @@ fn it_ef_7_dir_metadata_drops_outside_proof_object() {
     // `chmod` on the covered, descended-into directory: METADATA at sub's own FD (an Interior Dir
     // keeps its watch). The mask admits METADATA, but no proof object folds directory metadata.
     let out = e.step(
-        Input::FsEvent { resource: sub, event: FsEvent::MetadataChanged },
+        Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::METADATA) },
         seeded_at + SETTLE,
     );
     assert!(
@@ -563,7 +608,7 @@ fn it_ef_7_dir_metadata_drops_outside_proof_object() {
             d,
             Diagnostic::EventOutsideProofObject {
                 resource,
-                event: FsEvent::MetadataChanged,
+                event: FsEvent::Changed(ClassSet::METADATA),
                 profile,
             } if *resource == sub && *profile == pid,
         )),
@@ -613,7 +658,7 @@ fn it_ef_7_boundary_dir_structure_drops_for_outer_profile_via_co_located_demand(
     let inner_seeded = seed_to_idle(&mut e, inner, &dir_snap(&[]), outer_seeded);
 
     let out = e.step(
-        Input::FsEvent { resource: sub, event: FsEvent::StructureChanged },
+        Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         inner_seeded + SETTLE,
     );
     assert!(
@@ -662,7 +707,7 @@ fn it_ef_7_boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
     );
 
     let out = e.step(
-        Input::FsEvent { resource: sub, event: FsEvent::StructureChanged },
+        Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         seeded_at + SETTLE,
     );
     assert!(
@@ -896,8 +941,11 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
         at,
     );
 
-    // Step 3: StructureChanged at watch_root_parent triggers recovery.
-    e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, Instant::now());
+    // Step 3: a structure change at watch_root_parent triggers recovery.
+    e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        Instant::now(),
+    );
 
     // Profile is Pending now. anchor_claim must be None (the trichotomy invariant).
     let p = e.profiles().get(pid).expect("Profile alive");
@@ -1008,7 +1056,7 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
 
     // Drive a Standard burst.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Detach mid-burst to set reap_pending.
     let _ = e.step(Input::DetachSub(sid), Instant::now());
@@ -1051,7 +1099,7 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
     let (root, _child, sid, pid) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
@@ -1089,7 +1137,7 @@ fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceI
     let (root, _child, sid, pid) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
@@ -1129,17 +1177,17 @@ fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceI
 
 #[test]
 fn anchor_terminal_removed_with_reap_pending_active_burst_no_double_release() {
-    drive_anchor_terminal_with_reap_pending(FsEvent::Removed);
+    drive_anchor_terminal_with_reap_pending(FsEvent::Gone(Departure::Removed));
 }
 
 #[test]
 fn anchor_terminal_renamed_with_reap_pending_active_burst_no_double_release() {
-    drive_anchor_terminal_with_reap_pending(FsEvent::Renamed);
+    drive_anchor_terminal_with_reap_pending(FsEvent::Gone(Departure::Renamed));
 }
 
 #[test]
 fn anchor_terminal_revoked_with_reap_pending_active_burst_no_double_release() {
-    drive_anchor_terminal_with_reap_pending(FsEvent::Revoked);
+    drive_anchor_terminal_with_reap_pending(FsEvent::Gone(Departure::Revoked));
 }
 
 #[test]
@@ -1189,7 +1237,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 
     // Kick off a Standard burst on P.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     // Detach P to set reap_pending. Q stays alive.
     let _ = e.step(Input::DetachSub(sid_p), Instant::now());
     assert!(matches!(
@@ -1205,9 +1253,10 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // FsEvent::Removed at root: covering_profiles returns [P, Q], each routes through
+    // A `Removed` departure at root: covering_profiles returns [P, Q], each routes through
     // finalize_anchor_lost.
-    let out = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, t2);
+    let out =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, t2);
 
     // P reaped; Q survives with anchor_claim cleared. Q's anchor is a root (no parent), so the loss
     // wrapper's fallback parks it.
@@ -1326,7 +1375,7 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
 
     // Drive a Standard burst.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
@@ -1369,7 +1418,10 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     let mut e = Engine::new();
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 
-    let out = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
 
     // After Removed at the root anchor: no recovery parent, so the loss wrapper's fallback parks
     // the Profile; anchor_claim cleared to None, current taken by release_descendant_claim, child
@@ -1396,7 +1448,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // populated by the pre-fire `dispatch_quiescence_ok` `StandardFire` graft (`apply_snapshot`)
     // and contains the covered descendants. The rebase-failure path must release them too.
     //
-    // Lifecycle: Idle → ContentChanged at root → Active(Verifying) → ProbeResponse::Ok (stable, same
+    // Lifecycle: Idle → content change at root → Active(Verifying) → ProbeResponse::Ok (stable, same
     // snapshot) → emit_effects (one Effect for the SubtreeRoot Sub) → Active(Awaiting) →
     // EffectComplete::Ok → Active(Rebasing) directly (probe-first; the WholeSubtree rebase probe is
     // minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
@@ -1405,7 +1457,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
@@ -1525,7 +1577,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     // is gone, but Q's stays. P's release_descendant_claim walks P's current and decrements subdir's
     // contribution; Q's contribution is preserved.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let _ = e.step(Input::DetachSub(sid_p), Instant::now());
 
     let t2 = t1 + SETTLE * 2;
@@ -1618,7 +1670,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
 
     // Drive P's Standard burst to Verifying.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let correlation = e.pending_probe_for(pid_p).expect("P probe in flight");

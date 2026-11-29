@@ -56,7 +56,8 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let storm_count = 8;
     for k in 0..storm_count {
         let t = storm_start + storm_step * k;
-        let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t);
+        let _ =
+            e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
     }
     let last_event = storm_start + storm_step * (storm_count - 1);
 
@@ -155,7 +156,8 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
 
     // Kick off a Standard burst with one event, rebased past the Seed-establishment window.
     let t_event = seed_settled + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t_event);
+    let _ =
+        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
 
     // Three consecutive `ProofAuthority::Undischarged` !terminal probe responses (each folding to
     // `QuiescenceVerdict::Retry`). After each, the next probe should fire at `last_response +

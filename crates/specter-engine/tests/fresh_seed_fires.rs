@@ -96,7 +96,7 @@ fn seed_cycle(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Insta
 fn drive_standard_fire_once(
     e: &mut Engine, pid: ProfileId, r: ResourceId, snap_new: &Arc<DirSnapshot>, t0: Instant,
 ) {
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t0);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
     // The verify response against the seed baseline fires directly on its first Authoritative sample.
     // The drain loop is defensive in case the first response routes through a
     // `QuiescenceVerdict::Retry`.
@@ -197,12 +197,12 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     );
     assert!(!e.profiles().get(pid).unwrap().baseline_is_some(), "fresh attach has no baseline yet");
 
-    // Witness real activity: an anchor ContentChanged during the cold-arm Verifying phase. Anchor
+    // Witness real activity: an anchor content change during the cold-arm Verifying phase. Anchor
     // events bypass the class filter, so the NO_EVENTS mask still routes it through
     // `event_drives_batching`, which Cancels the cold-arm verify slot and reschedules Batching with
     // the trigger in `dirty`.
     let act_out = e.step(
-        Input::FsEvent { resource: r, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
         now + Duration::from_millis(1),
     );
     assert!(
@@ -268,8 +268,8 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
 /// (no per-file FDs wired, and the per-Profile class filter drops descendant CONTENT events even if
 /// they arrived), so settle-window silence is **not** a quiescence witness — the burst owes the
 /// hash-equality channel for fire-bearing consequences. Anchor events bypass the class filter, so a
-/// single anchor `FsEvent::ContentChanged` Cancels the cold-arm verify slot and re-enters Batching
-/// with `dirty` non-empty — a triggered (not cold) Seed whose `owes_proof_from` is `true`.
+/// single anchor `content` change Cancels the cold-arm verify slot and re-enters Batching with
+/// `dirty` non-empty — a triggered (not cold) Seed whose `owes_proof_from` is `true`.
 ///
 /// The three settle-spaced samples: read1=S1 (prior None ⇒ Retry, carrier := hash(S1)), read2=S2 ≠
 /// S1 (prior hash(S1) ⇒ Retry, carrier := hash(S2)), read3=S2 (prior hash(S2) ⇒ Stable ⇒ fire).
@@ -284,7 +284,7 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     // cold-arm verify slot, re-enters Batching with `dirty` non-empty (triggered Seed — owes a
     // quiescence proof).
     e.step(
-        Input::FsEvent { resource: r, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
         now + Duration::from_millis(1),
     );
     assert!(
@@ -396,8 +396,10 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
     // A single FsEvent: Idle + !baseline ⇒ `start_seed_burst` (a fresh Seed). The trigger is recorded
     // in `dirty`, so this fresh-with-activity Seed fires one Effect at its stable verdict.
     let trigger_at = now + MAX_SETTLE + Duration::from_millis(3);
-    let trig_out =
-        e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, trigger_at);
+    let trig_out = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
+        trigger_at,
+    );
     assert!(trig_out.effects().is_empty(), "the bare trigger event does not itself fire");
     assert!(
         matches!(
@@ -484,7 +486,10 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
     // Child enters an Active Standard burst (FsEvent at its anchor), then advance it to Verifying
     // so it parks (no expirable settle timer) and keeps gating the parent.
     let t_child_burst = child_at + Duration::from_millis(5);
-    e.step(Input::FsEvent { resource: foo, event: FsEvent::ContentChanged }, t_child_burst);
+    e.step(
+        Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::CONTENT) },
+        t_child_burst,
+    );
     let child_settle = batching_settle_id(&e, pid_child);
     e.step(
         Input::TimerExpired { profile: pid_child, kind: TimerKind::Settle, id: child_settle },
@@ -495,10 +500,13 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         "child is mid-Standard-burst and gates the parent",
     );
 
-    // The parent witnesses activity (anchor ContentChanged during its Seed Batching), then its verify
+    // The parent witnesses activity (anchor content change during its Seed Batching), then its verify
     // is driven to Stable while the child gates.
     let t_parent_act = t_child_burst + SETTLE + Duration::from_millis(1);
-    e.step(Input::FsEvent { resource: src, event: FsEvent::ContentChanged }, t_parent_act);
+    e.step(
+        Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) },
+        t_parent_act,
+    );
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),

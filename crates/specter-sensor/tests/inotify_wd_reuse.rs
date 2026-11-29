@@ -88,8 +88,10 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
             assert_ne!(*rid, r_old, "cycle {cycle}: event {event:?} attributed to unwatched r_old");
         }
         assert!(
-            evs.iter().any(|(rid, e)| *rid == r_new && *e == FsEvent::ContentChanged),
-            "cycle {cycle}: post-rewatch write must deliver ContentChanged to r_new; got {evs:?}"
+            evs.iter().any(|(rid, e)| {
+                *rid == r_new && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+            }),
+            "cycle {cycle}: post-rewatch write must deliver a content change to r_new; got {evs:?}"
         );
 
         w.unwatch(r_new);
@@ -129,7 +131,7 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
     assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-rm re-watch: {rewatch:?}");
 
-    // Drain pending events. The pre-rm queued event must NOT surface as `r_new`'s `ContentChanged`.
+    // Drain pending events. The pre-rm queued event must NOT surface as `r_new`'s `content` change.
     // The `IN_IGNORED` for r_old's wd will also be in the queue, and ends its release.
     let evs = drain_for(&mut w, Duration::from_millis(200));
     assert!(
@@ -146,14 +148,16 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     let mut saw_new = false;
     while Instant::now() < deadline && !saw_new {
         let evs = drain_for(&mut w, Duration::from_millis(50));
-        if evs.iter().any(|(rid, e)| *rid == r_new && *e == FsEvent::ContentChanged) {
+        if evs.iter().any(|(rid, e)| {
+            *rid == r_new && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+        }) {
             saw_new = true;
         }
         for (rid, _) in evs {
             assert_ne!(rid, r_old, "post-rewatch fresh write fired on r_old");
         }
     }
-    assert!(saw_new, "fresh write on r_new must deliver ContentChanged");
+    assert!(saw_new, "fresh write on r_new must deliver a content change");
 
     drop(w);
 }

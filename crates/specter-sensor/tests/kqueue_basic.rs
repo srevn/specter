@@ -6,9 +6,9 @@
 //! class-aware mapping):
 //! - Terminal events (`Removed`, `Renamed`, `Revoked`) work with `EMPTY` because `IDENTITY_FLOOR =
 //!   NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE` is OR-ed onto every registration.
-//! - `StructureChanged` on a Dir needs [`ClassSet::STRUCTURE`].
-//! - `ContentChanged` on a File needs [`ClassSet::CONTENT`].
-//! - `MetadataChanged` needs [`ClassSet::METADATA`].
+//! - A `structure` change on a Dir needs [`ClassSet::STRUCTURE`].
+//! - A `content` change on a File needs [`ClassSet::CONTENT`].
+//! - A `metadata` change needs [`ClassSet::METADATA`].
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
 // allocation. Required here because the helper reuses the same buffer across the drain-loop's
@@ -19,7 +19,7 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure, WatcherEvent};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
@@ -109,6 +109,12 @@ fn fresh_id(sm: &mut SlotMap<ResourceId, ()>) -> ResourceId {
     sm.insert(())
 }
 
+/// Whether `e` is a change in `class`. A real watcher's set holds whatever else the slot's classes
+/// caught with it, so a test asks for the class it provoked, not the whole set.
+const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
+    matches!(e, FsEvent::Changed(classes) if classes.contains(class))
+}
+
 #[test]
 fn watch_dir_observes_structure_changed_on_create() {
     let tmp = TempDir::new().unwrap();
@@ -124,12 +130,12 @@ fn watch_dir_observes_structure_changed_on_create() {
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_dir && *e == FsEvent::StructureChanged,
+        |(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_dir && *e == FsEvent::StructureChanged),
-        "expected StructureChanged on dir, got {out:?}"
+        out.iter().any(|(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE)),
+        "expected a structure change on dir, got {out:?}"
     );
 
     drop(w);
@@ -151,12 +157,12 @@ fn watch_file_observes_content_changed_on_write() {
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::ContentChanged,
+        |(r, e)| *r == r_file && changed_in(*e, ClassSet::CONTENT),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::ContentChanged),
-        "expected ContentChanged on file, got {out:?}"
+        out.iter().any(|(r, e)| *r == r_file && changed_in(*e, ClassSet::CONTENT)),
+        "expected a content change on file, got {out:?}"
     );
 
     drop(w);
@@ -179,11 +185,11 @@ fn watch_file_observes_removed_on_unlink() {
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::Removed,
+        |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Removed),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::Removed),
+        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Removed)),
         "expected Removed on file, got {out:?}"
     );
 
@@ -208,11 +214,11 @@ fn watch_file_observes_renamed_on_rename() {
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::Renamed,
+        |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Renamed),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::Renamed),
+        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Renamed)),
         "expected Renamed on file, got {out:?}"
     );
 
@@ -237,12 +243,12 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::MetadataChanged,
+        |(r, e)| *r == r_file && changed_in(*e, ClassSet::METADATA),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::MetadataChanged),
-        "expected MetadataChanged on file, got {out:?}"
+        out.iter().any(|(r, e)| *r == r_file && changed_in(*e, ClassSet::METADATA)),
+        "expected a metadata change on file, got {out:?}"
     );
 
     drop(w);

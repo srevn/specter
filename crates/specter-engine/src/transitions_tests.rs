@@ -22,14 +22,14 @@ use specter_core::program::SpawnBody;
 use specter_core::testkit::{MockSensor, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, BurstFinish, BurstIntent,
-    CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, DescentWitness,
-    Diagnostic, DirChild, DirMeta, DirSnapshot, DirtyProvenance, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
-    OverflowScope, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot, ProfileState,
-    ProofAuthority, ProofObligation, QuiescenceVerdict, ResourceId, ResourceKind, ResourceRole,
-    StableReason, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubtreeScan,
-    Termination, TimerKind, TreeSnapshot, WatchOp,
+    CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
+    DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, DirtyProvenance, Effect,
+    EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity,
+    Input, LeafEntry, OverflowScope, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot,
+    ProfileState, ProofAuthority, ProofObligation, QuiescenceVerdict, ResourceId, ResourceKind,
+    ResourceRole, StableReason, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
+    SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -512,7 +512,7 @@ fn kind_mismatched_response_routes_through_finalize_anchor_lost_debug() {
     // Drive a Standard burst (FsEvent at the anchor) and let the settle timer fire so a Verifying
     // probe is in flight.
     at += SETTLE;
-    let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::MetadataChanged }, at);
+    let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::METADATA) }, at);
     let settle_at = at + SETTLE;
     while let Some(entry) = e.pop_expired(settle_at) {
         e.step(
@@ -714,7 +714,7 @@ fn standard_burst_stable_emits_effect_and_awaits() {
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
     // FsEvent at anchor → Standard Settling.
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     // Settle fires.
     while let Some(entry) = e.pop_expired(now + SETTLE) {
         e.step(
@@ -810,7 +810,7 @@ fn b1_dedup_fresh_sub_fires_on_phantom_standard_burst() {
     // compares the response against `current.subtree_at(target)`, which equals baseline immediately
     // post-Seed.
     let now = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     while let Some(entry) = e.pop_expired(now + SETTLE) {
         e.step(
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
@@ -891,7 +891,10 @@ fn emit_effects_subtree_root_uses_parent_dir_for_file_profile() {
     // Standard burst with the same snap (stable). Start it after the Seed pin so the timeline stays
     // monotonic.
     let t1 = now + SETTLE * 3;
-    e.step(Input::FsEvent { resource: file_anchor, event: FsEvent::ContentChanged }, t1);
+    e.step(
+        Input::FsEvent { resource: file_anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
+        t1,
+    );
     let t2 = t1 + SETTLE * 2;
     while let Some(entry) = e.pop_expired(t2) {
         e.step(Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id }, t2);
@@ -967,7 +970,10 @@ fn standard_burst_on_file_anchor_targets_anchor_not_parent_dir() {
     // settle-timer expiry step. Start it after the Seed burst's two settle windows (monotonic
     // timeline).
     let t1 = now + SETTLE * 3;
-    e.step(Input::FsEvent { resource: file_anchor, event: FsEvent::ContentChanged }, t1);
+    e.step(
+        Input::FsEvent { resource: file_anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
+        t1,
+    );
     let t2 = t1 + SETTLE * 2;
     let mut probe_request: Option<ProbeRequest> = None;
     while let Some(entry) = e.pop_expired(t2) {
@@ -1039,7 +1045,7 @@ fn standard_burst_force_fires_on_max_settle() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     // Burst deadline fires before settle.
     let deadline = now + MAX_SETTLE + Duration::from_millis(1);
     while let Some(entry) = e.pop_expired(deadline) {
@@ -1086,8 +1092,10 @@ fn fs_event_content_changed_during_seed_probing_preserves_intent() {
     // in flight, then inject an FsEvent — it should cancel that probe and return to Active(Seed
     // Batching) with the Seed intent preserved.
     assert_seed_verifying(&e);
-    let out =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+        Instant::now(),
+    );
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
         _ => panic!(),
@@ -1109,8 +1117,10 @@ fn event_drives_batching_clears_pending_probe() {
     assert_seed_verifying(&e);
     assert!(e.pending_probe_for(pid).is_some(), "Seed probe in flight after settle expiry");
 
-    let _ =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, Instant::now());
+    let _ = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+        Instant::now(),
+    );
 
     assert!(
         e.pending_probe_for(pid).is_none(),
@@ -1148,7 +1158,8 @@ fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
     let sample = || dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
 
     // Idle → Batching on the driving event.
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::ContentChanged }, t0);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
 
     // Batching → Verifying (#1) via settle expiry.
     let t1 = t0 + SETTLE * 2;
@@ -1188,7 +1199,8 @@ fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
 
     // FsEvent during Verifying ⇒ event_drives_batching cancels the probe and re-Batches. The carrier
     // (Some(H)) must ride through this swap.
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::ContentChanged }, t2);
+    let _ =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
     assert!(
         matches!(
             e.profiles.get(pid).unwrap().state(),
@@ -1240,7 +1252,10 @@ fn finalize_anchor_lost_during_verifying_clears_pending_probe() {
     assert_seed_verifying(&e);
     assert!(e.pending_probe_for(pid).is_some(), "Seed probe in flight after settle expiry");
 
-    let out = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
 
     assert!(
         e.pending_probe_for(pid).is_none(),
@@ -1294,28 +1309,30 @@ fn stale_probe_response_emits_exactly_one_diagnostic() {
 }
 
 /// Anchor events bypass the class filter unconditionally. Profile has events = EMPTY (nothing in
-/// the mask); a `MetadataChanged` at the anchor still drives the lifecycle path (burst start), and
+/// the mask); a `metadata` change at the anchor still drives the lifecycle path (burst start), and
 /// no `EventClassDropped` is emitted. This guards the lifecycle-continuity invariant: anchor events
 /// never get filtered out by user mask choice.
 #[test]
 fn fs_event_metadatachanged_at_anchor_bypasses_class_filter() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
-    let out =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::MetadataChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::METADATA) },
+        Instant::now(),
+    );
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
         "anchor events bypass the class filter",
     );
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Active(_, _)),
-        "MetadataChanged at the anchor drives a burst even on EMPTY mask",
+        "a metadata change at the anchor drives a burst even on EMPTY mask",
     );
 }
 
 /// Descendant events whose class is not in the covering Profile's `events_union` drop with
 /// `EventClassDropped` BEFORE driving the burst. Profile has events = EMPTY ⇒
-/// `intersects(any_class) == false`, so a `MetadataChanged` on a covered descendant drops cleanly
+/// `intersects(any_class) == false`, so a `metadata` change on a covered descendant drops cleanly
 /// without state mutation.
 #[test]
 fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
@@ -1332,21 +1349,23 @@ fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
         .unwrap()
         .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
 
-    let out =
-        e.step(Input::FsEvent { resource: child, event: FsEvent::MetadataChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
+        Instant::now(),
+    );
     let has_class_drop = out.diagnostics.iter().any(|d| {
         matches!(
             d,
             Diagnostic::EventClassDropped {
                 resource,
-                event: FsEvent::MetadataChanged,
+                event: FsEvent::Changed(ClassSet::METADATA),
                 profile,
             } if *resource == child && *profile == pid,
         )
     });
     assert!(
         has_class_drop,
-        "descendant MetadataChanged drops with EventClassDropped on EMPTY mask",
+        "descendant metadata change drops with EventClassDropped on EMPTY mask",
     );
     // No `MetadataChangedIgnored` lingers — the variant was deleted. No state mutation: the filter
     // `continue`s before drive_burst.
@@ -1385,11 +1404,13 @@ fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
         .unwrap()
         .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::STRUCTURE);
 
-    let out = e.step(Input::FsEvent { resource: child, event: FsEvent::Removed }, Instant::now());
-    let has_class_drop = out
-        .diagnostics
-        .iter()
-        .any(|d| matches!(d, Diagnostic::EventClassDropped { event: FsEvent::Removed, .. }));
+    let out = e.step(
+        Input::FsEvent { resource: child, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
+    let has_class_drop = out.diagnostics.iter().any(|d| {
+        matches!(d, Diagnostic::EventClassDropped { event: FsEvent::Gone(Departure::Removed), .. })
+    });
     assert!(
         has_class_drop,
         "Removed on a descendant File folds to CONTENT and drops on STRUCTURE-only mask",
@@ -1415,7 +1436,10 @@ fn fs_event_anchor_terminal_bypasses_class_filter() {
         "anchor_claim set to Held after attach_sub_inner",
     );
 
-    let out = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
         "anchor terminal events bypass the class filter",
@@ -1437,8 +1461,10 @@ fn fs_event_anchor_terminal_bypasses_class_filter() {
 fn fs_event_for_unwatched_resource_emits_diagnostic() {
     let mut e = Engine::new();
     let r = e.tree.ensure_root("ghost", ResourceRole::User);
-    let out =
-        e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
+        Instant::now(),
+    );
     let has_diag =
         out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventOnUnwatchedResource { .. }));
     assert!(has_diag);
@@ -1446,7 +1472,7 @@ fn fs_event_for_unwatched_resource_emits_diagnostic() {
 
 #[test]
 fn fs_event_at_watched_resource_with_no_consumer_emits_event_no_consumer_not_unwatched() {
-    // A WatchRootParent fires `StructureChanged` (e.g., a sibling directory was created / renamed)
+    // A WatchRootParent fires a `structure` change (e.g., a sibling directory was created / renamed)
     // and no Profile in the engine cares. The event must NOT be diagnosed as "unwatched resource" —
     // the Resource IS Watched. The new `EventNoConsumer` variant signals this benign case so the
     // bin can log it at TRACE rather than WARN.
@@ -1460,8 +1486,10 @@ fn fs_event_at_watched_resource_with_no_consumer_emits_event_no_consumer_not_unw
         ClassSet::STRUCTURE,
     );
 
-    let out =
-        e.step(Input::FsEvent { resource: r, event: FsEvent::StructureChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        Instant::now(),
+    );
 
     let no_consumer =
         out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventNoConsumer { .. }));
@@ -1477,10 +1505,11 @@ fn fs_event_removed_at_anchor_active_terminates() {
     complete_seed_burst(&mut e, pid);
     // Drive a Standard burst.
     let now = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Active(_, _)));
     // Now Removed at anchor → terminate.
-    let out = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, now);
+    let out =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
     let p = e.profiles.get(pid).unwrap();
     // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
     assert!(matches!(p.state(), ProfileState::Parked));
@@ -1494,8 +1523,8 @@ fn fs_event_removed_at_anchor_active_terminates() {
 
 #[test]
 fn fs_event_removed_at_anchor_idle_releases_watch_and_clears_baseline() {
-    // FsEvent: Removed/Renamed/Revoked on an idle-but-anchored profile transitions idempotently. We
-    // additionally release the watch contribution and drop baseline/current — they refer to a
+    // A departure (Removed/Renamed/Revoked) on an idle-but-anchored profile transitions idempotently.
+    // We additionally release the watch contribution and drop baseline/current — they refer to a
     // now-vanished slot. This root anchor has no recovery parent, so the loss wrapper's fallback
     // parks the Profile; the `Parked` state is what the event-scan recovery arm selects on later
     // activity at the slot.
@@ -1504,7 +1533,10 @@ fn fs_event_removed_at_anchor_idle_releases_watch_and_clears_baseline() {
     assert_eq!(e.tree.get(root).unwrap().watch_demand(), 1);
     assert!(e.profiles.get(pid).unwrap().current().is_some());
 
-    let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    let _ = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
 
     // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
     assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Parked));
@@ -1552,7 +1584,10 @@ fn count_gate_zero_iff_no_carrier_and_anchor_loss_while_idle_balances_nonsteady(
     // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor has
     // no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that must move
     // the count 0 → 1.
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
 
     {
         let p = e.profiles().get(pid).unwrap();
@@ -1576,7 +1611,7 @@ fn timer_expired_settle_in_settling_transitions_to_probing() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     // Pop the settle timer.
     let entry = e.pop_expired(now + SETTLE).expect("settle timer ready");
     let out = e.step(
@@ -1605,7 +1640,8 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
     let t0 = Instant::now();
 
     // First anchor event opens the Standard burst (Idle → Batching).
-    let out_a = e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t0);
+    let out_a =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
     assert!(
         matches!(
             e.profiles.get(pid).unwrap().state(),
@@ -1619,7 +1655,8 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
     // Second anchor event, still inside the settle window. Assert it is recorded — it enters the
     // burst accumulator and advances `last_event_time`.
     let t1 = t0 + SETTLE / 2;
-    let out_b = e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    let out_b =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     {
         let pre = match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
@@ -1817,7 +1854,7 @@ fn effect_emission_carries_diff_when_needs_diff() {
 
     // Standard burst, first round: FsEvent → settle → probe → snapshot with a new entry. The first
     // response is *not stable* (current was empty), so the Engine reschedules another settle cycle.
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let snap_with_entry = dir_tree_snap(vec![("new.rs", EntryKind::File, 5)]);
 
     // Iteratively drain settle timers and inject probe responses until the burst stabilizes (one
@@ -2186,7 +2223,7 @@ fn sensor_overflow_active_standard_transitions_to_active_seed() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     // Now in Active(Standard) Batching.
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
@@ -2622,7 +2659,10 @@ fn anchor_terminal_event_clears_anchor_claim() {
 
     // Inject a Removed event at the anchor: the terminal event releases the anchor's contribution
     // and clears the claim.
-    let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Removed }, Instant::now());
+    let _ = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
     assert_eq!(
         e.profiles.get(pid).unwrap().anchor_claim(),
         AnchorClaim::None,
@@ -2673,7 +2713,7 @@ fn reap_pending_burst_completion_skips_effects_and_reaps() {
 
     // Drive Standard burst.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Detach the Sub mid-burst.
     let _ = e.step(Input::DetachSub(sid), Instant::now());
@@ -2920,7 +2960,7 @@ fn per_stable_file_fires_one_effect_per_created_entry() {
 
     // FsEvent → Standard burst.
     let t1 = now + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Drain settle.
     let t2 = t1 + SETTLE * 2;
@@ -3047,7 +3087,7 @@ fn per_stable_file_skips_dir_entries() {
 
     // FsEvent → Standard burst.
     let t1 = now + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
     while let Some(entry) = e.pop_expired(t2) {
         e.step(Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id }, t2);
@@ -3104,7 +3144,8 @@ fn drive_to_first_effect(
     // Complete Seed.
     complete_seed_burst(e, pid);
     // Inject FsEvent → Standard burst at root.
-    let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, now);
+    let _ = e
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     // Drain settle timer → Verifying.
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
@@ -3237,7 +3278,7 @@ fn b3_per_key_filter_does_not_affect_standard_burst_perfile_emission() {
     complete_seed_burst(&mut e, pid);
 
     // Standard burst with a created file → PerFile Effect emits.
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, now);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let mut t = now;
     let mut effect_out = None;
     let snap_with_file = dir_tree_snap(vec![("new.rs", EntryKind::File, 5)]);
@@ -3365,7 +3406,8 @@ fn drive_to_standard_verifying(
     e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, now: Instant,
 ) -> specter_core::ProbeCorrelation {
     complete_seed_burst(e, pid);
-    let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, now);
+    let _ = e
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
             PreFirePhase::Batching { settle_timer } => *settle_timer,
@@ -3802,7 +3844,10 @@ fn finalize_anchor_lost_clears_profile_kind() {
         Some(ResourceKind::Dir),
         "kind cached post-Seed-Ok",
     );
-    let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    let _ = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
     assert!(
         e.profiles.get(pid).unwrap().kind().is_none(),
         "anchor terminal event must clear the cached anchor kind",
@@ -3818,8 +3863,10 @@ fn finalize_anchor_lost_was_active_pre_helper_ordering() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     // Re-enter Active by injecting an FsEvent → Standard Batching.
-    let _ =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, Instant::now());
+    let _ = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        Instant::now(),
+    );
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Active(_, _)),
         "harness pre-condition: Profile is Active",
@@ -3852,10 +3899,10 @@ fn finalize_anchor_lost_was_active_pre_helper_ordering() {
 /// Awaiting-absorbed event is folded into the `WholeSubtree` read itself rather than carried as a
 /// restart seed.
 ///
-/// Sub uses `ClassSet::CONTENT` so the descendant `ContentChanged` event passes both gates: (1) a
-/// per-file FD is wired up by the standard burst's reconcile (`has_per_file_fds = true`), bumping
-/// the leaf's `watch_demand` past `on_fs_event`'s zero-gate, and (2) the per-Profile class filter
-/// (which sits BEFORE `drive_burst`'s absorb arm) admits the CONTENT-classed event.
+/// Sub uses `ClassSet::CONTENT` so the descendant `content` change passes both gates: (1) a per-file
+/// FD is wired up by the standard burst's reconcile (`has_per_file_fds = true`), bumping the leaf's
+/// `watch_demand` past `on_fs_event`'s zero-gate, and (2) the per-Profile class filter (which sits
+/// BEFORE `drive_burst`'s absorb arm) admits the CONTENT-classed event.
 #[test]
 fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
     let mut e = Engine::new();
@@ -3889,15 +3936,15 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
     assert!(
         e.tree.get(descendant).is_some_and(|r| r.watch_demand() > 0),
         "per-file FD must be wired up for the descendant — otherwise \
-         the ContentChanged event drops at on_fs_event's watch_demand gate \
+         the content change drops at on_fs_event's watch_demand gate \
          before reaching the absorb arm",
     );
 
-    // Inject an FsEvent during Awaiting → absorb arm. `ContentChanged` is the in-place content-edit
+    // Inject an FsEvent during Awaiting → absorb arm. A `content` change is the in-place content-edit
     // class — the same FsEvent kqueue emits for a `write(2)` against a per-file FD, which is the
     // carve-out scenario this test pins (the parent dir's mtime is unchanged).
     let absorb_out = e.step(
-        Input::FsEvent { resource: descendant, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: descendant, event: FsEvent::Changed(ClassSet::CONTENT) },
         now + SETTLE * 2,
     );
     assert!(
@@ -4013,9 +4060,9 @@ fn rebasing_without_absorbs_still_probes_whole_subtree() {
 /// completes the natural Settling → Rebasing advance.
 #[test]
 fn post_fire_settling_reschedules_on_absorbed_event() {
-    // Use a CONTENT-mask Sub so a ContentChanged event at the anchor's covered descendant reaches
-    // the absorb arm. The anchor itself also accepts events unconditionally (anchor events bypass
-    // the class filter).
+    // Use a CONTENT-mask Sub so a content change at the anchor's covered descendant reaches the
+    // absorb arm. The anchor itself also accepts events unconditionally (anchor events bypass the
+    // class filter).
     let mut e = Engine::new();
     let root = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(root, ResourceKind::Dir);
@@ -4077,8 +4124,8 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
     // Absorb an anchor FsEvent strictly inside the settle window (now_a + 5ms ≪ SETTLE). The absorb
     // updates last_event_time and notes into final_window_residual.
     let now_b = now_a + Duration::from_millis(5);
-    let absorb_out =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::ContentChanged }, now_b);
+    let absorb_out = e
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now_b);
     assert!(
         absorb_out.diagnostics.iter().any(|d| matches!(
             d,
@@ -4906,7 +4953,10 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
     // Open Standard burst; `start_standard_burst` schedules the `BurstDeadline` at `burst_start +
     // MAX_SETTLE`.
     let burst_start = seed_done + Duration::from_millis(1);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::StructureChanged }, burst_start);
+    e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        burst_start,
+    );
 
     // Sample 1: Settle expires → Verifying probe → response (snap A). Carrier prior=None ⇒ Retry ⇒
     // `retry_drives_batching` re-arms Batching with carrier := hash(A).
@@ -5151,7 +5201,10 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
     let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
 
     let burst_start = seed_done + Duration::from_millis(1);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::StructureChanged }, burst_start);
+    e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        burst_start,
+    );
 
     // One priming round plus `floor` disagreement rounds: each settle expiry drives a verify whose
     // sample hashes differently from the carrier's prior (distinct sizes ⇒ distinct leaf/dir hashes).
@@ -5251,7 +5304,10 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
     let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
 
     let burst_start = seed_done + Duration::from_millis(1);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::StructureChanged }, burst_start);
+    e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        burst_start,
+    );
 
     // Round 0 primes the carrier: one Authoritative sample (`prior = None` ⇒ Retry with no motion
     // observed — streak stays 0, carrier := the sample's hash).
@@ -6314,8 +6370,10 @@ fn drive_standard_verdict(
     e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, snap: Arc<DirSnapshot>,
     fs_event_at: Instant,
 ) -> StepOutput {
-    let _ =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, fs_event_at);
+    let _ = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        fs_event_at,
+    );
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
             PreFirePhase::Batching { settle_timer } => *settle_timer,
@@ -6419,7 +6477,8 @@ fn arming_window_retro_latches_in_flight_batching_burst() {
     let now = Instant::now();
 
     // FsEvent births the Standard burst (in Batching) BEFORE any window.
-    let _ = e.step(Input::FsEvent { resource: root, event: FsEvent::StructureChanged }, now);
+    let _ = e
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     assert!(
         !e.profiles.get(pid).unwrap().state().burst_fold_latched(),
         "burst is unlatched before the arm (born without a window)",
@@ -6631,7 +6690,7 @@ fn residual_restart_under_window_folds() {
 
     // FsEvent during the Rebasing round-trip → absorbed into the final-window residual.
     let _ = e.step(
-        Input::FsEvent { resource: child, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         rebasing_at + Duration::from_millis(1),
     );
 
@@ -6776,7 +6835,8 @@ fn absorb_window_is_inert_for_discovery() {
         .unwrap()
         .arm_absorb(t1 + Duration::from_mins(1), specter_core::AbsorbMode::PersistUntil);
 
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::StructureChanged }, t1);
+    let _ =
+        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     assert!(
         e.profiles.get(pid).unwrap().state().burst_fold_latched(),
         "premise: the burst is born fold-latched under the window",
@@ -6822,10 +6882,10 @@ mod props {
 
     fn arb_fsevent() -> impl Strategy<Value = FsEvent> {
         prop_oneof![
-            Just(FsEvent::ContentChanged),
-            Just(FsEvent::StructureChanged),
-            Just(FsEvent::Removed),
-            Just(FsEvent::Renamed),
+            Just(FsEvent::Changed(ClassSet::CONTENT)),
+            Just(FsEvent::Changed(ClassSet::STRUCTURE)),
+            Just(FsEvent::Gone(Departure::Removed)),
+            Just(FsEvent::Gone(Departure::Renamed)),
         ]
     }
 

@@ -237,9 +237,9 @@ pub enum Diagnostic {
     /// the Sensor's kqueue drain. True "stale FD" race; the engine cannot route this event anywhere.
     EventOnUnwatchedResource { resource: ResourceId },
     /// `FsEvent` arrived for a Resource that is genuinely Watched (`watch_demand > 0`) but no Profile
-    /// (or descent, or recovery target) consumed it this step — typically a `WatchRootParent` firing
-    /// `StructureChanged` for an entry the engine doesn't track. Logged at TRACE: this is benign
-    /// normal-operation noise, not a race or bug.
+    /// (or descent, or recovery target) consumed it this step — typically a `WatchRootParent`
+    /// reporting a `structure` change for an entry the engine doesn't track. Logged at TRACE: this
+    /// is benign normal-operation noise, not a race or bug.
     EventNoConsumer { resource: ResourceId },
     /// The sensor could not put `resource`'s watch on its name ([`crate::WatchOutcome::Failed`]):
     /// the slot is vacated and each claim on it purged, each narrated by a
@@ -288,9 +288,9 @@ pub enum Diagnostic {
     /// re-trigger or a raced-signal repay) is the sole observer of a structural signal that won't
     /// re-arrive on its own; a kernel-resource blip ([`ProbeFailure::Transient`]) at every retry
     /// means the awaited segment's creation could not be observed. The descent stays Pending — *not*
-    /// wedged forever — and re-triggers on the next prefix `StructureChanged` or sensor overflow,
-    /// which earns a fresh budget; but until one arrives nothing re-probes, so this is the loud
-    /// terminal the operator reads instead of inferring a wedge from one stale
+    /// wedged forever — and re-triggers on the next `structure` change at the prefix or sensor
+    /// overflow, which earns a fresh budget; but until one arrives nothing re-probes, so this is
+    /// the loud terminal the operator reads instead of inferring a wedge from one stale
     /// [`Self::PendingPathProbeFailed`]. `retries` is the budget spent; `errno` the last transient
     /// errno (always a `Transient` class — `Denied` failures never retry).
     PendingPathRetriesExhausted { profile: ProfileId, prefix: ResourceId, retries: u8, errno: i32 },
@@ -324,7 +324,7 @@ pub enum Diagnostic {
     /// narrates instead).
     ///
     /// `recovery` is the cached `watch_root_parent` channel, if any: `Some(parent)` means the next
-    /// `StructureChanged` at `parent` (or at the co-claimed anchor slot) re-enters recovery descent
+    /// `structure` change at `parent` (or at the co-claimed anchor slot) re-enters recovery descent
     /// automatically; `None` is a channel-less park — recovery waits on a sensor overflow (which
     /// re-derives the parent from the Tree), an operator re-attach, or detach.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
@@ -335,7 +335,7 @@ pub enum Diagnostic {
     ///
     /// - [`ClaimKind::Anchor`]: the Profile lost its anchor watch. The engine cancels any in-flight
     ///   burst probe and finishes the burst to Idle. Recovery is via the `watch_root_parent`'s next
-    ///   `StructureChanged` (if still watched) or operator restart.
+    ///   `structure` change (if still watched) or operator restart.
     /// - [`ClaimKind::WatchRootParent`]: the Profile loses its parent-edge recovery channel. Anchor
     ///   stays watched (different `resource`); without the parent-edge channel, rename/recreation
     ///   cannot auto-recover — operator restart is required.

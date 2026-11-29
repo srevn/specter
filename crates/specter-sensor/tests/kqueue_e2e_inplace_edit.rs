@@ -4,12 +4,12 @@
 //! `has_per_file_fds = true` and registers a per-file FD on every covered Leaf (driven by
 //! `apply_diff_to_tree` / `ensure_descendant` in `crates/specter-engine/src/reconcile.rs`). The
 //! kernel then emits `NOTE_WRITE` plus `NOTE_EXTEND` on the file's own FD; the watcher normalizes
-//! that to `FsEvent::ContentChanged`.
+//! that to a `content` change.
 //!
 //! This test pins the **kernel + watcher + translator** half of the closure: when the watcher
-//! installs both a Dir watch (STRUCTURE) and a per-file watch (CONTENT), an in-place edit fires
-//! `ContentChanged` on the file's FD AND `StructureChanged` on the dir's FD. The engine half is
-//! covered by `crates/specter-engine/tests/event_filtering.rs`'s
+//! installs both a Dir watch (STRUCTURE) and a per-file watch (CONTENT), an in-place edit fires a
+//! `content` change on the file's FD and nothing on the dir's. The engine half is covered by
+//! `crates/specter-engine/tests/event_filtering.rs`'s
 //! `it_ef_1_default_subtree_root_emits_per_file_watch_on_leaves`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
@@ -90,8 +90,8 @@ fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<WatcherEvent> {
     out
 }
 
-/// In-place file edit (`>` redirect, no rename) fires `FsEvent::ContentChanged` on the per-file FD
-/// installed by the engine's `has_per_file_fds = true` reconciler gating (`apply_diff_to_tree`).
+/// In-place file edit (`>` redirect, no rename) fires a `content` change on the per-file FD installed
+/// by the engine's `has_per_file_fds = true` reconciler gating (`apply_diff_to_tree`).
 ///
 /// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
 /// (`STRUCTURE | CONTENT`):
@@ -101,7 +101,7 @@ fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<WatcherEvent> {
 /// On APFS / HFS+, an in-place rewrite of `file.txt` does NOT modify the parent dir's mtime — the
 /// dir's `NOTE_WRITE` does not fire. Without the per-file FD, the engine would never see this change.
 /// With the per-file FD, the kernel emits `NOTE_WRITE` on the file directly, which the watcher
-/// normalizes to `FsEvent::ContentChanged`.
+/// normalizes to a `content` change.
 #[test]
 fn in_place_edit_fires_content_changed_on_per_file_fd() {
     let tmp = TempDir::new().unwrap();
@@ -134,12 +134,14 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::ContentChanged,
+        |(r, e)| *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT)),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::ContentChanged),
-        "per-file FD must fire ContentChanged on in-place edit; got {out:?}",
+        out.iter().any(|(r, e)| {
+            *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+        }),
+        "per-file FD must fire a content change on in-place edit; got {out:?}",
     );
 
     drop(w);
@@ -179,8 +181,8 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     let dir_fired = out.iter().any(|ev| {
         matches!(
             ev,
-            WatcherEvent::Fs { resource, event }
-                if *resource == r_dir && *event == FsEvent::StructureChanged
+            WatcherEvent::Fs { resource, event: FsEvent::Changed(c) }
+                if *resource == r_dir && c.contains(ClassSet::STRUCTURE)
         )
     });
     assert!(

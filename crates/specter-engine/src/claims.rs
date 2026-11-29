@@ -372,7 +372,7 @@ mod tests {
     use specter_core::testkit::{MockSensor, single_exec_program};
     use specter_core::{
         ActionProgram, AnchorClaim, ArgPart, ArgTemplate, ChildEntry, ClassSet, DirChild, DirMeta,
-        DirSnapshot, EffectScope, EntryKind, FsIdentity, Input, LeafEntry, ProbeOutcome,
+        DirSnapshot, EffectScope, EntryKind, FsEvent, FsIdentity, Input, LeafEntry, ProbeOutcome,
         ProbeResponse, ProfileId, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
         StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
     };
@@ -797,7 +797,7 @@ mod tests {
 
         // FsEvent at the anchor opens a Standard burst (Idle → Active).
         e.step(
-            Input::FsEvent { resource: anchor, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
 
@@ -805,7 +805,7 @@ mod tests {
         // dirty / force-walk accumulator. This is the per-event state the deleted global suppress
         // filter used to poison for a co-resident Profile; assert it concretely.
         e.step(
-            Input::FsEvent { resource: b_id, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: b_id, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
         {

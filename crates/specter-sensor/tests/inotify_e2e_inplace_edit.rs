@@ -9,8 +9,8 @@
 //! with CONTENT.
 //!
 //! This test pins the **kernel + watcher + translator** half of the closure: with both a STRUCTURE
-//! Dir watch and a CONTENT per-file watch installed, an in-place truncate-and-rewrite fires
-//! `ContentChanged` on the file's wd and (no event) on the dir's wd. The engine half is covered by
+//! Dir watch and a CONTENT per-file watch installed, an in-place truncate-and-rewrite fires a
+//! `content` change on the file's wd and (no event) on the dir's wd. The engine half is covered by
 //! `crates/specter-engine/tests/event_filtering.rs`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
@@ -87,8 +87,8 @@ fn drain_raw_for(w: &mut InotifyWatcher, dur: Duration, out: &mut Vec<WatcherEve
     }
 }
 
-/// E2E #3 closure: an in-place file edit (`>` redirect, no rename) fires `FsEvent::ContentChanged`
-/// on the per-file wd installed by the engine's `has_per_file_fds = true` reconciler gating
+/// E2E #3 closure: an in-place file edit (`>` redirect, no rename) fires a `content` change on the
+/// per-file wd installed by the engine's `has_per_file_fds = true` reconciler gating
 /// (`apply_diff_to_tree`).
 ///
 /// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
@@ -122,23 +122,29 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
     // In-place edit. `std::fs::write(path, ...)` opens with `O_TRUNC` and writes — same syscall
     // pattern as `echo 'test' > file.txt`. No rename, no unlink. The kernel emits `IN_MODIFY` and
     // `IN_CLOSE_WRITE` on the file's inode; the watcher's per-batch dedup collapses both to one
-    // `ContentChanged`.
+    // `content` change.
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
     let out = drain_until(
         &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::ContentChanged,
+        |(r, e)| *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT)),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::ContentChanged),
-        "per-file wd must fire ContentChanged on in-place edit (E2E #3 closure); got {out:?}",
+        out.iter().any(|(r, e)| {
+            *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+        }),
+        "per-file wd must fire a content change on in-place edit (E2E #3 closure); got {out:?}",
     );
 
     // Bonus: per-batch dedup should collapse the kernel's `IN_MODIFY + IN_CLOSE_WRITE` pair to one
-    // `ContentChanged` per write — count and assert.
-    let modified_count =
-        out.iter().filter(|(r, e)| *r == r_file && *e == FsEvent::ContentChanged).count();
+    // `content` change per write — count and assert.
+    let modified_count = out
+        .iter()
+        .filter(|(r, e)| {
+            *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+        })
+        .count();
     assert!(
         modified_count <= 2,
         "per-batch dedup should keep duplicates low (got {modified_count}); \
@@ -180,8 +186,8 @@ fn in_place_edit_does_not_fire_on_structure_only_dir_watch() {
     let dir_fired = out.iter().any(|ev| {
         matches!(
             ev,
-            WatcherEvent::Fs { resource, event }
-                if *resource == r_dir && *event == FsEvent::StructureChanged
+            WatcherEvent::Fs { resource, event: FsEvent::Changed(c) }
+                if *resource == r_dir && c.contains(ClassSet::STRUCTURE)
         )
     });
     assert!(

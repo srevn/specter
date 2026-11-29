@@ -223,12 +223,12 @@ pub fn attach_structure_only(
 
 /// Drive a Standard burst from `start_event` through the verdict floor's retry loop to a fire.
 ///
-/// Opens the burst with an [`FsEvent::StructureChanged`] on `start_event` at `now` — the canonical
-/// opening event for the events-incomplete `STRUCTURE`-only target the helper is named after; it
-/// also opens a burst on any wider mask that contains `STRUCTURE` (the anchor's class-filter bypass
-/// is sufficient for narrower masks the helper might be reused against). Then runs one `Batching →
-/// settle expiry → Verifying → response` cycle per element of `responses`, returning the first
-/// cycle's [`StepOutput`] that carries effects.
+/// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now` — the
+/// canonical opening event for the events-incomplete `STRUCTURE`-only target the helper is named
+/// after; it also opens a burst on any wider mask that contains `STRUCTURE` (the anchor's
+/// class-filter bypass is sufficient for narrower masks the helper might be reused against). Then
+/// runs one `Batching → settle expiry → Verifying → response` cycle per element of `responses`,
+/// returning the first cycle's [`StepOutput`] that carries effects.
 ///
 /// Each cycle advances time by `SETTLE * 2` — well past the freshly-armed settle timer's
 /// `last_event_time + SETTLE` expiry without bumping into the burst-deadline ceiling at `now +
@@ -254,7 +254,8 @@ pub fn drive_standard_n2_until_stable(
         "drive_standard_n2_until_stable needs at least one verify-sample snapshot",
     );
 
-    let _ = e.step(Input::FsEvent { resource: start_event, event: FsEvent::StructureChanged }, now);
+    let event = FsEvent::Changed(ClassSet::STRUCTURE);
+    let _ = e.step(Input::FsEvent { resource: start_event, event }, now);
 
     let mut at = now;
     for snap in responses {
@@ -472,7 +473,7 @@ pub fn respond_anchor_file(e: &mut Engine, pid: ProfileId, inode: u64, at: Insta
 
 /// Drive one full Standard fire cycle on a File anchor.
 ///
-/// `ContentChanged` at `anchor` → settle drain → the verify sample (`AnchorOk`, `inode`) fires
+/// A `content` change at `anchor` → settle drain → the verify sample (`AnchorOk`, `inode`) fires
 /// exactly one Effect → `EffectComplete(Ok)` → the rebase sample (same `inode`) commits → Idle.
 /// Returns the instant the cycle rests at.
 ///
@@ -484,7 +485,8 @@ pub fn fire_standard_once(
     e: &mut Engine, sid: SubId, anchor: ResourceId, inode: u64, now: Instant,
 ) -> Instant {
     let pid = pid_of(e, sid);
-    let _ = e.step(Input::FsEvent { resource: anchor, event: FsEvent::ContentChanged }, now);
+    let _ = e
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let at = now + SETTLE * 2;
     drain_due(e, at);
     let out = respond_anchor_file(e, pid, inode, at);

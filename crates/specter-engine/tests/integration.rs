@@ -164,7 +164,8 @@ fn golden_path_full_lifecycle() {
     // FsEvent on anchor → Standard Settling. The Seed consumed its settle window; keep instants
     // monotonic by opening the Standard burst strictly after.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
-    let fs_out = e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    let fs_out =
+        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     assert!(fs_out.effects().is_empty());
 
     // Drive the Standard burst to a stable verdict (probing against the empty snapshot; the burst
@@ -225,7 +226,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     // has_fired is set by the emission. Open the Standard burst after the Seed's settle window so
     // instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let stable_out = drive_standard_burst_to_stable(&mut e, pid, &snap, t1);
     assert_eq!(stable_out.effects().len(), 1, "first fire emits one Effect");
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
@@ -240,7 +241,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
 
     // Trailing latched anchor event opens a spurious Standard burst.
     let t2 = t1 + SETTLE * 20;
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t2);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
 
     // Drive the spurious burst: every verify responds with the same unchanged tree. B1 dedup must
     // suppress — no Effect ever — and the burst must finish cleanly back to Idle.
@@ -343,7 +344,8 @@ fn pending_event_race_late_probe_response_discarded() {
     // Cancels + disarms that verify and re-arms Batching, preserving Seed intent — the correlation
     // above is now stale.
     let evt_t = t0 + SETTLE + Duration::from_millis(1);
-    let _evt_out = e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, evt_t);
+    let _evt_out =
+        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, evt_t);
 
     // Late ProbeResponse with the now-stale correlation arrives.
     let late_resp = e.step(
@@ -432,7 +434,7 @@ fn force_fire_emits_effect_with_forced_true() {
 
     // FsEvent → Standard Settling. Open it after the Seed's settle window so instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t1);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Advance past max_settle so burst_deadline fires.
     let deadline_t = t1 + MAX_SETTLE + Duration::from_millis(1);

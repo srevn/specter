@@ -164,9 +164,7 @@ impl FsWatcher for KqueueWatcher {
                 let Some(held) = held else {
                     continue;
                 };
-                let Some(fs_event) =
-                    normalize::kevent_to_fs_event(ev.flags(), ev.fflags(), held.kind)
-                else {
+                let Some(fs_event) = normalize::kevent_to_fs_event(ev.fflags(), held.kind) else {
                     continue;
                 };
                 out.push(WatcherEvent::Fs { resource: r, event: fs_event });

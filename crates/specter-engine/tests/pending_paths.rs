@@ -8,8 +8,8 @@
 
 use specter_core::testkit::{dir_snap, empty_program};
 use specter_core::{
-    ActiveBurst, ClassSet, Diagnostic, EffectScope, EntryKind, FsEvent, Input, ProbeFailure,
-    ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
+    ActiveBurst, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, FsEvent, Input,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
     SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
@@ -149,7 +149,10 @@ fn pending_path_witnessed_appearance_fires() {
     // prior probe observed absent — the appearance witness — and materializes the anchor into a
     // TRIGGERED Seed: Batching-first, no probe until the settle window expires.
     let t1 = now + Duration::from_millis(50);
-    let _ = e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, t1);
+    let _ = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t1,
+    );
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
@@ -213,7 +216,10 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
     // still in flight. The walk behind corr1 may predate this event, so it cannot witness the
     // creation — the event is latched, not dropped, and no second probe is emitted yet.
     let t1 = now + Duration::from_millis(20);
-    let out = e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, t1);
+    let out = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t1,
+    );
     assert_eq!(
         e.pending_probe_for(pid),
         Some(corr1),
@@ -298,7 +304,10 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     // Sibling churn at /watch while the attach-time probe is in flight: the I5 gate drops the
     // re-probe and nothing latches — the in-flight response already reflects the change.
     let t1 = now + Duration::from_millis(10);
-    let out = e.step(Input::FsEvent { resource: parent, event: FsEvent::StructureChanged }, t1);
+    let out = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t1,
+    );
     assert!(out.probe_ops().is_empty(), "I5: the in-flight probe absorbs the re-probe");
 
     // The response finds `a` present — first observation, no absence half — and advances; the
@@ -309,7 +318,8 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     assert!(e.pending_probe_for(pid).is_some());
 
     // More sibling churn, now at the advanced prefix — same drop, same silence.
-    let out = e.step(Input::FsEvent { resource: a, event: FsEvent::StructureChanged }, t1);
+    let out =
+        e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     assert!(out.probe_ops().is_empty(), "I5 again at the deeper prefix");
 
     // The terminus finds `b` present on first observation: a COLD Seed — Verifying-first, the probe
@@ -474,8 +484,10 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
     );
 
     // FsEvent at /var triggers a fresh descent probe.
-    let out =
-        e.step(Input::FsEvent { resource: var, event: FsEvent::StructureChanged }, Instant::now());
+    let out = e.step(
+        Input::FsEvent { resource: var, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        Instant::now(),
+    );
     let probes = out
         .probe_ops()
         .iter()
@@ -528,7 +540,10 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
 
     // Anchor gone (Removed event at /src): the loss step re-enters pending descent with prefix=/,
     // remaining=[src], and emits the descent probe at the watch_root_parent.
-    let out = e.step(Input::FsEvent { resource: src, event: FsEvent::Removed }, after_seed);
+    let out = e.step(
+        Input::FsEvent { resource: src, event: FsEvent::Gone(Departure::Removed) },
+        after_seed,
+    );
     let p = e.profiles().get(pid).unwrap();
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
@@ -643,12 +658,14 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
         "anchor scaffold is not yet bumped (descent hasn't materialized it)",
     );
 
-    // Dispatch FsEvent::Removed at the anchor (/foo). The anchor's `watch_demand == 0` short-circuits
-    // at the `EventOnUnwatchedResource` head guard in `on_fs_event` before any classifier work runs.
-    // Earlier this same Profile shape (a degenerate `prefix == anchor` fixture from a relative-path
-    // attach against an empty Tree) routed through `finish_burst_to_idle` and underflowed a Resource
-    // refcount. The FS-root bootstrap rules out that degenerate shape entirely.
-    let out = e.step(Input::FsEvent { resource: anchor, event: FsEvent::Removed }, now);
+    // Dispatch a `Removed` departure at the anchor (/foo). The anchor's `watch_demand == 0`
+    // short-circuits at the `EventOnUnwatchedResource` head guard in `on_fs_event` before any
+    // classifier work runs. Earlier this same Profile shape (a degenerate `prefix == anchor` fixture
+    // from a relative-path attach against an empty Tree) routed through `finish_burst_to_idle` and
+    // underflowed a Resource refcount. The FS-root bootstrap rules out that degenerate shape
+    // entirely.
+    let out =
+        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, now);
 
     // Profile remains Pending (no covering-profile fan-out touched it).
     let still_pending = matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_));
@@ -758,7 +775,10 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // `Failed` is how the recoveries class is populated.) Drive a Standard burst at the anchor, then
     // fail its verify probe.
     let after_b_seed = b_seed_done + SETTLE;
-    e.step(Input::FsEvent { resource: bar, event: FsEvent::ContentChanged }, after_b_seed);
+    e.step(
+        Input::FsEvent { resource: bar, event: FsEvent::Changed(ClassSet::CONTENT) },
+        after_b_seed,
+    );
     let b_fail_at = after_b_seed + SETTLE * 2;
     drain_due(&mut e, b_fail_at);
     let b_corr =
@@ -801,14 +821,16 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     let c_seed_done = seed_to_idle(&mut e, pid_c, &dir_snap(&[]), c_attach);
     assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));
 
-    // The trigger: a single StructureChanged event at /root.
+    // The trigger: a single structure change at /root.
     // - A's `current_prefix == /root` ⇒ descent dispatch.
     // - B is `Parked` with `watch_root_parent == /root` ⇒ recovery dispatch (Parked → Pending).
     // - C is anchored at /elsewhere ⇒ untouched. Strictly after both Seed proofs (B and C each
     //   consumed two settle windows since `now`).
     let trigger = c_seed_done + SETTLE;
-    let out =
-        e.step(Input::FsEvent { resource: root_dir, event: FsEvent::StructureChanged }, trigger);
+    let out = e.step(
+        Input::FsEvent { resource: root_dir, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        trigger,
+    );
 
     // A: a fresh descent probe minted (slot was empty after drain).
     let a_probes = out

@@ -1,8 +1,8 @@
 //! Atomic save: `cp file file.tmp; mv file.tmp file` replaces the destination file's inode
 //! atomically. The watched file fd's old inode is unlinked → terminal `FsEvent` (Removed or Renamed,
-//! depending on kernel-side semantics); the watched dir fd sees a `StructureChanged`.
+//! depending on kernel-side semantics); the watched dir fd sees a `structure` change.
 //!
-//! The engine vacates the slot on the terminal event; the next dir `StructureChanged` triggers a
+//! The engine vacates the slot on the terminal event; the next dir `structure` change triggers a
 //! reprobe that discovers the new file at the same path with a fresh `ResourceId`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
@@ -13,7 +13,7 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
@@ -34,9 +34,9 @@ fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
     let r_file = sm.insert(());
 
     // Dir watch needs STRUCTURE so the kernel registers NOTE_WRITE on the directory's vnode and a
-    // child rename produces StructureChanged. The file watch can stay with EMPTY events: the identity
-    // floor (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE) covers the terminal event we assert on for
-    // the file's old inode.
+    // child rename produces a structure change. The file watch can stay with EMPTY events: the
+    // identity floor (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE) covers the terminal event we assert
+    // on for the file's old inode.
     let dir: Arc<Path> = Arc::from(tmp.path());
     let dir_watch = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
     assert!(matches!(dir_watch, WatchOutcome::Placed(_)), "watch dir: {dir_watch:?}");
@@ -78,15 +78,17 @@ fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
                 }
             }
         }
-        let file_terminal = out
-            .iter()
-            .any(|(r, e)| *r == r_file && matches!(e, FsEvent::Removed | FsEvent::Renamed));
-        let dir_changed = out.iter().any(|(r, e)| *r == r_dir && *e == FsEvent::StructureChanged);
+        let file_terminal = out.iter().any(|(r, e)| {
+            *r == r_file && matches!(e, FsEvent::Gone(Departure::Removed | Departure::Renamed))
+        });
+        let dir_changed = out.iter().any(|(r, e)| {
+            *r == r_dir && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::STRUCTURE))
+        });
         if file_terminal && dir_changed {
             drop(w);
             return;
         }
     }
 
-    panic!("missing terminal-on-file or StructureChanged-on-dir; got {out:?}");
+    panic!("missing terminal-on-file or structure-change-on-dir; got {out:?}");
 }

@@ -69,14 +69,14 @@ fn poll_then_drain_returns_kernel_events() {
         buf.clear();
         w.drain_ready(&mut buf).expect("drain");
         for ev in buf.drain(..) {
-            if let WatcherEvent::Fs { resource, event } = ev
+            if let WatcherEvent::Fs { resource, event: FsEvent::Changed(c) } = ev
                 && resource == r
-                && event == FsEvent::StructureChanged
+                && c.contains(ClassSet::STRUCTURE)
             {
                 saw_event = true;
             }
         }
     }
-    assert!(saw_event, "registered reactor must observe StructureChanged");
+    assert!(saw_event, "registered reactor must observe a structure change");
     drop(w);
 }

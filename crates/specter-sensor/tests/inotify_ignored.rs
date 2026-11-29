@@ -8,7 +8,8 @@
 //!
 //! 2. **Spontaneous** — the kernel reaps the watch because the watched inode was deleted or the
 //!    filesystem unmounted. The preceding `IN_DELETE_SELF` / `IN_UNMOUNT` already produced
-//!    [`FsEvent::Removed`] / [`FsEvent::Revoked`]; this `IN_IGNORED` takes the watch from its slot.
+//!    [`Departure::Removed`] / [`Departure::Revoked`]; this `IN_IGNORED` takes the watch from its
+//!    slot.
 //!
 //! These tests pin the spontaneous-reap path observationally: after a file's inode is destroyed and
 //! the watcher drains, a subsequent `watch(r, …)` places a watch anew.
@@ -24,7 +25,7 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
@@ -93,6 +94,12 @@ fn drain_for(w: &mut InotifyWatcher, dur: Duration) {
     }
 }
 
+/// Whether `e` is a change in `class`. A real watcher's set holds whatever else the slot's classes
+/// caught with it, so a test asks for the class it provoked, not the whole set.
+const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
+    matches!(e, FsEvent::Changed(classes) if classes.contains(class))
+}
+
 #[test]
 fn delete_self_then_in_ignored_clears_per_resource_state() {
     let tmp = TempDir::new().unwrap();
@@ -112,15 +119,18 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
 
     // Drain the `Removed` event. The drain also reads the `IN_IGNORED`, which takes the watch from
     // the slot.
-    let out =
-        drain_until(&mut w, |(rid, e)| *rid == r && *e == FsEvent::Removed, Duration::from_secs(2));
+    let out = drain_until(
+        &mut w,
+        |(rid, e)| *rid == r && *e == FsEvent::Gone(Departure::Removed),
+        Duration::from_secs(2),
+    );
     assert!(
-        out.iter().any(|(rid, e)| *rid == r && *e == FsEvent::Removed),
+        out.iter().any(|(rid, e)| *rid == r && *e == FsEvent::Gone(Departure::Removed)),
         "expected Removed before IN_IGNORED cleanup; got {out:?}"
     );
 
     // Recreate the file at the same path and re-watch the same ResourceId: the slot holds no watch,
-    // so one is placed anew, and a subsequent write fires `ContentChanged`.
+    // so one is placed anew, and a subsequent write fires a `content` change.
     std::fs::write(&path, "y").unwrap();
     let rewatch = w.watch(r, &path, ClassSet::CONTENT);
     assert!(
@@ -131,12 +141,12 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
     std::fs::write(&path, "z").unwrap();
     let post = drain_until(
         &mut w,
-        |(rid, e)| *rid == r && *e == FsEvent::ContentChanged,
+        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
         Duration::from_secs(2),
     );
     assert!(
-        post.iter().any(|(rid, e)| *rid == r && *e == FsEvent::ContentChanged),
-        "post-cleanup watch must deliver ContentChanged; got {post:?}"
+        post.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
+        "post-cleanup watch must deliver a content change; got {post:?}"
     );
 
     drop(w);
@@ -172,12 +182,12 @@ fn unwatch_then_redrain_clears_draining_flag() {
     std::fs::write(&p2, "y").unwrap();
     let out = drain_until(
         &mut w,
-        |(rid, e)| *rid == r && *e == FsEvent::ContentChanged,
+        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
         Duration::from_secs(2),
     );
     assert!(
-        out.iter().any(|(rid, e)| *rid == r && *e == FsEvent::ContentChanged),
-        "post-IN_IGNORED-drain re-watch must deliver ContentChanged; got {out:?}"
+        out.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
+        "post-IN_IGNORED-drain re-watch must deliver a content change; got {out:?}"
     );
 
     drop(w);

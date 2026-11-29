@@ -7,7 +7,7 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchFailure, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchFailure, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
@@ -81,7 +81,9 @@ fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order()
         std::fs::write(&b, "y").unwrap();
         let out = drain_for(&mut w, Duration::from_millis(300));
         assert!(
-            out.contains(&(rb, FsEvent::ContentChanged)),
+            out.iter().any(|(r, e)| {
+                *r == rb && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+            }),
             "release first: {release_first}; {out:?}"
         );
         assert!(out.iter().all(|(r, _)| *r != ra), "release first: {release_first}; {out:?}");
@@ -108,8 +110,8 @@ fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
 
     let out = drain_for(&mut w, Duration::from_millis(300));
-    assert_eq!(out.first(), Some(&(ra, FsEvent::Renamed)), "{out:?}");
-    assert!(out.contains(&(rb, FsEvent::Renamed)), "{out:?}");
+    assert_eq!(out.first(), Some(&(ra, FsEvent::Gone(Departure::Renamed))), "{out:?}");
+    assert!(out.contains(&(rb, FsEvent::Gone(Departure::Renamed))), "{out:?}");
 }
 
 /// A second link to a watched inode is refused, and the inode's watch keeps the mask of the slot
@@ -130,5 +132,10 @@ fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
 
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
     let out = drain_for(&mut w, Duration::from_millis(300));
-    assert!(out.contains(&(ra, FsEvent::MetadataChanged)), "{out:?}");
+    assert!(
+        out.iter().any(|(r, e)| {
+            *r == ra && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
+        }),
+        "{out:?}"
+    );
 }

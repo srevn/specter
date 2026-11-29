@@ -33,7 +33,7 @@ pub use effect::{
 };
 pub use fs_id::FsIdentity;
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
-pub use input::{FsEvent, Input, OverflowScope};
+pub use input::{Departure, FsEvent, Input, OverflowScope};
 pub use op::{
     EffectOp, NonEmptyPathSet, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
     ProofAuthority, ProofObligation, WatchFailure, WatchOp, WatchOutcome, WatchResponse,

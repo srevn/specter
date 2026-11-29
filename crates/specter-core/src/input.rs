@@ -1,4 +1,4 @@
-//! Engine input variants and the normalized `FsEvent`.
+//! Engine input variants and the `FsEvent` a watch's notes make.
 
 use std::time::Duration;
 
@@ -6,49 +6,39 @@ use crate::effect::EffectCompletion;
 use crate::ids::{ProfileId, ResourceId, SubId, TimerId};
 use crate::op::{ProbeResponse, WatchResponse};
 use crate::profile::TimerKind;
-use crate::sub::{SubAttachRequest, SubRegistryDiff};
+use crate::sub::{ClassSet, SubAttachRequest, SubRegistryDiff};
 
-/// Normalized filesystem event. `kqueue` / `inotify` / `FSEvents` flags fold into these six.
+/// What a slot's watch said of the object it is on: the classes it changed in, or that it left its
+/// name.
 ///
-/// Identity events ([`Self::Removed`] / [`Self::Renamed`] / [`Self::Revoked`]) are slot-level: they
-/// fire on the watched inode itself. Backends emit them via `IN_DELETE_SELF` / `IN_MOVE_SELF` /
-/// `IN_UNMOUNT` (inotify) or `NOTE_DELETE` / `NOTE_RENAME` / `NOTE_REVOKE` (kqueue) on the watched
-/// resource — they never name a child, even when the kernel could (inotify's `IN_CREATE` etc. carry
-/// a basename; v1 throws it away and folds into [`Self::StructureChanged`] so the engine probes the
-/// parent for the delta).
-///
-/// Name-bearing structure events (`IN_CREATE` / `IN_DELETE` / `IN_MOVED_*` on inotify; `NOTE_WRITE`
-/// on a kqueue Dir) collapse into [`Self::StructureChanged`] — the engine probes the parent on each
-/// such event to discover what changed by name.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+/// It never names a child: a directory's change says its listing moved, and the read it opens says
+/// which entries.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum FsEvent {
-    #[default]
-    ContentChanged,
-    MetadataChanged,
-    StructureChanged,
-    Renamed,
-    Removed,
-    Revoked,
+    /// The object changed in these classes, never none ([`FsEvent::changed`]); the next read says
+    /// how.
+    Changed(ClassSet),
+    /// The object left its name.
+    Gone(Departure),
 }
 
 impl FsEvent {
-    /// Identity (slot-level) events — `Removed` / `Renamed` / `Revoked`. They fire on the watched
-    /// inode itself, are terminal when they reach the anchor (`on_anchor_terminal_event`), and
-    /// reconcile a covered descendant through the diff-against-prior pass. Each is a distinct
-    /// lifecycle fact routed structurally — never a recency hint, so never eligible for same-tick
-    /// coalescing.
+    /// The event of a change in `classes`, where they hold any.
     #[must_use]
-    pub const fn is_identity(self) -> bool {
-        matches!(self, Self::Removed | Self::Renamed | Self::Revoked)
+    pub const fn changed(classes: ClassSet) -> Option<Self> {
+        if classes.is_empty() { None } else { Some(Self::Changed(classes)) }
     }
+}
 
-    /// Recency-class events — `ContentChanged` / `MetadataChanged` / `StructureChanged`. Each is a
-    /// lossy "this resource changed in this class" hint whose sole truth is the next probe; the exact
-    /// complement of [`Self::is_identity`].
-    #[must_use]
-    pub const fn is_recency(self) -> bool {
-        !self.is_identity()
-    }
+/// How a watched object left its name.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Departure {
+    /// The name was unlinked, or another object took it.
+    Removed,
+    /// The object was renamed away from it.
+    Renamed,
+    /// Its volume went: an unmount, or a revoke.
+    Revoked,
 }
 
 /// Scope of a sensor overflow signal.

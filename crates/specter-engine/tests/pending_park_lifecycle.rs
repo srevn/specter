@@ -61,7 +61,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
 
     // Park P via a path-fatal probe failure: Standard burst → Verifying → Failed(Denied).
     let t2 = t_p + SETTLE * 4;
-    let _ = e.step(MockSensor::fs_event(log, FsEvent::ContentChanged), t2);
+    let _ = e.step(MockSensor::fs_event(log, FsEvent::Changed(ClassSet::CONTENT)), t2);
     let _ = drain_due(&mut e, t2 + SETTLE * 2);
     let corr = e.pending_probe_for(pid_p).expect("standard verify probe in flight");
     let _ = e.step(
@@ -84,7 +84,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     // Ordinary STRUCTURE churn at the parked anchor (the slot is still kernel-watched via R): the
     // anchor-slot recovery channel re-enters descent at P's watch_root_parent.
     let t3 = t2 + SETTLE * 10;
-    let _ = e.step(MockSensor::fs_event(log, FsEvent::StructureChanged), t3);
+    let _ = e.step(MockSensor::fs_event(log, FsEvent::Changed(ClassSet::STRUCTURE)), t3);
     assert!(
         matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)),
         "event at the parked anchor re-enters recovery descent",
@@ -163,7 +163,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
 }
 
 /// The recovery channel survives an overflow whose recovery descent finds the anchor still absent:
-/// the descent parks on the standing absence observation, and the parent's next `StructureChanged`
+/// the descent parks on the standing absence observation, and the parent's next `structure` change
 /// drives a fresh probe — no recovery trigger ever seals the channel shut.
 #[test]
 fn parent_event_after_overflow_recovery_reprobes_descent() {
@@ -194,7 +194,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     // The parent slot still holds P's watch_root_parent claim → the event passes the head guard and
     // drives a fresh descent probe.
     let t3 = t2 + SETTLE * 2;
-    let out = e.step(MockSensor::fs_event(watch, FsEvent::StructureChanged), t3);
+    let out = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t3);
 
     let p = e.profiles().get(pid).unwrap();
     assert!(
@@ -204,7 +204,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     );
     assert!(
         first_probe_correlation(&out).is_some(),
-        "parent StructureChanged re-probes the live descent",
+        "parent structure change re-probes the live descent",
     );
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -333,7 +333,7 @@ fn signal_bearing_transient_repay_failure_eventually_reprobes() {
 
     // A prefix event races the in-flight probe → latches reprobe_owed.
     let t1 = t0 + SETTLE;
-    let _ = e.step(MockSensor::fs_event(watch, FsEvent::StructureChanged), t1);
+    let _ = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t1);
 
     // The in-flight probe fails transiently → repay hook emits the postdating probe.
     let t2 = t1 + SETTLE;
@@ -433,7 +433,7 @@ fn transient_forced_seed_idle_is_not_kidnapped_into_descent() {
 
     // Parent churn at the watch_root_parent — the recoveries arm must not select this Profile.
     let t1 = t + SETTLE;
-    let _ = e.step(MockSensor::fs_event(watch, FsEvent::StructureChanged), t1);
+    let _ = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t1);
 
     let p = e.profiles().get(pid).unwrap();
     let kidnapped =
@@ -479,7 +479,7 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
 
     // The next delivered event runs the debug recount tripwire against the maintained count.
     let src = e.tree().lookup(Some(watch), "src").expect("materialized");
-    let _ = e.step(MockSensor::fs_event(src, FsEvent::ContentChanged), t0 + SETTLE * 2);
+    let _ = e.step(MockSensor::fs_event(src, FsEvent::Changed(ClassSet::CONTENT)), t0 + SETTLE * 2);
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -506,7 +506,7 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
 
     // Park via a path-fatal probe failure: Standard burst → Verifying → Failed(Denied).
     let t1 = t_seeded + SETTLE * 4;
-    let _ = e.step(MockSensor::fs_event(src, FsEvent::ContentChanged), t1);
+    let _ = e.step(MockSensor::fs_event(src, FsEvent::Changed(ClassSet::CONTENT)), t1);
     let _ = drain_due(&mut e, t1 + SETTLE * 2);
     let corr = e.pending_probe_for(pid_a).expect("standard verify probe");
     let _ = e.step(

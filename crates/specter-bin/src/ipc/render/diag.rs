@@ -586,7 +586,7 @@ mod tests {
             &WireDiagnostic::EventClassDropped {
                 at: WireTime::from(UNIX_EPOCH),
                 resource: WireId(100),
-                event: WireFsEvent::MetadataChanged,
+                event: WireFsEvent::Changed(specter_core::ClassSet::METADATA),
                 profile: WireId(200),
             },
             Styler::Plain,

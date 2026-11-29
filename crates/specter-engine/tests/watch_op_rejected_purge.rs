@@ -1,6 +1,6 @@
 use specter_core::testkit::{MockSensor, dir_snap, empty_program};
 use specter_core::{
-    AnchorClaim, ClaimKind, ClassSet, Diagnostic, EffectScope, FsEvent, Input, ProbeOp,
+    AnchorClaim, ClaimKind, ClassSet, Departure, Diagnostic, EffectScope, FsEvent, Input, ProbeOp,
     ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole,
     SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchFailure,
 };
@@ -153,8 +153,10 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
         .count();
     assert_eq!(anchor_purge_count, 2, "one purge per Profile");
 
-    let p_seed_vanished =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Removed }, Instant::now());
+    let p_seed_vanished = e.step(
+        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+        Instant::now(),
+    );
     // No panic. Profile P (Idle, anchor_claim=None) is left alone by covering_profiles' filter
     // (P.state is Idle, not Pending, so it would normally route through finalize_anchor_lost). But
     // wait — covering_profiles still includes Idle Profiles. The route is finalize_anchor_lost(P)
@@ -222,7 +224,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
 fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     // Pending Profile with prefix=/foo. WatchOpRejected at /foo purges the descent. The Profile parks
     // (`ProfileState::Parked`); operator restart is required to recover (no automatic recovery via
-    // parent's StructureChanged because the parent watch failed).
+    // parent's structure change because the parent watch failed).
     let mut e = Engine::new();
     let foo =
         e.tree_mut().ensure_path(&["/", "foo"], ResourceRole::User).expect("non-empty fixture");

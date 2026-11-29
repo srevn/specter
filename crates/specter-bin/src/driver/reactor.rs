@@ -696,7 +696,7 @@ mod tests {
         let (effect_tx, effect_rx) = unbounded::<Input>();
         let mut inner = MockFsWatcher::new();
         // Queued with no readiness byte, so the poll cannot report the watcher.
-        inner.queued_events.push((ResourceId::default(), FsEvent::ContentChanged));
+        inner.queued_events.push((ResourceId::default(), FsEvent::Changed(ClassSet::CONTENT)));
         let watcher = ReadAfterChannels {
             inner,
             probe_answers: prober_rx.clone(),
@@ -725,7 +725,10 @@ mod tests {
 
         let drained =
             reactor.poll_and_drain(Some(Duration::from_secs(5))).expect("poll succeeds after wake");
-        assert_eq!(drained.fs_events, [(ResourceId::default(), FsEvent::ContentChanged)]);
+        assert_eq!(
+            drained.fs_events,
+            [(ResourceId::default(), FsEvent::Changed(ClassSet::CONTENT))]
+        );
         assert_eq!(drained.probe_responses.len(), 1);
         assert_eq!(drained.effect_completions.len(), 1);
         assert_eq!(reactor.watcher_mut().reads, [(true, true)]);

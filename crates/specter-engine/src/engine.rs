@@ -34,8 +34,8 @@ use specter_core::{
 };
 // Registries.
 use specter_core::{
-    DISCOVERY_SETTLE, MintEntry, MintSpec, ProfileIdentity, Sub, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubParams, SubRegistry,
+    ClassSet, DISCOVERY_SETTLE, MintEntry, MintSpec, ProfileIdentity, Sub, SubAttachAnchor,
+    SubAttachRequest, SubAttachTarget, SubParams, SubRegistry,
 };
 // Per-Resource bookkeeping.
 use specter_core::ResourceKind;
@@ -337,7 +337,7 @@ impl Engine {
                     out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                         profile: profile_id,
                         resource: terminus,
-                        event: FsEvent::StructureChanged,
+                        event: FsEvent::Changed(ClassSet::STRUCTURE),
                     });
                 }
             }
@@ -989,7 +989,10 @@ mod tests {
     fn step_fs_event_for_unwatched_resource_diagnoses() {
         let mut e = Engine::new();
         let out = e.step(
-            Input::FsEvent { resource: ResourceId::default(), event: FsEvent::ContentChanged },
+            Input::FsEvent {
+                resource: ResourceId::default(),
+                event: FsEvent::Changed(ClassSet::CONTENT),
+            },
             Instant::now(),
         );
         let has_diag = out

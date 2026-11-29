@@ -61,7 +61,8 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
 
     // The witnessed change: an in-mask event at `a` opens the Standard burst.
     let t0 = seed_done + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: file_a, event: FsEvent::ContentChanged }, t0);
+    let _ =
+        e.step(Input::FsEvent { resource: file_a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
 
     let a_path: Arc<Path> = Arc::clone(e.tree().get(file_a).unwrap().path());
     let locked: Arc<Path> = Arc::from(a_path.with_file_name("locked"));
@@ -129,7 +130,8 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // The obstruction heals silently. A later, unrelated in-mask event at `b` opens a fresh burst;
     // the constructor drains the parked set into its provenance.
     let t3 = t2 + Duration::from_secs(5);
-    let _ = e.step(Input::FsEvent { resource: file_b, event: FsEvent::ContentChanged }, t3);
+    let _ =
+        e.step(Input::FsEvent { resource: file_b, event: FsEvent::Changed(ClassSet::CONTENT) }, t3);
 
     // The fresh burst's verify must obligate over the parked chain: dirty = {a (parked), b
     // (trigger)}, so the emitted probe's `Chains` covers `/src/a` — the walker cannot mtime-skip

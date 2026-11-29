@@ -297,7 +297,8 @@ mod tests {
     use crate::{FsWatcher, OverflowScope, Prober, WatchFailure, WatcherEvent};
     use slotmap::SlotMap;
     use specter_core::{
-        ClassSet, FsEvent, ProbeCorrelation, ProbeRequest, ProfileId, ResourceId, WatchOutcome,
+        ClassSet, Departure, FsEvent, ProbeCorrelation, ProbeRequest, ProfileId, ResourceId,
+        WatchOutcome,
     };
     use std::os::fd::AsFd;
     use std::path::{Path, PathBuf};
@@ -365,8 +366,8 @@ mod tests {
         let ids = fresh_resource_ids(2);
         let mut w = MockFsWatcher::new();
 
-        w.inject(ids[0], FsEvent::ContentChanged);
-        w.inject(ids[1], FsEvent::Renamed);
+        w.inject(ids[0], FsEvent::Changed(ClassSet::CONTENT));
+        w.inject(ids[1], FsEvent::Gone(Departure::Renamed));
 
         let mut out: Vec<WatcherEvent> = Vec::new();
         let n = w.drain_ready(&mut out).unwrap();
@@ -375,11 +376,13 @@ mod tests {
         assert_eq!(w.queued_events, [] as [(ResourceId, FsEvent); 0]);
         assert!(matches!(
             &out[0],
-            WatcherEvent::Fs { resource, event } if *resource == ids[0] && *event == FsEvent::ContentChanged
+            WatcherEvent::Fs { resource, event }
+                if *resource == ids[0] && *event == FsEvent::Changed(ClassSet::CONTENT)
         ));
         assert!(matches!(
             &out[1],
-            WatcherEvent::Fs { resource, event } if *resource == ids[1] && *event == FsEvent::Renamed
+            WatcherEvent::Fs { resource, event }
+                if *resource == ids[1] && *event == FsEvent::Gone(Departure::Renamed)
         ));
 
         // Second drain: nothing queued.
@@ -398,7 +401,7 @@ mod tests {
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
 
-        w.inject(ids[0], FsEvent::ContentChanged);
+        w.inject(ids[0], FsEvent::Changed(ClassSet::CONTENT));
         w.inject_overflow(OverflowScope::Global);
         w.inject_overflow(OverflowScope::Resource(ids[0]));
 
@@ -407,7 +410,8 @@ mod tests {
         assert_eq!(n, 3);
         assert!(matches!(
             &out[0],
-            WatcherEvent::Fs { resource, event } if *resource == ids[0] && *event == FsEvent::ContentChanged
+            WatcherEvent::Fs { resource, event }
+                if *resource == ids[0] && *event == FsEvent::Changed(ClassSet::CONTENT)
         ));
         assert!(matches!(&out[1], WatcherEvent::Overflow { scope: OverflowScope::Global }));
         assert!(matches!(
@@ -455,14 +459,14 @@ mod tests {
         );
 
         // After inject: read side is readable.
-        w.inject(ids[0], FsEvent::ContentChanged);
+        w.inject(ids[0], FsEvent::Changed(ClassSet::CONTENT));
         let n = nix::unistd::read(w.as_fd(), &mut sink)
             .expect("read side must be readable after inject");
         assert!(n >= 1, "inject must push at least one byte");
 
         // After drain_ready: substrate is drained even when the inject re-armed the readability after
         // the previous read.
-        w.inject(ids[0], FsEvent::ContentChanged);
+        w.inject(ids[0], FsEvent::Changed(ClassSet::CONTENT));
         let mut out = Vec::new();
         w.drain_ready(&mut out).unwrap();
         let n = nix::unistd::read(w.as_fd(), &mut sink);

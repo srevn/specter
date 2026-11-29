@@ -12,7 +12,7 @@
 //!   not the anchor).
 //! - There's no Effect to fire — the Profile has no baseline yet.
 //! - The settle timer (carried inside `PreFirePhase::Batching`) and `burst_deadline` are stability
-//!   concerns; descent is event-driven (a `StructureChanged` at the prefix triggers a fresh probe
+//!   concerns; descent is event-driven (a `structure` change at the prefix triggers a fresh probe
 //!   with no settle wait).
 //! - I5 stays intact: at most one outstanding probe per Profile. `Pending` and `Active` are mutually
 //!   exclusive `ProfileState` variants (the compiler proves it); within `Pending`, an in-flight probe
@@ -62,12 +62,12 @@
 //!      Sub the prefix's contribution; vacate; rewind to the next-existing ancestor; emit a fresh
 //!      probe.
 //!    - `Failed { errno }`: retain Pending state; emit Diagnostic; await next event.
-//! 4. `on_descent_event` triggers a fresh probe (no settle) on `StructureChanged` at `current_prefix`
-//!    — pure mechanism, no witness write. I5 bounds it to at most one descent probe in flight, so a
-//!    signal racing an outstanding probe latches a re-probe-owed debt rather than being dropped (the
-//!    in-flight walk may predate the signal and so cannot witness it); the response dispatch repays
-//!    the debt with a probe that postdates the signal. The prefix's own departure skips the probe
-//!    whose answer it already is: `on_descent_departure` rewinds at once.
+//! 4. `on_descent_event` triggers a fresh probe (no settle) on a `structure` change at
+//!    `current_prefix` — pure mechanism, no witness write. I5 bounds it to at most one descent probe
+//!    in flight, so a signal racing an outstanding probe latches a re-probe-owed debt rather than
+//!    being dropped (the in-flight walk may predate the signal and so cannot witness it); the
+//!    response dispatch repays the debt with a probe that postdates the signal. The prefix's own
+//!    departure skips the probe whose answer it already is: `on_descent_departure` rewinds at once.
 
 use crate::engine::SeedWitness;
 use crate::probe::DescentOutcome;
@@ -873,7 +873,7 @@ impl crate::Engine {
         true
     }
 
-    /// Handler for a signal reaching a descent's `current_prefix`: a prefix `StructureChanged`
+    /// Handler for a signal reaching a descent's `current_prefix`: a `structure` change at the prefix
     /// (routed from `on_fs_event`) or a sensor overflow (`on_sensor_overflow`'s Pending arm calls
     /// this directly). Tries to emit a fresh probe; if one is already in flight, latches the
     /// re-probe-owed debt instead of dropping the signal.
@@ -944,10 +944,11 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::testkit::{MockSensor, dir_snap, single_exec_program};
     use specter_core::{
-        ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic,
-        EffectScope, EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome,
-        ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind,
-        ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubtreeScan, UnwatchableKind,
+        ActionProgram, AnchorClaim, ClassSet, ContribKey, Departure, DescentState, DescentWitness,
+        Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
+        ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId,
+        ResourceKind, ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+        UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1198,7 +1199,7 @@ mod tests {
         assert!(e.pending_probe_for(pid).is_none(), "and walks again at the prefix's next event");
 
         let _ = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
         let _ = answer(&mut e, EntryKind::Dir);
@@ -1239,7 +1240,7 @@ mod tests {
             assert!(found.watch_ops.iter().all(|op| op.resource() != bar), "{kind:?}: no watch");
 
             let _ = e.step(
-                Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+                Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
                 Instant::now(),
             );
             let _ = descent_advance(&mut e, pid, Some(EntryKind::File), Instant::now());
@@ -1338,9 +1339,9 @@ mod tests {
         // No probe in flight now.
         assert!(e.pending_probe_for(pid).is_none());
 
-        // Inject a StructureChanged at /foo (the prefix).
+        // Inject a structure change at /foo (the prefix).
         let out = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
 
@@ -1365,7 +1366,7 @@ mod tests {
         let at_foo = e.pending_probe_for(pid).expect("the descent walks at foo");
 
         let out = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::Removed },
+            Input::FsEvent { resource: foo, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
 
@@ -1404,7 +1405,7 @@ mod tests {
 
         let foo = lookup_foo(&e);
         let out = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
 
@@ -1430,7 +1431,7 @@ mod tests {
 
         // A prefix event races the in-flight probe — latched, not dropped (no new probe emitted).
         let out = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
         assert!(
@@ -1497,7 +1498,7 @@ mod tests {
         // signal-bearing probe, and every signal-bearing failure thereafter re-latches until the
         // budget is spent.
         let _ = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
 
@@ -1581,7 +1582,7 @@ mod tests {
 
         // A prefix event races the in-flight probe — latched.
         let out = e.step(
-            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
         assert!(

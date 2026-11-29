@@ -331,7 +331,7 @@ pub enum EffectScope {
 /// The set is backed by a `u8` bitmask — `bits()` is the canonical representation folded into the
 /// Profile config hash via [`ProfileIdentity::config_hash`] (two Subs differing only on classes fork
 /// separate Profiles).
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub struct ClassSet(u8);
 
 impl ClassSet {
@@ -419,6 +419,26 @@ impl ClassSet {
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+}
+
+impl std::fmt::Debug for ClassSet {
+    /// The classes by name, `ClassSet(STRUCTURE | CONTENT)`, or `ClassSet(EMPTY)`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names = [
+            (Self::STRUCTURE, "STRUCTURE"),
+            (Self::CONTENT, "CONTENT"),
+            (Self::METADATA, "METADATA"),
+        ]
+        .into_iter()
+        .filter(|&(class, _)| self.contains(class))
+        .map(|(_, name)| name);
+        f.write_str("ClassSet(")?;
+        f.write_str(names.next().unwrap_or("EMPTY"))?;
+        for name in names {
+            write!(f, " | {name}")?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -1714,6 +1734,15 @@ mod class_set_tests {
         assert!(s.intersects(ClassSet::STRUCTURE));
         assert!(s.intersects(ClassSet::STRUCTURE | ClassSet::METADATA));
         assert!(!s.intersects(ClassSet::METADATA));
+    }
+
+    /// A set debugs as the names of its classes, the way a log line shows an event's.
+    #[test]
+    fn a_set_debugs_as_its_classes_by_name() {
+        assert_eq!(format!("{:?}", ClassSet::EMPTY), "ClassSet(EMPTY)");
+        assert_eq!(format!("{:?}", ClassSet::CONTENT), "ClassSet(CONTENT)");
+        let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
+        assert_eq!(format!("{all:?}"), "ClassSet(STRUCTURE | CONTENT | METADATA)");
     }
 
     #[test]

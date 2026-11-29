@@ -1,88 +1,52 @@
-//! inotify mask + kind → [`FsEvent`]. Mirror of [`crate::kqueue::normalize`].
+//! inotify `(mask, kind)` → [`FsEvent`]. Mirror of [`crate::kqueue::normalize`].
 //!
-//! A single inotify event may carry multiple bits (the kernel coalesces `IN_MODIFY | IN_CLOSE_WRITE`
-//! on close, for instance). We emit at most one [`FsEvent`] per record by priority order:
+//! A record's mask can carry several bits (the kernel raises `IN_MODIFY | IN_CLOSE_WRITE` on close,
+//! for instance). A departure outranks the rest: `IN_UNMOUNT`, then `IN_DELETE_SELF`, then
+//! `IN_MOVE_SELF`. Otherwise the record is every class its bits stand for: a child created, deleted
+//! or moved is a directory's `structure`; a modify or a close-write a file's `content` (a directory's
+//! `structure`, where a kernel anomaly raised one there); `IN_ATTRIB` `metadata` — inotify has no
+//! `NOTE_LINK`, and a link count change raises it.
 //!
-//! ```text
-//! Revoked > Removed > Renamed > StructureChanged > ContentChanged > MetadataChanged
-//! ```
-//!
-//! The terminal flags (`IN_UNMOUNT` / `IN_DELETE_SELF` / `IN_MOVE_SELF`) are slot-final — once one
-//! fires, no further events arrive on the watch descriptor. Pairing a non-terminal flag with a
-//! terminal one reports the terminal: emitting both would be noise the engine doesn't act on. The
-//! non-terminal `ContentChanged` / `MetadataChanged` coalescing is acceptable because the engine's
-//! `Settling` state debounces either as "something changed; reschedule."
-//!
-//! ## `IN_IGNORED`
-//!
-//! `IN_IGNORED` is sensor-internal — the watcher's [`super::watcher::InotifyWatcher`]'s `drain_ready`
-//! consumes it before invoking this translator. The defensive guard returning `None` is kept so a
-//! slipped record (impossible under healthy invariants) is silently dropped rather than mis-routed.
-//!
-//! ## kqueue parity
-//!
-//! kqueue's `NOTE_LINK` is kind-aware (Dir → StructureChanged, File → MetadataChanged). inotify has
-//! no `NOTE_LINK` analogue; hardlink count changes surface as `IN_ATTRIB` regardless of kind, so
-//! the kind-disambiguating branch the kqueue normalizer carries is collapsed: `IN_ATTRIB` always
-//! yields `MetadataChanged`. The `Dir`-vs-`File` branch in the `IN_MODIFY | IN_CLOSE_WRITE` arm is
-//! defensive — the translator never registers those bits on a Dir, but a kernel anomaly that
-//! delivered them would still land on a sensible `StructureChanged`.
+//! `IN_IGNORED` is the watcher's ([`super::watches::Watches::route`] consumes it before this is
+//! asked); the guard against one that slipped through keeps it from reading as a change.
 
 use crate::bind::Kind;
 use libc::{
     IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_IGNORED, IN_MODIFY,
     IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
 };
-use specter_core::FsEvent;
+use specter_core::{ClassSet, Departure, FsEvent};
 
-/// Map a single inotify record's mask + the watched object's kind to at most one [`FsEvent`]. Returns
-/// `None` when:
-///
-/// - `IN_IGNORED` is set (sensor-internal cleanup signal),
-/// - the mask carries no actionable bit (registration ack on a record the kernel emitted with only
-///   orientation flags like `IN_ISDIR`).
-///
-/// Pure / `const fn`: branches only on its inputs.
+/// What a record carrying `mask` says of the object of `kind` it was raised on, where it says
+/// anything.
 #[must_use]
-pub(super) const fn mask_to_fs_event(mask: u32, kind: Kind) -> Option<FsEvent> {
-    // IN_IGNORED is sensor-internal — the watcher consumes it before calling here. Defensive guard:
-    // a slipped IN_IGNORED returns None so it can't masquerade as a class-bearing event.
+pub(super) fn mask_to_fs_event(mask: u32, kind: Kind) -> Option<FsEvent> {
     if mask & IN_IGNORED != 0 {
         return None;
     }
-
-    // Terminal flags first — slot-final, dominate any co-set bit.
     if mask & IN_UNMOUNT != 0 {
-        return Some(FsEvent::Revoked);
+        return Some(FsEvent::Gone(Departure::Revoked));
     }
     if mask & IN_DELETE_SELF != 0 {
-        return Some(FsEvent::Removed);
+        return Some(FsEvent::Gone(Departure::Removed));
     }
     if mask & IN_MOVE_SELF != 0 {
-        return Some(FsEvent::Renamed);
+        return Some(FsEvent::Gone(Departure::Renamed));
     }
-
-    // Name-bearing structure events: parent's child set changed. v1 collapses the cookie + name;
-    // the engine probes the parent on every StructureChanged to discover what changed by name.
+    let mut classes = ClassSet::EMPTY;
     if mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO) != 0 {
-        return Some(FsEvent::StructureChanged);
+        classes |= ClassSet::STRUCTURE;
     }
-
-    // Non-terminal CONTENT bits collapse on kind. The translator requests these only on File watches,
-    // so the Dir arm is defensive (kernel-anomaly safety net): a stray IN_MODIFY on a Dir folds into
-    // StructureChanged, matching kqueue's NOTE_WRITE-on-Dir policy.
     if mask & (IN_MODIFY | IN_CLOSE_WRITE) != 0 {
-        return Some(match kind {
-            Kind::Dir => FsEvent::StructureChanged,
-            Kind::File => FsEvent::ContentChanged,
-        });
+        classes |= match kind {
+            Kind::File => ClassSet::CONTENT,
+            Kind::Dir => ClassSet::STRUCTURE,
+        };
     }
-
     if mask & IN_ATTRIB != 0 {
-        return Some(FsEvent::MetadataChanged);
+        classes |= ClassSet::METADATA;
     }
-
-    None
+    FsEvent::changed(classes)
 }
 
 #[cfg(test)]
@@ -93,123 +57,63 @@ mod tests {
         IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_IGNORED, IN_MODIFY,
         IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
     };
-    use specter_core::FsEvent;
+    use specter_core::{ClassSet, Departure, FsEvent};
 
-    // ── Terminal priority ─────────────────────────────────────────────
-
+    /// A departure outranks whatever else the record carries: an unmount, then a delete-self, then
+    /// a move-self.
     #[test]
-    fn unmount_yields_revoked() {
-        assert_eq!(mask_to_fs_event(IN_UNMOUNT, Kind::File), Some(FsEvent::Revoked));
+    fn a_departure_outranks_the_rest_of_its_record() {
+        let gone = |departure| Some(FsEvent::Gone(departure));
+        let all = IN_UNMOUNT | IN_DELETE_SELF | IN_MOVE_SELF | IN_MODIFY;
+        assert_eq!(mask_to_fs_event(all, Kind::File), gone(Departure::Revoked));
+        let delete_self = IN_DELETE_SELF | IN_MOVE_SELF | IN_ATTRIB;
+        assert_eq!(mask_to_fs_event(delete_self, Kind::Dir), gone(Departure::Removed));
+        assert_eq!(
+            mask_to_fs_event(IN_MOVE_SELF | IN_MODIFY, Kind::File),
+            gone(Departure::Renamed)
+        );
     }
 
+    /// A child's arrival or departure is a directory's structure; a write a file's content, and a
+    /// directory's structure where a kernel anomaly raised one there; an attribute record metadata.
     #[test]
-    fn delete_self_yields_removed() {
-        assert_eq!(mask_to_fs_event(IN_DELETE_SELF, Kind::Dir), Some(FsEvent::Removed));
-    }
-
-    #[test]
-    fn move_self_yields_renamed() {
-        assert_eq!(mask_to_fs_event(IN_MOVE_SELF, Kind::File), Some(FsEvent::Renamed));
-    }
-
-    #[test]
-    fn unmount_dominates_co_set_bits() {
-        // IN_UNMOUNT > IN_DELETE_SELF > IN_MOVE_SELF > non-terminal.
-        let mask = IN_UNMOUNT | IN_DELETE_SELF | IN_MOVE_SELF | IN_MODIFY;
-        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::Revoked));
-    }
-
-    #[test]
-    fn delete_self_dominates_move_self() {
-        let mask = IN_DELETE_SELF | IN_MOVE_SELF;
-        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::Removed));
-    }
-
-    #[test]
-    fn delete_self_dominates_modify() {
-        let mask = IN_DELETE_SELF | IN_MODIFY;
-        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::Removed));
-    }
-
-    // ── Structure events ──────────────────────────────────────────────
-
-    #[test]
-    fn create_delete_moved_yield_structure_changed() {
-        for m in [IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO] {
+    fn each_bit_is_its_class_by_the_kind_it_was_raised_on() {
+        for child in [IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO] {
             assert_eq!(
-                mask_to_fs_event(m, Kind::Dir),
-                Some(FsEvent::StructureChanged),
-                "{m:#x} should yield StructureChanged"
+                mask_to_fs_event(child, Kind::Dir),
+                Some(FsEvent::Changed(ClassSet::STRUCTURE))
             );
         }
-    }
-
-    #[test]
-    fn structure_dominates_content_and_metadata() {
-        let mask = IN_CREATE | IN_MODIFY | IN_ATTRIB;
-        assert_eq!(mask_to_fs_event(mask, Kind::Dir), Some(FsEvent::StructureChanged));
-    }
-
-    // ── Content events ────────────────────────────────────────────────
-
-    #[test]
-    fn modify_close_write_yield_content_changed_on_file() {
-        for m in [IN_MODIFY, IN_CLOSE_WRITE, IN_MODIFY | IN_CLOSE_WRITE] {
+        for write in [IN_MODIFY, IN_CLOSE_WRITE] {
             assert_eq!(
-                mask_to_fs_event(m, Kind::File),
-                Some(FsEvent::ContentChanged),
-                "{m:#x} on File should yield ContentChanged"
+                mask_to_fs_event(write, Kind::File),
+                Some(FsEvent::Changed(ClassSet::CONTENT))
+            );
+            assert_eq!(
+                mask_to_fs_event(write, Kind::Dir),
+                Some(FsEvent::Changed(ClassSet::STRUCTURE))
             );
         }
-    }
-
-    #[test]
-    fn modify_close_write_on_dir_yields_structure_changed_defensively() {
-        // The translator never registers MODIFY/CLOSE_WRITE on Dir, but a kernel anomaly that
-        // delivered one should still land on a sensible signal. Mirrors kqueue's NOTE_WRITE-on-Dir
-        // rule.
-        for m in [IN_MODIFY, IN_CLOSE_WRITE] {
-            assert_eq!(mask_to_fs_event(m, Kind::Dir), Some(FsEvent::StructureChanged));
-        }
-    }
-
-    // ── Metadata events ───────────────────────────────────────────────
-
-    #[test]
-    fn attrib_yields_metadata_changed() {
         for kind in [Kind::Dir, Kind::File] {
             assert_eq!(
                 mask_to_fs_event(IN_ATTRIB, kind),
-                Some(FsEvent::MetadataChanged),
-                "IN_ATTRIB × {kind:?} should yield MetadataChanged"
+                Some(FsEvent::Changed(ClassSet::METADATA))
             );
         }
     }
 
+    /// A record that carries bits of two classes is both.
     #[test]
-    fn modify_dominates_attrib_on_file() {
-        let mask = IN_MODIFY | IN_ATTRIB;
-        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::ContentChanged));
+    fn a_record_of_two_classes_is_both() {
+        let both = Some(FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA));
+        assert_eq!(mask_to_fs_event(IN_MODIFY | IN_ATTRIB, Kind::File), both);
     }
 
-    // ── IN_IGNORED + empty ────────────────────────────────────────────
-
     #[test]
-    fn ignored_returns_none() {
-        // IN_IGNORED dominates even paired with a class-bearing bit; the watcher consumes it
-        // pre-normalize, but the defensive guard catches any slipped record.
+    fn an_ignored_record_or_one_with_no_bit_says_nothing() {
         for paired in [0, IN_MODIFY, IN_CREATE, IN_ATTRIB] {
-            assert_eq!(
-                mask_to_fs_event(IN_IGNORED | paired, Kind::File),
-                None,
-                "IN_IGNORED | {paired:#x} should suppress event"
-            );
+            assert_eq!(mask_to_fs_event(IN_IGNORED | paired, Kind::File), None, "{paired:#x}");
         }
-    }
-
-    #[test]
-    fn empty_mask_returns_none() {
-        // No actionable bits ⇒ no event.
         assert_eq!(mask_to_fs_event(0, Kind::File), None);
         assert_eq!(mask_to_fs_event(0, Kind::Dir), None);
     }

@@ -66,9 +66,9 @@ use compact_str::CompactString;
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
-    AbsorbMode, BurstHelper, BurstIntent, ClaimKind, DetachReason, Diagnostic, EffectScope,
-    EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger,
-    ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
+    AbsorbMode, BurstHelper, BurstIntent, ClaimKind, ClassSet, Departure, DetachReason, Diagnostic,
+    EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction,
+    ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1085,48 +1085,110 @@ impl std::fmt::Display for WireBurstIntent {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// A fs event on the wire: the word of each class its object changed in, joined by `+` in the order
+/// structure, content, metadata (`content_changed+metadata_changed`), or the word of its departure.
+///
+/// Both directions are manual and gate one vocabulary, as [`WireTime`]'s do: [`Serialize`] writes
+/// the canonical form [`Display`](std::fmt::Display) renders, and [`Deserialize`] admits a token
+/// only where it renders back to exactly that token — so no order, repeat or empty set but the one
+/// the projection makes crosses the boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireFsEvent {
-    ContentChanged,
-    MetadataChanged,
-    StructureChanged,
-    Renamed,
-    Removed,
-    Revoked,
+    /// The classes changed, never none: the projection makes one from a change of some class.
+    Changed(ClassSet),
+    Gone(WireDeparture),
 }
+
+/// Each class's wire word, in the order a change of several prints them.
+const CLASS_WORDS: [(ClassSet, &str); 3] = [
+    (ClassSet::STRUCTURE, "structure_changed"),
+    (ClassSet::CONTENT, "content_changed"),
+    (ClassSet::METADATA, "metadata_changed"),
+];
 
 impl From<FsEvent> for WireFsEvent {
     fn from(e: FsEvent) -> Self {
         match e {
-            FsEvent::ContentChanged => Self::ContentChanged,
-            FsEvent::MetadataChanged => Self::MetadataChanged,
-            FsEvent::StructureChanged => Self::StructureChanged,
-            FsEvent::Renamed => Self::Renamed,
-            FsEvent::Removed => Self::Removed,
-            FsEvent::Revoked => Self::Revoked,
+            FsEvent::Changed(classes) => Self::Changed(classes),
+            FsEvent::Gone(departure) => Self::Gone(WireDeparture::from(departure)),
         }
     }
 }
 
-impl WireFsEvent {
+impl std::fmt::Display for WireFsEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed(classes) => {
+                let mut joiner = "";
+                for (_, word) in CLASS_WORDS.iter().filter(|(class, _)| classes.contains(*class)) {
+                    write!(f, "{joiner}{word}")?;
+                    joiner = "+";
+                }
+                Ok(())
+            }
+            Self::Gone(departure) => f.write_str(departure.as_str()),
+        }
+    }
+}
+
+impl Serialize for WireFsEvent {
+    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for WireFsEvent {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(de)?;
+        let event = match WireDeparture::ALL.into_iter().find(|d| d.as_str() == raw) {
+            Some(departure) => Self::Gone(departure),
+            None => Self::Changed(raw.split('+').try_fold(ClassSet::EMPTY, |classes, word| {
+                CLASS_WORDS
+                    .iter()
+                    .find(|(_, known)| *known == word)
+                    .map(|(class, _)| classes | *class)
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(format!("unknown fs event word {word:?}"))
+                    })
+            })?),
+        };
+        if event.to_string() != raw {
+            return Err(serde::de::Error::custom(format!(
+                "non-canonical fs event {raw:?}: expected {:?}",
+                event.to_string()
+            )));
+        }
+        Ok(event)
+    }
+}
+
+/// How a watched object left its name, on the wire.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireDeparture {
+    Removed,
+    Renamed,
+    Revoked,
+}
+
+impl From<Departure> for WireDeparture {
+    fn from(d: Departure) -> Self {
+        match d {
+            Departure::Removed => Self::Removed,
+            Departure::Renamed => Self::Renamed,
+            Departure::Revoked => Self::Revoked,
+        }
+    }
+}
+
+impl WireDeparture {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 6] = [
-        Self::ContentChanged,
-        Self::MetadataChanged,
-        Self::StructureChanged,
-        Self::Renamed,
-        Self::Removed,
-        Self::Revoked,
-    ];
+    const ALL: [Self; 3] = [Self::Removed, Self::Renamed, Self::Revoked];
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::ContentChanged => "content_changed",
-            Self::MetadataChanged => "metadata_changed",
-            Self::StructureChanged => "structure_changed",
-            Self::Renamed => "renamed",
             Self::Removed => "removed",
+            Self::Renamed => "renamed",
             Self::Revoked => "revoked",
         }
     }
@@ -1135,20 +1197,17 @@ impl WireFsEvent {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireFsEvent) -> WireFsEvent {
+    const fn all_complete(v: WireDeparture) -> WireDeparture {
         match v {
-            WireFsEvent::ContentChanged => WireFsEvent::ALL[0],
-            WireFsEvent::MetadataChanged => WireFsEvent::ALL[1],
-            WireFsEvent::StructureChanged => WireFsEvent::ALL[2],
-            WireFsEvent::Renamed => WireFsEvent::ALL[3],
-            WireFsEvent::Removed => WireFsEvent::ALL[4],
-            WireFsEvent::Revoked => WireFsEvent::ALL[5],
+            WireDeparture::Removed => WireDeparture::ALL[0],
+            WireDeparture::Renamed => WireDeparture::ALL[1],
+            WireDeparture::Revoked => WireDeparture::ALL[2],
         }
     }
-    const _: fn(WireFsEvent) -> WireFsEvent = all_complete;
+    const _: fn(WireDeparture) -> WireDeparture = all_complete;
 };
 
-impl std::fmt::Display for WireFsEvent {
+impl std::fmt::Display for WireDeparture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -2114,12 +2173,13 @@ impl std::fmt::Display for WireReloadTrigger {
 mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireBurstIntent, WireClaimKind,
-        WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent,
-        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
-        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSpliceFailureCause,
-        WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
+        WireDeparture, WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind,
+        WireFsEvent, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
+        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind,
+        WireSpliceFailureCause, WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
+    use specter_core::{ClassSet, Departure, FsEvent};
     use std::collections::BTreeSet;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2278,13 +2338,13 @@ mod tests {
             WireDiagnostic::EventClassDropped {
                 at: at(),
                 resource: WireId(40),
-                event: WireFsEvent::ContentChanged,
+                event: WireFsEvent::Changed(ClassSet::CONTENT),
                 profile: WireId(41),
             },
             WireDiagnostic::EventOutsideProofObject {
                 at: at(),
                 resource: WireId(45),
-                event: WireFsEvent::StructureChanged,
+                event: WireFsEvent::Changed(ClassSet::STRUCTURE),
                 profile: WireId(46),
             },
             WireDiagnostic::EventOnUnwatchedResource { at: at(), resource: WireId(42) },
@@ -2371,7 +2431,7 @@ mod tests {
                 at: at(),
                 profile: WireId(100),
                 resource: WireId(101),
-                event: WireFsEvent::StructureChanged,
+                event: WireFsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA),
             },
             WireDiagnostic::AwaitGateDeadlineForceRebasing {
                 at: at(),
@@ -2539,8 +2599,53 @@ mod tests {
     }
 
     #[test]
-    fn wire_fs_event_round_trips_every_variant() {
-        assert_snake_round_trip(&WireFsEvent::ALL, WireFsEvent::as_str);
+    fn wire_departure_round_trips_every_variant() {
+        assert_snake_round_trip(&WireDeparture::ALL, WireDeparture::as_str);
+    }
+
+    /// A change crosses the wire as the words of its classes, joined in one order whatever order
+    /// the set was built in, and a departure as its own word; each comes back as the event it
+    /// projects.
+    #[test]
+    fn a_fs_event_crosses_the_wire_as_its_words() {
+        let cases = [
+            (FsEvent::Changed(ClassSet::CONTENT), "content_changed"),
+            (
+                FsEvent::Changed(ClassSet::METADATA | ClassSet::CONTENT),
+                "content_changed+metadata_changed",
+            ),
+            (
+                FsEvent::Changed(ClassSet::METADATA | ClassSet::STRUCTURE | ClassSet::CONTENT),
+                "structure_changed+content_changed+metadata_changed",
+            ),
+            (FsEvent::Gone(Departure::Removed), "removed"),
+            (FsEvent::Gone(Departure::Renamed), "renamed"),
+            (FsEvent::Gone(Departure::Revoked), "revoked"),
+        ];
+        for (event, words) in cases {
+            let wire = WireFsEvent::from(event);
+            assert_eq!(wire.to_string(), words, "{event:?}");
+            let json = serde_json::to_string(&wire).expect("serialize");
+            assert_eq!(json, format!("\"{words}\""), "{event:?}");
+            let back: WireFsEvent = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back, wire, "{event:?}");
+        }
+    }
+
+    /// A token the projection never makes is refused: the classes out of their order, one twice,
+    /// none, a word of no class, a departure joined to a class.
+    #[test]
+    fn a_fs_event_off_its_canonical_form_is_refused() {
+        for token in [
+            "metadata_changed+content_changed",
+            "content_changed+content_changed",
+            "",
+            "content",
+            "renamed+content_changed",
+        ] {
+            let json = format!("\"{token}\"");
+            assert!(serde_json::from_str::<WireFsEvent>(&json).is_err(), "{token:?} admitted");
+        }
     }
 
     #[test]

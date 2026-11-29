@@ -1771,8 +1771,10 @@ fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
         &dir_snap(&[("a", EntryKind::File, 1)]),
         Instant::now(),
     );
-    let _ =
-        engine.step(Input::FsEvent { resource: anchor, event: FsEvent::ContentChanged }, seeded);
+    let _ = engine.step(
+        Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
+        seeded,
+    );
     let _ = drain_due(engine, seeded + SETTLE * 2);
     let Verify { out, at } =
         verify(engine, pid, &dir_snap(&[("a", EntryKind::File, 2)]), seeded + SETTLE * 2);
@@ -3252,7 +3254,7 @@ fn fs_event_and_effect_complete_both_drain_in_one_tick() {
     // Inject an FsEvent via the MockFsWatcher (sets a readable edge on the watcher fd; drain_watcher
     // reads it on the next poll).
     let r = ResourceId::default();
-    rig.driver.reactor.watcher_mut().inject(r, specter_core::FsEvent::ContentChanged);
+    rig.driver.reactor.watcher_mut().inject(r, FsEvent::Changed(ClassSet::CONTENT));
     // Queue an EffectComplete via the wake'd channel.
     rig.effect_complete_tx()
         .send(Input::EffectComplete(specter_core::EffectCompletion {

@@ -17,10 +17,10 @@
 use compact_str::CompactString;
 use specter_core::testkit::{covered, dir_snap, dir_snap_nested, empty_program, proven};
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, Diagnostic, DirMeta,
-    DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, FsIdentity,
-    Input, LeafEntry, OverflowScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, Departure, Diagnostic,
+    DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
+    FsIdentity, Input, LeafEntry, OverflowScope, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
     SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot,
 };
@@ -77,8 +77,8 @@ fn subtree_request(name: &str, r: ResourceId) -> SubAttachRequest {
     )
 }
 
-/// Same as `subtree_request` but with `CONTENT` in the events mask so descendant `ContentChanged`
-/// events pass the class filter.
+/// Same as `subtree_request` but with `CONTENT` in the events mask so descendant `content` changes
+/// pass the class filter.
 fn subtree_request_with_content(name: &str, r: ResourceId) -> SubAttachRequest {
     SubAttachRequest::for_anchor(
         name.into(),
@@ -128,7 +128,7 @@ fn attach_and_complete_seed(
 fn drive_to_awaiting(
     e: &mut Engine, pid: ProfileId, r: ResourceId, snap: &std::sync::Arc<DirSnapshot>, t: Instant,
 ) -> StepOutput {
-    e.step(Input::FsEvent { resource: r, event: FsEvent::ContentChanged }, t);
+    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
     let mut t_drain = t;
     let mut last_out = StepOutput::default();
     for _ in 0..8 {
@@ -224,9 +224,9 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     // Drive to Awaiting; inject an FsEvent at a covered descendant; assert EventAbsorbedByFireTail;
     // assert phase still Awaiting and outstanding unchanged.
     //
-    // The Sub uses a `CONTENT` events mask so the descendant ContentChanged event passes the class
-    // filter (which sits BEFORE drive_burst's absorb path). With the EMPTY default mask the event
-    // would drop as `EventClassDropped` and never reach the fire-tail.
+    // The Sub uses a `CONTENT` events mask so the descendant content change passes the class filter
+    // (which sits BEFORE drive_burst's absorb path). With the EMPTY default mask the event would
+    // drop as `EventClassDropped` and never reach the fire-tail.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let child =
@@ -259,7 +259,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     // Inject FsEvent at the covered descendant. The descendant has a watch_demand bumped via the
     // Seed's reconcile, so the event isn't dropped as "unwatched".
     let descendant_event_out = e.step(
-        Input::FsEvent { resource: child, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         seed_done + Duration::from_millis(50),
     );
     assert!(
@@ -326,7 +326,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     // FsEvent during the Rebasing round-trip → absorbed. The Authoritative response that follows
     // pins this absorb as the final-window residual.
     let absorb_out = e.step(
-        Input::FsEvent { resource: child, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         rebasing_at + Duration::from_millis(2),
     );
     assert!(
@@ -443,7 +443,7 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
     // at the Rebasing entry means this absorb is exactly the final-window race the residual exists
     // to save.
     let absorb_out = e.step(
-        Input::FsEvent { resource: child, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         t_gate + Duration::from_millis(2),
     );
     assert!(
@@ -709,7 +709,7 @@ fn fire_cycle_anchor_loss_during_awaiting_drops_burst() {
 
     // Anchor terminal event → finalize_anchor_lost → finish_burst_to_idle.
     let lost_out = e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Removed },
+        Input::FsEvent { resource: r, event: FsEvent::Gone(Departure::Removed) },
         seed_done + Duration::from_millis(15),
     );
     // No probe Cancel emitted (Awaiting has no probe in flight).
@@ -762,7 +762,7 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 
     // Anchor terminal event during Rebasing.
     let lost_out = e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Removed },
+        Input::FsEvent { resource: r, event: FsEvent::Gone(Departure::Removed) },
         rebasing_at + Duration::from_millis(1),
     );
     // Probe Cancel emitted (Rebasing's probe in flight).
@@ -1113,7 +1113,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // The post-fire rebase captures the post-edit state via its WholeSubtree read; the user's edit
     // folds into the new baseline; it does not fire its own Effect (v1 documented loss-of-fidelity).
     //
-    // CONTENT events mask so the ContentChanged event passes the class filter.
+    // CONTENT events mask so the content change passes the class filter.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let child =
@@ -1135,7 +1135,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // User edits the child (concurrent with the in-flight Effect). The event is absorbed into the
     // fire-tail during Awaiting.
     e.step(
-        Input::FsEvent { resource: child, event: FsEvent::ContentChanged },
+        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         seed_done + Duration::from_millis(15),
     );
     // Effect completes — probe-first: Awaiting → Rebasing directly. The absorbed edit is cleared
@@ -1386,8 +1386,8 @@ fn fire_cycle_perfile_refires_on_real_change_not_gated_by_fire_history() {
 }
 
 /// The user-reported scp regression, reduced to its Standard-burst shape. A structure-only Profile
-/// attached to a Dir; scp creates the destination file (a `StructureChanged` event at the anchor)
-/// then streams data into it across many settle windows. Pre-Layer-C the verdict's `Stable(Natural)`
+/// attached to a Dir; scp creates the destination file (a `structure` change at the anchor) then
+/// streams data into it across many settle windows. Pre-Layer-C the verdict's `Stable(Natural)`
 /// folded to `Stable` on the first sample regardless of mask, firing seconds into a multi-minute
 /// transfer (kernel-silent without tree-quiescent — no per-file FDs wired, no `CONTENT` subscription
 /// to catch `NOTE_WRITE`).
@@ -1409,7 +1409,10 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
 
     // Open the Standard burst — the `scp` create at the anchor.
     let burst_start = seed_done + Duration::from_millis(1);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::StructureChanged }, burst_start);
+    e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        burst_start,
+    );
 
     // Two settle-spaced still-moving samples (file growing in place). The carrier observes two
     // distinct hashes; both fold to Retry. **No fire** — the regression-guarded contract.
