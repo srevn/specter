@@ -15,9 +15,7 @@
 // outside an FFI-only module: a test helper, or a fixture of `testkit::kernel`.
 #![warn(unsafe_code)]
 
-use specter_core::{
-    ClassSet, EntryStat, FsEvent, ProbeRequest, ProfileId, ResourceId, ResourceKind, WatchOutcome,
-};
+use specter_core::{ClassSet, FsEvent, ProbeRequest, ProfileId, ResourceId, WatchOutcome};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
@@ -81,14 +79,6 @@ pub(crate) fn unbound(e: &io::Error) -> WatchOutcome {
 /// call failed, so the `errno` says what was refused: the operation is not supported.
 pub(crate) const UNWATCHABLE_KIND: WatchOutcome =
     WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
-
-/// The slot kind of an object a watch is on, which is a regular file or a directory.
-pub(crate) const fn kind_of(stat: EntryStat) -> ResourceKind {
-    match stat {
-        EntryStat::File { .. } => ResourceKind::File,
-        EntryStat::Dir(_) => ResourceKind::Dir,
-    }
-}
 
 /// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from any read a probe
 /// makes. The dual of [`WatchFailureExt`]: `core` may not name `libc`, so the errno match lives here.
@@ -390,6 +380,8 @@ pub trait ProberResponseSender: Send + Sync + 'static {
     /// the consumer is gone — at which point the caller (a worker) exits its loop.
     fn send(&self, response: ProbeResponse) -> Result<(), SendError>;
 }
+
+mod bind;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod kqueue;

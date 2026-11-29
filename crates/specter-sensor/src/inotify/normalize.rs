@@ -28,13 +28,14 @@
 //! defensive — the translator never registers those bits on a Dir, but a kernel anomaly that
 //! delivered them would still land on a sensible `StructureChanged`.
 
+use crate::bind::Kind;
 use libc::{
     IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_IGNORED, IN_MODIFY,
     IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
 };
-use specter_core::{FsEvent, ResourceKind};
+use specter_core::FsEvent;
 
-/// Map a single inotify record's mask + the watcher's cached kind to at most one [`FsEvent`]. Returns
+/// Map a single inotify record's mask + the watched object's kind to at most one [`FsEvent`]. Returns
 /// `None` when:
 ///
 /// - `IN_IGNORED` is set (sensor-internal cleanup signal),
@@ -43,7 +44,7 @@ use specter_core::{FsEvent, ResourceKind};
 ///
 /// Pure / `const fn`: branches only on its inputs.
 #[must_use]
-pub(super) const fn mask_to_fs_event(mask: u32, kind: ResourceKind) -> Option<FsEvent> {
+pub(super) const fn mask_to_fs_event(mask: u32, kind: Kind) -> Option<FsEvent> {
     // IN_IGNORED is sensor-internal — the watcher consumes it before calling here. Defensive guard:
     // a slipped IN_IGNORED returns None so it can't masquerade as a class-bearing event.
     if mask & IN_IGNORED != 0 {
@@ -67,18 +68,13 @@ pub(super) const fn mask_to_fs_event(mask: u32, kind: ResourceKind) -> Option<Fs
         return Some(FsEvent::StructureChanged);
     }
 
-    // Resolve `Unknown` once via the canonical collapse — single source of truth shared with the
-    // translator and the engine's class filter.
-    let effective = kind.effective();
-
     // Non-terminal CONTENT bits collapse on kind. The translator requests these only on File watches,
     // so the Dir arm is defensive (kernel-anomaly safety net): a stray IN_MODIFY on a Dir folds into
     // StructureChanged, matching kqueue's NOTE_WRITE-on-Dir policy.
     if mask & (IN_MODIFY | IN_CLOSE_WRITE) != 0 {
-        return Some(if matches!(effective, ResourceKind::Dir) {
-            FsEvent::StructureChanged
-        } else {
-            FsEvent::ContentChanged
+        return Some(match kind {
+            Kind::Dir => FsEvent::StructureChanged,
+            Kind::File => FsEvent::ContentChanged,
         });
     }
 
@@ -92,46 +88,47 @@ pub(super) const fn mask_to_fs_event(mask: u32, kind: ResourceKind) -> Option<Fs
 #[cfg(test)]
 mod tests {
     use super::mask_to_fs_event;
+    use crate::bind::Kind;
     use libc::{
         IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_IGNORED, IN_MODIFY,
         IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
     };
-    use specter_core::{FsEvent, ResourceKind};
+    use specter_core::FsEvent;
 
     // ── Terminal priority ─────────────────────────────────────────────
 
     #[test]
     fn unmount_yields_revoked() {
-        assert_eq!(mask_to_fs_event(IN_UNMOUNT, ResourceKind::File), Some(FsEvent::Revoked));
+        assert_eq!(mask_to_fs_event(IN_UNMOUNT, Kind::File), Some(FsEvent::Revoked));
     }
 
     #[test]
     fn delete_self_yields_removed() {
-        assert_eq!(mask_to_fs_event(IN_DELETE_SELF, ResourceKind::Dir), Some(FsEvent::Removed));
+        assert_eq!(mask_to_fs_event(IN_DELETE_SELF, Kind::Dir), Some(FsEvent::Removed));
     }
 
     #[test]
     fn move_self_yields_renamed() {
-        assert_eq!(mask_to_fs_event(IN_MOVE_SELF, ResourceKind::File), Some(FsEvent::Renamed));
+        assert_eq!(mask_to_fs_event(IN_MOVE_SELF, Kind::File), Some(FsEvent::Renamed));
     }
 
     #[test]
     fn unmount_dominates_co_set_bits() {
         // IN_UNMOUNT > IN_DELETE_SELF > IN_MOVE_SELF > non-terminal.
         let mask = IN_UNMOUNT | IN_DELETE_SELF | IN_MOVE_SELF | IN_MODIFY;
-        assert_eq!(mask_to_fs_event(mask, ResourceKind::File), Some(FsEvent::Revoked));
+        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::Revoked));
     }
 
     #[test]
     fn delete_self_dominates_move_self() {
         let mask = IN_DELETE_SELF | IN_MOVE_SELF;
-        assert_eq!(mask_to_fs_event(mask, ResourceKind::File), Some(FsEvent::Removed));
+        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::Removed));
     }
 
     #[test]
     fn delete_self_dominates_modify() {
         let mask = IN_DELETE_SELF | IN_MODIFY;
-        assert_eq!(mask_to_fs_event(mask, ResourceKind::File), Some(FsEvent::Removed));
+        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::Removed));
     }
 
     // ── Structure events ──────────────────────────────────────────────
@@ -140,7 +137,7 @@ mod tests {
     fn create_delete_moved_yield_structure_changed() {
         for m in [IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO] {
             assert_eq!(
-                mask_to_fs_event(m, ResourceKind::Dir),
+                mask_to_fs_event(m, Kind::Dir),
                 Some(FsEvent::StructureChanged),
                 "{m:#x} should yield StructureChanged"
             );
@@ -150,7 +147,7 @@ mod tests {
     #[test]
     fn structure_dominates_content_and_metadata() {
         let mask = IN_CREATE | IN_MODIFY | IN_ATTRIB;
-        assert_eq!(mask_to_fs_event(mask, ResourceKind::Dir), Some(FsEvent::StructureChanged));
+        assert_eq!(mask_to_fs_event(mask, Kind::Dir), Some(FsEvent::StructureChanged));
     }
 
     // ── Content events ────────────────────────────────────────────────
@@ -159,18 +156,10 @@ mod tests {
     fn modify_close_write_yield_content_changed_on_file() {
         for m in [IN_MODIFY, IN_CLOSE_WRITE, IN_MODIFY | IN_CLOSE_WRITE] {
             assert_eq!(
-                mask_to_fs_event(m, ResourceKind::File),
+                mask_to_fs_event(m, Kind::File),
                 Some(FsEvent::ContentChanged),
                 "{m:#x} on File should yield ContentChanged"
             );
-        }
-    }
-
-    #[test]
-    fn modify_close_write_on_unknown_yields_content_changed() {
-        // Unknown.effective() == File ⇒ ContentChanged.
-        for m in [IN_MODIFY, IN_CLOSE_WRITE] {
-            assert_eq!(mask_to_fs_event(m, ResourceKind::Unknown), Some(FsEvent::ContentChanged));
         }
     }
 
@@ -180,7 +169,7 @@ mod tests {
         // delivered one should still land on a sensible signal. Mirrors kqueue's NOTE_WRITE-on-Dir
         // rule.
         for m in [IN_MODIFY, IN_CLOSE_WRITE] {
-            assert_eq!(mask_to_fs_event(m, ResourceKind::Dir), Some(FsEvent::StructureChanged));
+            assert_eq!(mask_to_fs_event(m, Kind::Dir), Some(FsEvent::StructureChanged));
         }
     }
 
@@ -188,7 +177,7 @@ mod tests {
 
     #[test]
     fn attrib_yields_metadata_changed() {
-        for kind in [ResourceKind::Dir, ResourceKind::File, ResourceKind::Unknown] {
+        for kind in [Kind::Dir, Kind::File] {
             assert_eq!(
                 mask_to_fs_event(IN_ATTRIB, kind),
                 Some(FsEvent::MetadataChanged),
@@ -200,7 +189,7 @@ mod tests {
     #[test]
     fn modify_dominates_attrib_on_file() {
         let mask = IN_MODIFY | IN_ATTRIB;
-        assert_eq!(mask_to_fs_event(mask, ResourceKind::File), Some(FsEvent::ContentChanged));
+        assert_eq!(mask_to_fs_event(mask, Kind::File), Some(FsEvent::ContentChanged));
     }
 
     // ── IN_IGNORED + empty ────────────────────────────────────────────
@@ -211,7 +200,7 @@ mod tests {
         // pre-normalize, but the defensive guard catches any slipped record.
         for paired in [0, IN_MODIFY, IN_CREATE, IN_ATTRIB] {
             assert_eq!(
-                mask_to_fs_event(IN_IGNORED | paired, ResourceKind::File),
+                mask_to_fs_event(IN_IGNORED | paired, Kind::File),
                 None,
                 "IN_IGNORED | {paired:#x} should suppress event"
             );
@@ -221,8 +210,7 @@ mod tests {
     #[test]
     fn empty_mask_returns_none() {
         // No actionable bits ⇒ no event.
-        assert_eq!(mask_to_fs_event(0, ResourceKind::File), None);
-        assert_eq!(mask_to_fs_event(0, ResourceKind::Dir), None);
-        assert_eq!(mask_to_fs_event(0, ResourceKind::Unknown), None);
+        assert_eq!(mask_to_fs_event(0, Kind::File), None);
+        assert_eq!(mask_to_fs_event(0, Kind::Dir), None);
     }
 }

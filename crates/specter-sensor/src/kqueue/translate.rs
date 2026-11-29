@@ -1,4 +1,4 @@
-//! Translator: `(ClassSet, ResourceKind) → kqueue NOTE_* fflags`.
+//! Translator: `(ClassSet, Kind) → kqueue NOTE_* fflags`.
 //!
 //! Single platform-specific translation point. Backend-agnostic [`ClassSet`] enters; kqueue-specific
 //! `u32` fflags leave. The identity floor is OR-ed unconditionally onto every registration so the
@@ -18,14 +18,12 @@
 //!
 //! `NOTE_LINK` placement is kind-aware: on a Dir it's a structural signal (subdirectory `..` backref
 //! count change); on a File it's a metadata signal (hardlink count change).
-//!
-//! `ResourceKind::Unknown` is treated as File ([`ResourceKind::effective`]); no bind registers it,
-//! since a watch is put on a regular file or a directory alone.
 
+use crate::bind::Kind;
 use libc::{
     NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
 };
-use specter_core::{ClassSet, ResourceKind};
+use specter_core::ClassSet;
 
 /// Identity floor — OR-ed onto every kqueue vnode registration regardless of the user's `events`
 /// mask. These three NOTE bits drive **Tree integrity** (slot vacate on delete) and **watch
@@ -36,24 +34,21 @@ use specter_core::{ClassSet, ResourceKind};
 pub(super) const IDENTITY_FLOOR: u32 = NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE;
 
 /// Compute the kqueue fflags mask for a vnode registration given the user's [`ClassSet`] and the
-/// resource's kind. The result always contains [`IDENTITY_FLOOR`].
+/// kind of the object watched. The result always contains [`IDENTITY_FLOOR`].
 ///
 /// Pure function: no I/O, no allocation, branches only on its inputs. `const` so the call in
 /// `KqueueWatcher::watch` can be inlined and constant-folded for fixture cases.
 #[must_use]
-pub(super) const fn class_set_to_fflags(events: ClassSet, kind: ResourceKind) -> u32 {
+pub(super) const fn class_set_to_fflags(events: ClassSet, kind: Kind) -> u32 {
     let mut fflags = IDENTITY_FLOOR;
-    // Resolve the Unknown→File collapse once at the entry point; the branches below decide on
-    // `effective` so the convention isn't re-encoded per arm.
-    let effective = kind.effective();
 
     // STRUCTURE — Dir-only. NOTE_LINK lands here on Dirs.
-    if events.intersects(ClassSet::STRUCTURE) && matches!(effective, ResourceKind::Dir) {
+    if events.intersects(ClassSet::STRUCTURE) && matches!(kind, Kind::Dir) {
         fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_LINK;
     }
 
-    // CONTENT — File-only (Unknown collapses to File via `.effective()`).
-    if events.intersects(ClassSet::CONTENT) && matches!(effective, ResourceKind::File) {
+    // CONTENT — File-only.
+    if events.intersects(ClassSet::CONTENT) && matches!(kind, Kind::File) {
         fflags |= NOTE_WRITE | NOTE_EXTEND;
     }
 
@@ -62,7 +57,7 @@ pub(super) const fn class_set_to_fflags(events: ClassSet, kind: ResourceKind) ->
     // is not a metadata signal.
     if events.intersects(ClassSet::METADATA) {
         fflags |= NOTE_ATTRIB;
-        if matches!(effective, ResourceKind::File) {
+        if matches!(kind, Kind::File) {
             fflags |= NOTE_LINK;
         }
     }
@@ -73,10 +68,11 @@ pub(super) const fn class_set_to_fflags(events: ClassSet, kind: ResourceKind) ->
 #[cfg(test)]
 mod tests {
     use super::{IDENTITY_FLOOR, class_set_to_fflags};
+    use crate::bind::Kind;
     use libc::{
         NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
     };
-    use specter_core::{ClassSet, ResourceKind};
+    use specter_core::ClassSet;
 
     /// `IDENTITY_FLOOR` membership is a load-bearing invariant; pin it explicitly so a refactor that
     /// drops a bit is a test failure.
@@ -96,7 +92,7 @@ mod tests {
     /// fixture-defaulted `ClassSet::EMPTY` watches.
     #[test]
     fn empty_class_set_yields_identity_floor_only() {
-        for kind in [ResourceKind::Dir, ResourceKind::File, ResourceKind::Unknown] {
+        for kind in [Kind::Dir, Kind::File] {
             assert_eq!(
                 class_set_to_fflags(ClassSet::EMPTY, kind),
                 IDENTITY_FLOOR,
@@ -109,7 +105,7 @@ mod tests {
 
     #[test]
     fn structure_on_dir_adds_write_extend_link() {
-        let f = class_set_to_fflags(ClassSet::STRUCTURE, ResourceKind::Dir);
+        let f = class_set_to_fflags(ClassSet::STRUCTURE, Kind::Dir);
         assert_eq!(
             f,
             IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK,
@@ -120,36 +116,23 @@ mod tests {
     #[test]
     fn structure_on_file_is_noop() {
         // STRUCTURE is dir-only; on File it contributes no extra bits.
-        assert_eq!(class_set_to_fflags(ClassSet::STRUCTURE, ResourceKind::File), IDENTITY_FLOOR);
-    }
-
-    #[test]
-    fn structure_on_unknown_is_noop() {
-        // Unknown defaults to File-shape; STRUCTURE is dir-only ⇒ no bits.
-        assert_eq!(class_set_to_fflags(ClassSet::STRUCTURE, ResourceKind::Unknown), IDENTITY_FLOOR);
+        assert_eq!(class_set_to_fflags(ClassSet::STRUCTURE, Kind::File), IDENTITY_FLOOR);
     }
 
     // ── CONTENT ──────────────────────────────────────────────────────
 
     #[test]
     fn content_on_file_adds_write_extend() {
-        let f = class_set_to_fflags(ClassSet::CONTENT, ResourceKind::File);
+        let f = class_set_to_fflags(ClassSet::CONTENT, Kind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND);
         assert_eq!(f & NOTE_LINK, 0, "CONTENT must not register LINK on File");
         assert_eq!(f & NOTE_ATTRIB, 0, "CONTENT must not register ATTRIB");
     }
 
     #[test]
-    fn content_on_unknown_treated_as_file() {
-        // Defensive: Unknown ⇒ File. CONTENT contributes the file bits.
-        let f = class_set_to_fflags(ClassSet::CONTENT, ResourceKind::Unknown);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND);
-    }
-
-    #[test]
     fn content_on_dir_is_noop() {
         // CONTENT is file-only; on Dir it contributes no extra bits.
-        assert_eq!(class_set_to_fflags(ClassSet::CONTENT, ResourceKind::Dir), IDENTITY_FLOOR);
+        assert_eq!(class_set_to_fflags(ClassSet::CONTENT, Kind::Dir), IDENTITY_FLOOR);
     }
 
     // ── METADATA ─────────────────────────────────────────────────────
@@ -158,7 +141,7 @@ mod tests {
     fn metadata_on_dir_adds_attrib_only() {
         // NOTE_LINK on a Dir is STRUCTURE, not METADATA. So a METADATA-only Dir does NOT register
         // LINK.
-        let f = class_set_to_fflags(ClassSet::METADATA, ResourceKind::Dir);
+        let f = class_set_to_fflags(ClassSet::METADATA, Kind::Dir);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_ATTRIB);
         assert_eq!(f & NOTE_LINK, 0, "METADATA on Dir must not register LINK");
     }
@@ -166,13 +149,7 @@ mod tests {
     #[test]
     fn metadata_on_file_adds_attrib_and_link() {
         // NOTE_LINK on a File is METADATA (hardlink count change).
-        let f = class_set_to_fflags(ClassSet::METADATA, ResourceKind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_ATTRIB | NOTE_LINK);
-    }
-
-    #[test]
-    fn metadata_on_unknown_treated_as_file() {
-        let f = class_set_to_fflags(ClassSet::METADATA, ResourceKind::Unknown);
+        let f = class_set_to_fflags(ClassSet::METADATA, Kind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_ATTRIB | NOTE_LINK);
     }
 
@@ -181,7 +158,7 @@ mod tests {
     #[test]
     fn structure_and_content_on_dir_only_structure_applies() {
         // STRUCTURE | CONTENT on Dir: STRUCTURE wins; CONTENT is no-op.
-        let f = class_set_to_fflags(ClassSet::STRUCTURE | ClassSet::CONTENT, ResourceKind::Dir);
+        let f = class_set_to_fflags(ClassSet::STRUCTURE | ClassSet::CONTENT, Kind::Dir);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
     }
 
@@ -189,7 +166,7 @@ mod tests {
     fn structure_and_content_on_file_only_content_applies() {
         // STRUCTURE | CONTENT on File: CONTENT wins; STRUCTURE is no-op. This is the
         // `DEFAULT_SUBTREE_ROOT` × file-leaf case.
-        let f = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, ResourceKind::File);
+        let f = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, Kind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND);
         assert_eq!(f & NOTE_LINK, 0);
     }
@@ -197,14 +174,14 @@ mod tests {
     #[test]
     fn content_and_metadata_on_file_yields_full_file_mask() {
         // The `DEFAULT_PER_FILE` mask × File anchor.
-        let f = class_set_to_fflags(ClassSet::DEFAULT_PER_FILE, ResourceKind::File);
+        let f = class_set_to_fflags(ClassSet::DEFAULT_PER_FILE, Kind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
     }
 
     #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let f = class_set_to_fflags(all, ResourceKind::Dir);
+        let f = class_set_to_fflags(all, Kind::Dir);
         // Dir gets STRUCTURE (W|E|L) + METADATA (A); CONTENT is no-op.
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK | NOTE_ATTRIB);
     }
@@ -212,7 +189,7 @@ mod tests {
     #[test]
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let f = class_set_to_fflags(all, ResourceKind::File);
+        let f = class_set_to_fflags(all, Kind::File);
         // File gets CONTENT (W|E) + METADATA (A|L); STRUCTURE is no-op. NOTE_LINK lands once via
         // METADATA — same result.
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
@@ -232,7 +209,7 @@ mod tests {
             ClassSet::DEFAULT_PER_FILE,
             ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
         ] {
-            for kind in [ResourceKind::Dir, ResourceKind::File, ResourceKind::Unknown] {
+            for kind in [Kind::Dir, Kind::File] {
                 let a = class_set_to_fflags(events, kind);
                 let b = class_set_to_fflags(events, kind);
                 assert_eq!(a, b, "{events:?} × {kind:?} not deterministic");

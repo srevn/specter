@@ -79,16 +79,12 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 /// authorities and the choice is load-bearing — there is deliberately no tree-reading default, so
 /// every call site states which authority it classifies under:
 ///
-/// - **Live observation** ([`Resource::kind_or_file`], unprobed collapsed to File-shape per the
-///   backend-mask convention shared with `fs_event_to_class` and the kqueue / inotify translators):
-///   [`covers`] and [`covering_profiles`] classify the slot as it is now — the File collapse lands
-///   unprobed slots on `Interior`, deliberately conservative-toward-driving (the probe and the target
-///   clamp sort out what the slot really is).
-/// - **The installed-under record** (a diff entry's baseline-side kind):
-///   `reconcile::wants_descendant_watch`'s release direction must read the kind the contribution
-///   was installed under — a co-covering Profile's graft may have re-stamped the shared slot's kind
-///   between this Profile's install and its release, and at a boundary-capable depth the re-stamp
-///   would otherwise flip the classification and strand the contribution.
+/// - **Live observation** ([`Resource::kind_or_file`], unprobed collapsed to File-shape): [`covers`]
+///   and [`covering_profiles`] classify the slot as it is now — the File collapse lands unprobed
+///   slots on `Interior`, deliberately conservative-toward-driving (the probe and the target clamp
+///   sort out what the slot really is).
+/// - **A diff entry's kind**: `reconcile::wants_descendant_watch` classifies an entry a commit
+///   installs a watch for under the kind the diff gives it.
 ///
 /// **Depth-0 (`target == profile.resource`).** Always [`CoverageClass::Interior`]. The anchor is
 /// part of the Profile's scope by construction — `FsEvent`s at the anchor must drive the anchor's

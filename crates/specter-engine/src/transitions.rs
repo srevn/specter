@@ -91,9 +91,8 @@ impl Engine {
         // `Arc::clone` of the slot's materialised path — an O(1) refcount bump, total by construction
         // (the slot is live). The kind is captured in the same breath and for the same staleness
         // reason: read off the proven-live `&Resource` now, so a later covering dispatch that reaps
-        // the slot can't turn the routing-time classification into a `None`-defaulted guess. Unprobed
-        // slots collapse to File-shape (`kind_or_file`) per the backend-mask convention —
-        // `fs_event_to_class` and the kqueue / inotify translators agree on this default.
+        // the slot can't turn the routing-time classification into a `None`-defaulted guess. An
+        // unprobed slot reads as File-shape (`kind_or_file`).
         let event_path = Arc::clone(r.path());
         let resource_kind = r.kind_or_file();
 
@@ -3022,8 +3021,7 @@ enum CompletionRoute {
 /// Identity events ([`FsEvent::Removed`] / [`FsEvent::Renamed`] / [`FsEvent::Revoked`]) fold by kind:
 /// - `Dir` → [`ClassSet::STRUCTURE`] (the directory's place in its parent changed).
 /// - `File` (and `Unknown` via [`ResourceKind::effective`]) → [`ClassSet::CONTENT`] (the file's
-///   identity changed — kqexec mapping; the Unknown collapse matches the translator's File-shape
-///   default).
+///   identity changed — kqexec mapping).
 ///
 /// Pure / `const fn`; consulted at the entry filter in [`Engine::on_fs_event`].
 const fn fs_event_to_class(event: FsEvent, kind: ResourceKind) -> ClassSet {

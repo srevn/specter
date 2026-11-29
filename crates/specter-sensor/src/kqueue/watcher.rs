@@ -16,12 +16,11 @@
 //!   its vnode registration on close.
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
+use crate::bind::Kind;
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{
-    FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, kind_of, unbound,
-};
+use crate::{FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, unbound};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, ResourceKind, WatchOutcome};
+use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, WatchOutcome};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -50,7 +49,7 @@ pub struct KqueueWatcher {
 struct KqueueEntry {
     file: File,
     fflags: u32,
-    kind: ResourceKind,
+    kind: Kind,
     id: FsIdentity,
 }
 
@@ -82,7 +81,7 @@ impl KqueueWatcher {
         let file = File::from(ffi::open_for_watch(path)?);
         // The open is non-blocking, so a FIFO it reaches does not wait for a writer; closing it here
         // keeps the daemon no reader of it.
-        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(kind_of) else {
+        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(Kind::of) else {
             return Ok(UNWATCHABLE_KIND);
         };
         let fflags = translate::class_set_to_fflags(events, kind);
@@ -148,17 +147,18 @@ impl FsWatcher for KqueueWatcher {
                     continue;
                 }
                 let r = ResourceId::from(KeyData::from_ffi(raw));
-                // Kind cache miss is possible if the resource was unwatched between the kernel's
-                // queue-add and our drain; default to `Unknown` and let `normalize` apply its
-                // defensive map.
-                let kind = self.by_resource.get(r).map_or(ResourceKind::Unknown, |e| e.kind);
-                let Some(fs_event) = normalize::kevent_to_fs_event(ev.flags(), ev.fflags(), kind)
+                // Closing a descriptor removes the notes queued on it, so a note's slot holds the
+                // descriptor that raised it.
+                let held = self.by_resource.get(r);
+                debug_assert!(held.is_some(), "a kqueue note for {r:?}, which holds no descriptor");
+                let Some(held) = held else {
+                    continue;
+                };
+                let Some(fs_event) =
+                    normalize::kevent_to_fs_event(ev.flags(), ev.fflags(), held.kind)
                 else {
                     continue;
                 };
-                // Stale-event passthrough: `r` may already have been removed from `by_resource`
-                // between kernel queue-up and our drain. Emit anyway — engine's
-                // `EventOnUnwatchedResource` Diagnostic handles the race.
                 out.push(WatcherEvent::Fs { resource: r, event: fs_event });
                 total_emitted += 1;
             }

@@ -24,16 +24,15 @@
 //! them. The terminal `FsEvent` is the only signal the engine acts on, and `EV_EOF` always coincides
 //! with a terminal `fflag`.
 
+use crate::bind::Kind;
 use libc::{
     NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
 };
-use specter_core::{FsEvent, ResourceKind};
+use specter_core::FsEvent;
 
 /// Map a single kevent's flags into at most one `FsEvent`. Returns `None` if the event carries no
 /// actionable signal (e.g., `EV_EOF` alone, or registration acks where no NOTE bit is set).
-pub(super) const fn kevent_to_fs_event(
-    _flags: u16, fflags: u32, kind: ResourceKind,
-) -> Option<FsEvent> {
+pub(super) const fn kevent_to_fs_event(_flags: u16, fflags: u32, kind: Kind) -> Option<FsEvent> {
     // Terminal flags first — if any fires, that's the only thing the engine cares about.
     if fflags & NOTE_REVOKE != 0 {
         return Some(FsEvent::Revoked);
@@ -45,11 +44,6 @@ pub(super) const fn kevent_to_fs_event(
         return Some(FsEvent::Renamed);
     }
 
-    // Resolve Unknown→File once via the canonical collapse (the kind cache may transiently desync;
-    // defensive folding matches the translator's mask decision so registration and event-shape stay
-    // consistent).
-    let effective = kind.effective();
-
     // NOTE_LINK is kind-aware. On a Dir, link-count changes via child-dir creation / removal (the
     // parent's `..` backref count shifts); the engine treats that as `StructureChanged`. On a File,
     // NOTE_LINK fires on hardlink ops (`ln`, `unlink` on a hardlinked inode) — a metadata signal
@@ -60,10 +54,9 @@ pub(super) const fn kevent_to_fs_event(
     // branches yield StructureChanged so ordering is observationally irrelevant — the explicit
     // ordering documents intent.
     if fflags & NOTE_LINK != 0 {
-        return Some(if matches!(effective, ResourceKind::Dir) {
-            FsEvent::StructureChanged
-        } else {
-            FsEvent::MetadataChanged
+        return Some(match kind {
+            Kind::Dir => FsEvent::StructureChanged,
+            Kind::File => FsEvent::MetadataChanged,
         });
     }
 
@@ -72,10 +65,9 @@ pub(super) const fn kevent_to_fs_event(
     // against current). A file's NOTE_WRITE is `ContentChanged` (file content changed; probe the
     // file's kind/size/mtime).
     if fflags & (NOTE_WRITE | NOTE_EXTEND) != 0 {
-        return Some(if matches!(effective, ResourceKind::Dir) {
-            FsEvent::StructureChanged
-        } else {
-            FsEvent::ContentChanged
+        return Some(match kind {
+            Kind::Dir => FsEvent::StructureChanged,
+            Kind::File => FsEvent::ContentChanged,
         });
     }
 
@@ -89,29 +81,30 @@ pub(super) const fn kevent_to_fs_event(
 #[cfg(test)]
 mod tests {
     use super::kevent_to_fs_event;
+    use crate::bind::Kind;
     use libc::{
         NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
     };
-    use specter_core::{FsEvent, ResourceKind};
+    use specter_core::FsEvent;
 
     // ── Terminal priority ─────────────────────────────────────────────
 
     #[test]
     fn revoke_takes_priority() {
         let fflags = NOTE_REVOKE | NOTE_DELETE | NOTE_WRITE;
-        assert_eq!(kevent_to_fs_event(0, fflags, ResourceKind::File), Some(FsEvent::Revoked));
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::File), Some(FsEvent::Revoked));
     }
 
     #[test]
     fn remove_takes_priority_over_rename() {
         let fflags = NOTE_DELETE | NOTE_RENAME;
-        assert_eq!(kevent_to_fs_event(0, fflags, ResourceKind::File), Some(FsEvent::Removed));
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::File), Some(FsEvent::Removed));
     }
 
     #[test]
     fn rename_takes_priority_over_write() {
         let fflags = NOTE_RENAME | NOTE_WRITE;
-        assert_eq!(kevent_to_fs_event(0, fflags, ResourceKind::File), Some(FsEvent::Renamed));
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::File), Some(FsEvent::Renamed));
     }
 
     #[test]
@@ -119,55 +112,32 @@ mod tests {
         // Terminal flags (REVOKE / DELETE / RENAME) outrank LINK — once the vnode has been reaped,
         // the link-count signal is moot.
         let fflags = NOTE_DELETE | NOTE_LINK;
-        assert_eq!(kevent_to_fs_event(0, fflags, ResourceKind::File), Some(FsEvent::Removed));
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::File), Some(FsEvent::Removed));
     }
 
     // ── WRITE / EXTEND ────────────────────────────────────────────────
 
     #[test]
     fn write_on_dir_is_structure_changed() {
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_WRITE, ResourceKind::Dir),
-            Some(FsEvent::StructureChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, NOTE_WRITE, Kind::Dir), Some(FsEvent::StructureChanged));
     }
 
     #[test]
     fn write_on_file_is_content_changed() {
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_WRITE, ResourceKind::File),
-            Some(FsEvent::ContentChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, NOTE_WRITE, Kind::File), Some(FsEvent::ContentChanged));
     }
 
     #[test]
     fn extend_alone_collapses_with_write() {
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_EXTEND, ResourceKind::File),
-            Some(FsEvent::ContentChanged)
-        );
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_EXTEND, ResourceKind::Dir),
-            Some(FsEvent::StructureChanged)
-        );
-    }
-
-    #[test]
-    fn unknown_kind_defaults_to_content_changed() {
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_WRITE, ResourceKind::Unknown),
-            Some(FsEvent::ContentChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, NOTE_EXTEND, Kind::File), Some(FsEvent::ContentChanged));
+        assert_eq!(kevent_to_fs_event(0, NOTE_EXTEND, Kind::Dir), Some(FsEvent::StructureChanged));
     }
 
     // ── ATTRIB ────────────────────────────────────────────────────────
 
     #[test]
     fn attrib_alone_is_metadata() {
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_ATTRIB, ResourceKind::File),
-            Some(FsEvent::MetadataChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, NOTE_ATTRIB, Kind::File), Some(FsEvent::MetadataChanged));
     }
 
     #[test]
@@ -175,10 +145,7 @@ mod tests {
         // WRITE > ATTRIB; the engine's debouncing handles the metadata change as part of the same
         // Settling burst.
         let fflags = NOTE_ATTRIB | NOTE_WRITE;
-        assert_eq!(
-            kevent_to_fs_event(0, fflags, ResourceKind::File),
-            Some(FsEvent::ContentChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::File), Some(FsEvent::ContentChanged));
     }
 
     // ── NOTE_LINK is kind-aware ───────────────────────────────────────
@@ -187,30 +154,14 @@ mod tests {
     fn link_on_dir_is_structure_changed() {
         // NOTE_LINK on a Dir == subdirectory was added/removed (the `..` backref count changed).
         // Structural signal.
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_LINK, ResourceKind::Dir),
-            Some(FsEvent::StructureChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, NOTE_LINK, Kind::Dir), Some(FsEvent::StructureChanged));
     }
 
     #[test]
     fn link_on_file_is_metadata_changed() {
         // NOTE_LINK on a File == hardlink count changed (via `ln`, `unlink` on a hardlinked inode).
         // Metadata signal.
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_LINK, ResourceKind::File),
-            Some(FsEvent::MetadataChanged)
-        );
-    }
-
-    #[test]
-    fn link_on_unknown_defaults_to_metadata_changed() {
-        // Unknown defaults to File-shape per the watcher's defensive fallback. NOTE_LINK ⇒
-        // MetadataChanged.
-        assert_eq!(
-            kevent_to_fs_event(0, NOTE_LINK, ResourceKind::Unknown),
-            Some(FsEvent::MetadataChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, NOTE_LINK, Kind::File), Some(FsEvent::MetadataChanged));
     }
 
     #[test]
@@ -219,10 +170,7 @@ mod tests {
         // MetadataChanged — the link-count shift is the dominant signal even when content also
         // changed in the same kernel batch.
         let fflags = NOTE_LINK | NOTE_WRITE;
-        assert_eq!(
-            kevent_to_fs_event(0, fflags, ResourceKind::File),
-            Some(FsEvent::MetadataChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::File), Some(FsEvent::MetadataChanged));
     }
 
     #[test]
@@ -230,18 +178,14 @@ mod tests {
         // On a Dir, both LINK and WRITE map to StructureChanged. The LINK arm runs first per the
         // priority order, but the result is observationally identical regardless of which arm fires.
         let fflags = NOTE_LINK | NOTE_WRITE;
-        assert_eq!(
-            kevent_to_fs_event(0, fflags, ResourceKind::Dir),
-            Some(FsEvent::StructureChanged)
-        );
+        assert_eq!(kevent_to_fs_event(0, fflags, Kind::Dir), Some(FsEvent::StructureChanged));
     }
 
     // ── No-actionable-signal fallthrough ──────────────────────────────
 
     #[test]
     fn no_actionable_signal_returns_none() {
-        assert_eq!(kevent_to_fs_event(0, 0, ResourceKind::File), None);
-        assert_eq!(kevent_to_fs_event(0, 0, ResourceKind::Dir), None);
-        assert_eq!(kevent_to_fs_event(0, 0, ResourceKind::Unknown), None);
+        assert_eq!(kevent_to_fs_event(0, 0, Kind::File), None);
+        assert_eq!(kevent_to_fs_event(0, 0, Kind::Dir), None);
     }
 }

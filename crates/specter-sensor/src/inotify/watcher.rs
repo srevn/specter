@@ -24,14 +24,11 @@
 //! descriptor, so the watch descriptor the kernel hands back is the bind's test
 //! ([`InotifyWatcher::bind`]).
 
+use crate::bind::Kind;
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{
-    FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, kind_of, unbound,
-};
+use crate::{FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, unbound};
 use slotmap::SecondaryMap;
-use specter_core::{
-    ClassSet, EntryStat, FsEvent, OverflowScope, ResourceId, ResourceKind, WatchOutcome,
-};
+use specter_core::{ClassSet, EntryStat, FsEvent, OverflowScope, ResourceId, WatchOutcome};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -102,7 +99,7 @@ pub struct InotifyWatcher {
 struct InotifyEntry {
     wd: libc::c_int,
     mask: u32,
-    kind: ResourceKind,
+    kind: Kind,
 }
 
 impl InotifyWatcher {
@@ -129,7 +126,7 @@ impl InotifyWatcher {
     /// go for it. Where a call fails, the slot keeps the watch it held, and a new one goes.
     fn bind(&mut self, r: ResourceId, path: &Path, events: ClassSet) -> io::Result<WatchOutcome> {
         let file = File::from(ffi::open_o_path(path)?);
-        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(kind_of) else {
+        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(Kind::of) else {
             return Ok(UNWATCHABLE_KIND);
         };
         let mask = compute_install_mask(events, kind);
@@ -322,12 +319,17 @@ impl FsWatcher for InotifyWatcher {
                     continue;
                 };
 
-                // Cached-kind miss falls back to Unknown — consistent with the kqueue branch's
-                // defensive routing for events on a resource whose entry was cleared between the
-                // kernel's queue-add and our drain (e.g., a spontaneous IN_IGNORED arm earlier in
-                // the same batch).
-                let kind = self.by_resource.get(r).map_or(ResourceKind::Unknown, |e| e.kind);
-                let Some(fs_event) = normalize::mask_to_fs_event(rec.mask, kind) else {
+                // `by_wd` and `by_resource` move together, so a mapped wd's slot holds its entry.
+                let held = self.by_resource.get(r);
+                debug_assert!(
+                    held.is_some(),
+                    "inotify wd {} maps to {r:?}, which holds no entry",
+                    rec.wd
+                );
+                let Some(held) = held else {
+                    continue;
+                };
+                let Some(fs_event) = normalize::mask_to_fs_event(rec.mask, held.kind) else {
                     // No actionable bit — registration ack with only orientation flags (IN_ISDIR),
                     // or a defensive IN_IGNORED slip the case-2 branch should have caught. Drop
                     // silently; not a routing fault.
@@ -343,10 +345,6 @@ impl FsWatcher for InotifyWatcher {
                     continue;
                 }
                 self.seen.push(key);
-
-                // Stale-event passthrough: `r` may already have been removed from `by_resource`
-                // between kernel queue-up and our drain. Emit anyway — engine's
-                // `EventOnUnwatchedResource` Diagnostic handles the race.
                 out.push(WatcherEvent::Fs { resource: r, event: fs_event });
                 total_emitted += 1;
             }
@@ -371,9 +369,9 @@ impl AsFd for InotifyWatcher {
 /// already binds to a specific inode and the fstat verification has already confirmed Dir-ness —
 /// but the kernel-side guard catches any race the userspace chain missed and is free at install time.
 #[must_use]
-const fn compute_install_mask(events: ClassSet, kind: ResourceKind) -> u32 {
+const fn compute_install_mask(events: ClassSet, kind: Kind) -> u32 {
     let mut mask = translate::class_set_to_mask(events, kind);
-    if matches!(kind.effective(), ResourceKind::Dir) {
+    if matches!(kind, Kind::Dir) {
         mask |= libc::IN_ONLYDIR;
     }
     mask

@@ -286,25 +286,22 @@ fn watch_of_a_fifo_is_refused() {
     assert_eq!(res, WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP }));
 }
 
+/// A note queued on a descriptor goes with it: a write's note, queued before its slot's unwatch, is
+/// never drained. The drain's lookup of a note's slot rests on it.
 #[test]
-fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
+fn a_note_queued_before_an_unwatch_is_never_drained() {
     let tmp = TempDir::new().unwrap();
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = fresh_id(&mut sm);
-    // CONTENT so the kernel actually queues an event for the write below — exercising the
-    // late-event-drain path the test's contract covers.
+    let r_file = fresh_id(&mut SlotMap::with_key());
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::write(&path, "changed").unwrap();
     w.unwatch(r_file);
 
-    // Late event drain — kernel may still deliver an event for the unwatched fd. Watcher emits
-    // anyway; the test's contract is "no panic / no error."
-    let _ = drain_for(&mut w, Duration::from_millis(200));
-    drop(w);
+    let late = drain_for(&mut w, Duration::from_millis(200));
+    assert!(late.is_empty(), "a closed descriptor's queued note was drained: {late:?}");
 }

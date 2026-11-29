@@ -9,8 +9,8 @@
 //!
 //! `kind` is `pub(crate)` — external read sites disagree on what `Unknown` means (pattern bypass vs
 //! File-shape vs not-Dir). Forcing reads through [`Resource::kind`] (returns `Option<ResourceKind>`)
-//! and [`Resource::kind_or_file`] (collapses Unknown to File-shape, the backend-mask convention)
-//! makes that choice explicit at every call site. Writes go through [`crate::Tree::set_kind`].
+//! and [`Resource::kind_or_file`] (collapses Unknown to File-shape) makes that choice explicit at
+//! every call site. Writes go through [`crate::Tree::set_kind`].
 //!
 //! `contributions` is `pub(crate)` — every engine-side mutation flows through the typed methods on
 //! `Resource` ([`Resource::insert_contribution`] / [`Resource::remove_contribution`] /
@@ -107,7 +107,7 @@ pub struct Resource {
     /// and descent scaffolds all start here. The engine writes the classified kind via
     /// [`crate::Tree::set_kind`] once a probe response or reconcile pass observes the inode. Read
     /// via [`Resource::kind`] (returns `Option<ResourceKind>`, with `Unknown` as `None`) or
-    /// [`Resource::kind_or_file`] (Unknown → File, the backend-mask convention).
+    /// [`Resource::kind_or_file`] (Unknown → File).
     pub(crate) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
@@ -138,9 +138,8 @@ pub enum ResourceKind {
 impl From<crate::snapshot::EntryKind> for ResourceKind {
     /// Project a diff-side leaf kind into the Tree's slot kind. The non-directory flavors (`Symlink`,
     /// `Other`) fold into [`Self::File`] — a slot occupies one file inode regardless of which flavor
-    /// of non-directory it carries; the kqueue / inotify translators and [`Resource::kind_or_file`]
-    /// use the same convention. Single declaration of the projection — call sites use `.into()` /
-    /// `ResourceKind::from(k)` so the mapping never drifts across re-implementations.
+    /// of non-directory it carries. Single declaration of the projection — call sites use `.into()`
+    /// / `ResourceKind::from(k)` so the mapping never drifts across re-implementations.
     fn from(k: crate::snapshot::EntryKind) -> Self {
         match k {
             crate::snapshot::EntryKind::Dir => Self::Dir,
@@ -152,18 +151,7 @@ impl From<crate::snapshot::EntryKind> for ResourceKind {
 }
 
 impl ResourceKind {
-    /// "Effective" kind for backend-mask decisions: [`Self::Unknown`] collapses to [`Self::File`].
-    ///
-    /// Single declaration of the "treat unclassified slots as File-shape" convention shared by:
-    /// - `sensor::kqueue::translate::class_set_to_fflags` (CONTENT / METADATA branches register file
-    ///   bits on Unknown).
-    /// - `sensor::kqueue::normalize::kevent_to_fs_event` (NOTE_LINK / NOTE_WRITE on Unknown surface
-    ///   as File-shape FsEvents).
-    /// - `engine::transitions::fs_event_to_class` (terminal events on Unknown classify as CONTENT).
-    ///
-    /// The inotify backend shares the same convention. The actuator's `compute_cwd` is a different
-    /// concern (subprocess working directory) and does not consume Unknown: emitted Effects carry
-    /// `anchor_kind ∈ { File, Dir }` by construction.
+    /// File-shape for a slot not yet classified: [`Self::Unknown`] collapses to [`Self::File`].
     #[must_use]
     pub const fn effective(self) -> Self {
         match self {
@@ -340,8 +328,7 @@ impl Resource {
     /// placeholder, freshly-`ensure`'d slot before the first probe response, or post-`vacate` slot
     /// whose kind was reset. Consumers must explicitly handle the unprobed case.
     ///
-    /// Use [`Resource::kind_or_file`] when the call site wants the backend-mask "Unknown collapses
-    /// to File" convention.
+    /// Use [`Resource::kind_or_file`] where an unclassified slot reads as File-shape.
     #[must_use]
     pub const fn kind(&self) -> Option<ResourceKind> {
         match self.kind {
@@ -351,10 +338,8 @@ impl Resource {
         }
     }
 
-    /// Probed kind, with the unprobed case collapsed to [`ResourceKind::File`]. This is the
-    /// backend-mask convention: the kqueue / inotify translators register file-shape bits for
-    /// unclassified slots, terminal events on Unknown classify as CONTENT, etc. See
-    /// [`ResourceKind::effective`] for the same semantic on a bare `ResourceKind` value.
+    /// Probed kind, with the unprobed case collapsed to [`ResourceKind::File`]
+    /// ([`ResourceKind::effective`]).
     #[must_use]
     pub const fn kind_or_file(&self) -> ResourceKind {
         self.kind.effective()

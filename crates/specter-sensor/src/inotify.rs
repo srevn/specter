@@ -3,7 +3,7 @@
 //! Layered (mirror of [`crate::kqueue`]):
 //! - [`ffi`]: thin libc wrappers (the only `unsafe` surface).
 //! - [`record`]: parser for the `inotify_event` record format.
-//! - [`translate`]: `(ClassSet, ResourceKind) → mask`.
+//! - [`translate`]: `(ClassSet, Kind) → mask`.
 //! - [`normalize`]: `(mask, kind) → FsEvent`.
 //! - [`watcher`]: state-bearing `FsWatcher` impl (engine-side).
 //! - [`config_watch`]: state-bearing `ConfigWatcher` impl (auto-reload).
