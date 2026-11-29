@@ -128,6 +128,10 @@ fn run_the_cases(events: ClassSet, column: usize) {
             (case, dir, r, expected[column])
         })
         .collect();
+    // A clock tick past the watches' stats: a link made and removed moves only the status change
+    // time, which a kernel that stamps by the tick moves no sooner.
+    let quiet = drain_for(&mut w, Duration::from_millis(100));
+    assert!(quiet.is_empty(), "the watches alone raised {quiet:?}");
 
     let _held: Vec<File> = watched
         .iter()

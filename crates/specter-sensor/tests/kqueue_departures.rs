@@ -108,6 +108,8 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
             (case, dir, r, expected)
         })
         .collect();
+    let quiet = drain_for(&mut w, Duration::from_millis(100));
+    assert!(quiet.is_empty(), "the watches alone raised {quiet:?}");
 
     for (case, dir, ..) in &watched {
         case.apply(dir).unwrap_or_else(|e| panic!("{case:?}: {e}"));
