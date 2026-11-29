@@ -580,7 +580,7 @@ fn spawn_actuator_thread(
     concurrency: NonZeroUsize, open_file_limit: Option<usize>, wiring: RunWiring,
     engine_in: Box<dyn EffectCompleteSender>,
 ) -> io::Result<JoinHandle<()>> {
-    thread::Builder::new().name("specter-actuator".into()).spawn(move || {
+    thread::Builder::new().name("act-pool".into()).spawn(move || {
         let act = SubprocessActuator::new(concurrency, open_file_limit);
         // No `catch_unwind` wrapper: on panic, `run` unwinds, the run's state signals every job still
         // running SIGTERM then SIGKILL as it drops, and the thread exits with the panic payload
