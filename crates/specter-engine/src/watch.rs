@@ -16,9 +16,9 @@ use crate::path::empty_path;
 use crate::transitions::ParkNarration;
 use smallvec::SmallVec;
 use specter_core::{
-    AnchorClaim, ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta,
-    EntryKind, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, ResourceId, StepOutput,
-    Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, subtree_at_dir,
+    ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
+    EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, ResourceId, StepOutput, Tree,
+    TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, subtree_at_dir,
 };
 use std::time::Instant;
 
@@ -400,82 +400,54 @@ impl Engine {
     ///
     /// A slot let go since its op was emitted — by the step that emitted it, or by an answer stepped
     /// before this one in the same forward — is a no-op beside the `WatchOpRejected` diagnostic:
-    /// its claims left with their flags, so the per-claim walk finds none.
+    /// its claims left with their flags, so the slot names none.
     fn refused(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         out.diagnostics.push(Diagnostic::WatchOpRejected { resource, failure });
 
-        // Every claimer is taken before any is purged: a purge moves its Profile out of the state
-        // that names it one (a descent at `resource` leaves `Pending`).
-        let mut anchor_claimers: SmallVec<[ProfileId; 2]> = SmallVec::new();
-        let mut parent_claimers: SmallVec<[ProfileId; 2]> = SmallVec::new();
-        let mut descent_claimers: SmallVec<[ProfileId; 2]> = SmallVec::new();
-        for (pid, p) in self.profiles.iter() {
-            if matches!(p.anchor_claim(), AnchorClaim::Held) && p.resource() == resource {
-                anchor_claimers.push(pid);
-            }
-            if p.watch_root_parent() == Some(resource) {
-                parent_claimers.push(pid);
-            }
-            if let ProfileState::Pending(d) = p.state()
-                && d.current_prefix() == resource
-            {
-                descent_claimers.push(pid);
-            }
-        }
+        // The slot's claims name who leans on it, a claim's key being written with its owner's flag.
+        // They are taken before any is purged: a purge moves its Profile out of the state that holds
+        // the claim.
+        let claims: SmallVec<[ContribKey; 4]> = self
+            .tree
+            .get(resource)
+            .map_or_default(|slot| slot.contributions().keys().copied().collect());
 
         // Atomic terminus for the rejected slot: clear the contributions map, emitting the closing
-        // `Unwatch`. The per-claimer loops below run their owner-bookkeeping and call
-        // `release_watch`, which short-circuits on the post-vacate state (absent key). One slot,
-        // one terminus.
-        //
-        // The three claimer classes below — anchor, watch-root parent, descent prefix — are the only
-        // owners notified. A vacated `ProfileDescendant` contribution notifies no one, and the
-        // post-graft reconciler re-watches only diff-created entries, so a rejected chain /
-        // descendant watch never self-heals while the entry stays in the snapshot; observation
-        // converges opportunistically through probes from still-watched ancestors. Accepted debt: a
-        // refusal is rare — a descriptor or watch limit, or an entry the daemon may not open.
+        // `Unwatch`. The purges below run their owners' bookkeeping, whose `release_watch` finds no
+        // key left. One slot, one terminus.
         self.tree.vacate(resource, out);
 
-        // Anchor claimers: synthesise an anchor-loss and park. The park wrapper — deliberately not
-        // the descend wrapper: the anchor still exists on disk, the *kernel* refused the watch, so
-        // a descent would re-materialize and loop materialize → Watch → reject. The coordinator
-        // cancels any in-flight Active probe, releases the anchor flag (silent no-op on the
-        // post-vacate contributions map), finishes the burst, and parks. Net Sensor ops match the
-        // pre-vacate accounting. Recovery: a parent / anchor-slot event, an overflow's one descent
-        // attempt (re-trying the watch the kernel may now accept), or an operator re-attach.
-        for pid in anchor_claimers {
-            self.finalize_anchor_lost_and_park(pid, out);
+        for claim in claims {
+            let (profile, kind) = match claim {
+                // The park wrapper, deliberately not the descend wrapper: the anchor still exists
+                // on disk, the kernel refused the watch, so a descent would loop materialize → Watch
+                // → reject. Recovery: a parent or anchor-slot event, an overflow's one descent
+                // attempt (re-trying the watch the kernel may now accept), or an operator re-attach.
+                ContribKey::ProfileAnchor(pid) => {
+                    self.finalize_anchor_lost_and_park(pid, out);
+                    (pid, ClaimKind::Anchor)
+                }
+                // The Profile's anchor stays watched (another slot), but re-establishing the parent
+                // watch after a rename or recreation requires an operator restart.
+                ContribKey::ProfileParent(pid) => {
+                    self.release_watch_root_parent_claim(pid, out);
+                    (pid, ClaimKind::WatchRootParent)
+                }
+                // The descent parks; its probe in flight is cancelled first, the release's contract.
+                ContribKey::ProfileDescent(pid) => {
+                    self.cancel_owner_probe(pid, out);
+                    self.release_descent_prefix_claim(pid, ParkNarration::Operational, out);
+                    (pid, ClaimKind::DescentPrefix)
+                }
+                // Vacated with the slot, and nobody told: the post-graft reconciler re-watches only
+                // diff-created entries, so a refused descendant watch never self-heals while the
+                // entry stays in the snapshot. Accepted debt: a refusal is rare — a descriptor or
+                // watch limit, or an entry the daemon may not open.
+                ContribKey::ProfileDescendant(_) => continue,
+            };
             out.diagnostics.push(Diagnostic::ProfileClaimPurged {
-                profile: pid,
-                claim: ClaimKind::Anchor,
-                resource,
-                failure,
-            });
-        }
-
-        // Watch-root parent claimers: clear the flag. The Profile's anchor stays watched (different
-        // `resource`), but re-establishing the parent watch after a rename / recreation requires an
-        // operator restart; there is no auto-recovery.
-        for pid in parent_claimers {
-            self.release_watch_root_parent_claim(pid, out);
-            out.diagnostics.push(Diagnostic::ProfileClaimPurged {
-                profile: pid,
-                claim: ClaimKind::WatchRootParent,
-                resource,
-                failure,
-            });
-        }
-
-        // Descent claimers: `cancel_owner_probe` (disarm + Cancel iff a descent probe was in flight,
-        // idempotent), then release the prefix claim (transitions Profile → Idle). Without the
-        // cancel-before-release, a late `ProbeResponse` would arrive after the Profile transitions
-        // out of Pending and drop with `StaleProbeResponse` — wasted I/O.
-        for pid in descent_claimers {
-            self.cancel_owner_probe(pid, out);
-            self.release_descent_prefix_claim(pid, ParkNarration::Operational, out);
-            out.diagnostics.push(Diagnostic::ProfileClaimPurged {
-                profile: pid,
-                claim: ClaimKind::DescentPrefix,
+                profile,
+                claim: kind,
                 resource,
                 failure,
             });
