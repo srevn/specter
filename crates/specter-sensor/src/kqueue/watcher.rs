@@ -172,11 +172,17 @@ impl FsWatcher for KqueueWatcher {
         tracing::debug!(?r, removed, "kqueue unwatch");
     }
 
-    /// Loops on `ffi::kevent_drain` (zero `timespec`) until the kernel returns `0`, gathering each
-    /// watch's notes: a watch's descriptor fires again once it is drained, so one drain can read
-    /// several notes of one watch, and events past `EVENT_BATCH` wait in the kernel queue for the
-    /// loop's next call. kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR` coalesces but
-    /// never silently drops.
+    /// Reads with `ffi::kevent_drain` (zero `timespec`) until a call returns fewer notes than it
+    /// had room for: the queue held no more when the kernel answered, and a note queued after it
+    /// makes the kqueue readable again. xnu wakes the kqueue's readers when a note lands in its empty
+    /// queue, and queues once more, as the call ends, a note that fired while the call read it
+    /// (`bsd/kern/kern_event.c knote_enqueue`, `kqfile_end_processing`); FreeBSD wakes them at every
+    /// note it queues (`sys/kern/kern_event.c knote_enqueue`). Read on until a call returned none,
+    /// a drain would chase a file written as fast as it reads, its note queued again at every call.
+    ///
+    /// Notes past a full call wait for the next, so one drain can read several notes of one watch:
+    /// they are gathered by watch. kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR`
+    /// coalesces but never silently drops.
     ///
     /// `EINTR` retry lives inside `ffi::kevent_drain`. Any other syscall error classifies through
     /// [`WatchFailureExt::from_io`] and terminates the drain before it makes an event.
@@ -186,15 +192,15 @@ impl FsWatcher for KqueueWatcher {
         loop {
             let n =
                 ffi::kevent_drain(&self.kq, &mut events).map_err(|e| WatchFailure::from_io(&e))?;
-            if n == 0 {
-                break;
-            }
             read += n;
             for ev in &events[..n] {
                 match ev.udata() {
                     0 => tracing::trace!(?ev, "kevent with zero udata; dropped"),
                     raw => self.notes.gather(ResourceId::from(KeyData::from_ffi(raw)), ev.fflags()),
                 }
+            }
+            if n < events.len() {
+                break;
             }
         }
         let before = out.len();

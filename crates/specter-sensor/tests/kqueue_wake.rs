@@ -14,11 +14,15 @@ use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
-use std::fs::{self, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -101,6 +105,42 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     let mut buf: Vec<WatcherEvent> = Vec::new();
     assert_eq!(w.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
+}
+
+/// A drain reads what the queue holds when it is taken: under writers that never pause, a note a
+/// file, though each file's note is queued again while the drain reads.
+#[test]
+fn a_drain_reads_what_is_queued_when_it_is_taken() {
+    const FILES: usize = 4;
+    let tmp = TempDir::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let files: Vec<PathBuf> = (0..FILES).map(|i| tmp.path().join(format!("f{i}"))).collect();
+    for f in &files {
+        fs::write(f, "").unwrap();
+        let outcome = w.watch(sm.insert(()), &Arc::from(f.as_path()), ClassSet::CONTENT);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch {f:?} ok: {outcome:?}");
+    }
+    // Each writer's first write queues its file's note before the barrier lets the drain go.
+    let (written, stop) = (&Barrier::new(FILES + 1), &AtomicBool::new(false));
+    let read = thread::scope(|scope| {
+        for f in &files {
+            scope.spawn(move || {
+                let mut f = OpenOptions::new().append(true).open(f).unwrap();
+                f.write_all(b"x").unwrap();
+                written.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    f.write_all(b"x").unwrap();
+                }
+            });
+        }
+        written.wait();
+        thread::sleep(Duration::from_millis(20));
+        let read = w.drain_ready(&mut Vec::new()).expect("drain");
+        stop.store(true, Ordering::Relaxed);
+        read
+    });
+    assert_eq!(read, FILES, "a note a file");
 }
 
 /// Wait, two seconds at most, until `w` holds a record.
