@@ -64,22 +64,6 @@ impl WatchFailureExt for WatchFailure {
     }
 }
 
-/// What a watch install answers where one of its calls failed with `e`: nothing at the name where
-/// the call found nothing there — no entry, or a component on the way that is no directory — else
-/// what the install met. The slot keeps whatever it held either way.
-pub(crate) fn unbound(e: &io::Error) -> WatchOutcome {
-    match e.raw_os_error() {
-        Some(libc::ENOENT | libc::ENOTDIR) => WatchOutcome::Vanished,
-        _ => WatchOutcome::Failed(WatchFailure::from_io(e)),
-    }
-}
-
-/// What a watch install answers where the name holds what no watch is put on: a symlink, or a special
-/// file — a watch on a FIFO is one of its readers, and one on a device runs its driver's `open`. No
-/// call failed, so the `errno` says what was refused: the operation is not supported.
-pub(crate) const UNWATCHABLE_KIND: WatchOutcome =
-    WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
-
 /// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from any read a probe
 /// makes. The dual of [`WatchFailureExt`]: `core` may not name `libc`, so the errno match lives here.
 pub trait ProbeFailureExt: Sized {
@@ -449,8 +433,8 @@ pub fn default_config_watcher(path: &Path) -> io::Result<DefaultConfigWatcher> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProbeFailureExt, WatchFailureExt, unbound, uninterrupted};
-    use specter_core::{ProbeFailure, WatchFailure, WatchOutcome};
+    use super::{ProbeFailureExt, WatchFailureExt, uninterrupted};
+    use specter_core::{ProbeFailure, WatchFailure};
     use std::io;
 
     /// An interruption is no answer: the call is made again until it answers, and its answer is the
@@ -489,19 +473,5 @@ mod tests {
             WatchFailure::from_io(&io::Error::from_raw_os_error(libc::ENOMEM)),
             WatchFailure::Pressure { errno: libc::ENOMEM },
         );
-    }
-
-    /// An install that found nothing at its name answers so; one the name refused fails with what
-    /// it met.
-    #[test]
-    fn an_install_draws_absence_before_failure() {
-        let answer = |errno| unbound(&io::Error::from_raw_os_error(errno));
-        for errno in [libc::ENOENT, libc::ENOTDIR] {
-            assert_eq!(answer(errno), WatchOutcome::Vanished, "errno {errno}");
-        }
-        for errno in [libc::EACCES, libc::ELOOP, libc::EMLINK] {
-            let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno });
-            assert_eq!(answer(errno), refused, "errno {errno}");
-        }
     }
 }

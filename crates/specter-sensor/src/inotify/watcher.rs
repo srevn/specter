@@ -24,12 +24,13 @@
 //! descriptor, so the watch descriptor the kernel hands back is the bind's test
 //! ([`InotifyWatcher::bind`]).
 
-use crate::bind::Kind;
+use crate::bind::{self, Kind};
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, unbound};
+use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
 use slotmap::SecondaryMap;
-use specter_core::{ClassSet, EntryStat, FsEvent, OverflowScope, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, FsEvent, OverflowScope, ResourceId, WatchOutcome};
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::identity;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -123,14 +124,15 @@ impl InotifyWatcher {
     /// name holds: the slot's own is the inode the slot watches, kept, its mask replaced; another
     /// slot's is a second link to that slot's inode, refused, with that slot's mask given back; a
     /// new one is placed once its stat is taken, and a watch the slot held on another inode is let
-    /// go for it. Where a call fails, the slot keeps the watch it held, and a new one goes.
-    fn bind(&mut self, r: ResourceId, path: &Path, events: ClassSet) -> io::Result<WatchOutcome> {
-        let file = File::from(ffi::open_o_path(path)?);
-        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(Kind::of) else {
-            return Ok(UNWATCHABLE_KIND);
-        };
+    /// go for it. Where the bind places no watch, the slot keeps the watch it held, and a new one
+    /// goes.
+    fn bind(
+        &mut self, r: ResourceId, path: &Path, events: ClassSet,
+    ) -> Result<WatchOutcome, WatchOutcome> {
+        let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
+        let kind = Kind::of(bind::stat(&file)?);
         let mask = compute_install_mask(events, kind);
-        let wd = self.add_watch(file.as_fd(), mask)?;
+        let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(
             ?r,
             ?path,
@@ -145,15 +147,14 @@ impl InotifyWatcher {
                 if let Some(held) = self.by_resource.get_mut(r) {
                     held.mask = mask;
                 }
-                Ok(EntryStat::from_metadata(&file.metadata()?)
-                    .map_or(UNWATCHABLE_KIND, WatchOutcome::Kept))
+                bind::stat(&file).map(WatchOutcome::Kept)
             }
             Some(other) => {
                 self.give_mask_back(other, wd, file.as_fd());
-                Ok(WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST }))
+                Err(WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST }))
             }
-            None => match file.metadata().map(|meta| EntryStat::from_metadata(&meta)) {
-                Ok(Some(stat)) => {
+            None => match bind::stat(&file) {
+                Ok(stat) => {
                     self.by_wd.insert(wd, r);
                     if let Some(held) = self.by_resource.insert(r, InotifyEntry { wd, mask, kind })
                     {
@@ -161,9 +162,9 @@ impl InotifyWatcher {
                     }
                     Ok(WatchOutcome::Placed(stat))
                 }
-                unplaced => {
+                Err(unplaced) => {
                     self.release(wd);
-                    unplaced.map(|_| UNWATCHABLE_KIND)
+                    Err(unplaced)
                 }
             },
         }
@@ -210,7 +211,7 @@ impl InotifyWatcher {
 
 impl FsWatcher for InotifyWatcher {
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.bind(r, path, events).unwrap_or_else(|e| unbound(&e))
+        self.bind(r, path, events).unwrap_or_else(identity)
     }
 
     /// Let go of `r`'s kernel watch ([`InotifyWatcher::release`]). Idempotent on stale ids.

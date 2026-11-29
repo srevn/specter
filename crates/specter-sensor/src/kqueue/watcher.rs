@@ -16,11 +16,12 @@
 //!   its vnode registration on close.
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
-use crate::bind::Kind;
+use crate::bind::{self, Kind};
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, unbound};
+use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, FsIdentity, ResourceId, WatchOutcome};
+use std::convert::identity;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -63,32 +64,31 @@ impl KqueueWatcher {
 
     /// Put `r`'s watch on what `path` names. Where the slot holds a descriptor, the name is looked
     /// at first: on the object the descriptor is on, the watch is kept, and registered again only
-    /// where its fflags moved. Otherwise the name's object is opened and registered, and a descriptor
-    /// the slot held is let go for it. Where a call fails, the slot keeps the watch it held, and a
-    /// new descriptor closes.
-    fn bind(&mut self, r: ResourceId, path: &Path, events: ClassSet) -> io::Result<WatchOutcome> {
+    /// where its fflags moved. Otherwise the name's object is opened and registered, and the
+    /// descriptor the slot held is let go for it. Where the bind places no watch, the slot keeps
+    /// what it held, and a new descriptor closes.
+    fn bind(
+        &mut self, r: ResourceId, path: &Path, events: ClassSet,
+    ) -> Result<WatchOutcome, WatchOutcome> {
         if let Some(held) = self.by_resource.get_mut(r)
-            && FsIdentity::from_metadata(&std::fs::symlink_metadata(path)?) == held.id
+            && FsIdentity::from_metadata(
+                &std::fs::symlink_metadata(path).map_err(|e| bind::unbound(&e))?,
+            ) == held.id
         {
             let fflags = translate::class_set_to_fflags(events, held.kind);
             if fflags != held.fflags {
-                ffi::register_vnode(&self.kq, held.file.as_fd(), r.data().as_ffi(), fflags)?;
+                register(&self.kq, held.file.as_fd(), r, fflags)?;
                 held.fflags = fflags;
             }
-            return Ok(EntryStat::from_metadata(&held.file.metadata()?)
-                .map_or(UNWATCHABLE_KIND, WatchOutcome::Kept));
+            return bind::stat(&held.file).map(WatchOutcome::Kept);
         }
-        let file = File::from(ffi::open_for_watch(path)?);
+        let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
         // The open is non-blocking, so a FIFO it reaches does not wait for a writer; closing it here
         // keeps the daemon no reader of it.
-        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(Kind::of) else {
-            return Ok(UNWATCHABLE_KIND);
-        };
+        let kind = Kind::of(bind::stat(&file)?);
         let fflags = translate::class_set_to_fflags(events, kind);
-        ffi::register_vnode(&self.kq, file.as_fd(), r.data().as_ffi(), fflags)?;
-        let Some(stat) = EntryStat::from_metadata(&file.metadata()?) else {
-            return Ok(UNWATCHABLE_KIND);
-        };
+        register(&self.kq, file.as_fd(), r, fflags)?;
+        let stat = bind::stat(&file)?;
         tracing::debug!(
             ?r,
             ?path,
@@ -102,9 +102,16 @@ impl KqueueWatcher {
     }
 }
 
+/// Register `fd` on `kq` for `fflags`, its notes carrying `r`.
+fn register(
+    kq: &OwnedFd, fd: BorrowedFd<'_>, r: ResourceId, fflags: u32,
+) -> Result<(), WatchOutcome> {
+    ffi::register_vnode(kq, fd, r.data().as_ffi(), fflags).map_err(|e| bind::failed(&e))
+}
+
 impl FsWatcher for KqueueWatcher {
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.bind(r, path, events).unwrap_or_else(|e| unbound(&e))
+        self.bind(r, path, events).unwrap_or_else(identity)
     }
 
     fn unwatch(&mut self, r: ResourceId) {
