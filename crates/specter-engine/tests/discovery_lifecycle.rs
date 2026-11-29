@@ -69,11 +69,15 @@ fn burst_and_respond(
 /// fires and rebases. Returns the instant the Profile rests at Idle.
 fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: Instant) -> Instant {
     let pid = pid_of(e, mid);
-    if matches!(
-        e.profiles().get(pid).expect("minted Profile live").state(),
-        ProfileState::Pending(_)
-    ) {
-        let kind = kind.expect("a parked descent advances on the awaited segment's kind");
+    // A descent whose prefix departed has rewound: every segment above the terminus is a directory.
+    while let ProfileState::Pending(descent) =
+        e.profiles().get(pid).expect("minted Profile live").state()
+    {
+        let kind = if descent.remaining_components().is_terminal() {
+            kind.expect("a parked descent advances on the awaited segment's kind")
+        } else {
+            EntryKind::Dir
+        };
         let _ = descent_advance(e, pid, Some(kind), at);
     }
     for _ in 0..10 {

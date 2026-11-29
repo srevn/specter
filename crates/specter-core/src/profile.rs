@@ -1724,8 +1724,8 @@ pub enum DescentWitness {
     /// No probe has seen the anchor's path incomplete: what a terminus finds may have been there
     /// all along, so its Seed pins cold.
     Unobserved,
-    /// A probe saw the path incomplete; one finding the awaited segment present completes the
-    /// witness.
+    /// A probe saw the path incomplete, or the prefix's own departure did; one finding the awaited
+    /// segment present completes the witness.
     Absent,
     /// The anchor's appearance was observed — an absence, then a presence; or the loss that entered
     /// the descent, which is the absence half itself. The terminus's Seed owes a fire.
@@ -1769,11 +1769,12 @@ pub struct DescentState {
     /// [`DescentWitness::Appeared`], and never back: rewinds and forward advances mutate the sibling
     /// fields in place.
     ///
-    /// Kernel events never write it. A directory event at a descent prefix carries no segment name
-    /// on either backend, so event adjacency cannot distinguish the awaited segment from sibling
-    /// churn entirely outside the Sub's scope — moving it on one would false-first-fire a never-fired
-    /// Sub whose anchor sat unchanged on disk the whole time. Events drive re-probes (mechanism);
-    /// only the probes' own observations move the witness (verdict).
+    /// An event writes it only as the prefix's own departure, which is the observation a probe's
+    /// vanished prefix is. A directory event at a descent prefix carries no segment name on either
+    /// backend, so event adjacency cannot distinguish the awaited segment from sibling churn entirely
+    /// outside the Sub's scope — moving it on one would false-first-fire a never-fired Sub whose
+    /// anchor sat unchanged on disk the whole time. Such events drive re-probes (mechanism); the
+    /// probes' own observations move the witness (verdict).
     ///
     /// An explicit field, not inferred: `watch_root_parent.is_some()` happens to distinguish
     /// re-entered from attach-time descents today, but that is incidental — the latch states the

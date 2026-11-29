@@ -54,14 +54,11 @@ impl Engine {
     /// Routing:
     /// 1. Idempotence guard — `watch_demand == 0` ⇒ `EventOnUnwatchedResource` + drop (race between
     ///    `Unwatch` and the Sensor's drain).
-    /// 2. Pending descents whose `current_prefix == resource` get a fresh descent probe
-    ///    (`on_descent_event`). Descent prefix watches register STRUCTURE-only, so any event reaching
-    ///    here is structurally relevant — descent dispatch is unfiltered.
-    /// 3. Idle Profiles whose `watch_root_parent == resource` and whose anchor is currently absent
-    ///    (`current.is_none()`) re-enter pending descent — the probe-`Failed` / watch-rejection
-    ///    fallback (observed losses are already `Pending` via their own loss step). Same STRUCTURE
-    ///    floor applies.
-    /// 4. Per-covering-Profile dispatch with class-aware filter:
+    /// 2. The slot's carriers ([`Self::classify_event_carriers`]): an identity event is the departure
+    ///    of the slot's object ([`Self::depart`]), any other has them look again
+    ///    ([`Self::reobserve`]). Descent prefix and parent watches register STRUCTURE-only, so
+    ///    carrier dispatch is unfiltered.
+    /// 3. Per-covering-Profile dispatch with class-aware filter:
     ///    - Anchor events bypass the filter unconditionally — lifecycle signal continuity trumps
     ///      user opt-out.
     ///    - Descendant events whose class (per [`fs_event_to_class`]) is not in the Profile's
@@ -100,19 +97,11 @@ impl Engine {
         let event_path = Arc::clone(r.path());
         let resource_kind = r.kind_or_file();
 
-        // Single-pass classification of the event's carriers: Profiles that "carry" a dispatch
-        // responsibility for this resource. Descent prefix and watch-root-parent watches both
-        // register STRUCTURE-only, so any event reaching here is structurally relevant for both arms
-        // — no class filter applies before dispatch. Mutual exclusion is structural (`Pending`
-        // excludes `Parked` at the `ProfileState` sum-type level).
         let carriers = self.classify_event_carriers(resource);
-        let descent_count = carriers.descents.len();
-        let recovery_count = carriers.recoveries.len();
-        for owner in carriers.descents.iter().copied() {
-            self.on_descent_event(owner, out);
-        }
-        for pid in carriers.recoveries.iter().copied() {
-            self.start_pending_recovery(pid, out);
+        if event.is_identity() {
+            self.depart(&carriers, now, out);
+        } else {
+            self.reobserve(&carriers, out);
         }
 
         // Find covering Profiles (anchor or any covering ancestor). For P4 single-Profile this
@@ -123,7 +112,7 @@ impl Engine {
             resource,
             &mut self.coverage_scratch,
         );
-        if covering.is_empty() && descent_count == 0 && recovery_count == 0 {
+        if covering.is_empty() && carriers.is_empty() {
             // No consumer: covered by no Profile, no in-flight descent, no recovery kicked off. Emit
             // `EventNoConsumer` (a benign "watched but no listener" signal — typically a
             // `WatchRootParent` event for an entry we don't track) and drop. Distinct from
@@ -2753,6 +2742,30 @@ impl Engine {
         }
         out
     }
+
+    /// The object at a slot left its name, and `carriers` are the slot's, taken before any acts:
+    /// each descent waiting there rewinds now ([`Self::on_descent_departure`]), and each park the
+    /// slot can end re-descends. Taken after, they would include a descent the rewind parked at `/`,
+    /// which would descend again into the slot that just departed.
+    fn depart(&mut self, carriers: &EventCarriers, now: Instant, out: &mut StepOutput) {
+        for &owner in &carriers.descents {
+            self.on_descent_departure(owner, now, out);
+        }
+        for &pid in &carriers.recoveries {
+            self.start_pending_recovery(pid, out);
+        }
+    }
+
+    /// A slot's watch said something of its object other than its departure, and `carriers` are the
+    /// slot's: each descent waiting there probes again, and each park the slot can end re-descends.
+    fn reobserve(&mut self, carriers: &EventCarriers, out: &mut StepOutput) {
+        for &owner in &carriers.descents {
+            self.on_descent_event(owner, out);
+        }
+        for &pid in &carriers.recoveries {
+            self.start_pending_recovery(pid, out);
+        }
+    }
 }
 
 /// Whether a park entry narrates. Threaded into [`Engine::park_profile`] (and through
@@ -2791,6 +2804,10 @@ impl EventCarriers {
     /// `SmallVec`s start inline-empty, no allocation.
     fn empty() -> Self {
         Self { descents: SmallVec::new(), recoveries: SmallVec::new() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.descents.is_empty() && self.recoveries.is_empty()
     }
 }
 

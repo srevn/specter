@@ -44,9 +44,10 @@
 //!    **appearance witness**: a probe observing the awaited segment absent (or the prefix vanished)
 //!    records a standing absence observation, and a later probe finding the segment present completes
 //!    the absence→presence pair: the descent witnessed the appearance
-//!    ([`specter_core::DescentWitness::Appeared`]). Probes are the only witness writers — a prefix
-//!    event names no segment on either backend, so sibling churn at a shared prefix can never
-//!    masquerade as the anchor appearing.
+//!    ([`specter_core::DescentWitness::Appeared`]). An event writes it only as the prefix's own
+//!    departure, which is that vanished prefix: an entry's event at the prefix names no segment on
+//!    either backend, so sibling churn at a shared prefix can never masquerade as the anchor
+//!    appearing.
 //!    - `SegmentObserved { kind: Some(_) }`: the awaited segment exists. Is the anchor → materialize:
 //!      set its kind, transition Pending → Idle, run the tail every anchor that goes live runs
 //!      (promote to `User`, the anchor's and parent's claims, a Seed burst — cold, or Batching-first
@@ -63,7 +64,8 @@
 //!    — pure mechanism, no witness write. I5 bounds it to at most one descent probe in flight, so a
 //!    signal racing an outstanding probe latches a re-probe-owed debt rather than being dropped (the
 //!    in-flight walk may predate the signal and so cannot witness it); the response dispatch repays
-//!    the debt with a probe that postdates the signal.
+//!    the debt with a probe that postdates the signal. The prefix's own departure skips the probe
+//!    whose answer it already is: `on_descent_departure` rewinds at once.
 
 use crate::engine::SeedWitness;
 use crate::probe::DescentOutcome;
@@ -244,7 +246,8 @@ impl crate::Engine {
     /// at all) and the event-scan recovery (whose entry event can be sibling churn at the parent,
     /// out of the Sub's scope). After entry the latch moves only on the descent's own probe
     /// observations ([`DescentState::note_observed_absent`] /
-    /// [`DescentState::note_observed_present`]); events never write it.
+    /// [`DescentState::note_observed_present`]) and its prefix's departure, which is one
+    /// ([`Self::on_descent_departure`]).
     ///
     /// **Ordering: mint → state-flip → add_watch → emit.** The mint runs *first* so the `Pending`
     /// state is constructed with its probe slot already armed — phase-without-correlation cannot
@@ -328,7 +331,8 @@ impl crate::Engine {
     /// Fan a typed descent response out to its terminal helper — symmetric with
     /// [`Self::dispatch_burst_outcome`], total over the three [`DescentOutcome`] variants. The
     /// illegal `AnchorOk` / `SubtreeProven` shapes were already rejected by the
-    /// `DescentOutcome::try_from` parse at the demux seam, so they never reach here.
+    /// `DescentOutcome::try_from` parse at the demux seam, so they never reach here. The prefix's
+    /// departure dispatches its `Vanished` here too ([`Self::on_descent_departure`]).
     ///
     /// **Re-probe-owed repay.** After the arm runs, this is the single point that repays any debt
     /// owed — whether latched by a signal that raced the just-consumed probe (a prefix event or
@@ -638,7 +642,7 @@ impl crate::Engine {
         let Some(descent) = self.descent_state_mut(owner) else {
             unreachable!(
                 "dispatch_descent_vanished: owner {owner:?} not in descent at \
-                 dispatch entry — on_probe_response's probe gate proved Pending"
+                 dispatch entry — its caller proved it Pending: the probe gate, or a departure's carriers"
             );
         };
         // The prefix itself is gone, so a fortiori the anchor's path is incomplete — a first-hand
@@ -883,6 +887,17 @@ impl crate::Engine {
             d.note_reprobe_owed();
         }
     }
+
+    /// Handler for the departure of a descent's prefix: the object at `current_prefix` left its name.
+    /// That is the answer the descent's next probe would bring, so the descent takes it now, as it
+    /// takes its probe's `Vanished` — the absence half of the appearance witness, and a rewind —
+    /// with the probe in flight cancelled first: whatever it reads is of a prefix that is gone.
+    pub(crate) fn on_descent_departure(
+        &mut self, owner: ProfileId, now: Instant, out: &mut StepOutput,
+    ) {
+        self.cancel_owner_probe(owner, out);
+        self.dispatch_descent(owner, DescentOutcome::Vanished, now, out);
+    }
 }
 
 #[cfg(test)]
@@ -905,10 +920,10 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::testkit::single_exec_program;
     use specter_core::{
-        ActionProgram, AnchorClaim, ClassSet, ContribKey, Diagnostic, EffectScope, EntryKind,
-        FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
-        ProfileIdentity, ReapTrigger, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor,
-        SubAttachRequest, SubtreeScan,
+        ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentWitness, Diagnostic, EffectScope,
+        EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
+        ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind, ResourceRole,
+        SubAttachAnchor, SubAttachRequest, SubtreeScan,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1171,6 +1186,48 @@ mod tests {
             .any(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid));
         assert!(probe_for_pid, "descent probe emitted on prefix event");
         assert!(e.pending_probe_for(pid).is_some());
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// The removal of a waiting descent's prefix rewinds it in that step, as its probe's `Vanished`
+    /// would a walk later: the walk in flight at the prefix gives way to the parent's, and the
+    /// absence is recorded, so an anchor found later is an appearance.
+    #[test]
+    fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
+        let (mut e, _sid, pid) = setup_pending_one_level();
+        let foo = lookup_foo(&e);
+        let root = e.tree().parent(foo).expect("foo hangs under the FS root");
+        let at_foo = e.pending_probe_for(pid).expect("the descent walks at foo");
+
+        let out = e.step(
+            Input::FsEvent { resource: foo, event: specter_core::FsEvent::Removed },
+            Instant::now(),
+        );
+
+        let descent = e.descent_state(pid).expect("still descending");
+        assert_eq!(descent.current_prefix(), root, "rewound to the parent");
+        assert_eq!(
+            descent.remaining_components().iter().map(CompactString::as_str).collect::<Vec<_>>(),
+            ["foo", "bar"],
+        );
+        assert_eq!(descent.witness(), DescentWitness::Absent, "the departure is the absence half");
+        let walks: Vec<&ProbeRequest> = out
+            .probe_ops()
+            .iter()
+            .filter_map(|op| match op {
+                ProbeOp::Probe { request } if request.owner() == pid => Some(request),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(walks.as_slice(), [ProbeRequest::Descent { segment, .. }] if segment == "foo"),
+            "one walk, at the parent: {walks:?}",
+        );
+        assert_ne!(e.pending_probe_for(pid), Some(at_foo), "the walk at foo is superseded");
+        assert!(out.diagnostics.iter().any(|d| matches!(
+            d,
+            Diagnostic::PendingPathProbeVanished { profile, prefix } if *profile == pid && *prefix == foo
+        )));
         let _ = e.cancel_all_in_flight_probes();
     }
 
