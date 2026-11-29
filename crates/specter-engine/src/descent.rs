@@ -71,8 +71,8 @@
 
 use crate::engine::SeedWitness;
 use crate::probe::DescentOutcome;
-use crate::refcounts::{add_watch, sub_watch, sub_watch_then_try_reap};
 use crate::transitions::ParkNarration;
+use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
     ClassSet, ContribKey, DescentRemaining, DescentState, DescentWitness, Diagnostic, EntryKind,
@@ -251,10 +251,10 @@ impl crate::Engine {
     /// [`DescentState::note_observed_present`]) and its prefix's departure, which is one
     /// ([`Self::on_descent_departure`]).
     ///
-    /// **Ordering: mint → state-flip → add_watch → emit.** The mint runs *first* so the `Pending`
+    /// **Ordering: mint → state-flip → claim_watch → emit.** The mint runs *first* so the `Pending`
     /// state is constructed with its probe slot already armed — phase-without-correlation cannot
     /// exist — and the emission runs last because the choke reads the correlation back off that slot.
-    /// The refcount edge's place between them is free: the contribution is attributed by its explicit
+    /// The claim's place between them is free: the contribution is attributed by its explicit
     /// [`ContribKey`], not by the Profile's state.
     ///
     /// **Pre-conditions.** Profile must be `Idle` (a fresh attach) or `Parked` (a recovery re-entry),
@@ -317,7 +317,7 @@ impl crate::Engine {
         );
 
         // Step 3: install the prefix's STRUCTURE contribution.
-        add_watch(
+        claim_watch(
             &mut self.tree,
             prefix,
             ContribKey::ProfileDescent(profile_id),
@@ -531,11 +531,7 @@ impl crate::Engine {
     /// 3. Release the old prefix's STRUCTURE contribution; install the new prefix's.
     /// 4. Emit the fresh descent probe at the new prefix.
     ///
-    /// The old prefix stays alive because the freshly-advanced `new_prefix` is still its `children`
-    /// entry — the structural anchor holds the slot across `sub_watch`. No `try_reap` here: the
-    /// routine release helper would see a non-empty `children` map and short-circuit anyway, so we
-    /// skip the call. (Role is metadata throughout — its tag stays `DescentScaffold` from the initial
-    /// `ensure_child` but does not affect retention.)
+    /// The release reaps nothing: the old prefix holds `new_prefix` as its child.
     fn advance_descent(
         &mut self, owner: ProfileId, old_prefix: ResourceId, new_prefix: ResourceId,
         out: &mut StepOutput,
@@ -559,8 +555,8 @@ impl crate::Engine {
         d.arm_probe(correlation);
 
         let key = ContribKey::ProfileDescent(owner);
-        sub_watch(&mut self.tree, old_prefix, key, out);
-        add_watch(&mut self.tree, new_prefix, key, ClassSet::STRUCTURE, out);
+        release_watch(&mut self.tree, old_prefix, key, out);
+        claim_watch(&mut self.tree, new_prefix, key, ClassSet::STRUCTURE, out);
 
         // The choke reads the correlation back off the descent slot and resolves the (just-advanced)
         // prefix target off state.
@@ -629,7 +625,7 @@ impl crate::Engine {
 
         self.seed_at_anchor(profile_id, witness, now, out);
 
-        sub_watch(&mut self.tree, prefix, ContribKey::ProfileDescent(profile_id), out);
+        release_watch(&mut self.tree, prefix, ContribKey::ProfileDescent(profile_id), out);
     }
 
     /// **Rewind chain depth.** A `Vanished` response on a rewound prefix triggers a further rewind
@@ -712,9 +708,9 @@ impl crate::Engine {
                 d.arm_probe(correlation);
 
                 let key = ContribKey::ProfileDescent(owner);
-                sub_watch_then_try_reap(&mut self.tree, prefix, key, out);
+                release_watch(&mut self.tree, prefix, key, out);
 
-                add_watch(&mut self.tree, parent_id, key, ClassSet::STRUCTURE, out);
+                claim_watch(&mut self.tree, parent_id, key, ClassSet::STRUCTURE, out);
 
                 // The choke reads the correlation back off the descent slot and resolves the
                 // (rewound) parent target off state.

@@ -13,7 +13,6 @@ mod engine;
 mod path;
 mod probe;
 mod reconcile;
-mod refcounts;
 mod timer;
 mod transitions;
 mod watch;

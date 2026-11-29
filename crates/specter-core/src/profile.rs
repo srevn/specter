@@ -1844,7 +1844,7 @@ impl DescentState {
     /// boundary. Every fresh descent entry mints a correlation and emits a probe, so an honest
     /// constructor takes the `probe` slot — typically [`ProbeSlot::armed`] with the just-minted
     /// correlation. The engine's refcount setup runs around this constructor (the contribution at
-    /// `current_prefix` is installed by `add_watch` separately).
+    /// `current_prefix` is installed by `claim_watch` separately).
     ///
     /// `witness` is the latch's birth value — what the entry itself observed (see the engine's entry
     /// sites for each one's).
@@ -1974,7 +1974,7 @@ impl DescentState {
     /// the rewind path (`Vanished` on the prefix routes here with the parent that just took over
     /// the descent's watch).
     ///
-    /// Pairs with the engine's `add_watch` / `sub_watch` calls that maintain the `+1 STRUCTURE`
+    /// Pairs with the engine's `claim_watch` / `release_watch` calls that maintain the `+1 STRUCTURE`
     /// contribution at the new and old prefixes respectively; the typed mutator pins that the field
     /// only moves under refcount-aware control.
     pub const fn advance_to(&mut self, new_prefix: ResourceId) {
@@ -2393,9 +2393,9 @@ impl ProfileConfig {
 /// decomposition removes.
 #[derive(Debug)]
 struct TreeContributions {
-    /// "Do I owe `sub_watch(resource, ProfileAnchor(pid))`?" — the anchor contribution flag. The
-    /// reap-time trichotomy (materialized / pending / purged) emerges from `(state, anchor_claim)`,
-    /// so this stays orthogonal to the classification sum.
+    /// "Do I owe `release_watch(resource, ProfileAnchor(pid))`?" — the anchor contribution flag.
+    /// The reap-time trichotomy (materialized / pending / purged) emerges from `(state,
+    /// anchor_claim)`, so this stays orthogonal to the classification sum.
     anchor_claim: AnchorClaim,
     /// Cached parent Resource carrying this Profile's `ContribKey::ProfileParent` STRUCTURE
     /// contribution. `None` when the anchor is itself a Tree root (root rename detection then
@@ -2862,7 +2862,7 @@ impl Profile {
     }
 
     /// Release the anchor claim. Idempotent against `None`. Production caller:
-    /// `Engine::release_anchor_claim`, which wraps this with the Tree-side `sub_watch`.
+    /// `Engine::release_anchor_claim`, which wraps this with the Tree-side `release_watch`.
     pub const fn release_anchor_claim_now(&mut self) {
         self.contributions.anchor_claim = AnchorClaim::None;
     }
@@ -2884,8 +2884,8 @@ impl Profile {
     }
 
     /// Take the cached watch-root parent, clearing it — the symmetric deferred-release primitive
-    /// (`Engine::release_watch_root_parent_claim` keys the `sub_watch` removal off the returned id).
-    /// Idempotent: a second call returns `None`.
+    /// (`Engine::release_watch_root_parent_claim` keys the `release_watch` removal off the returned
+    /// id). Idempotent: a second call returns `None`.
     pub const fn take_watch_root_parent(&mut self) -> Option<ResourceId> {
         self.contributions.watch_root_parent.take()
     }

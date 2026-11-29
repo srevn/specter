@@ -37,9 +37,9 @@ const MAX_SETTLE: Duration = Duration::from_secs(6);
 // runs.
 //
 // At engine level this manifests as: a `subtree-root` Sub with default events (`STRUCTURE | CONTENT`)
-// drives `has_per_file_fds = true`, so `graft`'s `apply_diff_to_tree` emits a per-file
-// `WatchOp::Watch` for every covered Leaf during reconciliation. The Watch op carries the Profile's
-// mask (which translates downstream to `NOTE_WRITE | NOTE_EXTEND` on the file FD).
+// drives `has_per_file_fds = true`, so `graft`'s claims emit a per-file `WatchOp::Watch` for every
+// covered Leaf during reconciliation. The Watch op carries the Profile's mask (which translates
+// downstream to `NOTE_WRITE | NOTE_EXTEND` on the file FD).
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -683,8 +683,8 @@ fn it_ef_7_boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
 //
 // The union mask can change without the refcount changing — when a second Profile starts covering a
 // Resource, its mask contribution may expand the union. The empty→non-empty edge alone is
-// structurally insufficient. `add_watch` emits Watch on that existence edge OR on any union widening
-// while the contributions map remains non-empty.
+// structurally insufficient. `claim_watch` emits Watch on that existence edge OR on any union
+// widening while the contributions map remains non-empty.
 //
 // Watcher-side mechanics (cache diff, EV_ADD overwrite) are covered in
 // `crates/specter-sensor/tests/kqueue_rewatch.rs`. This engine-level test pins the upstream contract:
@@ -986,9 +986,8 @@ fn setup_with_surviving_child(
     );
 
     // Seed with a Dir child — its slot will outlive the Profile reap (the dir's `watch_demand`
-    // survives until the Profile's release walks `apply_diff_to_tree`'s Phase-1 delete pass, which
-    // graft does not reach on Vanished — the failure helper releases via `release_descendant_claim`
-    // instead).
+    // survives until the Profile's release walks `release_deleted`, which graft does not reach on
+    // Vanished — the failure helper releases via `release_descendant_claim` instead).
     let snap = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
     let _ = seed_to_idle(e, pid, &snap, t0);
 
@@ -1245,7 +1244,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 // `Engine::release_descendant_claim` closes the symmetry. Wired into `reap_profile` and the seven
 // `dispatch_*_vanished/failed` + `finalize_anchor_lost` sites in `transitions.rs`. The helper takes
 // `Profile.current` atomically, then applies a wholesale-deletion `Diff::all_deleted` over it via
-// `apply_diff_to_tree`, releasing each covered slot's [`ContribKey::ProfileDescendant`] contribution
+// `release_deleted`, releasing each covered slot's [`ContribKey::ProfileDescendant`] contribution
 // by explicit key. Removal by explicit key is unambiguous regardless of `Profile.current`'s
 // visibility to a concurrent graft.
 // ───────────────────────────────────────────────────────────────────────
@@ -1566,18 +1565,16 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 
 #[test]
 fn delete_child_during_graft_recompute_skips_releasing_profile() {
-    // During graft's `apply_diff_to_tree` delete pass the releasing Profile's `Profile.current` is
-    // still `Some` (graft hasn't run the take yet), so the post-decrement union must not pick up
-    // the Profile's own descendant contribution. Removal by explicit
-    // [`ContribKey::ProfileDescendant(profile_id)`] key keeps it independent of `Profile.current`'s
-    // visibility during the apply. This test pins the post-decrement union to the remaining
-    // contributors' mask.
+    // During graft's releases the releasing Profile's `Profile.current` is still `Some` (graft hasn't
+    // run the take yet), so the post-decrement union must not pick up the Profile's own descendant
+    // contribution. Removal by explicit [`ContribKey::ProfileDescendant(profile_id)`] key keeps it
+    // independent of `Profile.current`'s visibility during the apply. This test pins the
+    // post-decrement union to the remaining contributors' mask.
     //
     // Setup: two Profiles share the anchor with DIFFERENT events masks. P=CONTENT, Q=METADATA. Both
     // seed with `subdir` as a covered Dir. subdir.watch_demand = 2; subdir.events_union = CONTENT |
     // METADATA. P's probe response says `subdir` is gone — `dispatch_quiescence_ok` → `graft` →
-    // `apply_diff_to_tree` Phase-1 delete for `subdir`. The recompute must yield Q's mask only, not
-    // the union.
+    // `release_deleted` for `subdir`. The recompute must yield Q's mask only, not the union.
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
 
@@ -1629,7 +1626,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     let correlation = e.pending_probe_for(pid_p).expect("P probe in flight");
 
     // Probe response: subdir is GONE (P sees a tree where it's been deleted). dispatch_quiescence_ok
-    // → graft → apply_diff_to_tree Phase-1 fires `sub_watch_then_try_reap` for subdir keyed by
+    // → graft → `release_deleted` fires `release_watch` for subdir keyed by
     // `ContribKey::ProfileDescendant(pid_p)`.
     let response = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),

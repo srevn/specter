@@ -1,16 +1,15 @@
 //! Covered-descendants reconciliation via `Diff`.
 //!
 //! Every `ProbeResponse(Ok(snapshot))` for a Dir-shaped Profile flows through [`graft`]: splice the
-//! response into `Profile.current`, then apply the resulting [`Diff`] to the engine's `Tree` via
-//! [`apply_diff_to_tree`]. The Diff is the **single representation of a snapshot change** consumed
-//! inside the engine — the same `diff_tree` algorithm core uses for Effect dispatch is the only
-//! classifier that mutates Tree state.
+//! response into `Profile.current`, then apply the resulting [`Diff`] to the engine's `Tree`. The
+//! Diff is the **single representation of a snapshot change** consumed inside the engine — the same
+//! `diff_tree` algorithm core uses for Effect dispatch is the only classifier that mutates Tree
+//! state.
 //!
-//! For each delta entry, [`apply_diff_to_tree`] ensures (or releases) the Tree slot and sets its
-//! kind; an entry that leaves the view gives back whatever [`ContribKey::ProfileDescendant`]
-//! contribution the Profile holds at its slot, and an entry that joins it takes one where
-//! [`wants_descendant_watch`] holds. The Watch ops appear in `StepOutput.watch_ops`, resealed by
-//! `ResourceId` at emission.
+//! An entry that leaves the view gives back whatever [`ContribKey::ProfileDescendant`] contribution
+//! the Profile holds at its slot ([`release_deleted`]), and an entry that joins it takes one where
+//! [`wants_descendant_watch`] holds ([`claim_created`]); `diff.modified` moves nothing in the Tree.
+//! The Watch ops appear in `StepOutput.watch_ops`, resealed by `ResourceId` at emission.
 //!
 //! **Empty-prior path.** When `Profile.current` is `None` — the Seed burst's first probe — [`graft`]
 //! synthesises the Diff via [`Diff::all_created`](specter_core::Diff::all_created) on the response.
@@ -21,28 +20,18 @@
 //! surfaces a [`Diagnostic`] and short-circuits without touching Tree state — `Profile.current` and
 //! `Tree` stay coherent across the breach.
 //!
-//! **Two-phase reaping and ordering.** [`apply_diff_to_tree`] runs:
-//! 1. Phase 1 — `diff.deleted` and `diff.renamed.from`, in reverse iteration. Releases this Profile's
-//!    contribution at each slot; [`Tree::try_reap`] reclaims any slot left with no anchors.
-//!    Reverse-lex within each list is **performance / cleanliness**, not correctness — `try_reap`
-//!    cascades upward through any parent that loses its last anchor, so leaf-before-parent only
-//!    avoids the cascade work, it does not enable the reap.
-//! 2. Phase 2 — `diff.created` and `diff.renamed.to`, in forward iteration. Ensures each slot under
-//!    its rel-path, sets the kind, and installs the contribution where [`wants_descendant_watch`]
-//!    holds.
-//!
-//! Phase-1-before-Phase-2 is load-bearing for the **same-segment kind change** case (`rm foo (File)`
-//! then `mkdir foo (Dir)`): `diff_tree` stages both delete and create with `pair_eligible: false`.
-//! Phase 1 reaps the prior slot (generation-incremented on remove); Phase 2's `ensure_child` returns
-//! a fresh slot at the new generation. If we processed creations first, the slot would be re-typed
-//! to Dir, and the deletion pass would look up the same slot (now Dir) and emit Unwatch — silently
-//! breaking the new directory's watch.
+//! **Releases before claims.** [`graft`] releases before it claims, and the order is load-bearing
+//! for the **same-segment kind change** (`rm foo (File)` then `mkdir foo (Dir)`): `diff_tree` stages
+//! both delete and create with `pair_eligible: false`. The release reaps the prior slot (generation
+//! incremented on remove); the claim's `ensure_child` returns a fresh slot at the new generation.
+//! Claimed first, the slot would be re-typed to Dir, and the release would look up the same slot
+//! (now Dir) and emit Unwatch — silently breaking the new directory's watch.
 //!
 //! **Reap discipline.** [`Tree::try_reap`] is gated by the slot's `has_anchors`, so the multi-Profile
 //! case (where another Profile still contributes) does not prematurely tear down a still-live slot.
 
 use crate::coverage::{CoverageClass, classify};
-use crate::refcounts::{add_watch, sub_watch_then_try_reap};
+use crate::watch::{claim_watch, release_watch};
 use specter_core::{
     ContribKey, Diagnostic, Diff, DirSnapshot, EntryKind, Profile, ProfileId, ProfileMap,
     ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree, TreeSnapshot,
@@ -108,9 +97,9 @@ pub(crate) fn ensure_descendant(
 ///
 /// **Empty-`rel_path` discipline.** `Diff` entry segments (`EntryRef.segment: CompactString`) are
 /// non-empty by walker construction in v1, but the type admits empty. Returning `Some(anchor)` on
-/// the empty case would cascade into [`apply_diff_to_tree`]'s Phase 1 issuing a `sub_watch +
-/// try_reap` at the anchor itself — risking anchor reap from a malformed diff entry. The `peek`
-/// short-circuit removes that hazard at the entry gate.
+/// the empty case would cascade into [`release_deleted`] issuing a `release_watch` at the anchor
+/// itself — risking anchor reap from a malformed diff entry. The `peek` short-circuit removes that
+/// hazard at the entry gate.
 pub(crate) fn lookup_descendant(
     tree: &Tree, anchor: ResourceId, rel_path: &str,
 ) -> Option<ResourceId> {
@@ -124,7 +113,7 @@ pub(crate) fn lookup_descendant(
 }
 
 // ---------------------------------------------------------------------------
-// reconcile: apply_diff_to_tree + graft + scoped purge
+// reconcile: the releases, the claims, and graft
 // ---------------------------------------------------------------------------
 
 /// Predicate: this Profile wants a [`ContribKey::ProfileDescendant`] watch contribution at `r` for
@@ -153,86 +142,54 @@ fn wants_descendant_watch(
     }
 }
 
-/// Apply a [`Diff`] to the engine's `Tree` for one Profile. Side-effecting only — no return value.
+/// Give back the [`ContribKey::ProfileDescendant`] contribution `profile_id` holds at each entry
+/// `diff` deleted or renamed away, rel-paths under `base`, and reap each slot nothing holds any more.
 ///
-/// The `base` parameter is the Tree node the diff's rel-paths are relative to. For [`graft`],
-/// `base == target` (the probe's target). For `Engine::release_descendant_claim`, `base ==
-/// profile.resource` (the anchor) and the diff is [`Diff::all_deleted`]. `base` is live at every
-/// call site — graft's `target` is `ancestor_chain`-proven (or the anchor itself); claims' `base`
-/// is the still-attached anchor (`take_current` ran under a live Profile, so the slot still has
-/// anchors) — which is why [`ensure_descendant`]'s `cur` `.expect` below is sound (`cur` starts at
-/// `base` or a just-minted child).
-///
-/// **Two phases.**
-///
-/// 1. **Phase 1 — deletes.** Iterates `diff.deleted` and `diff.renamed.from` in reverse (via
-///    `DoubleEndedIterator::rev`). For each entry the helper looks up the slot under `base`, releases
-///    whatever [`ContribKey::ProfileDescendant`] contribution this Profile holds there, and — when
-///    the slot has no remaining anchors — vacates and reaps it. [`Tree::try_reap`] cascades up
-///    through any parent that loses its last anchor on the way; reverse iteration here is performance
-///    / cleanliness (avoids the cascade work and the intermediate "parent holds reaped child id"
-///    states), not a correctness requirement.
-///
-/// 2. **Phase 2 — creates.** Iterates `diff.created` and `diff.renamed.to` forward. For each entry
-///    the helper ensures the slot under `base` (creating intermediate components as needed), sets
-///    its kind, and installs the per-Resource [`ContribKey::ProfileDescendant`] contribution via
-///    [`add_watch`] wherever [`wants_descendant_watch`] holds.
-///
-/// `diff.modified` entries are Tree-side no-ops — the slot exists and kind is unchanged.
-///
-/// The whole contract is the side effects: Phase 1's watch release / slot reap (with the closing
-/// `Unwatch` [`Tree::try_reap`] folds in) and Phase 2's `add_watch`. There is no reaped-slot return
-/// — the fire history is per-Sub ([`specter_core::Sub::has_fired`]) and dies with the slotmap entry,
-/// so a reaped leaf has nothing to purge by `ResourceId`.
-pub(crate) fn apply_diff_to_tree(
+/// A release reads the slot's contributions, never [`wants_descendant_watch`]: what the Profile holds
+/// there is given back, so no change in what an install would decide — a kind re-stamped by a
+/// co-covering Profile's graft, or a rule that moved — can strand a watch. A slot the Profile made
+/// with no watch has nothing to give back, and is reaped all the same.
+pub(crate) fn release_deleted(
+    diff: &Diff, profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
+) {
+    let key = ContribKey::ProfileDescendant(profile_id);
+    // Reversed, the chain yields every `renamed.from` and then every `deleted`, each list
+    // reverse-lex, so a child goes before its parent. That spares [`Tree::try_reap`] its cascade,
+    // nothing more: the cascade reaps a parent its last child let go in any order.
+    let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
+    for entry in deleted.rev() {
+        if let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) {
+            release_watch(tree, resource, key, out);
+        }
+    }
+}
+
+/// Ensure a slot under `base` for each entry `diff` created or renamed to, set its kind, and claim
+/// its watch for `profile` where [`wants_descendant_watch`] holds. `base` is live (graft's target),
+/// which [`ensure_descendant`]'s walk rests on.
+fn claim_created(
     diff: &Diff, profile: &Profile, profile_id: ProfileId, base: ResourceId, tree: &mut Tree,
     out: &mut StepOutput, scratch: &mut PathBuf,
 ) {
     let key = ContribKey::ProfileDescendant(profile_id);
-
-    // Phase 1 — deletes + renamed.from, reverse iteration.
-    //
-    // `slice::Iter` is `DoubleEndedIterator`; `Map<DoubleEnded, _>` is `DoubleEndedIterator`;
-    // `Chain<DE, DE>` is `DoubleEndedIterator`. So `.chain(...).rev()` is well-defined and avoids
-    // materialising the chain into a buffer just to reverse-iterate. Per Chain's `next_back`
-    // semantics the reversed chain yields all `renamed.from` entries first (reverse-lex within that
-    // list) followed by all `deleted` entries (reverse-lex within that list); cross-list ordering
-    // is not load-bearing.
-    //
-    // A release reads the slot's contributions, never [`wants_descendant_watch`]: what this Profile
-    // holds there is given back, and no change in what an install would decide — a kind re-stamped
-    // by a co-covering Profile's graft, or a rule that moved — can strand a watch. A slot this
-    // Profile made with no watch has nothing to give back, and is reaped all the same.
-    let phase_1 = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
-    for entry in phase_1.rev() {
-        if let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) {
-            sub_watch_then_try_reap(tree, resource, key, out);
-        }
-    }
-
-    // Phase 2 — creates + renamed.to, forward iteration.
-    //
-    // `diff.created` is in depth-first pre-order, so parents precede their descendants.
-    // `diff.renamed.to` follows the baseline-side (`from`) traversal order (not a sort), which is
-    // likewise not necessarily descendant-aware, but `ensure_descendant` walks each component via
-    // `ensure_child` (idempotent on existing slots), so any out-of-order entry only triggers extra
-    // slot materialisation up front — the eventual `add_watch` for each explicit entry still lands
-    // correctly because contributions are per-`(slot, key)` and disjoint between unrelated slots.
-    let phase_2 = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
-    for entry in phase_2 {
+    // `diff.created` is depth-first pre-order, a parent before its descendants; `renamed.to` follows
+    // the prior's order, which need not be. [`ensure_descendant`] ensures every component on its
+    // way, so an entry out of order only makes its parents' slots first.
+    let created = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
+    for entry in created {
         let Some(resource) = ensure_descendant(tree, base, entry.segment.as_str(), entry.kind)
         else {
             continue;
         };
         if wants_descendant_watch(profile, resource, entry.kind, tree, scratch) {
-            add_watch(tree, resource, key, profile.events(), out);
+            claim_watch(tree, resource, key, profile.events(), out);
         }
     }
 }
 
 /// Splice a probe response into `Profile.current` at `target`, then apply the resulting [`Diff`] to
-/// the engine's `Tree`. Emits Watch ops via [`apply_diff_to_tree`] and commits the new view
-/// atomically via [`specter_core::Profile::install_dir_current`].
+/// the engine's `Tree` — its releases, then its claims — and commit the new view atomically via
+/// [`specter_core::Profile::install_dir_current`].
 ///
 /// Single source of truth for "engine just received an Ok Dir response; integrate it into the
 /// Profile's view." The Dir/File dispatch lives one layer up in [`crate::Engine::apply_snapshot`],
@@ -252,16 +209,16 @@ pub(crate) fn apply_diff_to_tree(
 /// the Profile's own handle alive at its pre-call shape.
 ///
 /// **Diff at TARGET.** The Diff is built between `prior_at_target` (descended from `prior` via
-/// [`subtree_at_dir`]) and `response_arc`, so its rel-paths are relative to `target` —
-/// [`apply_diff_to_tree`] then passes `target` as the `base`. Diffing at the anchor instead would
-/// thread a path-to-target prefix into every entry and force [`ensure_descendant`] /
-/// [`lookup_descendant`] to re-walk the prefix per entry.
+/// [`subtree_at_dir`]) and `response_arc`, so its rel-paths are relative to `target`, the base of
+/// every release and claim. Diffing at the anchor instead would thread a path-to-target prefix into
+/// every entry and force [`ensure_descendant`] / [`lookup_descendant`] to re-walk the prefix per
+/// entry.
 ///
 /// **Borrow shape.** Takes `profile_id: ProfileId` (not `&mut Profile`) because the splice write
-/// and the immutable Profile read for the `apply_diff_to_tree` argument live on opposite sides of a
-/// borrow boundary. Threading the id through lets graft re-borrow under whichever shape each step
-/// needs. `prior` arrives typed (`Option<Arc<DirSnapshot>>`) — the caller already extracted it under
-/// one Profile borrow, lifting the File-shape detection out of graft's body.
+/// and the immutable Profile read for the claims live on opposite sides of a borrow boundary.
+/// Threading the id through lets graft re-borrow under whichever shape each step needs. `prior`
+/// arrives typed (`Option<Arc<DirSnapshot>>`) — the caller already extracted it under one Profile
+/// borrow, lifting the File-shape detection out of graft's body.
 pub(crate) fn graft(
     profile_id: ProfileId, target: ResourceId, prior: Option<Arc<DirSnapshot>>,
     response_arc: Arc<DirSnapshot>, tree: &mut Tree, profiles: &mut ProfileMap,
@@ -286,7 +243,7 @@ pub(crate) fn graft(
         return;
     }
 
-    // Build the Diff first — pure, no side effects. At TARGET level so `apply_diff_to_tree`'s
+    // Build the Diff first — pure, no side effects. At TARGET level so the releases' and claims'
     // `lookup_descendant` / `ensure_descendant` walks start at `target` rather than re-walking the
     // path-to-target prefix for every entry. `prior_at_target == None` is the first-graft /
     // freshly-covered-target case; `Diff::all_created(&response)` is the empty-prior shorthand.
@@ -299,11 +256,10 @@ pub(crate) fn graft(
         None => Diff::all_created(&response_arc),
     };
 
-    // Splice — pure, no Tree mutation. `CrossedUncovered` short-circuits before any
-    // `apply_diff_to_tree` work, so `Profile.current` and `Tree` stay coherent across the breach.
-    // Even when (a future regression makes) `CrossedUncovered` reachable, the engine cannot diverge:
-    // the splice-then-apply ordering keeps `Profile.current` and `Tree` from drifting apart on the
-    // breach.
+    // Splice — pure, no Tree mutation. `CrossedUncovered` short-circuits before any release or claim,
+    // so `Profile.current` and `Tree` stay coherent across the breach. Even when (a future regression
+    // makes) `CrossedUncovered` reachable, the engine cannot diverge: the splice-then-apply ordering
+    // keeps `Profile.current` and `Tree` from drifting apart on the breach.
     //
     // Consumes `prior` and `response_arc`. The caller (apply_snapshot) held an independent Arc handle
     // in `Profile.current`, so dropping our `prior` on the CrossedUncovered failure path leaves the
@@ -331,13 +287,13 @@ pub(crate) fn graft(
     };
 
     // Apply to Tree under a scoped immutable Profile borrow so the `install_dir_current` write below
-    // can re-borrow `&mut`. Purely side-effecting (watch release, reap); no reaped-slot return —
-    // fire-history is per-Sub now, so a reaped leaf has nothing to purge.
+    // can re-borrow `&mut`.
     {
         let Some(profile) = profiles.get(profile_id) else {
             return;
         };
-        apply_diff_to_tree(&diff, profile, profile_id, target, tree, out, scratch);
+        release_deleted(&diff, profile_id, target, tree, out);
+        claim_created(&diff, profile, profile_id, target, tree, out, scratch);
     }
 
     // Classify-and-graft in one move. The anchor sum's discriminant *is* the kind, so `current =
@@ -351,7 +307,7 @@ pub(crate) fn graft(
 #[cfg(test)]
 #[allow(clippy::needless_pass_by_value)]
 mod tests {
-    use super::{apply_diff_to_tree, graft};
+    use super::{claim_created, graft, release_deleted};
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::{
@@ -429,11 +385,11 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // apply_diff_to_tree — empty-prior creations via Diff::all_created
+    // claim_created — empty-prior creations via Diff::all_created
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn apply_diff_subtree_only_profile_watches_dir_creates_only() {
+    fn a_subtree_only_profile_claims_dir_creates_only() {
         // Diff::all_created over a fresh response ⇒ every entry is a creation. Subtree-only Profile
         // (has_per_file_fds=false) ⇒ Dir gets Watch, Leaf does not.
         let (mut tree, profiles, root, pid) = anchor(false);
@@ -442,7 +398,7 @@ mod tests {
         let diff = Diff::all_created(&response);
 
         let mut out = StepOutput::default();
-        apply_diff_to_tree(
+        claim_created(
             &diff,
             profiles.get(pid).unwrap(),
             pid,
@@ -457,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_diff_per_file_profile_emits_watch_for_leaf_create() {
+    fn a_per_file_profile_claims_a_leaf_create() {
         // has_per_file_fds=true ⇒ Leaf creates *also* get Watch.
         let (mut tree, profiles, root, pid) = anchor(true);
         let response =
@@ -465,7 +421,7 @@ mod tests {
         let diff = Diff::all_created(&response);
 
         let mut out = StepOutput::default();
-        apply_diff_to_tree(
+        claim_created(
             &diff,
             profiles.get(pid).unwrap(),
             pid,
@@ -478,20 +434,20 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // apply_diff_to_tree — deletions release Watch on covered Dir
+    // release_deleted — deletions release Watch on covered Dir
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn apply_diff_dir_deletion_releases_watch() {
+    fn a_dir_deletion_releases_its_watch() {
         // Diff carries a single `deleted` entry for a covered Dir; the helper must release the
         // Profile's contribution and emit one Unwatch op.
-        let (mut tree, profiles, root, pid) = anchor(false);
-        // Materialise the Dir slot first so the delete path has something to `sub_watch` against.
-        // Pre-populate with the same contribution apply_diff_to_tree will drop on delete (the
-        // Profile's events, here STRUCTURE).
+        let (mut tree, _, root, pid) = anchor(false);
+        // Materialise the Dir slot first so the delete path has something to `release_watch` against.
+        // Pre-populate with the same contribution release_deleted will drop on delete (the Profile's
+        // events, here STRUCTURE).
         let sub_id = tree.ensure_child(root, "sub", ResourceRole::User).expect("test live parent");
         tree.set_kind(sub_id, ResourceKind::Dir);
-        crate::refcounts::add_watch(
+        crate::watch::claim_watch(
             &mut tree,
             sub_id,
             specter_core::ContribKey::ProfileDescendant(pid),
@@ -509,27 +465,19 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        apply_diff_to_tree(
-            &diff,
-            profiles.get(pid).unwrap(),
-            pid,
-            root,
-            &mut tree,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        release_deleted(&diff, pid, root, &mut tree, &mut out);
         assert_eq!(count_unwatch(&out), 1, "Unwatch for the deleted Dir");
     }
 
     #[test]
-    fn apply_diff_per_file_leaf_deletion_releases_watch() {
+    fn a_per_file_leaf_deletion_releases_its_watch() {
         // PerStableFile Profile (has_per_file_fds=true): covered Leaf carries a Watch contribution;
         // delete should release it (symmetric to create).
-        let (mut tree, profiles, root, pid) = anchor(true);
+        let (mut tree, _, root, pid) = anchor(true);
         let leaf_id =
             tree.ensure_child(root, "a.rs", ResourceRole::User).expect("test live parent");
         tree.set_kind(leaf_id, ResourceKind::File);
-        crate::refcounts::add_watch(
+        crate::watch::claim_watch(
             &mut tree,
             leaf_id,
             specter_core::ContribKey::ProfileDescendant(pid),
@@ -547,20 +495,12 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        apply_diff_to_tree(
-            &diff,
-            profiles.get(pid).unwrap(),
-            pid,
-            root,
-            &mut tree,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        release_deleted(&diff, pid, root, &mut tree, &mut out);
         assert_eq!(count_unwatch(&out), 1);
     }
 
     #[test]
-    fn apply_diff_release_gives_back_the_held_watch_whatever_the_slot_became() {
+    fn a_release_gives_back_the_held_watch_whatever_the_slot_became() {
         // A co-covering Profile's graft can re-stamp a shared slot's kind between this Profile's
         // install and its release: at the rim of a one-level bound a File→Dir re-stamp classifies
         // the slot Boundary, where no install puts a watch. The release gives the per-file
@@ -586,7 +526,7 @@ mod tests {
         let leaf_id =
             tree.ensure_child(r, "current", ResourceRole::User).expect("test live parent");
         tree.set_kind(leaf_id, ResourceKind::File);
-        crate::refcounts::add_watch(
+        crate::watch::claim_watch(
             &mut tree,
             leaf_id,
             specter_core::ContribKey::ProfileDescendant(pid),
@@ -607,15 +547,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = StepOutput::default();
-        apply_diff_to_tree(
-            &diff,
-            profiles.get(pid).unwrap(),
-            pid,
-            r,
-            &mut tree,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        release_deleted(&diff, pid, r, &mut tree, &mut out);
         assert_eq!(
             count_unwatch(&out),
             1,
@@ -624,11 +556,11 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // apply_diff_to_tree — same-name different-inode is delete-then-create
+    // release_deleted then claim_created — same-name different-inode is delete-then-create
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn apply_diff_inode_change_deletes_then_creates() {
+    fn an_inode_change_releases_then_claims() {
         // Diff carries both a `deleted` and a `created` entry for "foo" (delete-then-create across
         // an inode change). Both Dirs ⇒ Watch released for the deleted, re-emitted for the created.
         // Net: one Unwatch + one Watch.
@@ -636,7 +568,7 @@ mod tests {
         // Pre-materialise the prior Dir slot with the matching mask.
         let foo_id = tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
         tree.set_kind(foo_id, ResourceKind::Dir);
-        crate::refcounts::add_watch(
+        crate::watch::claim_watch(
             &mut tree,
             foo_id,
             specter_core::ContribKey::ProfileDescendant(pid),
@@ -659,7 +591,8 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        apply_diff_to_tree(
+        release_deleted(&diff, pid, root, &mut tree, &mut out);
+        claim_created(
             &diff,
             profiles.get(pid).unwrap(),
             pid,
@@ -673,13 +606,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_diff_takes_the_kind_from_a_kept_slot_a_symlink_takes_over() {
+    fn a_claim_takes_the_kind_from_a_kept_slot_a_symlink_takes_over() {
         // A file replaced by a symlink, on a slot another claim keeps through the replace: the slot
         // is not reaped, and holds no kind after it.
         let (mut tree, profiles, root, pid) = anchor(false);
         let f = tree.ensure_child(root, "f", ResourceRole::User).expect("test live parent");
         tree.set_kind(f, ResourceKind::File);
-        crate::refcounts::add_watch(
+        crate::watch::claim_watch(
             &mut tree,
             f,
             specter_core::ContribKey::ProfileAnchor(specter_core::ProfileId::default()),
@@ -697,13 +630,15 @@ mod tests {
             ..Default::default()
         };
 
-        apply_diff_to_tree(
+        let mut out = StepOutput::default();
+        release_deleted(&diff, pid, root, &mut tree, &mut out);
+        claim_created(
             &diff,
             profiles.get(pid).unwrap(),
             pid,
             root,
             &mut tree,
-            &mut StepOutput::default(),
+            &mut out,
             &mut PathBuf::new(),
         );
         assert_eq!(tree.lookup(Some(root), "f"), Some(f), "the other claim keeps the slot");
@@ -900,8 +835,8 @@ mod tests {
         // Keying entity identity on `(inode, device)` alone would, under inode reuse across a kind
         // flip, conclude "same identity ⇒ no Tree-side delta" and skip both the reap of the old File
         // slot and the creation of the new Dir slot. Instead, `diff_tree::diff_same_name` routes
-        // kind flips through its `_ =>` arm (pair_eligible: false), which `apply_diff_to_tree` Phase
-        // 1 / Phase 2 then applies symmetrically.
+        // kind flips through its `_ =>` arm (pair_eligible: false), which the graft's release and
+        // claim then apply symmetrically.
         let (mut tree, mut profiles, root, pid) = anchor(true);
 
         // Pre-materialise the prior File slot at `(root, "foo")` with a watch contribution matching
@@ -909,7 +844,7 @@ mod tests {
         let prior_foo_id =
             tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
         tree.set_kind(prior_foo_id, ResourceKind::File);
-        crate::refcounts::add_watch(
+        crate::watch::claim_watch(
             &mut tree,
             prior_foo_id,
             specter_core::ContribKey::ProfileDescendant(pid),

@@ -49,8 +49,8 @@ use std::sync::Arc;
 ///
 /// Each variant carries the owner id so the contribution can be removed by key without re-deriving
 /// from owner state — contribution attribution is **data**, not a derivation. The engine's refcount
-/// helpers ([`crate::Tree::vacate`], `add_watch` / `sub_watch`) read and write the map directly;
-/// there is no walk-the-registry recompute.
+/// helpers ([`crate::Tree::vacate`], `claim_watch` / `release_watch`) read and write the map
+/// directly; there is no walk-the-registry recompute.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ContribKey {
     /// Profile is anchored at this Resource — `Profile.anchor_claim == AnchorClaim::Held` AND
@@ -114,8 +114,8 @@ pub struct Resource {
     pub(crate) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
-    /// `WatchOp::Watch`. Maintained by the engine's `add_watch` / `sub_watch` helpers (see
-    /// `specter-engine::refcounts`) — direct mutation outside those helpers (and
+    /// `WatchOp::Watch`. Maintained by the engine's `claim_watch` / `release_watch` helpers (in
+    /// `specter-engine`'s `watch`) — direct mutation outside those helpers (and
     /// [`crate::Tree::vacate`]) breaks the 0↔non-empty Watch / Unwatch invariant.
     ///
     /// **Source of truth.** Coverage and Profile state are never walked to recompute the union; the
@@ -358,9 +358,9 @@ impl Resource {
     /// Read-only view of the per-Resource contributions map.
     ///
     /// Sole mutators are [`Self::insert_contribution`], [`Self::remove_contribution`], and
-    /// [`Self::clear_contributions`]. The engine's `add_watch` / `sub_watch` helpers (in
-    /// `specter-engine`'s `refcounts`) and [`crate::Tree::vacate`]'s protocol terminus are the
-    /// legitimate production callers.
+    /// [`Self::clear_contributions`]. The engine's `claim_watch` / `release_watch` helpers (in
+    /// `specter-engine`'s `watch`) and [`crate::Tree::vacate`]'s protocol terminus are the legitimate
+    /// production callers.
     #[must_use]
     pub const fn contributions(&self) -> &BTreeMap<ContribKey, ClassSet> {
         &self.contributions
@@ -534,8 +534,8 @@ mod tests {
     }
 
     /// `remove_contribution` returns the prior mask iff the key was present. The idempotent
-    /// absent-key path returns `None` so callers (engine's `sub_watch`) can short-circuit silently
-    /// against post-`vacate` slots.
+    /// absent-key path returns `None` so callers (engine's `release_watch`) can short-circuit
+    /// silently against post-`vacate` slots.
     #[test]
     fn remove_contribution_returns_prior_mask_or_none() {
         let mut r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());

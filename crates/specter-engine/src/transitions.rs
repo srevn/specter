@@ -1,10 +1,8 @@
 //! Per-input dispatch handlers.
 //!
-//! Each `on_*` method handles one [`specter_core::Input`] variant for one Profile. They call the
-//! burst-lifecycle helpers (`burst.rs`), the refcount edges (`refcounts.rs`), and the reconciliation
-//! (`reconcile.rs`). Logic that fits in one row of the transition table stays inline; logic shared
-//! across rows (e.g., emit Effects on Standard stable verdict) is factored into private helpers
-//! within this module.
+//! Each `on_*` method handles one [`specter_core::Input`] variant for one Profile. Logic that fits
+//! in one row of the transition table stays inline; logic shared across rows (e.g., emit Effects on
+//! Standard stable verdict) is factored into private helpers within this module.
 //!
 //! `on_probe_response` routes every response by *state*: the gated correlation lives on a
 //! state-resident [`specter_core::ProbeSlot`], and the gate ([`Engine::profile_probe_gate`]) reads
@@ -24,13 +22,13 @@ use crate::reconcile::{ensure_descendant, graft, lookup_descendant};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, ContribKey,
-    CorrelationId, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic,
-    Diff, Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
-    OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId,
-    ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId,
-    ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId,
-    TimerKind, Tree, TreeSnapshot, quiescence_verdict,
+    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
+    DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff, Effect,
+    EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, OverflowScope,
+    PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState,
+    ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId, ResourceKind, Run,
+    StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree,
+    TreeSnapshot, quiescence_verdict,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -2549,98 +2547,6 @@ impl Engine {
         );
         NonZeroU32::new(count).map(|len| Run::new(first, len))
     }
-
-    /// Single-pass classification of owners that carry a dispatch responsibility for an
-    /// [`specter_core::Input::FsEvent`] at `resource`. Sole consumer is [`Engine::on_fs_event`].
-    ///
-    /// Two carrier classes:
-    ///
-    /// - **Descent** ([`ProfileId`]): Profiles currently descending whose
-    ///   `DescentState.current_prefix() == resource` (`ProfileState::Pending(d)`). Each descent owner
-    ///   gets a fresh probe via [`Engine::on_descent_event`].
-    /// - **Recovery** ([`ProfileId`]): `Parked` Profiles whose `watch_root_parent == Some(resource)`
-    ///   **or** whose own anchor slot is `resource` (alive only via a co-claimer's FD — another
-    ///   Profile's parent claim, a co-anchored Profile, a descent prefix; a free, legitimate recovery
-    ///   signal). [`Engine::start_pending_recovery`] re-enters recovery descent. With `Parked`
-    ///   filtered out of `covering_profiles`, this arm is the *only* consumer of events at a parked
-    ///   anchor's slot, so the park's fate no longer depends on which event type arrives first. This
-    ///   is the probe-`Failed` / watch-rejection fallback only: an *observed* loss re-enters descent
-    ///   inside the loss step itself (`finalize_anchor_lost_and_descend`) and is `Pending` — the
-    ///   descents arm — before any later parent event can select it here.
-    ///
-    /// **O(1) carrier gate.** The scan body is O(profiles), but under a sustained storm every Profile
-    /// is in a steady `Active` burst, so it iterates the full registry only to return empty. The
-    /// registry maintains a `nonsteady` count of the carrier-*eligible* owners
-    /// ([`Profile::is_nonsteady`]); when it is zero no carrier of either class can exist, so the
-    /// scan is provably empty and skipped in O(1) — the keeps-up-storm win an operator feels as the
-    /// daemon no longer pegging a core during a build.
-    ///
-    /// The count is over the pure state bucket `Pending ∨ Parked`, deliberately *not* the
-    /// per-resource index a naïve reading invites: the carrier predicates key on per-Profile fields
-    /// (`current_prefix`, `watch_root_parent`, the anchor slot), so a resource-keyed index would
-    /// have to be rewritten at every descent advance and park edge. The bucket instead
-    /// over-approximates to the state predicate — sound (every true carrier is `Pending` or `Parked`,
-    /// so a zero gate is never a false skip; a channel-less park over-counts harmlessly) and *tight*
-    /// where it matters: a healthy anchored `Idle` Profile and a steady `Active` burst are excluded,
-    /// so a quiet watcher coexisting with a storm does not defeat the gate. Every membership edge
-    /// flows through the `ProfileMap` state chokepoints (`transition_state` / `map_state` /
-    /// `materialize_anchor`). A `#[cfg(debug_assertions)]` full recount tripwire below pins each
-    /// maintained count every call; release pays only the O(1) compare.
-    pub(crate) fn classify_event_carriers(&self, resource: ResourceId) -> EventCarriers {
-        #[cfg(debug_assertions)]
-        {
-            debug_assert_eq!(
-                self.profiles.nonsteady(),
-                self.profiles.iter().filter(|(_, p)| p.is_nonsteady()).count(),
-                "ProfileMap.nonsteady desynced from a full carrier recount",
-            );
-        }
-        if self.profiles.nonsteady() == 0 {
-            return EventCarriers::empty();
-        }
-        let mut out = EventCarriers::empty();
-        for (pid, p) in self.profiles.iter() {
-            match p.state() {
-                ProfileState::Pending(d) if d.current_prefix() == resource => {
-                    out.descents.push(pid);
-                }
-                ProfileState::Parked
-                    if p.watch_root_parent() == Some(resource) || p.resource() == resource =>
-                {
-                    out.recoveries.push(pid);
-                }
-                ProfileState::Pending(_)
-                | ProfileState::Parked
-                | ProfileState::Idle
-                | ProfileState::Active(_, _) => {}
-            }
-        }
-        out
-    }
-
-    /// The object at a slot left its name, and `carriers` are the slot's, taken before any acts:
-    /// each descent waiting there rewinds now ([`Self::on_descent_departure`]), and each park the
-    /// slot can end re-descends. Taken after, they would include a descent the rewind parked at `/`,
-    /// which would descend again into the slot that just departed.
-    pub(crate) fn depart(&mut self, carriers: &EventCarriers, now: Instant, out: &mut StepOutput) {
-        for &owner in &carriers.descents {
-            self.on_descent_departure(owner, now, out);
-        }
-        for &pid in &carriers.recoveries {
-            self.start_pending_recovery(pid, out);
-        }
-    }
-
-    /// A slot's watch said something of its object other than its departure, and `carriers` are the
-    /// slot's: each descent waiting there probes again, and each park the slot can end re-descends.
-    pub(crate) fn reobserve(&mut self, carriers: &EventCarriers, out: &mut StepOutput) {
-        for &owner in &carriers.descents {
-            self.on_descent_event(owner, out);
-        }
-        for &pid in &carriers.recoveries {
-            self.start_pending_recovery(pid, out);
-        }
-    }
 }
 
 /// Where [`Engine::drive_burst`] put a named entry — what the Profile was doing decided it.
@@ -2669,43 +2575,6 @@ pub(crate) enum Driven {
 pub(crate) enum ParkNarration {
     Operational,
     Teardown,
-}
-
-/// Per-resource dispatch fan-out collected by [`Engine::classify_event_carriers`]. The SmallVec
-/// inline caps of 2 cover the typical "shared scaffold" case (two Subs anchored at sibling children
-/// of one parent) without a heap allocation.
-///
-/// `descents` (via `current_prefix`) and `recoveries` (`Parked`, via `watch_root_parent` or the
-/// co-claimed anchor slot) are honest parallel fields: the entry helpers genuinely differ
-/// ([`Engine::on_descent_event`] re-probes a live descent; `start_pending_recovery` re-enters descent
-/// from the park), so a merged list would only force a match-dispatch back into the two distinct
-/// helpers. After an observed loss the same Profile moves from the recoveries class to the descents
-/// class within the loss step itself — only probe-`Failed` / watch-rejection Profiles linger in the
-/// recoveries class.
-pub(crate) struct EventCarriers {
-    descents: SmallVec<[ProfileId; 2]>,
-    recoveries: SmallVec<[ProfileId; 2]>,
-}
-
-impl EventCarriers {
-    /// The no-carrier value: the O(1) carrier-gate return and the seed the scan pushes into. Both
-    /// `SmallVec`s start inline-empty, no allocation.
-    fn empty() -> Self {
-        Self { descents: SmallVec::new(), recoveries: SmallVec::new() }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.descents.is_empty() && self.recoveries.is_empty()
-    }
-
-    /// The carriers but the descent that asked for the slot's watch: its walk went with the ask,
-    /// and follows the registration.
-    pub(crate) fn but_asker(mut self, asker: Option<ContribKey>) -> Self {
-        if let Some(ContribKey::ProfileDescent(owner)) = asker {
-            self.descents.retain(|descent| *descent != owner);
-        }
-        self
-    }
 }
 
 /// Fire-mode for [`Engine::emit_effects`]. Captures the structural distinction between Standard burst

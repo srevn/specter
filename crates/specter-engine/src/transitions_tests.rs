@@ -1560,11 +1560,7 @@ fn count_gate_zero_iff_no_carrier_and_anchor_loss_while_idle_balances_nonsteady(
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
 
-    // A carrier is empty iff both carrier classes are empty.
-    let empty = |e: &Engine, r: ResourceId| {
-        let c = e.classify_event_carriers(r);
-        c.descents.is_empty() && c.recoveries.is_empty()
-    };
+    let empty = |e: &Engine, r: ResourceId| e.classify_event_carriers(r).is_empty();
 
     // Healthy anchored Idle ⇒ carrier-free steady state.
     {
@@ -1976,14 +1972,14 @@ fn watch_op_rejected_clamps_watch_demand_to_zero() {
     e.tree.set_kind(r, ResourceKind::Dir);
     let mut out = StepOutput::default();
     let pid = specter_core::ProfileId::default();
-    crate::refcounts::add_watch(
+    crate::watch::claim_watch(
         &mut e.tree,
         r,
         specter_core::ContribKey::ProfileAnchor(pid),
         NO_EVENTS,
         &mut out,
     );
-    crate::refcounts::add_watch(
+    crate::watch::claim_watch(
         &mut e.tree,
         r,
         specter_core::ContribKey::ProfileParent(pid),
@@ -3370,7 +3366,7 @@ fn has_per_file_fds_is_invariant_for_profile_lifetime() {
 #[test]
 fn structure_only_profile_has_per_file_fds_false() {
     // Inverse case: a STRUCTURE-only mask leaves `has_per_file_fds` false. The reconciler
-    // (`apply_diff_to_tree`) then doesn't bump per-leaf watch_demand for covered files.
+    // (`claim_created`) then doesn't bump per-leaf watch_demand for covered files.
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);

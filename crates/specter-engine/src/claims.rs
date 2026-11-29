@@ -9,9 +9,9 @@
 //!    [`ContribKey::ProfileParent`] at `parent` with mask `STRUCTURE`.
 //! 3. **Descent prefix.** `Profile.state = Pending(d)` ⇒ the Profile contributes
 //!    [`ContribKey::ProfileDescent`] at `d.current_prefix` with mask `STRUCTURE`.
-//! 4. **Covered descendants.** Maintained per-slot inside [`crate::reconcile::apply_diff_to_tree`]
-//!    (reached via `graft` on a probe response, or `release_descendant_claim` on teardown); each
-//!    contribution is keyed by [`ContribKey::ProfileDescendant`].
+//! 4. **Covered descendants.** Claimed per slot as a graft's entries join the view, and released by
+//!    [`crate::reconcile::release_deleted`] as they leave it or at teardown
+//!    (`release_descendant_claim`); each contribution is keyed by [`ContribKey::ProfileDescendant`].
 //!
 //! A claim's flag and its contribution are written together, by one edge per direction. The anchor
 //! and watch-root parent claims install here, beside their releases, when the anchor goes live. The
@@ -20,19 +20,19 @@
 //! crosses every claim at once.
 //!
 //! The contribution map is the source of truth for refcounting; attribution is by key, not by
-//! registry walk, so a flag and its `add_watch` / `sub_watch` can be written in either order. This
-//! module writes the flag first throughout, one order for every helper.
+//! registry walk, so a flag and its `claim_watch` / `release_watch` can be written in either order.
+//! This module writes the flag first throughout, one order for every helper.
 //!
 //! Each helper is:
 //! - **Idempotent.** Flag already in the edge's target state ⇒ no-op. Safe to call from any site
 //!   without first checking the claim.
-//! - **Safe in any post-vacate state.** [`crate::refcounts::sub_watch`] silently skips an absent
+//! - **Safe in any post-vacate state.** [`crate::watch::release_watch`] silently skips an absent
 //!   key — reachable after [`specter_core::Tree::vacate`] cleared the map.
 
 use crate::Engine;
-use crate::reconcile::apply_diff_to_tree;
-use crate::refcounts::{add_watch, sub_watch, sub_watch_then_try_reap};
+use crate::reconcile::release_deleted;
 use crate::transitions::ParkNarration;
+use crate::watch::{claim_watch, release_watch};
 use specter_core::{
     AnchorClaim, ClassSet, ContribKey, DescentState, Diff, ProfileId, ResourceRole, StepOutput,
     TreeSnapshot,
@@ -53,15 +53,14 @@ impl Engine {
         };
         p.install_anchor_claim_held();
         let (resource, events) = (p.resource(), p.events());
-        add_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), events, out);
+        claim_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), events, out);
     }
 
     /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op). Safe
-    /// on a post-vacate slot — [`crate::refcounts::sub_watch`] silently skips an absent key (see
-    /// the [`crate::refcounts`] module rustdoc).
+    /// on a post-vacate slot — [`crate::watch::release_watch`] silently skips an absent key.
     ///
-    /// Does NOT call `try_reap` on the anchor — the Profile's own back-reference still anchors the
-    /// slot. Callers that detach the Profile (e.g., `reap_profile`) try-reap the anchor afterwards.
+    /// The release reaps nothing: the Profile's own back-reference holds the anchor's slot until
+    /// the Profile detaches, and `reap_profile` reaps it then.
     pub(crate) fn release_anchor_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get_mut(pid) else {
             return;
@@ -71,7 +70,7 @@ impl Engine {
         };
         p.release_anchor_claim_now();
         let resource = p.resource();
-        sub_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), out);
+        release_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), out);
     }
 
     /// Install the Profile's watch-root parent claim: a [`ContribKey::ProfileParent`] contribution
@@ -117,17 +116,21 @@ impl Engine {
         }
         p.set_watch_root_parent(parent);
         self.tree.promote_scaffold(parent, ResourceRole::WatchRootParent);
-        add_watch(&mut self.tree, parent, ContribKey::ProfileParent(pid), ClassSet::STRUCTURE, out);
+        claim_watch(
+            &mut self.tree,
+            parent,
+            ContribKey::ProfileParent(pid),
+            ClassSet::STRUCTURE,
+            out,
+        );
     }
 
     /// Release the Profile's watch-root parent contribution if held. Idempotent; safe in any
-    /// post-vacate state. Calls `try_reap` on the parent slot — with this Profile's
-    /// [`ContribKey::ProfileParent`] just removed, the slot reaps unless some other claim still holds
-    /// it (a sibling child, another Profile parented here). The reap is a no-op at the call moment
-    /// when [`Engine::reap_profile`] runs this helper before the anchor's own `try_reap` — the anchor
-    /// is still a child of the parent — but the cascading `try_reap` performed by
-    /// [`specter_core::Tree::try_reap`] on the eventual anchor reap walks back up and frees the
-    /// parent in that same step.
+    /// post-vacate state. With this Profile's [`ContribKey::ProfileParent`] removed, the release
+    /// reaps the parent slot unless something still holds it (a sibling child, another Profile
+    /// parented here). Under [`Engine::reap_profile`] the anchor is still the parent's child, so
+    /// nothing is reaped here; the anchor's own reap cascades back up and frees the parent in that
+    /// same step.
     pub(crate) fn release_watch_root_parent_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         // `take_watch_root_parent` reads and clears the cached id in one move, under one `get_mut`.
         let Some(parent) =
@@ -136,7 +139,7 @@ impl Engine {
             return;
         };
 
-        sub_watch_then_try_reap(&mut self.tree, parent, ContribKey::ProfileParent(pid), out);
+        release_watch(&mut self.tree, parent, ContribKey::ProfileParent(pid), out);
     }
 
     /// Release the Profile's descent prefix `watch_demand` contribution if `Pending`. Parks the
@@ -146,12 +149,12 @@ impl Engine {
     /// teardowns (watch rejection, root-vanish abandon, walker-contract abandon — each narrating
     /// one [`specter_core::Diagnostic::ProfileParked`] inside the helper, so the three callers cannot
     /// drift apart) from `reap_profile`'s same-step teardown (silent — the reap narrates instead).
-    /// Idempotent (non-Pending ⇒ no-op); safe in any counter state. Calls `try_reap` on the prefix
-    /// slot — with this Profile's [`ContribKey::ProfileDescent`] just removed, the slot reaps unless
-    /// something else still claims it (most often a child slot in the descent chain toward the
-    /// anchor, or another descent's contribution at the shared prefix). The prefix's role tag
-    /// (`DescentScaffold` from initial `ensure_path`, or `User` / `WatchRootParent` if a peer Profile
-    /// previously promoted it) is metadata; it does not affect this reap.
+    /// Idempotent (non-Pending ⇒ no-op); safe in any counter state. With this Profile's
+    /// [`ContribKey::ProfileDescent`] removed, the release reaps the prefix slot unless something
+    /// else still claims it (most often a child slot in the descent chain toward the anchor, or
+    /// another descent's contribution at the shared prefix). The prefix's role tag (`DescentScaffold`
+    /// from initial `ensure_path`, or `User` / `WatchRootParent` if a peer Profile previously
+    /// promoted it) is metadata; it does not affect this reap.
     ///
     /// **Cancel-first contract.** Callers that may have an in-flight probe (e.g., `reap_profile`,
     /// `refused` descent purge) MUST invoke [`Engine::cancel_owner_probe`] before this helper.
@@ -170,7 +173,7 @@ impl Engine {
         // `Pending(DescentState)`; an armed descent slot trips `ProbeSlot`'s Drop tripwire.
         self.park_profile(pid, narration, out);
 
-        sub_watch_then_try_reap(&mut self.tree, prefix, ContribKey::ProfileDescent(pid), out);
+        release_watch(&mut self.tree, prefix, ContribKey::ProfileDescent(pid), out);
     }
 
     /// Release every per-descendant contribution this Profile holds — the fourth member of the claim
@@ -178,18 +181,17 @@ impl Engine {
     ///
     /// **Take-and-apply.** Atomically takes `Profile.current` (sets to `None`), synthesises a
     /// wholesale-deletion [`Diff`] over the taken snapshot via [`Diff::all_deleted`], and feeds it
-    /// to [`crate::reconcile::apply_diff_to_tree`] (which releases each slot's
-    /// [`ContribKey::ProfileDescendant`] contribution by explicit key, then vacates and reaps any
-    /// slot left with no remaining anchors).
+    /// to [`crate::reconcile::release_deleted`] (which releases each slot's
+    /// [`ContribKey::ProfileDescendant`] contribution by explicit key, then reaps any slot left with
+    /// no remaining anchors).
     ///
     /// **Idempotent.** `current.is_none()` ⇒ no-op. A second invocation in the same step finds `None`
     /// after the first call's `take`. Pending Profiles (no `current` by invariant) and File-anchored
     /// Profiles (`TreeSnapshot::File`, no descendants) short-circuit on the dispatch.
     ///
-    /// **Safe in any post-vacate state.** [`crate::reconcile::apply_diff_to_tree`] calls
-    /// [`crate::refcounts::sub_watch`] unconditionally; the helper silently skips absent keys
-    /// (post-vacate slots, or slots a prior sub-walk in this take-and-apply pass already drained —
-    /// see the [`crate::refcounts`] module rustdoc).
+    /// **Safe in any post-vacate state.** [`crate::reconcile::release_deleted`] calls
+    /// [`crate::watch::release_watch`] unconditionally; the helper silently skips absent keys
+    /// (post-vacate slots, or slots a prior sub-walk in this take-and-apply pass already drained).
     ///
     /// **Sole call sites.** [`Engine::reap_profile`] and [`Engine::discard_anchor_state`] (reached
     /// through the `finalize_anchor_lost` coordinator in `transitions.rs`). Completes the four-claim
@@ -211,29 +213,10 @@ impl Engine {
             return;
         };
 
-        // Synthesise the wholesale-deletion Diff outside the Profile borrow scope —
-        // `Diff::all_deleted` reads only the snapshot and is `&self` on the Diff side.
-        let diff = Diff::all_deleted(&arc);
-
-        // Apply the Diff under a scoped immutable Profile borrow (for `apply_diff_to_tree`'s
-        // `&Profile` arg); `&mut self.tree` and `&mut self.coverage_scratch` are disjoint-field
-        // borrows. Purely side-effecting — no reaped-slot return: per-Sub fire history dies with
-        // its Sub, so a reaped leaf has nothing to purge by `ResourceId`.
-        {
-            let Some(profile) = self.profiles.get(pid) else {
-                return;
-            };
-            let anchor = profile.resource();
-            apply_diff_to_tree(
-                &diff,
-                profile,
-                pid,
-                anchor,
-                &mut self.tree,
-                out,
-                &mut self.coverage_scratch,
-            );
-        }
+        let Some(anchor) = self.profiles.get(pid).map(specter_core::Profile::resource) else {
+            return;
+        };
+        release_deleted(&Diff::all_deleted(&arc), pid, anchor, &mut self.tree, out);
     }
 
     /// Discard every anchor-derived state when the anchor is lost or kernel-rejected: no claim, no
@@ -300,7 +283,7 @@ impl Engine {
     /// `release_anchor_claim` sees `AnchorClaim::None` and short-circuits.
     ///
     /// **Safe in any post-vacate state.** Inherits from [`Engine::release_anchor_claim`]'s tolerance
-    /// — [`crate::refcounts::sub_watch`] silently skips an absent key ([`specter_core::Tree::vacate`]
+    /// — [`crate::watch::release_watch`] silently skips an absent key ([`specter_core::Tree::vacate`]
     /// from a refused watch op is the dominant source of this state).
     ///
     /// **Snapshot-shape coherence is structural.** The anchor sum's discriminant *is* the kind, so
@@ -632,7 +615,7 @@ mod tests {
     #[test]
     fn discard_anchor_state_safe_after_vacate() {
         // anchor contributions were cleared (e.g., by WatchOpRejected → `Tree::vacate`);
-        // `release_anchor_claim`'s `sub_watch` must silently skip the absent
+        // `release_anchor_claim`'s `release_watch` must silently skip the absent
         // `ContribKey::ProfileAnchor(pid)` key and skip emitting a second Unwatch (vacate already
         // emitted one).
         let (mut e, _sid, pid, anchor, _parent) = engine_with_materialised_profile(ClassSet::EMPTY);
@@ -759,7 +742,7 @@ mod tests {
     ///    `dirty` provenance.
     /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `finalize_anchor_lost(P)` ⇒
     ///    `discard_anchor_state(P)` ⇒ `release_descendant_claim(P)` walks the snapshot ⇒
-    ///    `delete_child(b)` ⇒ `sub_watch_then_try_reap(b)`: the last contribution drains (emits
+    ///    `delete_child(b)` ⇒ `release_watch(b)`: the last contribution drains (emits
     ///    `WatchOp::Unwatch { resource: b }`) then `try_reap` removes the slot — `vacate`'s `Unwatch`
     ///    branch is dormant there (the map is already empty by `has_anchors`' contract).
     #[test]

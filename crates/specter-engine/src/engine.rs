@@ -2,11 +2,6 @@
 //!
 //! The engine owns the data model (`Tree`, `ProfileMap`, `SubRegistry`), the timer wheel, and the
 //! stability index; `step` consumes one [`Input`] at a time and emits a sorted [`StepOutput`].
-//! State-machine bodies live in sibling modules:
-//! - `burst.rs` — Idle ↔ Active phase transitions.
-//! - `transitions.rs` — per-input handlers (`on_fs_event`, etc.).
-//! - `reconcile.rs` — newly-discovered descendants.
-//! - `refcounts.rs` — `watch_demand` (contributions-map) edges.
 //!
 //! `step` is the single dispatch point; each `Input` variant routes to the corresponding `on_*`
 //! handler — Sub attachment and detachment enter as `Input::AttachSub` / `Input::DetachSub` through
@@ -211,8 +206,8 @@ impl Engine {
     ///    synthetic `/` slot (role `ResourceRole::DescentScaffold`) before the pre-existence walk
     ///    so every Profile's rewind chain terminates at this shared slot. The FS-root invariant is
     ///    documented here rather than enforced at the Tree type level — unit tests for lower-level
-    ///    Tree functions (`coverage`, `refcounts`) still construct multi-root trees outside of the
-    ///    attach pipeline.
+    ///    Tree functions (`coverage`, `watch`) still construct multi-root trees outside of the attach
+    ///    pipeline.
     /// 3. **`Tree::path_of` reconstructs absolute paths.** `PathBuf::push("/")` resets the buffer
     ///    to absolute, so the Sensor's `WatchOp::Watch { path }` always carries an absolute path
     ///    for any Profile registered through this pipeline.
@@ -1588,7 +1583,7 @@ mod tests {
     /// state.
     ///
     /// The fixture uses `attach_sub_inner` to bootstrap so every per-Resource contribution lands
-    /// through the canonical `add_watch` path rather than a hand-rolled mutation that would not
+    /// through the canonical `claim_watch` path rather than a hand-rolled mutation that would not
     /// exercise refcount discipline. The Dir snapshot installed onto `Profile.current` after attach
     /// gives `release_descendant_claim` something to release.
     fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {

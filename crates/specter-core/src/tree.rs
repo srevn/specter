@@ -335,22 +335,22 @@ impl Tree {
     /// or for re-entry via [`Tree::ensure_child`] (back-refs persist).
     ///
     /// `vacate` is the **protocol terminus** for the per-Resource contributions map: the `Unwatch`
-    /// branch is the symmetric closer for the matching `add_watch` 0→non-empty emission. Subsequent
-    /// `sub_watch` calls from co-resident bookkeeping short-circuit on the post-clear state (absent
-    /// key).
+    /// branch is the symmetric closer for the matching `claim_watch` 0→non-empty emission. Subsequent
+    /// `release_watch` calls from co-resident bookkeeping short-circuit on the post-clear state
+    /// (absent key).
     ///
     /// **Two production callers, one role for the defensive branch:**
     ///
     /// - [`Tree::try_reap`] folds `vacate` into the slot lifecycle terminus, calling it for every
     ///   slot entering the cascade. The reap precondition (`has_anchors() == false`) guarantees
     ///   `contributions` is empty here, so the `Unwatch` branch is dormant — the closing op was
-    ///   already emitted by the per-key `sub_watch` that drained the slot.
+    ///   already emitted by the per-key `release_watch` that drained the slot.
     /// - The engine's kernel-watch rejection path (`refused`) invokes `vacate` directly to atomically
     ///   tear down every contribution at the rejected slot. The `Unwatch` branch is load-bearing
     ///   here: it closes the kernel-watch protocol, and the per-claimer cleanup loops that follow
-    ///   run `sub_watch`, which short-circuits on the post-vacate state (absent key) and relies on
-    ///   `vacate` to have emitted the closing op. This is the only standalone-clamp call site; every
-    ///   other reap path flows through `try_reap`'s folded-in vacate.
+    ///   run `release_watch`, which short-circuits on the post-vacate state (absent key) and relies
+    ///   on `vacate` to have emitted the closing op. This is the only standalone-clamp call site;
+    ///   every other reap path flows through `try_reap`'s folded-in vacate.
     ///
     /// Emitting the op unconditionally (rather than asserting on preconditions) makes any future
     /// caller correct by construction: misuse degrades to "one extra closing op" — the Sensor's
@@ -380,10 +380,10 @@ impl Tree {
     /// **Slot lifecycle terminus.** Each cascade iteration calls [`Tree::vacate`] as the
     /// closing-emission step before unlinking and removing the slot. The slot is reapable here by
     /// definition (`has_anchors() == false`), so the contributions map is empty by invariant —
-    /// `vacate`'s `Unwatch` branch is dormant (the per-key `sub_watch` that drained the slot already
-    /// emitted it). Folding `vacate` into the terminus keeps the kernel-watch protocol closed by
-    /// construction for any future caller that reaches reap with a stranded contribution, regardless
-    /// of caller.
+    /// `vacate`'s `Unwatch` branch is dormant (the per-key `release_watch` that drained the slot
+    /// already emitted it). Folding `vacate` into the terminus keeps the kernel-watch protocol closed
+    /// by construction for any future caller that reaches reap with a stranded contribution,
+    /// regardless of caller.
     ///
     /// **Why cascade.** Reaping a slot unlinks it from its parent's `children` map. If the parent
     /// now has no anchors of its own — no remaining children, no profiles, no contributions — it is
@@ -876,7 +876,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("x", ResourceRole::User);
         // Simulate a stranded contribution by inserting directly via the typed mutator — the
-        // production path goes through `engine::refcounts::add_watch`.
+        // production path goes through `engine::watch::claim_watch`.
         tree.get_mut(r).unwrap().insert_contribution(
             crate::resource::ContribKey::ProfileAnchor(crate::ids::ProfileId::default()),
             crate::sub::ClassSet::STRUCTURE,
