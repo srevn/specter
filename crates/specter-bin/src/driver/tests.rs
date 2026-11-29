@@ -600,7 +600,7 @@ fn ipc_subscribe_allowed_mid_shutdown() {
 // ============================================================
 
 #[test]
-fn run_initial_attach_attaches_static_sub_and_emits_watch_op() {
+fn run_initial_attach_attaches_static_sub_and_submits_its_descent_walk() {
     let tmp = tempfile::TempDir::new().unwrap();
     let cfg_path = tmp.path().join("specter.toml");
     let config = config_with_one_watch(tmp.path());
