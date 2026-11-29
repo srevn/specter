@@ -163,7 +163,8 @@ pub(crate) enum WireErrorCode {
     /// `enable` cleared the runtime override but the Sub is also TOML-disabled (or absent from the
     /// file entirely) — the daemon cannot re-attach until the operator edits the config and reloads.
     TomlDisabled,
-    /// Connection cap reached — too many concurrent operator clients.
+    /// The daemon cannot take the connection: its cap of concurrent operator clients is reached, or
+    /// it has no descriptor free.
     Busy,
     /// Daemon refused a response whose serialized bytes would exceed the per-conn write-queue accept
     /// cap. Symmetric with [`Self::Busy`]: both are cap-class failures, both close the conn after
@@ -505,8 +506,8 @@ impl InfallibleSerialize for WireRequest {}
 /// [`WireReaction`] keeps the property: internally-tagged serialization can fail only for variant
 /// payloads that cannot carry an inline tag (newtype/tuple variants), and both its variants are
 /// struct-shaped over the same plain-data field set. Marks the daemon-side response paths
-/// ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s cap-arm
-/// best-effort Busy write) safe for the wrapper.
+/// ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s best-effort
+/// Busy write to a refused client) safe for the wrapper.
 impl InfallibleSerialize for ResponsePayload {}
 
 /// `specter show <name>` detail block for an attached Sub.

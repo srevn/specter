@@ -513,6 +513,83 @@ fn drain_accept_bound_and_rearm_drains_burst_across_ticks() {
     let _ = rig.driver.begin_shutdown();
 }
 
+/// Set the soft open-file limit to `soft`, the hard one kept. A test process is its own: nextest
+/// runs each test in a process of its own, and the limit is the process's.
+fn set_open_file_limit(soft: u64) {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+    setrlimit(Resource::RLIMIT_NOFILE, soft, hard).expect("setrlimit");
+}
+
+/// A client that connects when no descriptor is free is refused with a busy line, and the daemon
+/// lives to answer the next.
+#[test]
+fn a_client_with_no_descriptor_free_is_refused_busy_and_the_next_answered() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("specter.toml");
+    let config = Config::from_str("").expect("empty config parses");
+    let mut rig = rig_for(config, cfg_path);
+
+    let mut refused = ipc_connect(&rig);
+    set_open_file_limit(256);
+    let held: Vec<std::fs::File> =
+        std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+    arm_zero_timeout(&mut rig);
+    assert_eq!(rig.driver.tick(), TickOutcome::Continue, "the daemon lives");
+    assert!(
+        matches!(
+            run_until_response(&mut rig, &mut refused),
+            Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })
+        ),
+        "the client is told it was refused",
+    );
+    assert_eq!(rig.driver.ipc.conn_count(), 0);
+
+    drop(held);
+    let mut next = ipc_connect(&rig);
+    let reply = ipc_round_trip(&mut rig, &mut next, &WireRequest::Status);
+    assert!(matches!(reply, ResponsePayload::Status(_)), "the next client is answered: {reply:?}");
+
+    let _ = rig.driver.begin_shutdown();
+}
+
+/// An accept that goes on failing holds the listener back a pause at a time, where reading it at
+/// once would spin the driver; once the error clears, the client still queued is taken and answered.
+/// Not on macOS, where an accept that finds no descriptor drops its connection, so none is left
+/// queued.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_accept_error_that_stands_is_waited_out_a_pause_at_a_time() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("specter.toml");
+    let config = Config::from_str("").expect("empty config parses");
+    let mut rig = rig_for(config, cfg_path);
+
+    let mut queued = ipc_connect(&rig);
+    let (soft, _) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE)
+        .expect("getrlimit");
+    // Below what the rig holds, so no open succeeds, the spare's given up or not.
+    set_open_file_limit(8);
+    let start = Instant::now();
+    let mut ticks = 0;
+    while start.elapsed() < Duration::from_millis(600) {
+        // A bound of its own, so a tick returns though nothing else is due.
+        rig.driver.config_settle_until = Some(Instant::now() + Duration::from_millis(300));
+        assert_eq!(rig.driver.tick(), TickOutcome::Continue, "the daemon lives");
+        ticks += 1;
+    }
+    assert!(ticks <= 12, "{ticks} ticks in 600 ms: the driver spins on the listener");
+
+    set_open_file_limit(soft);
+    let reply = ipc_round_trip(&mut rig, &mut queued, &WireRequest::Status);
+    assert!(
+        matches!(reply, ResponsePayload::Status(_)),
+        "the queued client is answered: {reply:?}"
+    );
+
+    let _ = rig.driver.begin_shutdown();
+}
+
 // ============================================================
 // arm_writable_interests per-conn failure isolation
 // ============================================================

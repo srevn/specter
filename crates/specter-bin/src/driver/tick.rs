@@ -129,13 +129,11 @@ impl<W: FsWatcher> EngineDriver<W> {
         // 0. Listener accept — runs BEFORE every engine-input drain so a freshly accepted conn
         //    observes the same engine state this tick's projections will return. The dispatch loop
         //    in `poll_and_drain` only sets `drained.listener_ready`; the actual `accept(2)` loop
-        //    lives on [`super::Hub`]. Operator-perception of "ack happens before any sub diag" is
-        //    preserved by the per-conn role-gate, independent of accept ordering.
-        if drained.listener_ready
-            && let Err(e) = self.ipc.drain_accept()
-        {
-            tracing::error!(?e, "ipc accept failed; shutting down");
-            return self.begin_shutdown();
+        //    lives on [`super::Hub`], and is read again once a pause it took has passed.
+        //    Operator-perception of "ack happens before any sub diag" is preserved by the per-conn
+        //    role-gate, independent of accept ordering.
+        if drained.listener_ready || self.ipc.paused_until().is_some_and(|until| until <= now) {
+            self.ipc.drain_accept(now);
         }
 
         // 1. Sensor inputs — fs events + overflows + probe responses.
@@ -226,12 +224,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Two cases:
     /// - **No deadline armed**: `None` — mio blocks until any Source readies.
-    /// - **Deadline armed (engine timer or settle expiry)**: the `min` of the active deadlines,
-    ///   clamped to a non-negative duration from `now`. `saturating_duration_since` returns `ZERO`
-    ///   if the deadline already elapsed — the next poll is non-blocking, and the body's drain pass
-    ///   fires the timer / settle-expiry immediately.
+    /// - **Deadline armed (an engine timer, the settle expiry, the listener's pause)**: the `min`
+    ///   of the active deadlines, clamped to a non-negative duration from `now`.
+    ///   `saturating_duration_since` returns `ZERO` if the deadline already elapsed — the next poll
+    ///   is non-blocking, and the body's drain pass acts on it immediately.
     pub(super) fn compute_block_timeout(&self, now: Instant) -> Option<Duration> {
-        [self.engine.next_deadline(), self.config_settle_until]
+        [self.engine.next_deadline(), self.config_settle_until, self.ipc.paused_until()]
             .into_iter()
             .flatten()
             .min()

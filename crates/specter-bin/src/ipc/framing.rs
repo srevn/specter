@@ -107,8 +107,8 @@ pub(crate) trait InfallibleSerialize: serde::Serialize {}
 /// Production wire path: diag fan-out ([`crate::driver::Hub::dispatch_to_subscribers`]),
 /// back-pressure `_missed` marker (`crate::driver::ipc::conns::ConnState::try_dispatch_diag`),
 /// response enqueue ([`crate::driver::Hub::enqueue_response`] and
-/// [`crate::driver::Hub::drain_accept`]'s cap-arm best-effort Busy write), client request shipping
-/// ([`super::client::connect::write_request`]), and client `tail -o json` re-emit
+/// [`crate::driver::Hub::drain_accept`]'s best-effort Busy write to a refused client), client request
+/// shipping ([`super::client::connect::write_request`]), and client `tail -o json` re-emit
 /// ([`super::client::tail`]).
 pub(crate) fn encode_line<T: InfallibleSerialize>(value: &T) -> Vec<u8> {
     serialize_line(value).expect(

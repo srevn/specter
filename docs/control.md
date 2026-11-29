@@ -289,7 +289,7 @@ A failed verb returns a structured error:
 | `minted_sub_no_op`   | `disable` or `absorb` named a match of a dynamic watch; address the watch by its own name. |
 | `not_disabled`       | `enable` against a watch not in the runtime-disable set, or `disable` against one already in it. |
 | `toml_disabled`      | `enable` cleared the override but the watch is TOML-disabled.    |
-| `busy`               | Connection cap reached.                                          |
+| `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
 | `response_too_big`   | Serialized response exceeds the per-conn write cap.              |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |
 | `already_subscribed` | `Subscribe` invoked on a conn already in subscriber mode.        |

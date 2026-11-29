@@ -29,14 +29,14 @@
 //!    underlying selector. The Reactor's Poll still holds the other reference; the selector closes
 //!    when Reactor drops.
 //! 5. **`next_conn_token`** drops — a plain `usize`; no resource implications.
+//! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
+//!    neither registered.
 //!
 //! # Visibility
 //!
 //! Every export is `pub(in crate::driver)` or `pub(crate)`. The crate-visible surface is [`Hub::new`]
 //! (called by `App::run`); every other method is `pub(in crate::driver)` — only the surrounding
-//! `driver` module reaches them. `tick.rs` drives [`Hub::drain_accept`], [`Hub::drain_writable`],
-//! [`Hub::terminate_conn`], [`Hub::arm_writable_interests`]; the IPC verb handler reaches per-conn
-//! helpers; `forward.rs` drives [`Hub::dispatch_to_subscribers`].
+//! `driver` module reaches them.
 
 use super::conns::{self, ConnRole, ConnState, DiagSub, PushOutcome};
 use crate::ipc::framing::{InfallibleSerialize, MAX_LINE_BYTES, encode_line};
@@ -45,8 +45,9 @@ use crate::ipc::wire::{WireDiagnostic, WireTime};
 use mio::{Interest, Registry, Token};
 use specter_core::Diagnostic;
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// First per-conn Token value. Chosen well above the static set so a new static Source can be added
 /// (Token(5..0xFF) are reserved) without migrating per-conn allocation; the gap also makes a
@@ -61,6 +62,11 @@ pub(in crate::driver) const TOKEN_CONN_BASE: usize = 0x100;
 /// holds ≤2 sessions: a `tail` and a verb shell); the cap survives mostly as a DoS floor against a
 /// misbehaving client opening connections in a loop.
 pub(in crate::driver) const MAX_IPC_CONNS: usize = 8;
+
+/// How long the listener waits once an accept fails with an error that stands before it is read
+/// again: long enough that the error costs the driver a wake a pause, where reading at once would
+/// spin it. The order of the config's quiet window.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Owner of the operator-IPC kernel-fd surface. See module rustdoc for the drop-order discipline
 /// the field order + explicit [`Drop`] impl encode.
@@ -83,6 +89,12 @@ pub(crate) struct Hub {
     /// overflow edge — a silent wrap would alias a new accept against the static-token set and
     /// misroute kernel events.
     next_conn_token: usize,
+    /// A descriptor held to be given up for each accept ([`Self::drain_accept`]): none while another
+    /// thread holds the slot it gave up.
+    spare: Option<File>,
+    /// Until when an accept error that stands holds the listener back; none while its accepts
+    /// succeed.
+    paused_until: Option<Instant>,
 }
 
 /// Outcome of one [`Hub::enqueue_response`] call.
@@ -157,8 +169,8 @@ pub(in crate::driver) enum DrainWritableOutcome {
 
 impl Hub {
     /// The most descriptors the hub holds at once: a connection a client, [`MAX_IPC_CONNS`] at most,
-    /// and the one in hand while a client past them is told it is refused.
-    pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 1;
+    /// its spare, and the one in hand while a client past them is told it is refused.
+    pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 2;
 
     /// Construct the server from a bound listener + the Registry clone the Reactor handed back.
     ///
@@ -184,15 +196,25 @@ impl Hub {
             super::super::reactor::TOKEN_LISTENER,
             Interest::READABLE,
         )?;
-        Ok(Self { listener, conns: BTreeMap::new(), registry, next_conn_token: TOKEN_CONN_BASE })
+        Ok(Self {
+            listener,
+            conns: BTreeMap::new(),
+            registry,
+            next_conn_token: TOKEN_CONN_BASE,
+            spare: spare(),
+            paused_until: None,
+        })
     }
 
     /// Accept every pending connection in this tick, bounded above by `MAX_IPC_CONNS * 2` iterations
-    /// (see [`MAX_IPC_CONNS`]).
+    /// (see [`MAX_IPC_CONNS`]), and refuse those the daemon cannot take. Read when the listener is
+    /// ready, and when its pause has passed ([`Self::paused_until`]); no error of it stops the
+    /// daemon.
     ///
-    /// Edge-triggered: loops `accept(2)` non-blockingly. The natural termination is `WouldBlock`
-    /// (accept queue empty); the per-tick cap is the DoS guard for the alternative case where a
-    /// hostile peer keeps the queue continuously non-empty.
+    /// Edge-triggered, the listener is reported again only when a client connects: a loop that stops
+    /// short of `WouldBlock` leaves a connection queued that would wait for the next client, so each
+    /// way out that leaves one brings the listener back — at once where the tick's bound stopped
+    /// it, after [`ACCEPT_PAUSE`] where an error stands.
     ///
     /// # Per-tick cap
     ///
@@ -200,78 +222,94 @@ impl Hub {
     /// (filling the conn map) plus the same again of cap-busy refusals stacked behind them in the
     /// listen queue. A peer pushing accepts faster than we drain would otherwise starve every other
     /// Source on the reactor; this bound forces a yield to the rest of the tick's drain pass after
-    /// at most `2 * MAX_IPC_CONNS` accepts.
+    /// at most `2 * MAX_IPC_CONNS` accepts. The listener is registered again on the way out, which
+    /// re-checks its readiness (`ep_modify` on Linux, `EV_ADD | EV_CLEAR` on kqueue — `mio` 1.2.0
+    /// `sys/unix/selector/{epoll,kqueue}.rs`): the next poll reports it, and the next tick drains
+    /// another batch.
     ///
-    /// # Cap-hit re-arm (mio EPOLLET / EV_CLEAR contract)
+    /// # Refusals
     ///
-    /// Returning from the loop short of `WouldBlock` leaves the kernel-side accept queue non-empty.
-    /// Under edge-triggered mio (EPOLLET on Linux, EV_CLEAR on kqueue — see `mio` 1.2.0
-    /// `sys/unix/selector/{epoll,kqueue}.rs`), no future `TOKEN_LISTENER` edge fires until the queue
-    /// transitions empty→non-empty; subsequent SYNs into a non-empty queue do NOT re-fire. To
-    /// preserve forward progress, the cap-hit path re-registers the listener: Linux `EPOLL_CTL_MOD`
-    /// calls `ep_modify` which re-checks current readiness and queues a wake-up if ready; kqueue's
-    /// `EV_ADD | EV_CLEAR` re-arms with identical semantics. The next `poll` re-fires
-    /// `TOKEN_LISTENER` and the next tick drains another batch.
+    /// A client the daemon cannot take is accepted and refused: it is written one structured
+    /// [`WireErrorCode::Busy`] line, non-blocking and best-effort, and its connection closes, so it
+    /// is told rather than left queued. One arrives past [`MAX_IPC_CONNS`] live connections. One
+    /// arrives when the daemon has no descriptor free: each accept is made into the slot of the spare
+    /// descriptor the hub gives up for it, and a connection that leaves no slot to take the spare
+    /// back is refused, the spare taken back once it closes. So while the hub holds its spare the
+    /// kernel is asked for no descriptor the daemon has not got, which matters on macOS: xnu drops
+    /// a connection it cannot give one (`bsd/kern/uipc_syscalls.c accept_nocancel`), and its client
+    /// would read only the close.
     ///
-    /// # Per-conn cap (`MAX_IPC_CONNS`)
-    ///
-    /// Independent of the per-tick bound: on reaching [`MAX_IPC_CONNS`] live conns, extra accepts
-    /// receive a one-shot non-blocking best-effort write of a structured [`WireErrorCode::Busy`]
-    /// JSON line; then the stream drops. The stream from [`mio::net::UnixListener::accept`] is
-    /// already non-blocking (mio's `IoSource` convention), so `write(2)` here either lands the ~80
-    /// bytes into the kernel send buffer (healthy peer, microseconds) or returns `WouldBlock`
-    /// (hostile peer with a wedged receive buffer) and we drop without bytes on the wire. Either
-    /// outcome preserves the reactor's no-blocking floor — no `set_nonblocking(false)` flip, no
-    /// kernel-level `SO_SNDTIMEO`, no blocking-write fallback that could stall the accept loop.
-    ///
-    /// The cap rejects rather than queues — operator IPC is not throughput-sensitive, and a queue
-    /// would let a misbehaving client wedge the daemon's resource budget.
-    ///
-    /// # Errors
-    ///
-    /// Propagates [`io::Error`] from `register` (mio programmer-error; always startup-fatal on a
-    /// fresh fd) and from the cap-hit `reregister` (same class — a failure here means the listener
-    /// fd is gone, which is structurally unrecoverable). `accept()` errors other than `WouldBlock`
-    /// propagate too — under normal operation these are `ECONNABORTED` (client closed between SYN
-    /// and accept), which is rare enough to be terminal here.
-    pub(in crate::driver) fn drain_accept(&mut self) -> io::Result<()> {
+    /// A connection aborted before its accept is gone from the queue, and skipped. One that cannot
+    /// be registered is dropped. An accept that fails otherwise holds the listener back for
+    /// [`ACCEPT_PAUSE`]: registered again at once, a listener whose accept goes on failing — the
+    /// spare's slot taken by another thread's `open`, `ENOMEM`, `ENOBUFS` — would be ready at every
+    /// poll.
+    pub(in crate::driver) fn drain_accept(&mut self, now: Instant) {
         for _ in 0..MAX_IPC_CONNS.saturating_mul(2) {
-            match self.listener.accept() {
-                Ok((mut stream, _addr)) => {
-                    if self.conns.len() >= MAX_IPC_CONNS {
-                        // Cap reached. One non-blocking write attempt against the
-                        // already-non-blocking mio stream; discard the result (WouldBlock against a
-                        // hostile peer is fine — the stream drops next either way). The healthy-peer
-                        // wire surface stays a structured Busy line; the hostile-peer path takes no
-                        // bytes but preserves the reactor's no-blocking floor.
-                        use std::io::Write;
-                        let resp = ResponsePayload::Err {
-                            code: WireErrorCode::Busy,
-                            error: "max concurrent connections".into(),
-                        };
-                        let _ = stream.write(&encode_line(&resp));
-                        drop(stream);
-                        continue;
-                    }
-                    let token = self.allocate_conn_token();
-                    let mut conn = ConnState::new(stream, token);
-                    self.registry.register(&mut conn.stream, token, Interest::READABLE)?;
-                    self.conns.insert(token, conn);
+            drop(self.spare.take());
+            let accepted = self.listener.accept();
+            self.spare = spare();
+            match accepted {
+                Ok((stream, _)) if self.spare.is_none() => {
+                    tracing::warn!("ipc client refused: no descriptor free");
+                    refuse(stream, "no descriptor free");
+                    self.spare = spare();
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+                Ok((stream, _)) if self.conns.len() >= MAX_IPC_CONNS => {
+                    refuse(stream, "max concurrent connections");
+                }
+                Ok((stream, _)) => self.admit(stream),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return self.resume(),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                    ) => {}
+                Err(e) => return self.pause(now, &e),
             }
         }
-        // Hit the per-tick bound without reaching `WouldBlock`. Under edge-triggered mio the listener
-        // won't re-fire until the accept queue transitions empty→non-empty; force a fresh readiness
-        // evaluation via `reregister` so the next poll re-fires `TOKEN_LISTENER` and the next tick
-        // drains another batch. See method rustdoc for the kernel-level rationale.
-        self.registry.reregister(
+        if let Err(e) = self.registry.reregister(
             &mut self.listener,
             super::super::reactor::TOKEN_LISTENER,
             Interest::READABLE,
-        )
+        ) {
+            self.pause(now, &e);
+        }
+    }
+
+    /// Until when an accept error that stands holds the listener back: the driver's poll is bounded
+    /// by it, and [`Self::drain_accept`] reads the listener again once it has passed.
+    pub(in crate::driver) const fn paused_until(&self) -> Option<Instant> {
+        self.paused_until
+    }
+
+    /// Take `stream` as a live connection, registered for reads; one that cannot be registered is
+    /// dropped.
+    fn admit(&mut self, stream: mio::net::UnixStream) {
+        let token = self.allocate_conn_token();
+        let mut conn = ConnState::new(stream, token);
+        match self.registry.register(&mut conn.stream, token, Interest::READABLE) {
+            Ok(()) => {
+                self.conns.insert(token, conn);
+            }
+            Err(e) => tracing::warn!(?token, ?e, "ipc connection unregistrable; dropped"),
+        }
+    }
+
+    /// Hold the listener back for [`ACCEPT_PAUSE`] after its accept failed with `e`, said once a
+    /// stretch of failures.
+    fn pause(&mut self, now: Instant, e: &io::Error) {
+        if self.paused_until.is_none() {
+            tracing::warn!(?e, "ipc accept failed; the listener is read again after each pause");
+        }
+        self.paused_until = Some(now + ACCEPT_PAUSE);
+    }
+
+    /// The listener's accepts succeed again: said once, where a pause held it back.
+    fn resume(&mut self) {
+        if self.paused_until.take().is_some() {
+            tracing::info!("ipc accepts again");
+        }
     }
 
     /// Mint a fresh per-conn [`Token`]. Monotone from [`TOKEN_CONN_BASE`].
@@ -725,6 +763,20 @@ impl Hub {
             .expect("force_deregister_conn_for_test: token must be in map");
         self.registry.deregister(&mut conn.stream).expect("test: deregister against live Poll");
     }
+}
+
+/// A descriptor on `/dev/null`, to give up for an accept; none where no descriptor is free.
+fn spare() -> Option<File> {
+    File::open("/dev/null").ok()
+}
+
+/// Refuse a client the daemon cannot take: one non-blocking write of a [`WireErrorCode::Busy`] line
+/// saying why — `WouldBlock` against a peer whose receive buffer is full leaves it no bytes, and
+/// the reactor never blocks — then the connection closes.
+fn refuse(mut stream: mio::net::UnixStream, why: &str) {
+    use std::io::Write;
+    let refusal = ResponsePayload::Err { code: WireErrorCode::Busy, error: why.into() };
+    let _ = stream.write(&encode_line(&refusal));
 }
 
 impl Drop for Hub {
