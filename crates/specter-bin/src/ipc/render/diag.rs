@@ -71,6 +71,7 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
         | WireDiagnostic::PendingPathProbeVanished { at, .. }
         | WireDiagnostic::PendingPathProbeFailed { at, .. }
         | WireDiagnostic::PendingPathAwaitingSegment { at, .. }
+        | WireDiagnostic::PendingPathUnwatchable { at, .. }
         | WireDiagnostic::PendingPathRetriesExhausted { at, .. }
         | WireDiagnostic::PendingPathMaterialized { at, .. }
         | WireDiagnostic::ReapPendingCancelled { at, .. }
@@ -159,6 +160,7 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::WatchOpRejected { .. }
         | W::PendingPathProbeVanished { .. }
         | W::PendingPathProbeFailed { .. }
+        | W::PendingPathUnwatchable { .. }
         | W::PendingPathRetriesExhausted { .. }
         | W::ProfileParked { .. }
         | W::ProfileClaimPurged { .. }
@@ -297,6 +299,12 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
             field(out, sty, "profile", profile.0);
             field(out, sty, "prefix", prefix.0);
             field(out, sty, "segment", segment);
+        }
+        WireDiagnostic::PendingPathUnwatchable { profile, prefix, segment, kind, .. } => {
+            field(out, sty, "profile", profile.0);
+            field(out, sty, "prefix", prefix.0);
+            field(out, sty, "segment", segment);
+            field(out, sty, "kind", kind);
         }
         WireDiagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno, .. } => {
             field(out, sty, "profile", profile.0);
@@ -690,6 +698,9 @@ mod tests {
             "pending_path_awaiting_segment" => {
                 json!({"diag": tag, "at": at, "profile": id, "prefix": id, "segment": "x"})
             }
+            "pending_path_unwatchable" => json!({
+                "diag": tag, "at": at, "profile": id, "prefix": id, "segment": "x", "kind": "special",
+            }),
             "pending_path_retries_exhausted" => {
                 json!({"diag": tag, "at": at, "profile": id, "prefix": id, "retries": 3, "errno": 24})
             }

@@ -8,7 +8,7 @@ use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, 
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
 use crate::profile::{AbsorbMode, BurstIntent, ProfileStateDiscriminant};
-use crate::resource::ResourceKind;
+use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::snapshot::EntryKind;
 use crate::sub::MintEntry;
 use compact_str::CompactString;
@@ -273,6 +273,16 @@ pub enum Diagnostic {
     /// tail. Attach-time descents park silently; awaiting a path that doesn't exist yet is their
     /// steady state, and a per-probe emission would be noise.
     PendingPathAwaitingSegment { profile: ProfileId, prefix: ResourceId, segment: CompactString },
+    /// A pending-path descent found the anchor's name holding what no watch is put on, and waits at
+    /// `prefix` as for a segment not there yet: a regular file or a directory that takes the name
+    /// is the anchor's appearance. Narrated at every look that finds it, witnessed or not — the name
+    /// holds something, and a bare wait would read as a path not yet made.
+    PendingPathUnwatchable {
+        profile: ProfileId,
+        prefix: ResourceId,
+        segment: CompactString,
+        kind: UnwatchableKind,
+    },
     /// A pending-path descent gave up retrying a *signal-bearing* probe after its bounded
     /// transient-failure budget was spent. A signal-bearing probe (a prefix-event / overflow
     /// re-trigger or a raced-signal repay) is the sole observer of a structural signal that won't

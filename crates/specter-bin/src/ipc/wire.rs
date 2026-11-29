@@ -68,7 +68,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, BurstIntent, ClaimKind, DetachReason, Diagnostic, EffectScope,
     EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger,
-    ResourceKind, SpliceFailureCause, StateLabel, WatchFailure,
+    ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -337,6 +337,13 @@ pub(crate) enum WireDiagnostic {
         profile: WireId,
         prefix: WireId,
         segment: CompactString,
+    },
+    PendingPathUnwatchable {
+        at: WireTime,
+        profile: WireId,
+        prefix: WireId,
+        segment: CompactString,
+        kind: WireUnwatchableKind,
     },
     PendingPathRetriesExhausted {
         at: WireTime,
@@ -645,6 +652,15 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                     segment: segment.clone(),
                 }
             }
+            Diagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => {
+                Self::PendingPathUnwatchable {
+                    at: at.clone(),
+                    profile: WireId::from(*profile),
+                    prefix: WireId::from(*prefix),
+                    segment: segment.clone(),
+                    kind: WireUnwatchableKind::from(*kind),
+                }
+            }
             Diagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
                 Self::PendingPathRetriesExhausted {
                     at: at.clone(),
@@ -899,6 +915,7 @@ impl WireDiagnostic {
             Self::PendingPathProbeVanished { .. } => "pending_path_probe_vanished",
             Self::PendingPathProbeFailed { .. } => "pending_path_probe_failed",
             Self::PendingPathAwaitingSegment { .. } => "pending_path_awaiting_segment",
+            Self::PendingPathUnwatchable { .. } => "pending_path_unwatchable",
             Self::PendingPathRetriesExhausted { .. } => "pending_path_retries_exhausted",
             Self::PendingPathMaterialized { .. } => "pending_path_materialized",
             Self::ReapPendingCancelled { .. } => "reap_pending_cancelled",
@@ -977,6 +994,7 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "pending_path_probe_vanished",
     "pending_path_probe_failed",
     "pending_path_awaiting_segment",
+    "pending_path_unwatchable",
     "pending_path_retries_exhausted",
     "pending_path_materialized",
     "reap_pending_cancelled",
@@ -1337,6 +1355,53 @@ const _: () = {
 };
 
 impl std::fmt::Display for WireEntryKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Mirror of [`specter_core::UnwatchableKind`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireUnwatchableKind {
+    Symlink,
+    Special,
+}
+
+impl From<UnwatchableKind> for WireUnwatchableKind {
+    fn from(k: UnwatchableKind) -> Self {
+        match k {
+            UnwatchableKind::Symlink => Self::Symlink,
+            UnwatchableKind::Special => Self::Special,
+        }
+    }
+}
+
+impl WireUnwatchableKind {
+    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
+    const ALL: [Self; 2] = [Self::Symlink, Self::Special];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Symlink => "symlink",
+            Self::Special => "special",
+        }
+    }
+}
+
+// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
+// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
+const _: () = {
+    const fn all_complete(v: WireUnwatchableKind) -> WireUnwatchableKind {
+        match v {
+            WireUnwatchableKind::Symlink => WireUnwatchableKind::ALL[0],
+            WireUnwatchableKind::Special => WireUnwatchableKind::ALL[1],
+        }
+    }
+    const _: fn(WireUnwatchableKind) -> WireUnwatchableKind = all_complete;
+};
+
+impl std::fmt::Display for WireUnwatchableKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -2052,7 +2117,7 @@ mod tests {
         WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent,
         WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
         WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSpliceFailureCause,
-        WireStateLabel, WireTime, WireWatchFailure,
+        WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use std::collections::BTreeSet;
@@ -2246,6 +2311,13 @@ mod tests {
                 profile: WireId(54),
                 prefix: WireId(55),
                 segment: "app.log".into(),
+            },
+            WireDiagnostic::PendingPathUnwatchable {
+                at: at(),
+                profile: WireId(54),
+                prefix: WireId(55),
+                segment: "app.fifo".into(),
+                kind: WireUnwatchableKind::Special,
             },
             WireDiagnostic::PendingPathRetriesExhausted {
                 at: at(),
@@ -2484,6 +2556,11 @@ mod tests {
     #[test]
     fn wire_entry_kind_round_trips_every_variant() {
         assert_snake_round_trip(&WireEntryKind::ALL, WireEntryKind::as_str);
+    }
+
+    #[test]
+    fn wire_unwatchable_kind_round_trips_every_variant() {
+        assert_snake_round_trip(&WireUnwatchableKind::ALL, WireUnwatchableKind::as_str);
     }
 
     #[test]

@@ -321,6 +321,14 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             %segment,
             "recovery descent parked: awaiting segment under prefix",
         ),
+        Diagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => tracing::warn!(
+            ?profile,
+            ?prefix,
+            %segment,
+            ?kind,
+            "pending-path descent found what no watch is put on at the anchor's name; awaiting a \
+             file or a directory there",
+        ),
         Diagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
             tracing::warn!(
                 ?profile,
@@ -601,6 +609,7 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::PendingPathProbeVanished { .. }
         | D::PendingPathProbeFailed { .. }
         | D::PendingPathAwaitingSegment { .. }
+        | D::PendingPathUnwatchable { .. }
         | D::PendingPathRetriesExhausted { .. }
         | D::PendingPathMaterialized { .. }
         | D::ReapPendingCancelled { .. }

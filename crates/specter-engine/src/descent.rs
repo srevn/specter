@@ -444,33 +444,46 @@ impl crate::Engine {
         // A descent ends only on what a watch is put on, and goes on only through a directory: any
         // other segment is one not there yet. Advanced onto, it would rewind at its next walk; a
         // symlink or a special file taken for the anchor would read as gone at its first.
-        let Some(kind) = observed
-            .and_then(|kind| ResourceKind::try_from(kind).ok())
-            .filter(|&kind| is_terminal || kind == ResourceKind::Dir)
-        else {
-            // Awaited segment not yet present under a healthy prefix: record the absence observation
-            // — the standing half of the appearance witness a later found-response completes — then
-            // await the next event. A witnessed descent narrates the park: post-loss recovery flows
-            // through here when the replacement hasn't landed yet (delete-then-write saves), and a
-            // silent park would read as the recovery vanishing in a debug tail. Unwitnessed descents
-            // skip the narration — parking is their steady state. Loud arm: the entry resolution
-            // above proved the owner in descent and nothing in between mutated it, so a `None` here
-            // is a state-machine breach, not a benign race.
-            let Some(d) = self.descent_state_mut(owner) else {
-                unreachable!(
-                    "dispatch_descent_ok: owner {owner:?} left descent between \
-                     the entry resolution and the park"
-                );
-            };
-            d.note_observed_absent();
-            if d.witness() == DescentWitness::Appeared {
-                out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
-                    profile: owner,
-                    prefix,
-                    segment: next_segment,
-                });
+        let kind = match observed.map(ResourceKind::try_from) {
+            Some(Ok(kind)) if is_terminal || kind == ResourceKind::Dir => kind,
+            found => {
+                // Not there yet under a healthy prefix: record the absence observation — the standing
+                // half of the appearance witness a later found-response completes — then await the
+                // next event. An anchor's name holding what no watch is put on says so
+                // (`PendingPathUnwatchable`); otherwise a witnessed descent narrates the park:
+                // post-loss recovery flows through here when the replacement hasn't landed yet
+                // (delete-then-write saves), and a silent park would read as the recovery vanishing
+                // in a debug tail. Unwitnessed descents skip the narration — parking is their steady
+                // state. Loud arm: the entry resolution above proved the owner in descent and nothing
+                // in between mutated it, so a `None` here is a state-machine breach, not a benign
+                // race.
+                let Some(d) = self.descent_state_mut(owner) else {
+                    unreachable!(
+                        "dispatch_descent_ok: owner {owner:?} left descent between \
+                         the entry resolution and the park"
+                    );
+                };
+                d.note_observed_absent();
+                match found {
+                    Some(Err(kind)) if is_terminal => {
+                        out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
+                            profile: owner,
+                            prefix,
+                            segment: next_segment,
+                            kind,
+                        });
+                    }
+                    _ if d.witness() == DescentWitness::Appeared => {
+                        out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
+                            profile: owner,
+                            prefix,
+                            segment: next_segment,
+                        });
+                    }
+                    _ => {}
+                }
+                return;
             }
-            return;
         };
 
         // The awaited segment is present. Under a standing absence observation this completes the
@@ -933,7 +946,7 @@ mod tests {
         ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic,
         EffectScope, EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome,
         ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind,
-        ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+        ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubtreeScan, UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1194,15 +1207,28 @@ mod tests {
     }
 
     /// A descent ends only on what a watch is put on: a symlink or a special file at the anchor's
-    /// name is one not there yet. The descent waits at its prefix, its absence seen, the anchor's
-    /// slot kindless and unwatched; a regular file that takes the name is an appearance.
+    /// name is one not there yet. The descent says what holds the name and waits at its prefix, its
+    /// absence seen, the anchor's slot kindless and unwatched; a regular file that takes the name
+    /// is an appearance.
     #[test]
     fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
-        for kind in [EntryKind::Symlink, EntryKind::Other] {
+        for (kind, unwatchable) in [
+            (EntryKind::Symlink, UnwatchableKind::Symlink),
+            (EntryKind::Other, UnwatchableKind::Special),
+        ] {
             let (mut e, _sid, pid) = setup_pending_one_level();
             let foo = lookup_foo(&e);
             let bar = e.tree().lookup(Some(foo), "bar").expect("the anchor's slot");
             let found = descent_advance(&mut e, pid, Some(kind), Instant::now());
+            assert_eq!(
+                found.diagnostics[..],
+                [Diagnostic::PendingPathUnwatchable {
+                    profile: pid,
+                    prefix: foo,
+                    segment: CompactString::from("bar"),
+                    kind: unwatchable,
+                }],
+            );
 
             let descent = e.descent_state(pid).expect("still descending");
             assert_eq!(descent.current_prefix(), foo, "{kind:?}: it waits at its prefix");
@@ -1226,7 +1252,8 @@ mod tests {
     }
 
     /// A symlink or a special file another watch lists is no anchor and no prefix: an attach at one,
-    /// or through one, descends from the listing's directory and asks for no watch there.
+    /// or through one, descends from the listing's directory and asks for no watch there. Its look
+    /// names what holds the anchor's own name, and waits silently on one met short of it.
     #[test]
     fn an_attach_at_or_through_a_listed_symlink_or_special_file_descends_from_its_parent() {
         let mut e = Engine::new();
@@ -1242,7 +1269,10 @@ mod tests {
             &dir_snap(&[("p", EntryKind::Other, 5), ("l", EntryKind::Symlink, 6)]),
             now,
         );
-        for path in ["/w/p", "/w/l/x"] {
+        for (path, found, named) in [
+            ("/w/p", EntryKind::Other, Some(UnwatchableKind::Special)),
+            ("/w/l/x", EntryKind::Symlink, None),
+        ] {
             let (_, pid, attach) = attach_returning(
                 &mut e,
                 path,
@@ -1254,6 +1284,13 @@ mod tests {
             );
             assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(w), "{path}");
             assert!(attach.watch_ops.is_empty(), "{path}: {:?}", attach.watch_ops);
+
+            let look = descent_advance(&mut e, pid, Some(found), now);
+            let narrated = look.diagnostics.iter().find_map(|d| match d {
+                Diagnostic::PendingPathUnwatchable { kind, .. } => Some(*kind),
+                _ => None,
+            });
+            assert_eq!(narrated, named, "{path}");
         }
         let _ = e.cancel_all_in_flight_probes();
     }
