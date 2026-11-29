@@ -63,14 +63,6 @@
 //! The Reactor's anchor closes the platform divergence — no permutation of external
 //! [`WakingSink`](crate::driver::WakingSink) drop orderings can take the Arc refcount to 0 while
 //! `Poll` is alive, so a Drop-fired wake always reaches the next `poll.poll()` call.
-//!
-//! # Visibility
-//!
-//! Every export is `pub(super)` or `pub(crate)`. The crate-visible surface is [`Reactor::new`] +
-//! [`Reactor::wake_handle`] + [`Reactor::registry_clone`] (all called by `App::run`); every other
-//! method is `pub(super)` — only the surrounding `driver` module reaches them. `tick.rs` drives
-//! [`Reactor::poll_and_drain`]; `forward.rs` applies watch ops through [`Reactor::watcher_mut`];
-//! the static token constants are imported by [`super::ipc::hub`] for the listener registration.
 
 use crate::driver::WakeHandle;
 use crossbeam::channel::Receiver;
