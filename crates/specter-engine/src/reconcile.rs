@@ -34,8 +34,8 @@ use crate::coverage::{CoverageClass, classify};
 use crate::watch::{claim_watch, release_watch};
 use specter_core::{
     ContribKey, Diagnostic, Diff, DirSnapshot, EntryKind, Profile, ProfileId, ProfileMap,
-    ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree, TreeSnapshot,
-    diff_dir_pair, splice, subtree_at_dir,
+    ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree, diff_dir_pair, splice,
+    subtree_at_dir,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -266,23 +266,13 @@ pub(crate) fn graft(
     // in `Profile.current`, so dropping our `prior` on the CrossedUncovered failure path leaves the
     // Profile's own handle alive at its pre-call shape — no `install_dir_current` rebind needed.
     let new_current = match splice(prior, anchor, target, response_arc, tree) {
-        SpliceResult::Spliced(snap) => snap,
+        SpliceResult::Spliced(view) => view,
         SpliceResult::CrossedUncovered(cause) => {
             out.diagnostics.push(Diagnostic::SpliceCrossedUncovered {
                 profile: profile_id,
                 target,
                 cause,
             });
-            return;
-        }
-    };
-    let new_arc = match new_current {
-        TreeSnapshot::Dir(arc) => arc,
-        TreeSnapshot::File(_) => {
-            debug_assert!(
-                false,
-                "graft: splice over a Dir prior yielded File (profile = {profile_id:?})",
-            );
             return;
         }
     };
@@ -301,7 +291,7 @@ pub(crate) fn graft(
     // Some(Dir) ⇒ kind == Some(Dir)` is structural — there is no separate `kind` field to write or
     // to disagree with the snapshot variant.
     if let Some(p) = profiles.get_mut(profile_id) {
-        p.install_dir_current(new_arc);
+        p.install_dir_current(new_current);
     }
 }
 

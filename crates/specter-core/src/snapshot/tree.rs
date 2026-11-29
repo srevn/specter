@@ -871,7 +871,7 @@ fn ancestor_chain(
 pub enum SpliceResult {
     /// Splice succeeded. The new view integrates `replacement` at `target` (or is the trivial
     /// wholesale-replace when prior was `None` / target-equals-anchor).
-    Spliced(TreeSnapshot),
+    Spliced(Arc<DirSnapshot>),
     /// Splice could not navigate from the prior anchor down to `target`. The payload demuxes the
     /// three structural failure modes: [`SpliceFailureCause::TargetOutsideAnchorSubtree`] (target
     /// outside anchor's tree subtree), [`SpliceFailureCause::SlotReapedMidGraft`] (interior slot's
@@ -892,26 +892,18 @@ pub enum SpliceResult {
 
 /// Tree-zipper splice that replaces the subtree at `target` within a Dir-shaped prior.
 ///
-/// Produces a new [`TreeSnapshot`] whose subtree at `target` equals `replacement`, sharing all
-/// off-path subtrees with `prior` via `Arc`. Rebuilds at most `depth(target)` `DirSnapshot`s along
-/// the path-to-anchor.
+/// Produces a new view whose subtree at `target` equals `replacement`, sharing all off-path subtrees
+/// with `prior` via `Arc`. Rebuilds at most `depth(target)` `DirSnapshot`s along the path-to-anchor.
 ///
 /// `anchor` is the Profile's anchor `ResourceId` — the engine-side identity the caller knows `prior`
 /// is rooted at. It drives `ancestor_chain`'s walk and isn't compared against any snapshot field;
 /// the wire payload is path-and-content only.
 ///
-/// **File-anchored Profiles never call this helper.** Their `Profile.current` is
-/// `TreeSnapshot::File(leaf)`, integrated by an inline write at the relevant `dispatch_*_ok`. The
-/// typed [`crate::ProbeRequest`] contract guarantees File-anchored Profiles emit `AnchorFile`
-/// requests whose `AnchorOk(LeafEntry)` payloads never reach `graft` / `splice`; the Dir-only
-/// signature here is the engine-side half of that contract.
-///
-/// Returns [`SpliceResult::Spliced`] with `TreeSnapshot::Dir(replacement)` (Arc-cheap) for the
-/// trivial cases:
+/// Returns [`SpliceResult::Spliced`] with `replacement` itself for the trivial cases:
 /// - `prior == None` (first graft).
 /// - `target == anchor` and the hashes differ (new root).
 ///
-/// Returns [`SpliceResult::Spliced`] with `TreeSnapshot::Dir(prior)` (no allocation) when:
+/// Returns [`SpliceResult::Spliced`] with `prior` itself (no allocation) when:
 /// - `target == anchor` and `dir_hash` matches (G7-trivial).
 /// - The recursive splice short-circuited at every level via `dir_hash` equality (G7 propagation).
 ///
@@ -935,7 +927,7 @@ pub fn splice(
     replacement: Arc<DirSnapshot>, tree: &Tree,
 ) -> SpliceResult {
     match prior {
-        None => SpliceResult::Spliced(TreeSnapshot::Dir(replacement)),
+        None => SpliceResult::Spliced(replacement),
         Some(root) => splice_dir_prior(root, anchor, target, replacement, tree),
     }
 }
@@ -948,9 +940,9 @@ fn splice_dir_prior(
 ) -> SpliceResult {
     if target == anchor {
         if root.dir_hash() == replacement.dir_hash() {
-            return SpliceResult::Spliced(TreeSnapshot::Dir(root));
+            return SpliceResult::Spliced(root);
         }
-        return SpliceResult::Spliced(TreeSnapshot::Dir(replacement));
+        return SpliceResult::Spliced(replacement);
     }
 
     let Some(chain) = ancestor_chain(target, anchor, tree) else {
@@ -967,7 +959,7 @@ fn splice_dir_prior(
     // uncovered intermediate) lives at the recursion leaves rather than being reconstructed at this
     // dispatcher.
     match splice_dir(&root, &chain[1..], replacement, tree) {
-        Ok(new_root) => SpliceResult::Spliced(TreeSnapshot::Dir(new_root)),
+        Ok(new_root) => SpliceResult::Spliced(new_root),
         Err(cause) => SpliceResult::CrossedUncovered(cause),
     }
 }
