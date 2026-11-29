@@ -70,7 +70,8 @@ pub struct InotifyWatcher {
 impl InotifyWatcher {
     /// Create a fresh inotify instance. Returns the syscall error on `inotify_init1` failure
     /// (`EMFILE` / `ENFILE` / `ENOMEM` are the only realistic cases — the bin should treat startup
-    /// failures as fatal). Mirror of [`crate::kqueue::watcher::KqueueWatcher::new`].
+    /// failures as fatal). A watch holds no descriptor, so the watcher keeps to no share: the
+    /// kernel's own limit (`max_user_watches`) refuses a watch past it with `ENOSPC`.
     pub fn new() -> io::Result<Self> {
         let inotify_fd = ffi::inotify_init()?;
         Ok(Self {

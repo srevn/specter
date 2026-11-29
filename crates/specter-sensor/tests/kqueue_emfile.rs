@@ -1,9 +1,9 @@
-//! FD-pressure round-trip — `setrlimit(RLIMIT_NOFILE, low)` lowers the per-process FD ceiling;
-//! subsequent `KqueueWatcher::watch` calls eventually answer `Failed(Pressure)` (`EMFILE` or
-//! `ENFILE`).
+//! A kqueue watch holds a descriptor, and the watcher answers `Failed(Pressure)` for want of one:
+//! past its share, before it opens anything, and past the process's open-file limit, where the kernel
+//! refuses the open with `EMFILE` or `ENFILE`.
 //!
-//! The rlimit reduction is process-scoped; cargo runs each `tests/*.rs` as a separate binary, so
-//! this test's reduction does not affect any other test. macOS / FreeBSD only.
+//! The lowered rlimit is the process's; nextest runs each test in a process of its own. macOS /
+//! FreeBSD only.
 
 #![cfg(any(target_os = "macos", target_os = "freebsd"))]
 
@@ -11,6 +11,8 @@ use nix::sys::resource::{Resource, setrlimit};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure};
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -32,7 +34,7 @@ fn watch_eventually_returns_emfile_under_low_rlimit() {
     // that ~50 successful watches exhaust the budget.
     setrlimit(Resource::RLIMIT_NOFILE, 64, 64).expect("setrlimit");
 
-    let mut w = KqueueWatcher::new().expect("kqueue_new under rlimit");
+    let mut w = KqueueWatcher::new(usize::MAX).expect("kqueue_new under rlimit");
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     let mut emfile_seen = false;
@@ -58,4 +60,38 @@ fn watch_eventually_returns_emfile_under_low_rlimit() {
     assert!(emfile_seen, "FD pressure never reached; raise probe count");
 
     drop(w);
+}
+
+/// A watcher keeps to its share: past it a slot that holds no descriptor is refused before anything
+/// is opened, while a slot that holds one is kept, or bound again to another object at its name,
+/// and a slot let go leaves room.
+#[test]
+fn a_watcher_keeps_to_its_share() {
+    let tmp = TempDir::new().unwrap();
+    let path = |name: &str| -> Arc<Path> { Arc::from(tmp.path().join(name)) };
+    for name in ["a", "b", "c", "e", "replacement", "locked"] {
+        fs::write(path(name), "x").unwrap();
+    }
+    // Its open fails `EACCES`: only a refusal made before any open answers `Pressure` for it.
+    fs::set_permissions(path("locked"), Permissions::from_mode(0o000)).unwrap();
+    let mut w = KqueueWatcher::new(3).unwrap();
+    let mut slots = SlotMap::<ResourceId, ()>::with_key();
+    let [ra, rb, rc, rd] = std::array::from_fn(|_| slots.insert(()));
+    for (r, name) in [(ra, "a"), (rb, "b"), (rc, "c")] {
+        let placed = w.watch(r, &path(name), ClassSet::CONTENT);
+        assert!(matches!(placed, WatchOutcome::Placed(_)), "{name}: {placed:?}");
+    }
+
+    let refused = w.watch(rd, &path("locked"), ClassSet::CONTENT);
+    let past_its_share = WatchOutcome::Failed(WatchFailure::Pressure { errno: libc::EMFILE });
+    assert_eq!(refused, past_its_share, "a new slot at the share is refused unopened");
+    let kept = w.watch(ra, &path("a"), ClassSet::CONTENT | ClassSet::METADATA);
+    assert!(matches!(kept, WatchOutcome::Kept(_)), "a moved mask at the share: {kept:?}");
+    fs::rename(path("replacement"), path("b")).unwrap();
+    let rebound = w.watch(rb, &path("b"), ClassSet::CONTENT);
+    assert!(matches!(rebound, WatchOutcome::Placed(_)), "a rebind at the share: {rebound:?}");
+
+    w.unwatch(rc);
+    let placed = w.watch(rd, &path("e"), ClassSet::CONTENT);
+    assert!(matches!(placed, WatchOutcome::Placed(_)), "room after an unwatch: {placed:?}");
 }

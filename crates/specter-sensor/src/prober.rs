@@ -41,3 +41,4 @@ const PROBER_FAULT: ProbeFailure = ProbeFailure::Denied { errno: libc::EIO };
 mod tests;
 
 pub use pool::{WorkerProber, default_concurrency};
+pub use walk::WALK_DESCRIPTORS;

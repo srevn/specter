@@ -2,7 +2,7 @@
 //! `#[allow(unsafe_code)]` keeps the audit boundary at the file edge; every direct syscall in the
 //! kqueue backend lives here. Mirror of `crate::inotify::ffi`'s discipline.
 //!
-//! The surface is two-flavoured:
+//! The surface is three-flavoured:
 //!
 //! - **kqueue primitives** ([`kqueue_new`], [`register_vnode`], [`kevent_drain`]). The `Kevent`
 //!   newtype is `#[repr(transparent)]` so we can hand a `&mut [Kevent]` to `kevent(2)` as a `*mut
@@ -12,6 +12,9 @@
 //! - **The path-to-FD primitive** ([`open_for_watch`]): open with the platform's "event-only" flag.
 //!   The inotify backend's twin is `crate::inotify::ffi::open_o_path`; each keeps its backend's
 //!   `unsafe` surface in one file.
+//!
+//! - **The open-file limit** ([`open_file_limit`], [`set_open_file_limit`],
+//!   [`max_files_per_process`]): what the process may hold, which a watch spends one of.
 //!
 //! ## Non-blocking discipline
 //!
@@ -200,6 +203,46 @@ pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
         // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
         Ok(unsafe { OwnedFd::from_raw_fd(raw) })
     })
+}
+
+/// `getrlimit(RLIMIT_NOFILE)`: the process's open-file limit.
+pub(super) fn open_file_limit() -> io::Result<libc::rlimit> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `limit` is a live `rlimit` the call writes.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } == 0 {
+        Ok(limit)
+    } else {
+        Err(Error::last_os_error())
+    }
+}
+
+/// `setrlimit(RLIMIT_NOFILE, limit)`.
+pub(super) fn set_open_file_limit(limit: &libc::rlimit) -> io::Result<()> {
+    // SAFETY: `limit` is a live `rlimit` the call reads.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, limit) } == 0 {
+        Ok(())
+    } else {
+        Err(Error::last_os_error())
+    }
+}
+
+/// `kern.maxfilesperproc`: the most descriptors the kernel lets one process hold, whatever its soft
+/// limit reads.
+pub(super) fn max_files_per_process() -> io::Result<c_int> {
+    let mut most: c_int = 0;
+    let mut len = std::mem::size_of::<c_int>();
+    // SAFETY: the name is a NUL-terminated string, and `most` a live `c_int` the call writes no more
+    // than `len` bytes of; no new value is passed.
+    let answered = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut most).cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if answered == 0 { Ok(most) } else { Err(Error::last_os_error()) }
 }
 
 #[cfg(test)]

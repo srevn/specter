@@ -118,7 +118,7 @@ const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
 #[test]
 fn watch_dir_observes_structure_changed_on_create() {
     let tmp = TempDir::new().unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_dir = fresh_id(&mut sm);
 
@@ -147,7 +147,7 @@ fn watch_file_observes_content_changed_on_write() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
@@ -174,7 +174,7 @@ fn watch_file_observes_removed_on_unlink() {
     let path: Arc<Path> = Arc::from(tmp.path().join("doomed.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
     // EMPTY events suffice: NOTE_DELETE is in the identity floor.
@@ -203,7 +203,7 @@ fn watch_file_observes_renamed_on_rename() {
     let dst = tmp.path().join("dst.txt");
     std::fs::write(&src, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
     // EMPTY events suffice: NOTE_RENAME is in the identity floor.
@@ -231,7 +231,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     let path: Arc<Path> = Arc::from(tmp.path().join("perm.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
     let outcome = w.watch(r_file, &path, ClassSet::METADATA);
@@ -256,7 +256,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 
 #[test]
 fn watch_path_with_nul_byte_returns_error() {
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = fresh_id(&mut sm);
 
@@ -270,7 +270,7 @@ fn watch_path_with_nul_byte_returns_error() {
 
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let r = fresh_id(&mut SlotMap::with_key());
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
     assert_eq!(w.watch(r, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
@@ -289,7 +289,7 @@ fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
     let fifo = tmp.path().join("fifo");
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     for path in [&link, &socket, &fifo] {
         let answer = w.watch(fresh_id(&mut sm), &Arc::from(path.as_path()), ClassSet::CONTENT);
@@ -308,7 +308,7 @@ fn a_note_queued_before_an_unwatch_is_never_drained() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let r_file = fresh_id(&mut SlotMap::with_key());
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");

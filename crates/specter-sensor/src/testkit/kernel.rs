@@ -1,5 +1,5 @@
 //! What a test makes the kernel do that `std` has no call for: a FIFO, a mapping read or written,
-//! an extended attribute, and a raised open-file limit.
+//! and an extended attribute.
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
@@ -135,37 +135,4 @@ pub fn set_xattr(path: &Path) -> io::Result<()> {
         )
     } < 0;
     if failed { Err(io::Error::last_os_error()) } else { Ok(()) }
-}
-
-/// Darwin's `OPEN_MAX` (`<sys/syslimits.h>`), which libc does not carry: with an unlimited hard
-/// limit, `setrlimit(2)` refuses a soft one above it.
-#[cfg(target_os = "macos")]
-const OPEN_MAX: libc::rlim_t = 10240;
-
-/// Raise the process's soft open-file limit to its hard one — on macOS no further than `OPEN_MAX`.
-///
-/// # Errors
-///
-/// The `getrlimit(2)` or `setrlimit(2)` failure.
-#[allow(unsafe_code)]
-pub fn raise_open_file_limit() -> io::Result<()> {
-    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: `limit` is a live `rlimit` the call writes.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    #[cfg(target_os = "macos")]
-    let wanted = limit.rlim_max.min(OPEN_MAX);
-    #[cfg(not(target_os = "macos"))]
-    let wanted = limit.rlim_max;
-    if wanted <= limit.rlim_cur {
-        return Ok(());
-    }
-    let raised = libc::rlimit { rlim_cur: wanted, ..limit };
-    // SAFETY: `raised` is a live `rlimit` the call reads.
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }

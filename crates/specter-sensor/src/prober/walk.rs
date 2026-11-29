@@ -35,6 +35,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The most descriptors a walk holds at once: it reads a directory's level whole, its open closed
+/// before it enters a child.
+pub const WALK_DESCRIPTORS: usize = 1;
+
 /// What a walk can say of one directory it reached. `T` is what a listing carries: a level's own
 /// entries, or the finished snapshot.
 enum Reached<T> {

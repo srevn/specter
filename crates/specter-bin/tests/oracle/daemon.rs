@@ -43,7 +43,8 @@ const QUIET: Duration = Duration::from_millis(500);
 pub(super) struct Sandbox {
     root: PathBuf,
     watches: Vec<Watch>,
-    limit: Option<u32>,
+    /// What `ulimit` is told before the daemon starts: an open-file limit, and which.
+    ulimit: Option<String>,
     tmpdir: Option<&'static str>,
     _dir: TempDir,
 }
@@ -55,7 +56,7 @@ impl Sandbox {
         assert!(!root.to_string_lossy().contains('\''), "the scripts quote the root in ''");
         fs::create_dir(root.join("tree")).expect("the tree is made");
         fs::create_dir(root.join("runs")).expect("the runs' directory is made");
-        Self { root, watches: Vec::new(), limit: None, tmpdir: None, _dir: dir }
+        Self { root, watches: Vec::new(), ulimit: None, tmpdir: None, _dir: dir }
     }
 
     /// The tree holds `op`'s result before the daemon starts.
@@ -70,8 +71,14 @@ impl Sandbox {
     }
 
     /// Start the daemon under an open-file limit of `n`, soft and hard.
-    pub(super) const fn limit(mut self, n: u32) -> Self {
-        self.limit = Some(n);
+    pub(super) fn limit(mut self, n: u32) -> Self {
+        self.ulimit = Some(format!("-n {n}"));
+        self
+    }
+
+    /// Start the daemon under a soft open-file limit of `n`, its hard one the runner's.
+    pub(super) fn soft_limit(mut self, n: u32) -> Self {
+        self.ulimit = Some(format!("-S -n {n}"));
         self
     }
 
@@ -98,10 +105,10 @@ impl Sandbox {
         let config = self.root.join("specter.toml");
         fs::write(&config, self.config()).expect("the config is written");
         let daemon = env!("CARGO_BIN_EXE_specter");
-        let mut command = match self.limit {
-            Some(n) => {
+        let mut command = match &self.ulimit {
+            Some(ulimit) => {
                 let mut sh = Command::new("/bin/sh");
-                sh.arg("-c").arg(format!(r#"ulimit -n {n} && exec "$0" "$@""#)).arg(daemon);
+                sh.arg("-c").arg(format!(r#"ulimit {ulimit} && exec "$0" "$@""#)).arg(daemon);
                 sh
             }
             None => Command::new(daemon),

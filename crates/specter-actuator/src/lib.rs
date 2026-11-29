@@ -43,6 +43,7 @@ mod tmp;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
+pub use os::SPAWN_DESCRIPTORS;
 pub use pool::{RunWiring, SubprocessActuator, default_concurrency};
 
 // The actuator's completion envelope and sender-error vocabulary both live on `specter-core`

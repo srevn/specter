@@ -21,6 +21,10 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
+/// The most descriptors the actuator holds at once: one spawn's, a pipe's stage at its widest. The
+/// controller spawns one step at a time, and a step holds none in the daemon once spawned.
+pub const SPAWN_DESCRIPTORS: usize = 6;
+
 /// Production `Spawner`.
 ///
 /// cwd is passed to `Command::current_dir` and validated at spawn time: a cwd the child cannot enter
@@ -379,8 +383,8 @@ mod pipe_tests {
     //! Real fork+exec exercise for [`OsSpawner::spawn`] over a pipe's stages. The aggregating waiter
     //! and combined signaler are unit-tested in `crate::pipe::tests` against synthetic per-stage
     //! stubs; this module pins the load-bearing pieces only `OsSpawner` can exercise: the `pipe(2)` +
-    //! CLOEXEC fd plumbing, the SIGPIPE chain across real children, and the partial-spawn rollback
-    //! that reaps stages 0..K when stage K's exec fails.
+    //! CLOEXEC fd plumbing, the descriptors a spawn holds, the SIGPIPE chain across real children,
+    //! and the partial-spawn rollback that reaps stages 0..K when stage K's exec fails.
 
     use super::*;
     use crate::pipe;
@@ -406,6 +410,28 @@ mod pipe_tests {
         let pipe = pipe::join(DedupKey::default(), children);
         assert_eq!(pipe.pid, cat, "a pipe goes by its last stage's pid");
         assert_eq!(pipe.waiter.wait().expect("pipe waiter drains cleanly"), EffectOutcome::Ok);
+    }
+
+    /// A spawn holds no more than [`SPAWN_DESCRIPTORS`] at once: a pipe of three stages spawns with
+    /// that many free, and fails with none.
+    #[test]
+    fn a_pipe_spawns_with_its_descriptors_free() {
+        let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+        setrlimit(Resource::RLIMIT_NOFILE, 128, hard).expect("setrlimit");
+        let spawn_with_free = |free: usize| {
+            let mut held: Vec<std::fs::File> =
+                std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+            held.truncate(held.len() - free);
+            let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| stage(&["/bin/cat"]));
+            let spawned = OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp"));
+            drop(held);
+            spawned.map(|children| pipe::join(DedupKey::default(), children).waiter.wait())
+        };
+        assert!(
+            matches!(spawn_with_free(SPAWN_DESCRIPTORS), Ok(Ok(EffectOutcome::Ok))),
+            "the pipe spawns and ends",
+        );
+        assert!(spawn_with_free(0).is_err(), "no descriptor free");
     }
 
     /// Every stage of a three-stage pipe finds fds 3–9 closed: a link's ends close on exec, so a

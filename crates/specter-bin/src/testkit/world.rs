@@ -29,9 +29,10 @@
 //! A simulated millisecond is tens of microseconds of real time, so changes made at different
 //! instants are made twice the volume's stamp granule apart: a read between them sees a stamp move
 //! on every volume, as on one that stamps finely. The world holds a watch on each entry its masks
-//! ask for, and a kqueue watch is a descriptor, so it raises its soft open-file limit to the hard
-//! one when it is built. A watch refused and a walk failed for want of a resource both panic: an
-//! answer taken short is wrong in silence.
+//! ask for, and builds the platform's watcher as the daemon does: where a watch is a descriptor,
+//! the open-file limit is raised, and the watcher keeps to what the world's one walk leaves of it.
+//! A watch refused and a walk failed for want of a resource both panic: an answer taken short is
+//! wrong in silence.
 
 mod answer;
 mod scenario;
@@ -54,7 +55,6 @@ use specter_core::{
     SubAttachTarget, SubId, SubParams, TreeSnapshot, WatchFailure,
 };
 use specter_engine::Engine;
-use specter_sensor::testkit::kernel;
 use specter_sensor::{
     DefaultWatcher, FsWatcher, Prober, ProberResponseSender, WatcherEvent, WorkerProber,
 };
@@ -222,12 +222,13 @@ impl World {
     }
 
     fn new(under: Option<&Path>, first: CompactString, commands: BTreeMap<u32, Command>) -> Self {
-        kernel::raise_open_file_limit().expect("the world raises its open-file limit");
+        let (watcher, _) = specter_sensor::default_watcher(specter_sensor::WALK_DESCRIPTORS)
+            .expect("the platform's watcher opens");
         let root = Root::new(under);
         Self {
             clock: Clock { start: Instant::now(), now: 0, origin: None },
             engine: Engine::new(),
-            watcher: specter_sensor::default_watcher().expect("the platform's watcher opens"),
+            watcher,
             walker: Walker::new(),
             unread: Vec::new(),
             unanswered: Vec::new(),

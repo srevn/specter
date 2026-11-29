@@ -109,7 +109,7 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
@@ -160,7 +160,7 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     let tmp = TempDir::new().unwrap();
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
@@ -209,7 +209,7 @@ fn a_truncation_queued_before_a_reask_is_judged_against_the_stat_before_it() {
     let tmp = TempDir::new().unwrap();
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "abcd").unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
@@ -240,7 +240,7 @@ fn rewatch_with_same_mask_preserves_registration() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
@@ -271,7 +271,7 @@ fn unwatch_then_watch_starts_fresh() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
@@ -307,7 +307,7 @@ fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
     let rotated = tmp.path().join("app.log.1");
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
@@ -345,7 +345,7 @@ fn a_slot_asked_where_nothing_is_keeps_its_descriptor() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 

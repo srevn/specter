@@ -35,10 +35,18 @@ use std::sync::Arc;
 /// the per-iteration burst the engine produces.
 const EVENT_BATCH: usize = 64;
 
+/// What a bind answers where it would open a descriptor past its watcher's share: no call failed,
+/// so the `errno` is the one the kernel gives at its own limit.
+const PAST_ITS_SHARE: WatchOutcome =
+    WatchOutcome::Failed(WatchFailure::Pressure { errno: libc::EMFILE });
+
 #[derive(Debug)]
 pub struct KqueueWatcher {
     /// `ResourceId → KqueueEntry`: the slot's descriptor and what its watch holds.
     by_resource: SecondaryMap<ResourceId, KqueueEntry>,
+    /// The descriptors the slots may hold. A rebind opens the name's new object before it lets the
+    /// old one go, so the watcher holds one past it for that moment.
+    share: usize,
     notes: Notes,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
@@ -56,19 +64,21 @@ struct KqueueEntry {
 }
 
 impl KqueueWatcher {
-    /// Create a fresh kqueue. Returns the syscall error on `kqueue()` failure (`EMFILE`, `ENOMEM`
-    /// are the only cases — the bin should treat startup failures as fatal).
-    pub fn new() -> io::Result<Self> {
+    /// Create a fresh kqueue for a watcher whose slots hold no more than `share` descriptors. Returns
+    /// the syscall error on `kqueue()` failure (`EMFILE`, `ENOMEM` are the only cases — the bin
+    /// should treat startup failures as fatal).
+    pub fn new(share: usize) -> io::Result<Self> {
         let kq = ffi::kqueue_new()?;
-        Ok(Self { by_resource: SecondaryMap::new(), notes: Notes::default(), kq })
+        Ok(Self { by_resource: SecondaryMap::new(), share, notes: Notes::default(), kq })
     }
 
     /// Put `r`'s watch on what `path` names, looked at first: nothing but a regular file or a
     /// directory is opened. Where the slot's descriptor is on the object the look finds, the watch
     /// is kept for `events`, and registered again only where their fflags moved. Otherwise the name's
     /// object is opened and registered, and the descriptor the slot held is let go for it where the
-    /// name still holds that object once the registration stands ([`bind::placed`]). Where the bind
-    /// places no watch, the slot keeps what it held, and a new descriptor closes.
+    /// name still holds that object once the registration stands ([`bind::placed`]) — but a slot
+    /// that holds none is refused unopened where the watcher holds its share. Where the bind places
+    /// no watch, the slot keeps what it held, and a new descriptor closes.
     fn bind(
         &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -83,6 +93,9 @@ impl KqueueWatcher {
             }
             entry.held.set_events(events);
             return bind::stat(&entry.file).map(|(stat, _)| WatchOutcome::Kept(stat));
+        }
+        if !self.by_resource.contains_key(r) && self.by_resource.len() >= self.share {
+            return Err(PAST_ITS_SHARE);
         }
         let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
         register(&self.kq, file.as_fd(), r, fflags)?;

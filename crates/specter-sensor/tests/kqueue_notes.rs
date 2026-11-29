@@ -124,7 +124,7 @@ fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)>
 /// corpus's `column`.
 fn run_the_corpus(events: ClassSet, column: usize) {
     let tmp = tempfile::tempdir().unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut slots = SlotMap::<ResourceId, ()>::with_key();
     let cases: Vec<(Op, PathBuf, PathBuf, ResourceId, Option<FsEvent>)> = corpus()
         .into_iter()

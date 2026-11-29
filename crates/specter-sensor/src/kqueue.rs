@@ -1,12 +1,5 @@
 //! kqueue-backed `FsWatcher` + `ConfigWatcher` — macOS / FreeBSD only.
 //!
-//! Layered (mirror of `crate::inotify`):
-//! - [`ffi`]: thin libc wrappers (the only `unsafe` surface). Holds both the `kevent`-side primitives
-//!   and the path → `OwnedFd` open.
-//! - [`normalize`]: kqueue flags → `FsEvent`.
-//! - [`watcher`]: state-bearing `FsWatcher` impl (engine-side).
-//! - [`config_watch`]: state-bearing `ConfigWatcher` impl (auto-reload).
-//!
 //! The two watchers share the FFI surface but own *separate* kqueue fds — independent kernel queues,
 //! no cross-talk. They are deliberately decoupled so the engine watcher's per-resource bookkeeping
 //! (slotmap, kind cache) stays out of the config watcher's drain path and vice versa. Each kqueue
@@ -25,9 +18,11 @@ compile_error!(
 
 mod config_watch;
 mod ffi;
+mod limit;
 mod normalize;
 mod translate;
 mod watcher;
 
 pub use config_watch::KqueueConfigWatcher;
+pub use limit::raise_open_file_limit;
 pub use watcher::KqueueWatcher;

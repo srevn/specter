@@ -156,6 +156,10 @@ pub(in crate::driver) enum DrainWritableOutcome {
 }
 
 impl Hub {
+    /// The most descriptors the hub holds at once: a connection a client, [`MAX_IPC_CONNS`] at most,
+    /// and the one in hand while a client past them is told it is refused.
+    pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 1;
+
     /// Construct the server from a bound listener + the Registry clone the Reactor handed back.
     ///
     /// `listener` is the bound `std::os::unix::net::UnixListener` from

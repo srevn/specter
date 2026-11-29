@@ -25,7 +25,7 @@ use tempfile::TempDir;
 /// not inside the watcher.
 #[test]
 fn drain_ready_returns_promptly_on_empty_queue() {
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut buf: Vec<WatcherEvent> = Vec::new();
     let start = Instant::now();
     let n = w.drain_ready(&mut buf).expect("drain ok");
@@ -43,7 +43,7 @@ fn drain_ready_returns_promptly_on_empty_queue() {
 #[test]
 fn poll_then_drain_returns_kernel_events() {
     let tmp = TempDir::new().unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
     let dir: Arc<Path> = Arc::from(tmp.path());

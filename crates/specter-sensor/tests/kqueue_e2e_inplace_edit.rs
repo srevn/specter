@@ -108,7 +108,7 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
     let file_path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&file_path, "v1").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     // Engine's typical registration for a subtree-root × default events Sub: dir with STRUCTURE,
@@ -160,7 +160,7 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     let file_path = tmp.path().join("file.txt");
     std::fs::write(&file_path, "v1").unwrap();
 
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_dir = sm.insert(());
     let dir: Arc<Path> = Arc::from(tmp.path());

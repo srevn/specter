@@ -369,7 +369,7 @@ pub use inotify::{InotifyConfigWatcher, InotifyWatcher};
 mod prober;
 
 #[cfg(unix)]
-pub use prober::{WorkerProber, default_concurrency};
+pub use prober::{WALK_DESCRIPTORS, WorkerProber, default_concurrency};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -378,20 +378,55 @@ pub mod testkit;
 /// `Box<dyn>` in the watcher hot loop).
 ///
 /// One alias per backend, each `cfg`-gated to its target. Adding a backend is one block (alias +
-/// module + `FsWatcher` impl); the factory below already routes through this alias.
+/// module + `FsWatcher` impl) and an arm of [`default_watcher`].
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub type DefaultWatcher = KqueueWatcher;
 
 #[cfg(target_os = "linux")]
 pub type DefaultWatcher = InotifyWatcher;
 
-/// Construct the platform's default watcher.
+/// What the platform's watcher spends of the process's descriptors, where a watch holds one.
+///
+/// The soft open-file limit it found, the one it left — raised to the most the kernel lets the
+/// process hold — and the share of it the watcher's slots keep to. Each counts descriptors in effect:
+/// a soft limit past the kernel's cap counts as the cap.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Descriptors {
+    pub found: usize,
+    pub left: usize,
+    pub share: usize,
+}
+
+impl Descriptors {
+    /// The soft limit the process was started with, where the watcher raised it: the one a command
+    /// it spawns is started with.
+    #[must_use]
+    pub const fn raised_from(self) -> Option<usize> {
+        if self.left > self.found { Some(self.found) } else { None }
+    }
+}
+
+/// Construct the platform's default watcher, and say what it spends of the process's descriptors.
+///
+/// A kqueue watch holds one: the soft open-file limit is raised to the most the kernel lets the
+/// process hold, and the watcher keeps to the limit less `reserve`, the descriptors the rest of the
+/// daemon may hold at once. An inotify watch holds none: nothing is raised or kept back, and nothing
+/// is said.
 ///
 /// Returns the same concrete type as [`DefaultWatcher`] — no trait-object overhead. See module docs
 /// on [`FsWatcher`] for the invariants the returned watcher must uphold (`Send + AsFd`,
 /// single-threaded `drain_ready` consumer driven by a reactor blocking on [`AsFd::as_fd`]).
-pub fn default_watcher() -> io::Result<DefaultWatcher> {
-    DefaultWatcher::new()
+pub fn default_watcher(reserve: usize) -> io::Result<(DefaultWatcher, Option<Descriptors>)> {
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        let descriptors = kqueue::raise_open_file_limit(reserve)?;
+        Ok((KqueueWatcher::new(descriptors.share)?, Some(descriptors)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = reserve;
+        Ok((InotifyWatcher::new()?, None))
+    }
 }
 
 /// Concrete platform config-watcher type — chosen at compile time so the bin holds a typed value

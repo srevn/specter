@@ -89,7 +89,7 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
         (Case::DirectoryRenamed, None),
     ];
     let tmp = tempfile::tempdir().unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut slots = SlotMap::<ResourceId, ()>::with_key();
     let watched: Vec<_> = cases
         .iter()
@@ -135,7 +135,7 @@ fn a_delete_whose_look_fails_is_a_departure() {
     fs::create_dir(&dir).unwrap();
     let f = dir.join("f");
     fs::write(&f, "x").unwrap();
-    let mut w = KqueueWatcher::new().unwrap();
+    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let r = SlotMap::<ResourceId, ()>::with_key().insert(());
     let placed = w.watch(r, &Arc::from(f.as_path()), ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");

@@ -63,7 +63,8 @@ use specter_config::{Config, DaemonArgs, FileMeta};
 use specter_core::{EffectCompletion, Input, SendError};
 use specter_engine::Engine;
 use specter_sensor::{
-    ProbeResponse, ProberResponseSender, WorkerProber, default_config_watcher, default_watcher,
+    Descriptors, ProbeResponse, ProberResponseSender, WorkerProber, default_config_watcher,
+    default_watcher,
 };
 use std::io;
 use std::num::NonZeroUsize;
@@ -71,6 +72,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
+
+/// What the daemon holds beside its watches, its walks, its spawn and its clients: its stdio, its
+/// log, its poll, its signal pipe, its socket and the config's own watch — fourteen at most — and
+/// the one the driver thread opens for a moment, a rebind's new descriptor before the old one goes
+/// or a reload's read of the config. A descriptor the daemon comes to hold beside them is counted
+/// here, or the watcher's share takes it.
+const DESCRIPTORS_AT_REST: usize = 15;
 
 /// Run the bin against the parsed daemon arguments.
 ///
@@ -177,14 +185,38 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     let loader = Loader::new(initial_config, log_cfg, initial_meta);
 
     // 5. Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
-    //    registers its fd against [`mio::Poll`].
-    let watcher = match default_watcher() {
-        Ok(w) => w,
+    //    registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
+    //    to what the rest of the daemon leaves of the open-file limit: what it holds at rest, a
+    //    walk's a prober worker, a spawn's and the clients'.
+    let probe_concurrency = probe_concurrency.unwrap_or_else(specter_sensor::default_concurrency);
+    let reserve = DESCRIPTORS_AT_REST
+        + probe_concurrency.get() * specter_sensor::WALK_DESCRIPTORS
+        + specter_actuator::SPAWN_DESCRIPTORS
+        + Hub::DESCRIPTORS;
+    let (watcher, descriptors) = match default_watcher(reserve) {
+        Ok(built) => built,
         Err(e) => {
             tracing::error!(?e, "watcher init failed");
             return ExitCode::from(1);
         }
     };
+    match descriptors {
+        Some(Descriptors { found, left, share: 0 }) => tracing::warn!(
+            found,
+            left,
+            reserve,
+            "the open-file limit leaves the watcher no share: every watch parks"
+        ),
+        Some(Descriptors { found, left, share }) => {
+            tracing::info!(
+                found,
+                left,
+                share,
+                "the watcher keeps to its share of the open-file limit"
+            );
+        }
+        None => {}
+    }
 
     // 6. Auto-reload — config-watcher init (default-on; opt-out via `--no-config-watch` /
     //    `SPECTER_NO_CONFIG_WATCH`). A spawn failure under `--no-config-watch` keeps `None` (no
@@ -313,7 +345,6 @@ pub fn run(args: DaemonArgs) -> ExitCode {
 
     // 11. Spawn the prober pool. The pool takes the `Arc<dyn>` sender directly and clones it per
     //     worker — workers wake the Reactor on every probe response.
-    let probe_concurrency = probe_concurrency.unwrap_or_else(specter_sensor::default_concurrency);
     let prober = match WorkerProber::new(prober_sink, probe_concurrency) {
         Ok(p) => Arc::new(p),
         Err(e) => {
@@ -325,14 +356,18 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     // 12. Spawn the actuator thread. Its `effect_complete_tx` wrapper wakes the Reactor on every
     //     reaped completion.
     let actuator_concurrency = concurrency.unwrap_or_else(specter_actuator::default_concurrency);
-    let actuator_handle =
-        match spawn_actuator_thread(actuator_concurrency, None, actuator_wiring, effect_sink) {
-            Ok(h) => h,
-            Err(e) => {
-                tracing::error!(?e, "failed to spawn actuator thread");
-                return ExitCode::from(1);
-            }
-        };
+    let actuator_handle = match spawn_actuator_thread(
+        actuator_concurrency,
+        descriptors.and_then(Descriptors::raised_from),
+        actuator_wiring,
+        effect_sink,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::error!(?e, "failed to spawn actuator thread");
+            return ExitCode::from(1);
+        }
+    };
 
     // 13. Engine driver — main thread. `config` and `log_path` move into the driver here; subsequent
     //     reads of the config path (the boot-time TOCTOU lstat at step #15) go through

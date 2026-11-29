@@ -1,10 +1,8 @@
-//! E: a FIFO, and a client when the descriptors are gone.
+//! E: a FIFO, and a client under an open-file limit the watched tree outnumbers.
 
 use super::{Daemon, Sandbox, Shown, Watch, has_reader};
-use crate::{STRUCTURE, per_watcher};
+use crate::STRUCTURE;
 use specter_bin::testkit::world::Op;
-use std::thread;
-use std::time::Duration;
 
 /// `w` holding `a.txt`, watched under `watch`.
 fn beside_a_file(watch: Watch) -> Sandbox {
@@ -78,10 +76,9 @@ fn e17_a_watch_named_at_a_fifo() {
     );
 }
 
-/// E18: descriptors exhausted, then a client. Under a limit of 64, on kqueue the Seed's binds of
-/// 120 files take every descriptor the daemon has, and the first client after them stops it before
-/// it says it is idle; inotify's watches take none. No client connects until the binds are long done:
-/// one connected across them would hand its descriptor back as it left, and let in the rest.
+/// E18: descriptors exhausted, then a client. Under a limit of 64, the Seed's binds of 120 files
+/// would take every descriptor the daemon has on kqueue: the watcher keeps to its share, and a client
+/// is answered across the binds and after them. inotify's watches take none.
 #[test]
 fn e18_descriptors_exhausted_then_a_client() {
     let mut d = (0..120)
@@ -91,6 +88,5 @@ fn e18_descriptors_exhausted_then_a_client() {
         .watch(Watch::at("w"))
         .limit(64)
         .start();
-    thread::sleep(Duration::from_secs(2));
-    assert_eq!(d.idles_or_exits(), per_watcher("exits 0", "idle"));
+    assert_eq!(d.idles_or_exits(), "idle");
 }
