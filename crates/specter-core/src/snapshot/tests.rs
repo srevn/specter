@@ -742,30 +742,17 @@ fn splice_no_prior_returns_replacement() {
     assert!(Arc::ptr_eq(&s, &r));
 }
 
+/// At the anchor the answer is the view, whatever its hash: here one equal to the prior's, its stamp
+/// moved.
 #[test]
 fn splice_at_anchor_replaces_root() {
     let mut tree = Tree::new();
     let id = tree.ensure_root("anchor", ResourceRole::User);
     let prior = make_dir(meta(1, 1, 0), 0, BTreeMap::new());
-    let mut new_entries = BTreeMap::new();
-    new_entries.insert(name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 7, 0)));
-    let replacement = make_dir(meta(2, 1, 0), 0, new_entries);
-    let s =
-        unwrap_spliced(splice(Some(Arc::clone(&prior)), id, id, Arc::clone(&replacement), &tree));
-    assert!(Arc::ptr_eq(&s, &replacement));
-}
-
-#[test]
-fn splice_at_anchor_equal_hash_keeps_prior_arc() {
-    let mut tree = Tree::new();
-    let id = tree.ensure_root("anchor", ResourceRole::User);
-    let prior = make_dir(meta(1, 1, 0), 0, BTreeMap::new());
-    // Construct a structurally-identical replacement; dir_hash folds the observable identity so
-    // hashes match.
-    let replacement = make_dir(meta(1, 1, 0), 0, BTreeMap::new());
+    let replacement = make_dir(meta(2, 1, 0), 0, BTreeMap::new());
     assert_eq!(prior.dir_hash(), replacement.dir_hash());
-    let s = unwrap_spliced(splice(Some(Arc::clone(&prior)), id, id, replacement, &tree));
-    assert!(Arc::ptr_eq(&s, &prior), "G7-trivial: equal hash hands back prior Arc");
+    let s = unwrap_spliced(splice(Some(&prior), id, id, Arc::clone(&replacement), &tree));
+    assert!(Arc::ptr_eq(&s, &replacement));
 }
 
 #[test]
@@ -790,7 +777,7 @@ fn splice_one_level_deep_off_path_arc_ptr_eq() {
     replacement_entries.insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
     let replacement = make_dir(meta(2, 2, 0), 0, replacement_entries);
     assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-    let new_root = unwrap_spliced(splice(Some(root), anchor, a, replacement, &tree));
+    let new_root = unwrap_spliced(splice(Some(&root), anchor, a, replacement, &tree));
     let off_path_after = dir_subtree(new_root.entries().get("off_path").unwrap());
     assert!(Arc::ptr_eq(off_path_after, &off_path), "off-path sibling Arc preserved");
 }
@@ -826,7 +813,7 @@ fn splice_three_levels_deep_off_path_arc_ptr_eq() {
     let root = make_dir(meta(1, 1, 0), 0, root_entries);
 
     let replacement_c = make_dir(meta(40, 4, 0), 0, BTreeMap::new());
-    let new_root = unwrap_spliced(splice(Some(root), anchor, c, replacement_c, &tree));
+    let new_root = unwrap_spliced(splice(Some(&root), anchor, c, replacement_c, &tree));
     let top_sib_after = dir_subtree(new_root.entries().get("top_sib").unwrap());
     assert!(Arc::ptr_eq(top_sib_after, &top_sib), "top-level sibling Arc preserved");
     let new_a = dir_subtree(new_root.entries().get("a").unwrap());
@@ -834,29 +821,10 @@ fn splice_three_levels_deep_off_path_arc_ptr_eq() {
     assert!(Arc::ptr_eq(mid_sib_after, &mid_sib), "mid-level sibling Arc preserved");
 }
 
+/// An answer that is the view's own listing at the target, as a walk that skipped it hands back,
+/// rebuilds nothing: the view is the prior itself.
 #[test]
-fn splice_equal_hash_at_leaf_keeps_prior() {
-    let mut tree = Tree::new();
-    let ids = ensure_chain(&mut tree, &["anchor", "a"]);
-    let anchor = ids[0];
-    let a = ids[1];
-    let prior_a = make_dir(meta(2, 2, 0), 0, BTreeMap::new());
-    let mut root_entries = BTreeMap::new();
-    root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))));
-    let root = make_dir(meta(1, 1, 0), 0, root_entries);
-
-    // Replacement at `a` is structurally identical (same metadata + entries).
-    let replacement_a = make_dir(meta(2, 2, 0), 0, BTreeMap::new());
-    assert_eq!(prior_a.dir_hash(), replacement_a.dir_hash());
-    let new_root = unwrap_spliced(splice(Some(Arc::clone(&root)), anchor, a, replacement_a, &tree));
-    assert!(
-        Arc::ptr_eq(&new_root, &root),
-        "G7 leaf-equal-hash propagates Arc::ptr_eq up the spine",
-    );
-}
-
-#[test]
-fn splice_equal_hash_at_intermediate_keeps_prior_spine() {
+fn splice_of_the_views_own_listing_keeps_the_view() {
     let mut tree = Tree::new();
     let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
     let anchor = ids[0];
@@ -869,11 +837,8 @@ fn splice_equal_hash_at_intermediate_keeps_prior_spine() {
     root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&a_snap))));
     let root = make_dir(meta(1, 1, 0), 0, root_entries);
 
-    // Replacement at `b` matches prior_b → splice_dir at `b` returns Arc::clone(prior_b); recursion
-    // at `a` sees ptr_eq → returns Arc::clone(a); top sees ptr_eq → returns prior root.
-    let replacement_b = make_dir(meta(3, 3, 0), 0, BTreeMap::new());
-    let new_root = unwrap_spliced(splice(Some(Arc::clone(&root)), anchor, b, replacement_b, &tree));
-    assert!(Arc::ptr_eq(&new_root, &root), "spine kept across two levels");
+    let new_root = unwrap_spliced(splice(Some(&root), anchor, b, b_snap, &tree));
+    assert!(Arc::ptr_eq(&new_root, &root));
 }
 
 #[test]
@@ -893,7 +858,7 @@ fn splice_replacement_changes_dir_hash_uncached_recompute_correct() {
     let mut replacement_entries = BTreeMap::new();
     replacement_entries.insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
     let replacement_a = make_dir(meta(2, 2, 0), 0, replacement_entries);
-    let new_root = unwrap_spliced(splice(Some(root), anchor, a, replacement_a, &tree));
+    let new_root = unwrap_spliced(splice(Some(&root), anchor, a, replacement_a, &tree));
     // The new root must have a fresh dir_hash that differs from prior.
     assert_ne!(new_root.dir_hash(), prior_root_hash);
 }
@@ -902,37 +867,24 @@ fn splice_replacement_changes_dir_hash_uncached_recompute_correct() {
 fn splice_target_outside_observed_returns_crossed_uncovered() {
     // Target is in the Tree but outside the prior anchor's subtree, so splice returns
     // SpliceResult::CrossedUncovered rather than wholesale-replacing with `replacement` (which would
-    // corrupt the root). The caller keeps its own Arc handle to the prior view (this test cloned it
-    // before passing to splice), preserving Profile.current's anchor-rooted invariant. Caller (graft)
-    // emits Diagnostic::SpliceCrossedUncovered.
+    // corrupt the root).
     let mut tree = Tree::new();
     let ids = ensure_chain(&mut tree, &["anchor"]);
     let anchor = ids[0];
     let stranger = tree.ensure_root("stranger", ResourceRole::User);
     let prior = make_dir(meta(1, 1, 0), 0, BTreeMap::new());
     let replacement = make_dir(meta(2, 2, 0), 0, BTreeMap::new());
-    let prior_strong_before = Arc::strong_count(&prior);
-    let s = splice(Some(Arc::clone(&prior)), anchor, stranger, Arc::clone(&replacement), &tree);
+    let s = splice(Some(&prior), anchor, stranger, replacement, &tree);
     assert!(
         matches!(s, SpliceResult::CrossedUncovered(SpliceFailureCause::TargetOutsideAnchorSubtree)),
         "target outside observed subtree ⇒ TargetOutsideAnchorSubtree (got {s:?})",
-    );
-    // splice consumed its Arc on the failure path; the caller's handle (`prior`) survives at its
-    // pre-call strong count.
-    assert_eq!(
-        Arc::strong_count(&prior),
-        prior_strong_before,
-        "caller's prior Arc handle survives the splice consume",
     );
 }
 
 #[test]
 fn splice_target_chain_through_uncovered_returns_crossed_uncovered() {
     // Snapshot has anchor → a, but a's subtree is None (uncovered). The splice path reaches the
-    // uncovered intermediate and cannot navigate further. New behavior:
-    // SpliceResult::CrossedUncovered. The caller keeps its own Arc handle to the prior view, so the
-    // engine can preserve Profile.current across the breach; caller emits Diagnostic so the contract
-    // violation is observable.
+    // uncovered intermediate and cannot navigate further: SpliceResult::CrossedUncovered.
     let mut tree = Tree::new();
     let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
     let anchor = ids[0];
@@ -943,16 +895,10 @@ fn splice_target_chain_through_uncovered_returns_crossed_uncovered() {
     let root = make_dir(meta(1, 1, 0), 0, root_entries);
 
     let replacement_b = make_dir(meta(3, 3, 0), 0, BTreeMap::new());
-    let root_strong_before = Arc::strong_count(&root);
-    let s = splice(Some(Arc::clone(&root)), anchor, b, replacement_b, &tree);
+    let s = splice(Some(&root), anchor, b, replacement_b, &tree);
     assert!(
         matches!(s, SpliceResult::CrossedUncovered(SpliceFailureCause::IntermediateUncovered)),
         "uncovered intermediate ⇒ IntermediateUncovered (got {s:?})",
-    );
-    assert_eq!(
-        Arc::strong_count(&root),
-        root_strong_before,
-        "caller's prior Arc handle survives the splice consume",
     );
 }
 
@@ -2133,7 +2079,7 @@ proptest! {
         );
         let replacement = make_dir(meta(2, 2, 0), 0, replacement_entries);
         prop_assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-        let s = splice(Some(root), anchor, a, replacement, &tree);
+        let s = splice(Some(&root), anchor, a, replacement, &tree);
         let SpliceResult::Spliced(new_root) = s else { unreachable!() };
         for (i, sib) in siblings.iter().enumerate() {
             let key = format!("sib_{i}");
@@ -2142,10 +2088,12 @@ proptest! {
         }
     }
 
-    /// splice(prior, anchor, target, replacement) ⇒ subtree_at(target) == replacement.
+    /// splice(prior, anchor, target, replacement) ⇒ subtree_at(target) is replacement, whatever its
+    /// hash: a file added, or no entry changed and its stamp moved or not.
     #[test]
     fn prop_splice_then_subtree_at_returns_replacement(
-        leaf_size in 1u64..50,
+        stamp_secs in 3u64..50,
+        file in proptest::option::of(1u64..50),
     ) {
         let mut tree = Tree::new();
         let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
@@ -2163,43 +2111,14 @@ proptest! {
             0,
             BTreeMap::from_iter([(name("a"), dir(2, 0, Some(a_snap)))]),
         );
-        // Replacement carries a structurally-distinct entry (size is proptest-driven); under
-        // filter-aware `dir_hash` this guarantees a hash difference regardless of `root_meta.mtime`.
-        let mut replacement_entries = BTreeMap::new();
-        replacement_entries.insert(
-            name("file"),
-            ChildEntry::Leaf(leaf(EntryKind::File, leaf_size, 1, 7, 0)),
-        );
-        let replacement = make_dir(meta(3, 3, 0), 0, replacement_entries);
-        prop_assert_ne!(prior_b.dir_hash(), replacement.dir_hash());
-        let s = splice(Some(root), anchor, b, Arc::clone(&replacement), &tree);
+        let entries = file
+            .map(|size| (name("file"), ChildEntry::Leaf(leaf(EntryKind::File, size, 1, 7, 0))))
+            .into_iter()
+            .collect();
+        let replacement = make_dir(meta(stamp_secs, 3, 0), 0, entries);
+        let s = splice(Some(&root), anchor, b, Arc::clone(&replacement), &tree);
         let SpliceResult::Spliced(view) = s else { unreachable!() };
         let got = subtree_at_dir(&view, anchor, b, &tree).expect("b resolves after splice");
-        prop_assert_eq!(got.dir_hash(), replacement.dir_hash());
-    }
-
-    /// G7-trivial property: if replacement.dir_hash() == prior.subtree_at(target).dir_hash(), splice
-    /// returns the prior unchanged (Arc::ptr_eq with the input root).
-    #[test]
-    fn prop_splice_idempotent_with_equal_dir_hash(
-        meta_secs in 1u64..50,
-    ) {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a"]);
-        let anchor = ids[0];
-        let a = ids[1];
-        let m = meta(meta_secs, 2, 0);
-        let prior_a = make_dir(m, 0, BTreeMap::new());
-        let root = make_dir(
-            meta(1, 1, 0),
-            0,
-            BTreeMap::from_iter([(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))))]),
-        );
-        // Equal hash because all data fields agree.
-        let replacement = make_dir(m, 0, BTreeMap::new());
-        prop_assert_eq!(prior_a.dir_hash(), replacement.dir_hash());
-        let s = splice(Some(Arc::clone(&root)), anchor, a, replacement, &tree);
-        let SpliceResult::Spliced(new_root) = s else { unreachable!() };
-        prop_assert!(Arc::ptr_eq(&new_root, &root));
+        prop_assert!(Arc::ptr_eq(&got, &replacement));
     }
 }

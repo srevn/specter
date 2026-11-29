@@ -863,10 +863,8 @@ fn ancestor_chain(
 
 /// Outcome of [`splice`].
 ///
-/// On `Spliced` the caller adopts the carried view as the new current; on `CrossedUncovered` the
-/// caller surfaces a diagnostic and leaves its own prior handle untouched. `splice` consumes the
-/// caller's `prior` Arc, but `Profile.current`'s own handle is independent of that (the engine always
-/// clones before calling), so the caller already owns the unchanged prior view across the breach.
+/// On `Spliced` the caller adopts the carried view as the new current; on `CrossedUncovered` it keeps
+/// the view it has.
 #[derive(Debug)]
 pub enum SpliceResult {
     /// Splice succeeded. The new view integrates `replacement` at `target` (or is the trivial
@@ -892,20 +890,18 @@ pub enum SpliceResult {
 
 /// Tree-zipper splice that replaces the subtree at `target` within a Dir-shaped prior.
 ///
-/// Produces a new view whose subtree at `target` equals `replacement`, sharing all off-path subtrees
-/// with `prior` via `Arc`. Rebuilds at most `depth(target)` `DirSnapshot`s along the path-to-anchor.
+/// Produces a new view whose subtree at `target` is `replacement`, whatever its hash: the hash leaves
+/// a directory's stamp out, and a stamp left behind would have every later walk read that directory
+/// again. Off-path subtrees are shared with `prior` via `Arc`, and at most `depth(target)`
+/// `DirSnapshot`s are rebuilt along the path-to-anchor — none where `replacement` is `prior`'s own
+/// listing at `target`, as a walk that skipped it hands back: the view is then `prior` itself.
 ///
 /// `anchor` is the Profile's anchor `ResourceId` — the engine-side identity the caller knows `prior`
 /// is rooted at. It drives `ancestor_chain`'s walk and isn't compared against any snapshot field;
 /// the wire payload is path-and-content only.
 ///
-/// Returns [`SpliceResult::Spliced`] with `replacement` itself for the trivial cases:
-/// - `prior == None` (first graft).
-/// - `target == anchor` and the hashes differ (new root).
-///
-/// Returns [`SpliceResult::Spliced`] with `prior` itself (no allocation) when:
-/// - `target == anchor` and `dir_hash` matches (G7-trivial).
-/// - The recursive splice short-circuited at every level via `dir_hash` equality (G7 propagation).
+/// Returns [`SpliceResult::Spliced`] with `replacement` itself where `prior` is `None` (first graft)
+/// or `target` is the anchor.
 ///
 /// Returns [`SpliceResult::CrossedUncovered`] when the engine's "graft only into observed subtrees"
 /// contract is violated. The carried [`SpliceFailureCause`] demuxes the three structural triggers:
@@ -918,12 +914,10 @@ pub enum SpliceResult {
 ///   an interior segment.
 ///
 /// None is reachable through legitimate filesystem state: the engine roots every probe at a directory
-/// `prior` lists. The caller's prior handle stays alive across the breach (it's an independent Arc
-/// clone), so no integration occurs; the caller emits a Diagnostic so the contract breach is
-/// observable.
+/// `prior` lists.
 #[must_use]
 pub fn splice(
-    prior: Option<Arc<DirSnapshot>>, anchor: ResourceId, target: ResourceId,
+    prior: Option<&Arc<DirSnapshot>>, anchor: ResourceId, target: ResourceId,
     replacement: Arc<DirSnapshot>, tree: &Tree,
 ) -> SpliceResult {
     match prior {
@@ -935,20 +929,16 @@ pub fn splice(
 /// Dir-prior splice path. Extracted so [`splice`]'s top-level match reads as one branch per `prior`
 /// shape rather than mixing Dir-only flow into the dispatcher.
 fn splice_dir_prior(
-    root: Arc<DirSnapshot>, anchor: ResourceId, target: ResourceId, replacement: Arc<DirSnapshot>,
+    root: &Arc<DirSnapshot>, anchor: ResourceId, target: ResourceId, replacement: Arc<DirSnapshot>,
     tree: &Tree,
 ) -> SpliceResult {
     if target == anchor {
-        if root.dir_hash() == replacement.dir_hash() {
-            return SpliceResult::Spliced(root);
-        }
         return SpliceResult::Spliced(replacement);
     }
 
     let Some(chain) = ancestor_chain(target, anchor, tree) else {
-        // Target outside anchor's tree subtree. The caller keeps its prior view (independent Arc
-        // clone) and surfaces the contract violation. Wholesale-replacing with `replacement` would
-        // leave `Profile.current` rooted at `target` (not anchor) and violate the snapshot navigation
+        // Target outside anchor's tree subtree. Wholesale-replacing with `replacement` would leave
+        // `Profile.current` rooted at `target` (not anchor) and violate the snapshot navigation
         // invariants.
         return SpliceResult::CrossedUncovered(SpliceFailureCause::TargetOutsideAnchorSubtree);
     };
@@ -958,15 +948,15 @@ fn splice_dir_prior(
     // `?` from whichever interior site fails; the failure-site discrimination (slot reaped vs.
     // uncovered intermediate) lives at the recursion leaves rather than being reconstructed at this
     // dispatcher.
-    match splice_dir(&root, &chain[1..], replacement, tree) {
+    match splice_dir(root, &chain[1..], replacement, tree) {
         Ok(new_root) => SpliceResult::Spliced(new_root),
         Err(cause) => SpliceResult::CrossedUncovered(cause),
     }
 }
 
-/// Recursive splice helper. Returns `Ok(arc)` on a successful per-level rebuild (or G7
-/// short-circuit); returns `Err(cause)` when navigation can't proceed at this level. The two failure
-/// modes:
+/// Recursive splice helper. Returns `Ok(arc)`, this level rebuilt around its spliced child, or
+/// `prior` itself where that child is the one `prior` lists; returns `Err(cause)` when navigation
+/// can't proceed at this level. The two failure modes:
 /// - [`SpliceFailureCause::SlotReapedMidGraft`] — `tree.name(next_id)` returned `None` for an
 ///   interior segment; the slot's generation moved between burst start and graft commit.
 /// - [`SpliceFailureCause::IntermediateUncovered`] — the prior snapshot's `lookup_covered_dir(name)`
@@ -976,22 +966,15 @@ fn splice_dir_prior(
 /// dispatcher with the originating site's classification intact. [`splice_dir_prior`] wraps the
 /// result into [`SpliceResult::CrossedUncovered`] preserving the prior unchanged.
 ///
-/// **Performance.** Each ancestor on the path-to-anchor whose child hash changed clones its
-/// `BTreeMap<CompactString, ChildEntry>` to install one updated slot — `O(Σ fanout_per_ancestor)`
-/// per splice, plus one `compute_dir_hash` fold per rebuilt ancestor. Worst-case for a 1000-entry
-/// directory at depth-3 splice: ~3000 `ChildEntry` clones plus the BTreeMap's interior-node allocs
-/// (4-8 entries per node ⇒ ~150 node allocs per level). The per-level G7 short-circuit prunes
-/// ancestors above the deepest observable change, so the realistic cost is over the *changed* prefix
-/// of the spine, not the full path.
+/// **Performance.** Each ancestor on the path-to-anchor clones its `BTreeMap<CompactString,
+/// ChildEntry>` to install one updated slot — `O(Σ fanout_per_ancestor)` per splice, plus one
+/// `compute_dir_hash` fold per rebuilt ancestor. Worst-case for a 1000-entry directory at depth-3
+/// splice: ~3000 `ChildEntry` clones plus the BTreeMap's interior-node allocs (4-8 entries per node
+/// ⇒ ~150 node allocs per level).
 fn splice_dir(
     prior: &Arc<DirSnapshot>, rest: &[ResourceId], replacement: Arc<DirSnapshot>, tree: &Tree,
 ) -> Result<Arc<DirSnapshot>, SpliceFailureCause> {
     let Some((&next_id, deeper)) = rest.split_first() else {
-        // We're at target. G7-leaf: hash-equal ⇒ keep prior Arc; the splice is a no-op
-        // observationally.
-        if prior.dir_hash() == replacement.dir_hash() {
-            return Ok(Arc::clone(prior));
-        }
         return Ok(replacement);
     };
     // Slot reaped mid-graft. Engine contract says this can't happen for an observed subtree; surface
@@ -1005,10 +988,7 @@ fn splice_dir(
         prior.lookup_covered_dir(name).ok_or(SpliceFailureCause::IntermediateUncovered)?,
     );
     let new_child = splice_dir(&pc, deeper, replacement, tree)?;
-
-    // G7 per-level: propagate `Arc::clone(prior)` up the spine when the rebuilt child's `dir_hash`
-    // matches — nothing observable changed at this level.
-    if new_child.dir_hash() == pc.dir_hash() {
+    if Arc::ptr_eq(&new_child, &pc) {
         return Ok(Arc::clone(prior));
     }
 

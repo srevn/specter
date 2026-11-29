@@ -597,12 +597,6 @@ impl Engine {
     /// via `Profile::install_dir_current`); `TreeSnapshot::File` writes inline through
     /// [`specter_core::Profile::install_file_current`] (a Leaf has no descendants to materialise).
     ///
-    /// **Typed prior extraction.** On the Dir arm this helper extracts the Dir prior from
-    /// `Profile.current` under one immutable borrow and threads it to [`graft`] as a typed
-    /// `Option<Arc<DirSnapshot>>`. Lifting the extraction here keeps graft's body Dir-typed
-    /// end-to-end and centralises the File-shaped-prior detection at the single boundary that already
-    /// owns the Profile borrow shape.
-    ///
     /// **Kind agreement is a caller responsibility.** Production callers reach this helper only after
     /// [`Engine::certify_probe_response`]'s inline kind guard passed (Verifying via
     /// `dispatch_burst_outcome`, Rebasing via the post-fire arm). The setters' debug_assert is a
@@ -612,23 +606,15 @@ impl Engine {
         out: &mut StepOutput,
     ) {
         match snapshot {
-            TreeSnapshot::Dir(arc) => {
-                // `current_dir()` borrows the prior Dir snapshot directly — `None` for an
-                // unclassified, File-kinded, or not-yet-grafted Profile. The anchor sum makes a
-                // kind-mismatched prior unrepresentable, so the old kind-agreement defensive arm is
-                // now structural.
-                let prior = self.profiles.get(profile_id).and_then(|p| p.current_dir().cloned());
-                graft(
-                    profile_id,
-                    target,
-                    prior,
-                    arc,
-                    &mut self.tree,
-                    &mut self.profiles,
-                    out,
-                    &mut self.coverage_scratch,
-                );
-            }
+            TreeSnapshot::Dir(arc) => graft(
+                profile_id,
+                target,
+                arc,
+                &mut self.tree,
+                &mut self.profiles,
+                out,
+                &mut self.coverage_scratch,
+            ),
             TreeSnapshot::File(leaf) => {
                 if let Some(p) = self.profiles.get_mut(profile_id) {
                     p.install_file_current(leaf);

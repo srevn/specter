@@ -15,11 +15,6 @@
 //! synthesises the Diff via [`Diff::all_created`](specter_core::Diff::all_created) on the response.
 //! Equivalent to diffing against an empty `DirSnapshot`, no empty-snapshot allocation.
 //!
-//! **Splice-first ordering.** [`graft`] runs `splice` *before* any Tree mutation.
-//! [`SpliceResult::CrossedUncovered`] (unreachable from legitimate filesystem state — see [`graft`])
-//! surfaces a [`Diagnostic`] and short-circuits without touching Tree state — `Profile.current` and
-//! `Tree` stay coherent across the breach.
-//!
 //! **Releases before claims.** [`graft`] releases before it claims, and the order is load-bearing
 //! for the **same-segment kind change** (`rm foo (File)` then `mkdir foo (Dir)`): `diff_tree` stages
 //! both delete and create with `pair_eligible: false`. The release reaps the prior slot (generation
@@ -188,84 +183,26 @@ fn claim_created(
     }
 }
 
-/// Splice a probe response into `Profile.current` at `target`, then apply the resulting [`Diff`] to
-/// the engine's `Tree` — its releases, then its claims — and commit the new view atomically via
-/// [`specter_core::Profile::install_dir_current`].
-///
-/// Single source of truth for "engine just received an Ok Dir response; integrate it into the
-/// Profile's view." The Dir/File dispatch lives one layer up in [`crate::Engine::apply_snapshot`],
-/// which extracts the typed `prior` from `Profile.current` and forwards Dir snapshots here.
-/// File-anchored Profiles never reach this helper — their `Profile.current` is
-/// `TreeSnapshot::File(leaf)`, integrated by an inline `install_file_current` call at
-/// `apply_snapshot`'s File arm. The typed [`specter_core::ProbeRequest`] dispatch chain plus the
-/// certifier's inline kind guard together guarantee no File-prior + Dir-response pair survives to
-/// this call site.
-///
-/// **Splice-first ordering.** The splice runs *before* any Tree mutation. A
-/// [`SpliceResult::CrossedUncovered`] verdict surfaces a [`Diagnostic`] and short-circuits without
-/// touching Tree state — the pre-fire target rule roots every Standard probe at a directory `current`
-/// lists, so no cause is reachable through legitimate state and the arm is a defence.
-/// `Profile.current` is untouched across the breach: the `prior` arg was an Arc clone the caller
-/// (`apply_snapshot`) made from `Profile.current`'s handle, so dropping it on the failure path leaves
-/// the Profile's own handle alive at its pre-call shape.
-///
-/// **Diff at TARGET.** The Diff is built between `prior_at_target` (descended from `prior` via
-/// [`subtree_at_dir`]) and `response_arc`, so its rel-paths are relative to `target`, the base of
-/// every release and claim. Diffing at the anchor instead would thread a path-to-target prefix into
-/// every entry and force [`ensure_descendant`] / [`lookup_descendant`] to re-walk the prefix per
-/// entry.
-///
-/// **Borrow shape.** Takes `profile_id: ProfileId` (not `&mut Profile`) because the splice write
-/// and the immutable Profile read for the claims live on opposite sides of a borrow boundary.
-/// Threading the id through lets graft re-borrow under whichever shape each step needs. `prior`
-/// arrives typed (`Option<Arc<DirSnapshot>>`) — the caller already extracted it under one Profile
-/// borrow, lifting the File-shape detection out of graft's body.
+/// Commit `answer`, a walk's answer at `target`, to `profile_id`'s view: splice it in, whatever its
+/// hash ([`splice`]); bring the Tree to the entries it changed — their releases, then their claims;
+/// and install the view ([`specter_core::Profile::install_dir_current`]). A splice that cannot reach
+/// `target` changes nothing.
 pub(crate) fn graft(
-    profile_id: ProfileId, target: ResourceId, prior: Option<Arc<DirSnapshot>>,
-    response_arc: Arc<DirSnapshot>, tree: &mut Tree, profiles: &mut ProfileMap,
-    out: &mut StepOutput, scratch: &mut PathBuf,
+    profile_id: ProfileId, target: ResourceId, answer: Arc<DirSnapshot>, tree: &mut Tree,
+    profiles: &mut ProfileMap, out: &mut StepOutput, scratch: &mut PathBuf,
 ) {
-    let anchor = match profiles.get(profile_id) {
-        Some(p) => p.resource(),
-        None => return,
-    };
-
-    // Navigate the typed Dir prior down to `target`. Reused for the equal-hash early-out and as the
-    // diff's baseline; cheap Arc::clone at depth 1 (target == anchor) — same shape as the prior call
-    // through the inlined `subtree_at` dispatcher, but without the
-    // `TreeSnapshot::Dir(Arc::clone(...))` wrapper allocation the `&TreeSnapshot`-keyed entry point
-    // required.
-    let prior_at_target = prior.as_ref().and_then(|arc| subtree_at_dir(arc, anchor, target, tree));
-
-    // O(1) early-out: response equals prior at this target ⇒ no Watch ops, no graft, no allocation.
-    if let Some(p) = &prior_at_target
-        && p.dir_hash() == response_arc.dir_hash()
-    {
+    let Some(profile) = profiles.get(profile_id) else {
         return;
-    }
-
-    // Build the Diff first — pure, no side effects. At TARGET level so the releases' and claims'
-    // `lookup_descendant` / `ensure_descendant` walks start at `target` rather than re-walking the
-    // path-to-target prefix for every entry. `prior_at_target == None` is the first-graft /
-    // freshly-covered-target case; `Diff::all_created(&response)` is the empty-prior shorthand.
-    //
-    // `diff_dir_pair` takes `&DirSnapshot` directly (Arc derefs in the call coerce), so neither prior
-    // nor response needs to be cloned wholesale for the diff — `response_arc` stays available for
-    // `splice`'s consume below.
-    let diff = match &prior_at_target {
-        Some(p) => diff_dir_pair(p, &response_arc),
-        None => Diff::all_created(&response_arc),
     };
+    let (anchor, prior) = (profile.resource(), profile.current_dir());
 
-    // Splice — pure, no Tree mutation. `CrossedUncovered` short-circuits before any release or claim,
-    // so `Profile.current` and `Tree` stay coherent across the breach. Even when (a future regression
-    // makes) `CrossedUncovered` reachable, the engine cannot diverge: the splice-then-apply ordering
-    // keeps `Profile.current` and `Tree` from drifting apart on the breach.
-    //
-    // Consumes `prior` and `response_arc`. The caller (apply_snapshot) held an independent Arc handle
-    // in `Profile.current`, so dropping our `prior` on the CrossedUncovered failure path leaves the
-    // Profile's own handle alive at its pre-call shape — no `install_dir_current` rebind needed.
-    let new_current = match splice(prior, anchor, target, response_arc, tree) {
+    // At `target`, the base of every release and claim, so no entry walks the path to it again.
+    let diff = match prior.and_then(|root| subtree_at_dir(root, anchor, target, tree)) {
+        Some(at_target) => diff_dir_pair(&at_target, &answer),
+        None => Diff::all_created(&answer),
+    };
+    // Before any release or claim, so a splice that cannot reach `target` leaves the Tree as it is.
+    let view = match splice(prior, anchor, target, answer, tree) {
         SpliceResult::Spliced(view) => view,
         SpliceResult::CrossedUncovered(cause) => {
             out.diagnostics.push(Diagnostic::SpliceCrossedUncovered {
@@ -276,27 +213,14 @@ pub(crate) fn graft(
             return;
         }
     };
-
-    // Apply to Tree under a scoped immutable Profile borrow so the `install_dir_current` write below
-    // can re-borrow `&mut`.
-    {
-        let Some(profile) = profiles.get(profile_id) else {
-            return;
-        };
-        release_deleted(&diff, profile_id, target, tree, out);
-        claim_created(&diff, profile, profile_id, target, tree, out, scratch);
-    }
-
-    // Classify-and-graft in one move. The anchor sum's discriminant *is* the kind, so `current =
-    // Some(Dir) ⇒ kind == Some(Dir)` is structural — there is no separate `kind` field to write or
-    // to disagree with the snapshot variant.
+    release_deleted(&diff, profile_id, target, tree, out);
+    claim_created(&diff, profile, profile_id, target, tree, out, scratch);
     if let Some(p) = profiles.get_mut(profile_id) {
-        p.install_dir_current(new_current);
+        p.install_dir_current(view);
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::needless_pass_by_value)]
 mod tests {
     use super::{claim_created, graft, release_deleted};
     use compact_str::CompactString;
@@ -637,37 +561,42 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // graft — equal-hash early-out (no allocations, no Watch ops)
+    // graft — an answer whose entries the view holds
     // ---------------------------------------------------------------------------
 
+    /// An answer whose entries the view holds is installed for its stamps — here a listing below
+    /// the target whose stamp moved with no net change — and asks for no watch.
     #[test]
-    fn graft_equal_hash_short_circuits() {
-        // current.subtree_at(target).dir_hash() == response.dir_hash() ⇒ zero allocations, zero Watch
-        // ops, current unchanged.
+    fn graft_installs_the_stamps_of_an_answer_whose_entries_the_view_holds() {
         let (mut tree, mut profiles, root, pid) = anchor(false);
-        let snap_a = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
-        profiles.get_mut(pid).unwrap().install_dir_current(Arc::clone(&snap_a));
-        let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
+        let view = |secs| {
+            let stamp = DirMeta::synthetic(
+                UNIX_EPOCH + Duration::from_secs(secs),
+                FsIdentity::synthetic(2, 0),
+            );
+            dir_snap(
+                100,
+                vec![("sub", dir_covered(Arc::new(DirSnapshot::new(stamp, 0, [].into()))))],
+            )
+        };
+        profiles.get_mut(pid).unwrap().install_dir_current(view(0));
+        let response = view(1);
+        let prior = profiles.get(pid).and_then(Profile::current_dir).map(|view| view.dir_hash());
+        assert_eq!(prior, Some(response.dir_hash()));
 
-        let prior_arc_count = Arc::strong_count(&snap_a);
-
-        let prior = profiles.get(pid).and_then(|p| p.current_dir().cloned());
         let mut out = StepOutput::default();
         graft(
             pid,
             root,
-            prior,
             Arc::clone(&response),
             &mut tree,
             &mut profiles,
             &mut out,
             &mut PathBuf::new(),
         );
-        assert_eq!(count_watch(&out), 0);
-        // current Arc is unchanged (still pointing at snap_a — the early-out bypassed splice's
-        // path-rebuild).
-        let post_arc_count = Arc::strong_count(&snap_a);
-        assert!(post_arc_count >= prior_arc_count, "graft early-out doesn't drop current's Arc");
+        assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
+        let current = profiles.get(pid).and_then(Profile::current_dir).expect("the view");
+        assert!(Arc::ptr_eq(current, &response), "the answer is the view, its stamps with it");
     }
 
     #[test]
@@ -676,12 +605,10 @@ mod tests {
         let (mut tree, mut profiles, root, pid) = anchor(false);
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
 
-        let prior = profiles.get(pid).and_then(|p| p.current_dir().cloned());
         let mut out = StepOutput::default();
         graft(
             pid,
             root,
-            prior,
             Arc::clone(&response),
             &mut tree,
             &mut profiles,
@@ -704,18 +631,8 @@ mod tests {
         // takes one, and the FIFO and the symlink take none.
         let (mut tree, mut profiles, root, pid) = anchor(true);
         let mut graft_response = |response| {
-            let prior = profiles.get(pid).and_then(|p| p.current_dir().cloned());
             let mut out = StepOutput::default();
-            graft(
-                pid,
-                root,
-                prior,
-                response,
-                &mut tree,
-                &mut profiles,
-                &mut out,
-                &mut PathBuf::new(),
-            );
+            graft(pid, root, response, &mut tree, &mut profiles, &mut out, &mut PathBuf::new());
             out
         };
         let first = graft_response(dir_snap(100, vec![("f", leaf(EntryKind::File, 1))]));
@@ -764,12 +681,10 @@ mod tests {
 
         let response = dir_snap(200, vec![]);
 
-        let prior = profiles.get(pid).and_then(|p| p.current_dir().cloned());
         let mut out = StepOutput::default();
         graft(
             pid,
             b_id,
-            prior,
             Arc::clone(&response),
             &mut tree,
             &mut profiles,
@@ -800,8 +715,7 @@ mod tests {
         let current_arc = p.current_dir().expect("expected Dir snapshot");
         assert!(
             Arc::ptr_eq(current_arc, &prior_current),
-            "graft leaves Profile.current's Arc handle untouched on CrossedUncovered \
-             (splice consumed our typed prior clone; Profile.current's own handle is independent)",
+            "graft leaves Profile.current's Arc handle untouched on CrossedUncovered",
         );
     }
 
@@ -872,12 +786,10 @@ mod tests {
             "regression invariant: prior File + new Dir at the same inode",
         );
 
-        let prior = profiles.get(pid).and_then(|p| p.current_dir().cloned());
         let mut out = StepOutput::default();
         graft(
             pid,
             root,
-            prior,
             Arc::clone(&response),
             &mut tree,
             &mut profiles,
