@@ -135,14 +135,15 @@ impl std::fmt::Debug for WorkerProber {
 
 /// Stack size for each `sp-prober-{i}` worker thread.
 ///
-/// The subtree walker recurses one `snapshot_dir` frame per directory level, bounded by the
-/// filesystem's `PATH_MAX`: it addresses every directory by absolute path, so a directory one level
-/// too deep fails its `lstat` with `ENAMETOOLONG` and its parent's level is denied — the recursion
-/// cannot outrun `PATH_MAX` (4096 bytes on Linux, ~2048 two-byte levels). The frame is ~1.3 KiB in
-/// an unoptimized build (the `subq` of its prologue), ~2.6 MiB at that depth. A stack overflow
-/// *aborts* the process (`SIGSEGV` on the guard page, which [`run_worker`]'s `catch_unwind` cannot
-/// intercept), so the reservation must clear the debug peak, not just the optimized one; 32 MiB
-/// clears it many times over. It is committed lazily: the headroom costs address space, not RSS.
+/// The subtree walker recurses through a `read_dir` and an `enter` frame per directory level, bounded
+/// by the filesystem's `PATH_MAX`: it addresses every directory by absolute path, so a directory
+/// one level too deep fails its `lstat` with `ENAMETOOLONG` and its parent's level is denied — the
+/// recursion cannot outrun `PATH_MAX` (4096 bytes on Linux, ~2048 two-byte levels). In an unoptimized
+/// build the pair takes about 1.9 KiB (the `subq` of their prologues), so 4 MiB at that depth. A
+/// stack overflow *aborts* the process (`SIGSEGV` on the guard page, which [`run_worker`]'s
+/// `catch_unwind` cannot intercept), so the reservation must clear the debug peak, not just the
+/// optimized one, which a reservation of 32 MiB clears many times over. It is committed lazily: the
+/// headroom costs address space, not RSS.
 ///
 /// Assumes the absolute-path walker. An `openat`-relative walker (no `PATH_MAX` ceiling) recurses
 /// without bound and needs an explicit depth cap or an iterative walk, not a larger stack.
