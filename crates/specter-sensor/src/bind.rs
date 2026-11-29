@@ -76,7 +76,7 @@ pub(crate) fn placed(file: &File, path: &Path, kind: Kind) -> Result<EntryStat, 
 
 /// Whether `path` holds the object `id`, looked at without following it. A name that holds nothing
 /// holds no object.
-fn names(path: &Path, id: FsIdentity) -> io::Result<bool> {
+pub(crate) fn names(path: &Path, id: FsIdentity) -> io::Result<bool> {
     match uninterrupted(|| std::fs::symlink_metadata(path)) {
         Ok(meta) => Ok(FsIdentity::from_metadata(&meta) == id),
         Err(e) if absent(&e) => Ok(false),

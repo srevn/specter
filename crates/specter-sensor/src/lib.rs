@@ -48,7 +48,8 @@ pub trait WatchFailureExt: Sized {
     /// watch-limit (`max_user_watches`) exhaustion and maps to [`WatchFailure::Pressure`]; passing
     /// an `io::Error` from a data-path syscall (where `ENOSPC` means "disk full") would misclassify
     /// a real I/O fault as watch-pressure. Absence is the install's to draw first: a call that found
-    /// nothing at the name answers [`WatchOutcome::Vanished`], no failure.
+    /// nothing at the name answers [`WatchOutcome::Vanished`], no failure. And the call was made
+    /// through `uninterrupted`, or retries `EINTR` itself, so the error is never an interruption.
     fn from_io(e: &io::Error) -> Self;
 }
 

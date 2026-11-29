@@ -19,6 +19,7 @@
 
 #![allow(unsafe_code)]
 
+use crate::uninterrupted;
 use libc::{self, IN_CLOEXEC, IN_NONBLOCK, c_int, c_void};
 use std::ffi::{CStr, CString};
 use std::io::{self, Error};
@@ -65,14 +66,13 @@ pub(super) fn inotify_init() -> io::Result<OwnedFd> {
 /// install is designed to close.
 pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Result<c_int> {
     let cstr = path_to_cstring(path)?;
-    // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call (lifetime
-    // extends to the `?`-returning paths above); `mask` is a valid `IN_*` bit set; `fd` is a valid
-    // open inotify_fd.
-    let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), cstr.as_ptr(), mask) };
-    if wd < 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(wd)
+    uninterrupted(|| {
+        // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call (lifetime
+        // extends to the `?`-returning paths above); `mask` is a valid `IN_*` bit set; `fd` is a
+        // valid open inotify_fd.
+        let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), cstr.as_ptr(), mask) };
+        if wd < 0 { Err(Error::last_os_error()) } else { Ok(wd) }
+    })
 }
 
 /// Add or replace a watch on the inode referred to by `watched_fd`, via the kernel's
@@ -88,22 +88,22 @@ pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Res
 /// [`super::super::kqueue::ffi::register_vnode`]'s fd-bound registration), not a watcher concern;
 /// callers hand over the `O_PATH` fd plus mask and read back the watch descriptor.
 ///
-/// Returns the watch descriptor on success, matching [`inotify_add_watch`]'s contract. The realistic
-/// error set is `EACCES` (no `inotify(7)` permission on the inode), `ENOSPC`
-/// (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`.
+/// Returns the watch descriptor on success, matching [`inotify_add_watch`]'s contract, the call made
+/// again where interrupted. The realistic error set is `EACCES` (no `inotify(7)` permission on the
+/// inode), `ENOSPC` (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`; and `ENOENT` where
+/// `/proc` is not mounted, which says nothing of the watched name.
 pub(super) fn inotify_add_watch_fd(
     inotify_fd: &OwnedFd, watched_fd: BorrowedFd<'_>, mask: u32,
 ) -> io::Result<c_int> {
     let mut buf = [0u8; PROC_FD_PATH_BUF];
     let cstr = format_proc_fd_path(&mut buf, watched_fd.as_raw_fd());
-    // SAFETY: `cstr.as_ptr()` is a valid `*const c_char` for the duration of the syscall (`buf` lives
-    // on the stack across this call); `mask` is a valid `IN_*` bit set; `inotify_fd` is a valid open
-    // inotify_fd.
-    let wd = unsafe { libc::inotify_add_watch(inotify_fd.as_raw_fd(), cstr.as_ptr(), mask) };
-    if wd < 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(wd)
+    uninterrupted(|| {
+        // SAFETY: `cstr.as_ptr()` is a valid `*const c_char` for the duration of the syscall (`buf`
+        // lives on the stack across this call); `mask` is a valid `IN_*` bit set; `inotify_fd` is a
+        // valid open inotify_fd.
+        let wd = unsafe { libc::inotify_add_watch(inotify_fd.as_raw_fd(), cstr.as_ptr(), mask) };
+        if wd < 0 { Err(Error::last_os_error()) } else { Ok(wd) }
+    })
 }
 
 /// `/proc/self/fd/<c_int>\0` stack buffer size. `/proc/self/fd/` is 14 bytes; a non-negative `c_int`
@@ -201,8 +201,9 @@ pub(super) fn read_inotify(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
-/// Open `path` with `O_PATH | O_NOFOLLOW | O_CLOEXEC`. The fd binds to a specific inode regardless
-/// of subsequent path-level renames; used by the watcher's race-free install.
+/// Open `path` with `O_PATH | O_NOFOLLOW | O_CLOEXEC`, made again where interrupted. The fd binds
+/// to a specific inode regardless of subsequent path-level renames; used by the watcher's race-free
+/// install.
 ///
 /// `O_PATH` permits `fstat` even without read permission and does not pin the inode against `unlink`
 /// — exactly the discipline kqueue's `O_EVTONLY` provides on Darwin. `O_CLOEXEC` covers the `open →
@@ -212,15 +213,17 @@ pub(super) fn read_inotify(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
 /// fds.
 pub(super) fn open_o_path(path: &Path) -> io::Result<OwnedFd> {
     let cstr = path_to_cstring(path)?;
-    // SAFETY: `cstr` is a valid NUL-terminated C string; `flags` is a valid `O_*` bit set. `open`
-    // returns a non-negative fd or -1.
-    let raw =
-        unsafe { libc::open(cstr.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-    if raw < 0 {
-        return Err(Error::last_os_error());
-    }
-    // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh owned fd.
-    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    uninterrupted(|| {
+        // SAFETY: `cstr` is a valid NUL-terminated C string; `flags` is a valid `O_*` bit set. `open`
+        // returns a non-negative fd or -1.
+        let raw =
+            unsafe { libc::open(cstr.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if raw < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh owned fd.
+        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    })
 }
 
 #[cfg(test)]
