@@ -506,22 +506,14 @@ fn a_second_link_of_a_watched_file_made_and_removed() {
         .at(8000, Op::remove("f2"))
         .until(12_000)
         .run()
-        .pins(per_watcher(
-            "
-            4 idle
-            2002 #1 held file=5 diff m:[.]
-            2304 idle
-            8000 pending
-            9004 idle
-            end: idle; view = disk; reference = disk
-            ",
+        .pins(
             "
             4 idle
             2002 #1 held file=5 diff m:[.]
             2304 idle
             end: idle; view = disk; reference = disk
             ",
-        ));
+        );
 }
 
 #[test]

@@ -72,19 +72,19 @@ pub(crate) fn placed(
     file: &File, path: &Path, kind: Kind,
 ) -> Result<(EntryStat, Metadata), WatchOutcome> {
     let (stat, meta) = stat(file)?;
-    if Kind::of(stat) == kind && names(path, stat.fs_id()).map_err(|e| failed(&e))? {
+    if Kind::of(stat) == kind && named(path, stat.fs_id()).map_err(|e| failed(&e))?.is_some() {
         Ok((stat, meta))
     } else {
         Err(WatchOutcome::Vanished)
     }
 }
 
-/// Whether `path` holds the object `id`, looked at without following it. A name that holds nothing
-/// holds no object.
-pub(crate) fn names(path: &Path, id: FsIdentity) -> io::Result<bool> {
+/// The stat of `path` where it holds the object `id`, looked at without following it: none where
+/// the name holds another object, or nothing.
+pub(crate) fn named(path: &Path, id: FsIdentity) -> io::Result<Option<Metadata>> {
     match uninterrupted(|| std::fs::symlink_metadata(path)) {
-        Ok(meta) => Ok(FsIdentity::from_metadata(&meta) == id),
-        Err(e) if absent(&e) => Ok(false),
+        Ok(meta) => Ok((FsIdentity::from_metadata(&meta) == id).then_some(meta)),
+        Err(e) if absent(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }

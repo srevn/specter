@@ -75,7 +75,6 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 16] {
     let content = Some(FsEvent::Changed(ClassSet::CONTENT));
     let metadata = Some(FsEvent::Changed(ClassSet::METADATA));
     let both = Some(FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA));
-    let removed = Some(FsEvent::Gone(Departure::Removed));
     let renamed = Some(FsEvent::Gone(Departure::Renamed));
     [
         (Op::Nothing, [None, None, None]),
@@ -89,7 +88,7 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 16] {
         (Op::Chmod, [None, metadata, metadata]),
         (Op::SetXattr, [None, metadata, metadata]),
         (Op::Link, [None, metadata, metadata]),
-        (Op::UnlinkSecond, [removed, removed, removed]),
+        (Op::UnlinkSecond, [None, metadata, metadata]),
         (Op::Rename, [renamed, renamed, renamed]),
         (Op::MapRead, [None, None, None]),
         (Op::MapWrite, [content, metadata, both]),

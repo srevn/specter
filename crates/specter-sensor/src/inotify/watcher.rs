@@ -271,7 +271,7 @@ impl FsWatcher for InotifyWatcher {
 /// Whether the inode `entry` watches has left the slot's name: a look there finds nothing, or another
 /// object. A look that fails says neither.
 fn left(entry: &InotifyEntry) -> bool {
-    matches!(bind::names(&entry.path, entry.id), Ok(false))
+    matches!(bind::named(&entry.path, entry.id), Ok(None))
 }
 
 impl AsFd for InotifyWatcher {

@@ -18,11 +18,11 @@
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
 use crate::bind::{self, Kind};
-use crate::held::{Held, Notes};
+use crate::held::{Held, Notes, Said};
 use crate::kqueue::{ffi, normalize, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, EntryStat, FsEvent, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, EntryStat, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -70,7 +70,7 @@ impl KqueueWatcher {
     /// name still holds that object once the registration stands ([`bind::placed`]). Where the bind
     /// places no watch, the slot keeps what it held, and a new descriptor closes.
     fn bind(
-        &mut self, r: ResourceId, path: &Path, events: ClassSet,
+        &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let found = look(path)?;
         let kind = Kind::of(found);
@@ -95,21 +95,33 @@ impl KqueueWatcher {
             fflags = format_args!("{fflags:#x}"),
             "kqueue watch"
         );
-        self.by_resource.insert(r, KqueueEntry { file, held: Held::new(stat, &meta, events) });
+        let held = Held::new(Arc::clone(path), stat, &meta, events);
+        self.by_resource.insert(r, KqueueEntry { file, held });
         Ok(WatchOutcome::Placed(stat))
     }
 }
 
 impl KqueueEntry {
-    /// What the notes a drain read for this watch, carrying `fflags` between them, say of its object:
-    /// the departure they say, or the classes they stand for, judged against the descriptor's stat.
+    /// What the notes a drain read for this watch, carrying `fflags` between them, say of its object.
+    /// A revoke is its departure. So is a delete or a rename where one look at the watch's name does
+    /// not find the object there, a look that fails keeping the note's word; where the name still
+    /// holds it, the note was another link's — one of its other names unlinked or renamed — and is
+    /// a link note, judged against that look's stat. A directory has one name, so the look finds
+    /// one at home only after it was renamed away and back: its listing is read again. Any other
+    /// note is judged against the descriptor's stat.
     fn event(&mut self, fflags: u32) -> Option<FsEvent> {
-        if let Some(departure) = normalize::departure(fflags) {
-            return Some(FsEvent::Gone(departure));
-        }
+        let said = normalize::said(fflags);
+        let (said, look) = match normalize::departure(fflags) {
+            None => (said, None),
+            Some(Departure::Revoked) => return Some(FsEvent::Gone(Departure::Revoked)),
+            Some(departure) => match self.held.named() {
+                Ok(Some(meta)) => (said | Said::LINK, Some(meta)),
+                Ok(None) | Err(_) => return Some(FsEvent::Gone(departure)),
+            },
+        };
         let classes = self
             .held
-            .classes(normalize::said(fflags), || uninterrupted(|| self.file.metadata()).ok());
+            .classes(said, || look.or_else(|| uninterrupted(|| self.file.metadata()).ok()));
         FsEvent::changed(classes)
     }
 }

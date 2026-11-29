@@ -1,18 +1,24 @@
 //! What a slot's watch holds of its object, and what a drain makes of the notes it raised: each
 //! backend reads its kernel's flags, and both judge them here.
 
+use crate::bind;
 use slotmap::SecondaryMap;
 use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, Stamp};
 use std::fs::Metadata;
+use std::io;
 use std::mem;
 use std::ops::{BitOr, BitOrAssign};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::sync::Arc;
 
 /// What a slot's watch holds of the object it is on. A file's stat is written where the watch is
 /// placed and by a drain's judgement, never by a re-ask: a note queued before the re-ask is judged
 /// against what was seen before it.
 #[derive(Debug)]
 pub(crate) struct Held {
+    /// The name the watch was put on.
+    path: Arc<Path>,
     id: FsIdentity,
     /// The classes the slot's watch is registered for: the only ones its notes are reported as.
     events: ClassSet,
@@ -27,13 +33,14 @@ enum On {
 }
 
 impl Held {
-    /// What a watch registered for `events` holds of the object `stat` describes, read from `meta`.
-    pub(crate) fn new(stat: EntryStat, meta: &Metadata, events: ClassSet) -> Self {
+    /// What a watch put on `path`, registered for `events`, holds of the object `stat` describes,
+    /// read from `meta`.
+    pub(crate) fn new(path: Arc<Path>, stat: EntryStat, meta: &Metadata, events: ClassSet) -> Self {
         let on = match stat {
             EntryStat::File { .. } => On::File(Seen::of(meta)),
             EntryStat::Dir(_) => On::Dir,
         };
-        Self { id: stat.fs_id(), events, on }
+        Self { path, id: stat.fs_id(), events, on }
     }
 
     pub(crate) const fn id(&self) -> FsIdentity {
@@ -47,6 +54,11 @@ impl Held {
     /// The slot's watch is registered for `events` from now.
     pub(crate) const fn set_events(&mut self, events: ClassSet) {
         self.events = events;
+    }
+
+    /// The stat of the watch's name where it still holds the watched object: one look.
+    pub(crate) fn named(&self) -> io::Result<Option<Metadata>> {
+        bind::named(&self.path, self.id)
     }
 
     /// The classes a drain's notes for this watch, saying `said`, stand for — of those its slot is
@@ -196,6 +208,8 @@ mod tests {
     use super::{Held, Notes, On, Said, Seen};
     use slotmap::SlotMap;
     use specter_core::{ClassSet, FsIdentity, ResourceId, Stamp};
+    use std::path::Path;
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     const CONTENT: ClassSet = ClassSet::CONTENT;
@@ -206,8 +220,12 @@ mod tests {
         Seen { stamp, ctime: (10, 0), mode: 0o100_644, owner: (501, 20), links: 1 }
     }
 
+    fn held(events: ClassSet, on: On) -> Held {
+        Held { path: Arc::from(Path::new("/w")), id: FsIdentity::synthetic(1, 1), events, on }
+    }
+
     fn file(events: ClassSet) -> Held {
-        Held { id: FsIdentity::synthetic(1, 1), events, on: On::File(seen()) }
+        held(events, On::File(seen()))
     }
 
     /// What a drain's notes for a file stand for, by what they said and what the drain's stat shows
@@ -282,8 +300,7 @@ mod tests {
     /// structure, and an attribute note nothing.
     #[test]
     fn a_directorys_notes_are_its_listings() {
-        let mut held =
-            Held { id: FsIdentity::synthetic(1, 1), events: ClassSet::STRUCTURE, on: On::Dir };
+        let mut held = held(ClassSet::STRUCTURE, On::Dir);
         let unread = || -> Option<Seen> { panic!("a directory is stat'ed") };
         assert_eq!(held.judge(Said::WRITE, unread), ClassSet::STRUCTURE);
         assert_eq!(held.judge(Said::LINK, unread), ClassSet::STRUCTURE);
