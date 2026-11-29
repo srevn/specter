@@ -55,10 +55,8 @@ fn e17_a_fifo_in_the_watched_tree_at_the_attach() {
 }
 
 /// E17's anchor: a watch named at a FIFO waits for a file or a directory at its name, holding no
-/// reader of the FIFO. The FIFO removed, and a directory made at its name once the watch has settled
-/// on the name's absence, the watch is found: the directory's making runs it, and a file made in it
-/// runs it again. Made at once, the directory would race the watch's look for the absence: inotify's
-/// two records sometimes let the look see it, and kqueue's one note never does.
+/// reader of the FIFO. The FIFO removed, and a directory made at its name, the watch is found: the
+/// directory's making runs it, and a file made in it runs it again.
 #[test]
 fn e17_a_watch_named_at_a_fifo() {
     let d = Sandbox::new().with(&Op::fifo("p")).watch(Watch::at("p")).start();

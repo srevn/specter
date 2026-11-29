@@ -55,8 +55,9 @@
 //!      directory short of it: advance descent one segment.
 //!    - Any other `SegmentObserved` — the segment absent, a symlink or a special file, or short of
 //!      the anchor anything but a directory: the prefix is healthy and the segment not there yet —
-//!      record the absence observation and park awaiting the next event (a witnessed park narrates
-//!      via `PendingPathAwaitingSegment` — the delete-then-write recovery shape).
+//!      record the absence observation and park awaiting the next event (an anchor's name holding a
+//!      symlink or a special file says so, `PendingPathUnwatchable`; any other witnessed park
+//!      narrates via `PendingPathAwaitingSegment` — the delete-then-write recovery shape).
 //!    - `Vanished`: the prefix itself is gone — an absence observation for the whole remaining chain.
 //!      Sub the prefix's contribution; vacate; rewind to the next-existing ancestor; emit a fresh
 //!      probe.
