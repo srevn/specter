@@ -277,9 +277,6 @@ pub(crate) fn nearest_covering_ancestor(
 pub(crate) fn covering_profiles(
     tree: &Tree, profiles: &ProfileMap, resource: ResourceId, scratch: &mut PathBuf,
 ) -> SmallVec<[(ProfileId, CoverageClass); 2]> {
-    // One live kind read hoisted out of the per-Profile loop — routing classifies the slot as it is
-    // now (the same `kind_or_file` value the caller's head capture reads, so the routing guard's
-    // kind arm and the classification cannot diverge within the step).
     let target_kind = tree.get(resource).map_or(ResourceKind::File, Resource::kind_or_file);
     let mut out: SmallVec<[(ProfileId, CoverageClass); 2]> = SmallVec::new();
 

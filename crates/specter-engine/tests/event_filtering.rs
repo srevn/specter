@@ -8,7 +8,7 @@
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
 //! than dispatch handlers in isolation.
 
-use specter_core::testkit::{covered, dir_snap, dir_snap_nested, proven};
+use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     AnchorClaim, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta, DirSnapshot,
     EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
@@ -358,9 +358,9 @@ fn it_ef_3_descent_prefix_contributes_structure_only() {
 // IT-EF-4 — Anchor terminal events bypass the class filter
 //
 // A `events = ["content"]` Sub on a Dir anchor: `Removed` at the anchor folds to STRUCTURE per
-// `fs_event_to_class`'s identity-on-Dir rule. STRUCTURE is NOT in the Profile's mask. Without the
-// anchor-bypass, the class filter would drop the event and the anchor's contribution would leak —
-// the loss would never be observed and recovery would never start.
+// `departure_class`. STRUCTURE is NOT in the Profile's mask. Without the anchor-bypass, the class
+// filter would drop the event and the anchor's contribution would leak — the loss would never be
+// observed and recovery would never start.
 //
 // With the anchor-bypass, the event routes to `on_anchor_terminal_event` regardless of mask:
 // `anchor_claim` clears to None, baseline/current drop, and the Profile re-enters descent at
@@ -572,56 +572,9 @@ fn it_ef_6_two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
 // ───────────────────────────────────────────────────────────────────────
 // IT-EF-7 — proof-object routing guard (`EventOutsideProofObject`)
 //
-// The mask filter admits these events; the proof object cannot see them. Directory metadata folds
-// into no proof object (`dir_hash` deliberately excludes `root_meta.mtime`), and a boundary Dir's
-// member churn folds nowhere (the shape doesn't descend into it — only the Dir's identity in the
-// parent's enumeration is observed). Both drop at routing, before `drive_burst`, so a never-fired
-// Sub cannot convert the inevitable `nothing_changed` verdict into a spurious first fire.
+// The mask filter admits a change at a boundary Dir; the proof object cannot see it, since the shape
+// doesn't descend into the Dir and only its identity in the parent's enumeration is observed.
 // ───────────────────────────────────────────────────────────────────────
-
-#[test]
-fn it_ef_7_dir_metadata_drops_outside_proof_object() {
-    let mut e = Engine::new();
-    let x = pre_place_dir(&mut e, &["x"]);
-    let now = Instant::now();
-    let (_sid, pid) = attach(
-        &mut e,
-        "w",
-        SubAttachAnchor::Resource(x),
-        SubtreeScan::builder().build(),
-        ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
-        MAX_SETTLE,
-        now,
-    );
-    let seed = dir_snap_nested(&[("sub", covered(dir_snap(&[])))]);
-    let seeded_at = seed_to_idle(&mut e, pid, &seed, now);
-    let sub = e.tree().lookup(Some(x), "sub").expect("covered dir slot");
-
-    // `chmod` on the covered, descended-into directory: METADATA at sub's own FD (an Interior Dir
-    // keeps its watch). The mask admits METADATA, but no proof object folds directory metadata.
-    let out = e.step(
-        Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::METADATA) },
-        seeded_at + SETTLE,
-    );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EventOutsideProofObject {
-                resource,
-                event: FsEvent::Changed(ClassSet::METADATA),
-                profile,
-            } if *resource == sub && *profile == pid,
-        )),
-        "Dir METADATA must drop with EventOutsideProofObject; got {:?}",
-        out.diagnostics,
-    );
-    assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "drop happens before drive_burst — Profile stays Idle",
-    );
-    assert!(out.probe_ops().is_empty(), "no probe queued");
-    assert!(out.effects().is_empty(), "no effects emitted");
-}
 
 #[test]
 fn it_ef_7_boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {

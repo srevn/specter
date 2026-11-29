@@ -323,10 +323,11 @@ pub enum EffectScope {
 ///
 /// Three classes:
 /// - **STRUCTURE** — directory entries added / removed / renamed (Dir-only).
-/// - **CONTENT**   — file bytes changed *or* file identity changed
-///   (delete / rename / revoke). File-only.
-/// - **METADATA**  — attribute change (perms, owner, link count,
-///   timestamps). Both Files and Dirs.
+/// - **CONTENT**   — a file's bytes written or truncated, or its modification time set by hand,
+///   *or* file identity changed (delete / rename / revoke). File-only.
+/// - **METADATA**  — a file's attributes changed: permissions, owner, extended attributes, link
+///   count. File-only: a directory's own attributes fold into no proof object, so no directory watch
+///   registers them.
 ///
 /// The set is backed by a `u8` bitmask — `bits()` is the canonical representation folded into the
 /// Profile config hash via [`ProfileIdentity::config_hash`] (two Subs differing only on classes fork

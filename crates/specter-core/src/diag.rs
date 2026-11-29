@@ -197,8 +197,8 @@ pub enum Diagnostic {
     /// bounded by the ceiling. The variant preserves the routing target + intent; operator-visible
     /// errno reads off `failure.errno()` at the IPC seam.
     ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
-    /// `FsEvent` arrived for a covered descendant whose class (per the `fs_event_to_class` mapping)
-    /// is not in the covering Profile's `events_union`. The user opted out of this class via
+    /// `FsEvent` arrived for a covered descendant whose class (a departure's by the slot's kind) is
+    /// not in the covering Profile's `events_union`. The user opted out of this class via
     /// `Sub.events`, so the engine drops the event before it can drive a burst (the class filter
     /// sits before dirty-set bumps).
     ///
@@ -211,27 +211,18 @@ pub enum Diagnostic {
     /// terminal events drive `on_anchor_terminal_event`; non-terminal anchor events drive the burst)
     /// trumps the user's class opt-out.
     EventClassDropped { resource: ResourceId, event: FsEvent, profile: ProfileId },
-    /// `FsEvent` arrived for a covered, mask-admitted descendant whose change cannot move the
-    /// Profile's **proof object** — the `(path, attribute)` cells that fold into `dir_hash` /
-    /// `leaf_hash`. One fact on two axes:
-    ///
-    /// - the resource is a **boundary Dir** — covered, but the scan shape does not descend into it
-    ///   (a Dir at the `max_depth` rim, a `MatchChain` terminus Dir). The snapshot folds only its
-    ///   identity where the parent enumerated it, so member churn inside is invisible to every
-    ///   verdict; or
-    /// - the event is **directory METADATA** (chmod / chown / touch) — directory metadata folds into
-    ///   no proof object (`dir_hash` deliberately excludes `root_meta.mtime`).
-    ///
-    /// Driving a burst on such an event could only end in a `nothing_changed` verdict — which a
-    /// never-fired Sub converts into a spurious first fire — so the engine drops it before any burst
-    /// is driven or extended (post-fire absorbs included). Identity events are exempt: a deleted
-    /// `MatchChain` terminus folds to STRUCTURE at the boundary slot and must drive the discovery
+    /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory that `profile`
+    /// holds as a **boundary** — one its scan shape lists but does not descend into (a directory at
+    /// the `max_depth` rim, a `MatchChain` terminus). The snapshot folds only the directory's
+    /// identity, where its parent lists it, so no change inside it can move the Profile's **proof
+    /// object**: the engine drops it before any burst is driven or extended. A departure there moves
+    /// that identity and is not dropped: a deleted `MatchChain` terminus must drive the discovery
     /// reconcile's reap.
     ///
     /// Distinct from [`Self::EventClassDropped`]: there the *user's mask* opted out of the class;
-    /// here the mask admits it but the proof object cannot see it. The Profile's own FDs never exist
-    /// at boundary Dirs (watch installation is interior-gated), so the boundary arm is reached only
-    /// via co-located demand — e.g. a minted Profile's anchor FD on the discovery terminus slot.
+    /// here the mask admits it but the proof object cannot see it. The Profile's own watches never
+    /// stand on a boundary (watch installation is interior-gated), so the event arrives only through
+    /// another claim on the slot — e.g. a minted Profile's anchor on the discovery terminus.
     EventOutsideProofObject { resource: ResourceId, event: FsEvent, profile: ProfileId },
     /// `FsEvent` arrived for a Resource whose `watch_demand == 0` — race between `Unwatch` op and
     /// the Sensor's kqueue drain. True "stale FD" race; the engine cannot route this event anywhere.

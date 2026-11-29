@@ -64,9 +64,9 @@ impl Engine {
     ///    - A descendant's event whose classes — a departure's by [`departure_class`] — the Profile's
     ///      `events` hold none of drops with `EventClassDropped` BEFORE driving the burst: the class
     ///      filter sits before dirty-set bumps.
-    ///    - Mask-admitted descendant changes that cannot move the Profile's proof object — boundary
-    ///      Dirs and Dir-METADATA — drop with `EventOutsideProofObject`, departures exempted (the
-    ///      proof-relevance guard below).
+    ///    - A mask-admitted change at a slot the Profile holds as a boundary — a directory its shape
+    ///      lists but does not descend into — cannot move its proof object, and drops with
+    ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
     ///    - A departure at the anchor → [`Self::finalize_anchor_lost_and_descend`] — anchor loss is
     ///      uniform across static, mixed, and minted Profiles. Anything else that passes the filter
     ///      → `drive_burst`.
@@ -89,10 +89,9 @@ impl Engine {
             return;
         }
         // `Arc::clone` of the slot's materialised path — an O(1) refcount bump, total by construction
-        // (the slot is live). The kind is captured in the same breath and for the same staleness
-        // reason: read off the proven-live `&Resource` now, so a later covering dispatch that reaps
-        // the slot can't turn the routing-time classification into a `None`-defaulted guess. An
-        // unprobed slot reads as File-shape (`kind_or_file`).
+        // (the slot is live). The kind, which gives a departure its class, is read off the live slot
+        // too: the departure's own dispatch below can reap it. An unprobed slot reads as File-shape
+        // (`kind_or_file`).
         let event_path = Arc::clone(r.path());
         let resource_kind = r.kind_or_file();
 
@@ -148,36 +147,14 @@ impl Engine {
                 continue;
             }
 
-            // Proof-relevance guard: a mask-admitted descendant event still drops when nothing it
-            // signals can move this Profile's proof object — one fact on two axes:
-            //
-            // - **Boundary Dir** (path axis): the shape doesn't descend into the slot, so only its
-            //   identity in the parent's enumeration folds; member churn inside it is invisible to
-            //   every verdict. The Profile's own FDs no longer exist at boundary Dirs (watch
-            //   installation is Interior-gated), so this arm is reached via co-located demand — a
-            //   minted Profile's anchor FD sits exactly on the discovery terminus slot, and the event
-            //   must drop *for the discovery Profile* while the minted Profile sees it as an anchor
-            //   event and correctly drives its own burst.
-            // - **Dir-METADATA** (attribute axis): chmod / chown / touch on a directory folds into
-            //   no proof object (`dir_hash` deliberately excludes `root_meta.mtime`). kqueue classes
-            //   mkdir/rmdir backrefs (`NOTE_LINK`) as STRUCTURE, so dropping Dir-METADATA loses no
-            //   structural signal.
-            //
-            // Departures are exempt: a boundary Dir's own identity folds into the proof object where
-            // its parent lists it, so its deletion or rename moves the proof even though churn inside
-            // it cannot. A discovery terminus is the common case — a Dir terminus's deletion drives
-            // the discovery burst beside its parent chain directory's own STRUCTURE event, while a
-            // File terminus's folds to CONTENT and is class-dropped above. Driving a burst on a
-            // proof-irrelevant event could only end in a `nothing_changed` verdict — which a
-            // never-fired Sub converts into a spurious first fire — and the guard sits before
-            // `drive_burst`, so post-fire absorbs are equally stopped (a proof-irrelevant event must
-            // not extend a settle loop).
-            if !is_anchor
-                && matches!(event, FsEvent::Changed(_))
-                && (matches!(class, CoverageClass::Boundary)
-                    || (matches!(resource_kind, ResourceKind::Dir)
-                        && (classes & profile_events) == ClassSet::METADATA))
-            {
+            // Proof-relevance guard: of a boundary — a directory the shape lists but does not descend
+            // into; never the anchor, which is Interior — the proof object folds only its identity,
+            // where its parent lists it, so no change at one can move it. Such a change drops before
+            // `drive_burst`: it neither opens a burst, which could end only on `nothing_changed` (a
+            // never-fired Sub's spurious first fire), nor extends one. A departure moves that
+            // identity, and drives: a discovery terminus's deletion drives the discovery burst beside
+            // its parent chain directory's own STRUCTURE event.
+            if matches!(event, FsEvent::Changed(_)) && matches!(class, CoverageClass::Boundary) {
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
                     resource,
                     event,
