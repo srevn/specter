@@ -122,7 +122,8 @@ pub enum WatcherEvent {
     Overflow { scope: OverflowScope },
 }
 
-/// Single-owner filesystem watcher.
+/// Single-owner filesystem watcher. Its three calls are the whole of its protocol: no call silences
+/// a standing watch, and whether an event counts is the engine's to decide.
 ///
 /// `Send + AsFd`. One thread at a time owns the watcher and drives every [`watch`](FsWatcher::watch)
 /// / [`unwatch`](FsWatcher::unwatch) / [`drain_ready`](FsWatcher::drain_ready) call. The `Send` bound
