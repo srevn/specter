@@ -2920,7 +2920,7 @@ fn stable_file_targets<'a>(
         .filter_map(move |entry| {
             let segment = entry.segment.as_str();
             lookup_descendant(tree, anchor, segment)
-                .or_else(|| ensure_descendant(tree, anchor, segment, entry.kind.into()))
+                .or_else(|| ensure_descendant(tree, anchor, segment, entry.kind))
                 .map(|resource| (resource, &entry.segment))
         })
 }

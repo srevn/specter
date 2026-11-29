@@ -108,17 +108,17 @@ impl MatchSet {
     ) {
         if depth == 1 {
             for (name, child) in dir.entries() {
-                match child.kind() {
-                    kind @ (EntryKind::File | EntryKind::Dir) => {
+                match ResourceKind::try_from(child.kind()) {
+                    Ok(kind) => {
                         let slot = listed_slot(tree, slot, name);
                         self.slots.insert(slot);
-                        self.matched.push(Match { slot, kind: kind.into(), branch });
+                        self.matched.push(Match { slot, kind, branch });
                     }
-                    kind @ (EntryKind::Symlink | EntryKind::Other) => {
+                    Err(_) => {
                         self.unsupported.get_or_insert_with(|| Unsupported {
                             dir: tree.path_of(slot).expect("the walk stands on live slots"),
                             name: name.clone(),
-                            kind,
+                            kind: child.kind(),
                         });
                     }
                 }

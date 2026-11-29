@@ -49,7 +49,7 @@ pub use profile::{
     StateLabel, TimerKind, quiescence_verdict,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
-pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole};
+pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole, UnwatchableKind};
 pub use scan_config::{
     ConfigError, DISCOVERY_SETTLE, Denial, GlobPattern, ProfileIdentity, ScanConfig, SubtreeScan,
     SubtreeScanBuilder,

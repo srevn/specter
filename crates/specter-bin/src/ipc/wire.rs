@@ -1286,9 +1286,8 @@ const _: () = {
 };
 
 /// Mirror of [`specter_core::EntryKind`] — the snapshot-side kind, distinct from [`WireResourceKind`]
-/// (the Tree-slot kind) because the Tree projection folds `Symlink`/`Other` into `File`.
-/// `DiscoveryUnsupportedAnchorKind` exists precisely to name those folded-away kinds, so its wire
-/// field must carry the un-projected vocabulary.
+/// (the Tree-slot kind), which no symlink or special file has. `DiscoveryUnsupportedAnchorKind` names
+/// those two, so its wire field carries this vocabulary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WireEntryKind {

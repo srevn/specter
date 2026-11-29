@@ -48,14 +48,15 @@
 //!    departure, which is that vanished prefix: an entry's event at the prefix names no segment on
 //!    either backend, so sibling churn at a shared prefix can never masquerade as the anchor
 //!    appearing.
-//!    - `SegmentObserved { kind: Some(_) }`: the awaited segment exists. Is the anchor → materialize:
-//!      set its kind, transition Pending → Idle, run the tail every anchor that goes live runs
-//!      (promote to `User`, the anchor's and parent's claims, a Seed burst — cold, or Batching-first
-//!      triggered when the descent's witnessed-appearance latch is set), then drop the prefix's
-//!      claim. Not the anchor → advance descent one segment.
-//!    - `SegmentObserved { kind: None }`: the prefix is healthy but the segment is absent — record
-//!      the absence observation and park awaiting the next event (a witnessed park narrates via
-//!      `PendingPathAwaitingSegment` — the delete-then-write recovery shape).
+//!    - `SegmentObserved { kind: Some(_) }`, a file or a directory at the anchor: materialize — set
+//!      its kind, transition Pending → Idle, run the tail every anchor that goes live runs (promote
+//!      to `User`, the anchor's and parent's claims, a Seed burst — cold, or Batching-first triggered
+//!      when the descent's witnessed-appearance latch is set), then drop the prefix's claim. A
+//!      directory short of it: advance descent one segment.
+//!    - Any other `SegmentObserved` — the segment absent, a symlink or a special file, or short of
+//!      the anchor anything but a directory: the prefix is healthy and the segment not there yet —
+//!      record the absence observation and park awaiting the next event (a witnessed park narrates
+//!      via `PendingPathAwaitingSegment` — the delete-then-write recovery shape).
 //!    - `Vanished`: the prefix itself is gone — an absence observation for the whole remaining chain.
 //!      Sub the prefix's contribution; vacate; rewind to the next-existing ancestor; emit a fresh
 //!      probe.
@@ -440,9 +441,12 @@ impl crate::Engine {
         let next_segment = descent.remaining_components().head().clone();
         let is_terminal = descent.remaining_components().is_terminal();
 
-        // A path cannot run through what is no directory: short of the anchor, such a segment is
-        // one not there yet, and advancing onto it would only rewind at its next walk.
-        let Some(entry_kind) = observed.filter(|&kind| is_terminal || kind == EntryKind::Dir)
+        // A descent ends only on what a watch is put on, and goes on only through a directory: any
+        // other segment is one not there yet. Advanced onto, it would rewind at its next walk; a
+        // symlink or a special file taken for the anchor would read as gone at its first.
+        let Some(kind) = observed
+            .and_then(|kind| ResourceKind::try_from(kind).ok())
+            .filter(|&kind| is_terminal || kind == ResourceKind::Dir)
         else {
             // Awaited segment not yet present under a healthy prefix: record the absence observation
             // — the standing half of the appearance witness a later found-response completes — then
@@ -490,13 +494,13 @@ impl crate::Engine {
                 .ensure_child(prefix, &next_segment, ResourceRole::DescentScaffold)
                 .expect("descent prefix held alive by the ProfileDescent contribution"),
         };
-        self.tree.set_kind(new_resource, entry_kind.into());
+        self.tree.set_kind(new_resource, kind);
 
         if is_terminal {
             // Terminal: materialise the anchor. The helper flips the Profile out of `Pending`, seeds
             // it through the tail an immediate attach runs (the anchor's and parent's claims, then
             // the Seed), and releases the prefix's descent claim last.
-            self.materialize_profile_anchor(owner, prefix, new_resource, entry_kind, now, out);
+            self.materialize_profile_anchor(owner, prefix, new_resource, kind, now, out);
         } else {
             self.advance_descent(owner, prefix, new_resource, out);
         }
@@ -574,7 +578,7 @@ impl crate::Engine {
     ///    [`ContribKey`]), so its place after the Seed has started is free.
     fn materialize_profile_anchor(
         &mut self, profile_id: ProfileId, prefix: ResourceId, new_resource: ResourceId,
-        entry_kind: EntryKind, now: Instant, out: &mut StepOutput,
+        kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
         // Loud read: `dispatch_descent_ok`'s found-segment latch just proved the owner in descent
         // and only Tree writes intervened, so a `None` is a state-machine breach — a silent
@@ -591,7 +595,7 @@ impl crate::Engine {
 
         // Through the ProfileMap chokepoint: the bundled `Pending → (Idle, classified)` write is a
         // carrier-count edge (`Pending` counted, `Idle` not) the wrapper reconciles.
-        self.profiles.materialize_anchor(profile_id, ResourceKind::from(entry_kind));
+        self.profiles.materialize_anchor(profile_id, kind);
 
         // Profile.resource was assigned to the anchor's slot at attach time; the materialised slot's
         // id should match by construction.
@@ -920,13 +924,16 @@ mod tests {
     )]
 
     use crate::Engine;
+    use crate::testkit::{
+        DEFAULT_EVENTS, attach_returning, attach_seeded, descent_advance, pre_place_dir,
+    };
     use compact_str::CompactString;
-    use specter_core::testkit::{MockSensor, single_exec_program};
+    use specter_core::testkit::{MockSensor, dir_snap, single_exec_program};
     use specter_core::{
         ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic,
         EffectScope, EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome,
         ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind,
-        ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+        ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubtreeScan,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1183,6 +1190,71 @@ mod tests {
         let _ = answer(&mut e, EntryKind::Dir);
         let mid = e.tree().lookup(Some(foo), "mid").expect("the directory the descent entered");
         assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(mid));
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// A descent ends only on what a watch is put on: a symlink or a special file at the anchor's
+    /// name is one not there yet. The descent waits at its prefix, its absence seen, the anchor's
+    /// slot kindless and unwatched; a regular file that takes the name is an appearance.
+    #[test]
+    fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
+        for kind in [EntryKind::Symlink, EntryKind::Other] {
+            let (mut e, _sid, pid) = setup_pending_one_level();
+            let foo = lookup_foo(&e);
+            let bar = e.tree().lookup(Some(foo), "bar").expect("the anchor's slot");
+            let found = descent_advance(&mut e, pid, Some(kind), Instant::now());
+
+            let descent = e.descent_state(pid).expect("still descending");
+            assert_eq!(descent.current_prefix(), foo, "{kind:?}: it waits at its prefix");
+            assert_eq!(descent.witness(), DescentWitness::Absent, "{kind:?}: the anchor not seen");
+            assert!(e.pending_probe_for(pid).is_none(), "{kind:?}: until the prefix's next event");
+            assert_eq!(e.tree().get(bar).and_then(specter_core::Resource::kind), None);
+            assert!(found.watch_ops.iter().all(|op| op.resource() != bar), "{kind:?}: no watch");
+
+            let _ = e.step(
+                Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+                Instant::now(),
+            );
+            let _ = descent_advance(&mut e, pid, Some(EntryKind::File), Instant::now());
+            assert_eq!(
+                e.profiles().get(pid).map(|p| p.state().label()),
+                Some(StateLabel::Batching),
+                "{kind:?}: the file's Seed batches against its appearance",
+            );
+            let _ = e.cancel_all_in_flight_probes();
+        }
+    }
+
+    /// A symlink or a special file another watch lists is no anchor and no prefix: an attach at one,
+    /// or through one, descends from the listing's directory and asks for no watch there.
+    #[test]
+    fn an_attach_at_or_through_a_listed_symlink_or_special_file_descends_from_its_parent() {
+        let mut e = Engine::new();
+        let now = Instant::now();
+        let w = pre_place_dir(&mut e, &["w"]);
+        let _ = attach_seeded(
+            &mut e,
+            "w",
+            SubAttachAnchor::Resource(w),
+            cfg(),
+            DEFAULT_EVENTS,
+            MAX_SETTLE,
+            &dir_snap(&[("p", EntryKind::Other, 5), ("l", EntryKind::Symlink, 6)]),
+            now,
+        );
+        for path in ["/w/p", "/w/l/x"] {
+            let (_, pid, attach) = attach_returning(
+                &mut e,
+                path,
+                SubAttachAnchor::Path(PathBuf::from(path)),
+                cfg(),
+                NO_EVENTS,
+                MAX_SETTLE,
+                now,
+            );
+            assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(w), "{path}");
+            assert!(attach.watch_ops.is_empty(), "{path}: {:?}", attach.watch_ops);
+        }
         let _ = e.cancel_all_in_flight_probes();
     }
 

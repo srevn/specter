@@ -52,9 +52,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Walk `rel_path` component-by-component beneath `anchor`, ensuring each slot. Sets the leaf's
-/// `kind` to `leaf_kind`; intermediate components default to `ResourceKind::Dir` only when freshly
-/// created (kind was `Unknown`). Returns `None` if `rel_path` is empty (a degenerate case reachable
-/// only via spec-violating inputs).
+/// `kind` to the slot kind of a `leaf_kind` entry — none for a symlink or a special file;
+/// intermediate components default to `ResourceKind::Dir` only when freshly created (kind was
+/// `Unknown`). Returns `None` if `rel_path` is empty (a degenerate case reachable only via
+/// spec-violating inputs).
 ///
 /// **Multi-component segments.** `Diff` entries may carry multi-segment rel-paths like
 /// `subdir/file.txt` for recursive Profiles. `ensure_child` is single-component by design (`(parent,
@@ -64,17 +65,18 @@ use std::sync::Arc;
 /// — but the helper is robust to out-of-order entries (e.g. `renamed.to` segments) because each
 /// component is `ensure_child`d on the way through.
 ///
-/// **Kind refresh.** The leaf is unconditionally `set_kind`-ed to `leaf_kind` even on a pre-existing
-/// slot. The same-segment kind-flip case (a `File` becoming a `Dir` under kernel inode reuse) is
-/// handled upstream by `diff_tree`'s `_ =>` arm in `diff_same_name`: both the prior File and the
-/// new Dir are staged with `pair_eligible: false`, Phase 1 reaps the prior slot (generation
-/// increment), and Phase 2's `ensure_child` returns a fresh-generation slot whose kind this call
-/// then sets to `Dir`. The leaf-kind write is idempotent for the common (kind-stable) case and
-/// load-bearing for the kind-flip case.
+/// **Kind refresh.** The leaf is unconditionally `set_kind`-ed even on a pre-existing slot. The
+/// same-segment kind-flip case (a `File` becoming a `Dir` under kernel inode reuse) is handled
+/// upstream by `diff_tree`'s `_ =>` arm in `diff_same_name`: both the prior File and the new Dir
+/// are staged with `pair_eligible: false`, Phase 1 reaps the prior slot (generation increment), and
+/// Phase 2's `ensure_child` returns a fresh-generation slot whose kind this call then sets to `Dir`.
+/// A slot another claim keeps across a flip is not reaped, and only this write takes its old kind
+/// away: a file's, once a symlink holds the name. The write is idempotent for the common
+/// (kind-stable) case.
 ///
 /// `pub(crate)` so every diff-entry-to-Resource resolution agrees with what reconcile produced.
 pub(crate) fn ensure_descendant(
-    tree: &mut Tree, anchor: ResourceId, rel_path: &str, leaf_kind: ResourceKind,
+    tree: &mut Tree, anchor: ResourceId, rel_path: &str, leaf_kind: EntryKind,
 ) -> Option<ResourceId> {
     let mut comps = rel_path.split('/').filter(|s| !s.is_empty()).peekable();
     comps.peek()?;
@@ -85,7 +87,7 @@ pub(crate) fn ensure_descendant(
             .expect("cur is the anchor or just minted by a prior loop iteration");
         let is_leaf = comps.peek().is_none();
         if is_leaf {
-            tree.set_kind(cur, leaf_kind);
+            tree.set_kind(cur, ResourceKind::try_from(leaf_kind).unwrap_or(ResourceKind::Unknown));
         } else if tree.get(cur).is_some_and(|r| r.kind().is_none()) {
             // Intermediate path component: default to Dir when first created (kind is Unknown /
             // unprobed). Don't override an existing kind — pending-path scaffolding stamps `Dir`
@@ -135,10 +137,8 @@ pub(crate) fn lookup_descendant(
 ///   those members (the walker recursed into the Dir).
 /// - **Interior regular file**: iff `profile.has_per_file_fds()` is true, so in-place edits surface
 ///   as their own events (they move `leaf_hash`).
-/// - **Symlink or special file**: never. A watch witnesses a regular file's bytes or a directory's
-///   entries, and these hold neither; the `open` it takes would be refused (a symlink, under
-///   `O_NOFOLLOW`; a socket) or run the kind's own open path (a device's driver, a FIFO's). Their
-///   arrival and departure are their parent's watch's to report.
+/// - **Symlink or special file** ([`specter_core::UnwatchableKind`]): never. Their arrival and
+///   departure are their parent's watch's to report.
 /// - **Boundary Dir**: never. The shape does not descend into it, so the proof object folds only
 ///   its identity (`fs_id`) where the parent enumerated it — a kernel FD there could deliver only
 ///   proof-irrelevant member churn. The Dir's own identity changes (delete / rename) remain fully
@@ -146,12 +146,10 @@ pub(crate) fn lookup_descendant(
 fn wants_descendant_watch(
     profile: &Profile, r: ResourceId, kind: EntryKind, tree: &Tree, scratch: &mut PathBuf,
 ) -> bool {
-    match kind {
-        EntryKind::Symlink | EntryKind::Other => false,
-        EntryKind::File if !profile.has_per_file_fds() => false,
-        EntryKind::Dir | EntryKind::File => {
-            matches!(classify(profile, r, kind.into(), tree, scratch), CoverageClass::Interior)
-        }
+    match ResourceKind::try_from(kind) {
+        Err(_) => false,
+        Ok(ResourceKind::File) if !profile.has_per_file_fds() => false,
+        Ok(kind) => matches!(classify(profile, r, kind, tree, scratch), CoverageClass::Interior),
     }
 }
 
@@ -222,8 +220,7 @@ pub(crate) fn apply_diff_to_tree(
     // correctly because contributions are per-`(slot, key)` and disjoint between unrelated slots.
     let phase_2 = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
     for entry in phase_2 {
-        let Some(resource) =
-            ensure_descendant(tree, base, entry.segment.as_str(), entry.kind.into())
+        let Some(resource) = ensure_descendant(tree, base, entry.segment.as_str(), entry.kind)
         else {
             continue;
         };
@@ -673,6 +670,44 @@ mod tests {
         );
         assert_eq!(count_unwatch(&out), 1);
         assert_eq!(count_watch(&out), 1);
+    }
+
+    #[test]
+    fn apply_diff_takes_the_kind_from_a_kept_slot_a_symlink_takes_over() {
+        // A file replaced by a symlink, on a slot another claim keeps through the replace: the slot
+        // is not reaped, and holds no kind after it.
+        let (mut tree, profiles, root, pid) = anchor(false);
+        let f = tree.ensure_child(root, "f", ResourceRole::User).expect("test live parent");
+        tree.set_kind(f, ResourceKind::File);
+        crate::refcounts::add_watch(
+            &mut tree,
+            f,
+            specter_core::ContribKey::ProfileAnchor(specter_core::ProfileId::default()),
+            ClassSet::CONTENT,
+            &mut StepOutput::default(),
+        );
+        let entry = |kind, inode| EntryRef {
+            segment: CompactString::new("f"),
+            kind,
+            fs_id: FsIdentity::synthetic(inode, 0),
+        };
+        let diff = Diff {
+            deleted: smallvec![entry(EntryKind::File, 1)],
+            created: smallvec![entry(EntryKind::Symlink, 2)],
+            ..Default::default()
+        };
+
+        apply_diff_to_tree(
+            &diff,
+            profiles.get(pid).unwrap(),
+            pid,
+            root,
+            &mut tree,
+            &mut StepOutput::default(),
+            &mut PathBuf::new(),
+        );
+        assert_eq!(tree.lookup(Some(root), "f"), Some(f), "the other claim keeps the slot");
+        assert_eq!(tree.get(f).and_then(specter_core::Resource::kind), None);
     }
 
     // ---------------------------------------------------------------------------

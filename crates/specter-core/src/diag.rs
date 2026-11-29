@@ -570,8 +570,8 @@ pub enum Diagnostic {
     /// fresh off the snapshot each pass, so replacing the symlink with a regular file at the same
     /// path mints normally.
     ///
-    /// `kind` is [`EntryKind`], **not** [`ResourceKind`]: the Tree projection folds `Symlink`/`Other`
-    /// into `File`, which would make the narration name the one kind the terminus isn't.
+    /// `kind` is the [`EntryKind`] the walk listed: a symlink or a special file has no
+    /// [`ResourceKind`].
     DiscoveryUnsupportedAnchorKind { template: SubId, path: Arc<Path>, kind: EntryKind },
     /// `template`'s minted set grew past the warning threshold to `count` Subs: the pattern is
     /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).

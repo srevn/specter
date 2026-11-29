@@ -286,15 +286,35 @@ fn e17_a_fifos_traffic_beside_a_change() {
         );
 }
 
-/// E17's anchor: a watch named at a FIFO.
+/// E17's anchor: a watch named at a FIFO waits for a file or a directory at its name.
 #[test]
 fn e17_a_watch_named_at_a_fifo() {
-    super::Scenario::new().with(Op::fifo("p")).watch(Watch::at("p")).until(3000).run().pins(
+    Scenario::new().with(Op::fifo("p")).watch(Watch::at("p")).until(3000).run().pins(
         "
-        2 parked
-        end: parked; view unset; reference unset
+        end: pending; view unset; reference unset
         ",
     );
+}
+
+/// E17's anchor, then a regular file renamed over the FIFO, the one call that can replace it: the
+/// file appears at the name the watch waits on, and runs it.
+#[test]
+fn e17_a_file_renamed_over_a_watched_fifo() {
+    Scenario::new()
+        .with(Op::fifo("p"))
+        .with(Op::mkdir("d"))
+        .with(Op::write("d/new", 1))
+        .watch(Watch::at("p"))
+        .at(1000, Op::rename("d/new", "p"))
+        .until(4000)
+        .run()
+        .pins(
+            "
+            2004 #1 held file=1 diff -
+            2306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
 }
 
 /// A watch named at a file the daemon may not read, named twice: `q` joins `p`'s Profile in the

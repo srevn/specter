@@ -1,6 +1,6 @@
 //! E: a FIFO, and a client when the descriptors are gone.
 
-use super::{Daemon, Sandbox, Watch, has_reader};
+use super::{Daemon, Sandbox, Shown, Watch, has_reader};
 use crate::{STRUCTURE, per_watcher};
 use specter_bin::testkit::world::Op;
 use std::thread;
@@ -54,15 +54,16 @@ fn e17_a_fifo_in_the_watched_tree_at_the_attach() {
     d.stop().pins("end: idle; fired 0");
 }
 
-/// E17's anchor: a watch named at a FIFO parks, holding no reader of it. The FIFO removed, and a
-/// directory made at its name once the watch has settled on the name's absence, the watch is found
-/// again: the directory's making runs it, and a file made in it runs it again. Made at once, the
-/// directory would race the watch's look for the absence: inotify's two records sometimes let the
-/// look see it, and kqueue's one note never does.
+/// E17's anchor: a watch named at a FIFO waits for a file or a directory at its name, holding no
+/// reader of the FIFO. The FIFO removed, and a directory made at its name once the watch has settled
+/// on the name's absence, the watch is found: the directory's making runs it, and a file made in it
+/// runs it again. Made at once, the directory would race the watch's look for the absence: inotify's
+/// two records sometimes let the look see it, and kqueue's one note never does.
 #[test]
 fn e17_a_watch_named_at_a_fifo() {
     let d = Sandbox::new().with(&Op::fifo("p")).watch(Watch::at("p")).start();
-    let _ = d.until("p", |shown| shown.state == "parked");
+    d.settles();
+    assert_eq!(d.until("p", Shown::rests).state, "pending");
     assert!(!has_reader(&d.path("p")), "the daemon holds the FIFO open");
     d.make(&Op::remove("p"));
     d.settles();

@@ -32,6 +32,7 @@
 //! setter would buy nothing.
 
 use crate::ids::{ProfileId, ResourceId};
+use crate::snapshot::EntryKind;
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -105,9 +106,11 @@ pub struct Resource {
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child`, `Tree::vacate`-reset slots,
     /// and descent scaffolds all start here. The engine writes the classified kind via
-    /// [`crate::Tree::set_kind`] once a probe response or reconcile pass observes the inode. Read
-    /// via [`Resource::kind`] (returns `Option<ResourceKind>`, with `Unknown` as `None`) or
-    /// [`Resource::kind_or_file`] (Unknown → File).
+    /// [`crate::Tree::set_kind`] once a probe response or reconcile pass observes the inode; a slot
+    /// read as a symlink or a special file stays `Unknown` ([`UnwatchableKind`]), so an attach
+    /// descends to it rather than taking it for an anchor or a prefix. Read via [`Resource::kind`]
+    /// (returns `Option<ResourceKind>`, with `Unknown` as `None`) or [`Resource::kind_or_file`]
+    /// (Unknown → File).
     pub(crate) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
@@ -135,17 +138,24 @@ pub enum ResourceKind {
     Unknown,
 }
 
-impl From<crate::snapshot::EntryKind> for ResourceKind {
-    /// Project a diff-side leaf kind into the Tree's slot kind. The non-directory flavors (`Symlink`,
-    /// `Other`) fold into [`Self::File`] — a slot occupies one file inode regardless of which flavor
-    /// of non-directory it carries. Single declaration of the projection — call sites use `.into()`
-    /// / `ResourceKind::from(k)` so the mapping never drifts across re-implementations.
-    fn from(k: crate::snapshot::EntryKind) -> Self {
-        match k {
-            crate::snapshot::EntryKind::Dir => Self::Dir,
-            crate::snapshot::EntryKind::File
-            | crate::snapshot::EntryKind::Symlink
-            | crate::snapshot::EntryKind::Other => Self::File,
+/// An entry no watch is put on, and so no kind of slot: a watch witnesses a regular file's bytes or
+/// a directory's entries, and these hold neither.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum UnwatchableKind {
+    Symlink,
+    /// A FIFO, a socket or a device.
+    Special,
+}
+
+impl TryFrom<EntryKind> for ResourceKind {
+    type Error = UnwatchableKind;
+
+    fn try_from(kind: EntryKind) -> Result<Self, UnwatchableKind> {
+        match kind {
+            EntryKind::File => Ok(Self::File),
+            EntryKind::Dir => Ok(Self::Dir),
+            EntryKind::Symlink => Err(UnwatchableKind::Symlink),
+            EntryKind::Other => Err(UnwatchableKind::Special),
         }
     }
 }
