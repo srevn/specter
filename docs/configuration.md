@@ -67,14 +67,27 @@ before every timer fires.
 
 Per-event-class mask. Default depends on scope:
 
-| Class       | Meaning                                                 |
+| Class       | Wakes the watch when                                    |
 |-------------|---------------------------------------------------------|
-| `structure` | Entries created, deleted or renamed in a watched directory. |
-| `content`   | File content (writes / appends).                        |
-| `metadata`  | A file's attributes: permissions, owner, link count, timestamps. A size change is `content`. |
+| `structure` | An entry is created, deleted or renamed in a watched directory. |
+| `content`   | A file is written, truncated, replaced (an editor's atomic save), deleted or renamed, or its modification time is set by hand. |
+| `metadata`  | A file's attributes change: permissions, owner, extended attributes, link count. |
 
-Whatever the mask, a watched file or directory reports its own deletion or
-rename.
+Reading, mapping or running a file wakes no watch, and neither does a change
+to the attributes of a directory, a symlink or a special file.
+
+The platforms differ:
+
+- On macOS, a truncation and a modification time set by hand wake a
+  `metadata` watch as well.
+- On Linux, a `touch`, which sets both times, wakes a `metadata` watch as
+  well, and a watch with `metadata` but not `content` hears neither a
+  truncation nor a modification time set alone: the kernel reports both as
+  writes.
+- On Linux, a file opened for writing and closed unwritten wakes a
+  `content` watch.
+
+Whatever the mask, the watch's own path reports its deletion or rename.
 
 `subtree-root` defaults to `["structure", "content"]`; `per-stable-file`
 adds `metadata` implicitly (the scope needs per-file FDs).
