@@ -29,6 +29,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Maximum events drained per `kevent` syscall. Excess sit in the kernel queue until the next
 /// iteration of the drain-to-empty loop inside `drain_ready`. 64 mirrors notify-rs and is well above
@@ -159,6 +160,11 @@ fn register(
 }
 
 impl FsWatcher for KqueueWatcher {
+    /// A watch's note gathers what fires while it waits (xnu `bsd/vfs/vfs_vnops.c filt_vnode_common`,
+    /// FreeBSD `sys/kern/vfs_subr.c filt_vfsvnode`), so a queue left unread grows by no note: the
+    /// pace is what a run may be late by, an eighth of the default `settle`.
+    const PACE: Duration = Duration::from_millis(25);
+
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         let outcome = self.bind(r, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);

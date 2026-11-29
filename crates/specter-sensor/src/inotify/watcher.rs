@@ -39,6 +39,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Drain buffer size in bytes. Per `inotify(7)`, the per-event minimum is `sizeof(struct
 /// inotify_event) + NAME_MAX + 1` ≈ 273 bytes; 16 KiB drains a typical event burst in one `read()`
@@ -179,6 +180,12 @@ impl InotifyWatcher {
 }
 
 impl FsWatcher for InotifyWatcher {
+    /// inotify queues a record a change, merging one only into an equal record just before it
+    /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
+    /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
+    /// milliseconds, and read once a millisecond, never do.
+    const PACE: Duration = Duration::from_millis(1);
+
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         let outcome = self.bind(r, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);

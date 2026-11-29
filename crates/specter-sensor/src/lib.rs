@@ -20,6 +20,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 // Re-exported alongside the trait so the bin can name `WatcherEvent` and its variant payloads
 // (`OverflowScope`, `WatchFailure`) via one crate path. `OverflowScope` lives in `core` because the
@@ -181,6 +182,11 @@ pub enum WatcherEvent {
 /// }
 /// ```
 pub trait FsWatcher: Send + AsFd {
+    /// How long a reader may leave this watcher's queue unread while records keep arriving, and lose
+    /// none: a busy watcher is read once a pace, not at every record it raises. Zero: at every
+    /// record.
+    const PACE: Duration;
+
     /// Put `r`'s watch on what `path` names, registered for `events` — the slot's class union;
     /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found
     /// ([`WatchOutcome`]): the slot's watch kept on the name's object, or placed on it where the

@@ -14,10 +14,10 @@
 //! `Registry::deregister` for every static [`Source`](mio::event::Source) BEFORE the field-order
 //! drop reaches their owning fields. The discipline:
 //!
-//! 1. **`Drop::drop` runs first** — explicit `deregister` for the watcher fd, the config-watcher fd
-//!    (when present), and the signal pipe fd. Errors are best-effort (`NotFound` is benign on an
-//!    already-closed fd). The deregisters use the Poll's own registry, which is still live at this
-//!    point.
+//! 1. **`Drop::drop` runs first** — explicit `deregister` for the watcher fd (where its pace has
+//!    not taken it out of the poll), the config-watcher fd (when present), and the signal pipe fd.
+//!    Errors are best-effort (`NotFound` is benign on an already-closed fd). The deregisters use
+//!    the Poll's own registry, which is still live at this point.
 //! 2. **`signals`** drops — closes the [`SignalPipe`]'s read end and unregisters our handler chain
 //!    entries from `signal_hook_registry`. The registry's static handler table itself is
 //!    process-global and is not torn down by the unregister — other deliveries (e.g. test rigs
@@ -25,7 +25,8 @@
 //! 3. **`config_watcher`** drops (if present) — closes the kqueue / inotify fd that the config-side
 //!    watcher held.
 //! 4. **`watcher`** drops — closes the kqueue / inotify fd.
-//! 5. **`events`** and **`watcher_events`** drop — plain buffers; no resource implications.
+//! 5. **`events`**, **`watcher_events`** and **`watcher_wake`** drop — plain values; no resource
+//!    implications.
 //! 6. **`waker`** drops — releases the Reactor's `Arc<mio::Waker>` reference. Any external clones
 //!    still held in [`WakingSink`](crate::driver::WakingSink)s contribute the remaining refcount;
 //!    the underlying [`mio::Waker`] closes when the last clone drops. Placed BEFORE `poll` in field
@@ -81,7 +82,7 @@ use specter_sensor::{
 };
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::signals::SignalPipe;
 
@@ -128,6 +129,8 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     /// The watcher's drain buffer, reused: every poll drains the watcher, so a drain that finds the
     /// queue empty must cost no allocation. Empty between drains.
     watcher_events: Vec<WatcherEvent>,
+    /// Whether the watcher's descriptor is in the poll, or out of it while the watcher is busy.
+    watcher_wake: WatcherWake,
     /// Anchored [`WakeHandle`] — the Reactor IS the canonical owner; external wake-bearing sinks
     /// receive clones via [`Self::wake_handle`]. Carries one live `Arc<mio::Waker>` reference for
     /// the Reactor's lifetime, so no permutation of external [`super::WakingSink`] drops can take
@@ -145,6 +148,24 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     prober_response_rx: Receiver<Input>,
     /// Receiver for the actuator's wake'd channel. Drained on the `TOKEN_WAKER` arm.
     effect_complete_rx: Receiver<Input>,
+}
+
+/// What ends a poll for the watcher: its descriptor's edge, or, while drains keep reading records
+/// within a pace ([`FsWatcher::PACE`]) of one another, an instant. `until` is a pace after the last
+/// drain that read a record.
+///
+/// A lone record, and records further apart than a pace, wake the poll as they come; records closer
+/// than that cost a drain a pace, and one more that reads none once they stop. Every return of the
+/// poll drains the watcher, so no record waits past a pace.
+#[derive(Clone, Copy)]
+enum WatcherWake {
+    /// Its descriptor's edge. A drain that reads a record before `until` takes the descriptor out
+    /// of the poll; none has read one where `until` is none.
+    Edge { until: Option<Instant> },
+    /// An instant: the descriptor is out of the poll, which `until` bounds. A drain that reads a
+    /// record moves it a pace on, and the first at or after it that reads none puts the descriptor
+    /// back.
+    Paced { until: Instant },
 }
 
 /// Partitioned drain output of one [`Reactor::poll_and_drain`] call.
@@ -259,6 +280,7 @@ impl<W: FsWatcher> Reactor<W> {
             watcher,
             events: Events::with_capacity(64),
             watcher_events: Vec::new(),
+            watcher_wake: WatcherWake::Edge { until: None },
             waker,
             poll,
             prober_response_rx,
@@ -300,22 +322,24 @@ impl<W: FsWatcher> Reactor<W> {
     /// watcher whether or not it was ready, and return the partitioned drained state.
     ///
     /// `timeout` follows mio's convention: `None` blocks forever; `Some(Duration::ZERO)` polls once
-    /// non-blockingly; any positive duration is the upper wait bound.
+    /// non-blockingly; any positive duration is the upper wait bound. While the watcher is busy its
+    /// descriptor is out of the poll ([`WatcherWake`]), and `timeout` must not pass
+    /// [`Self::paced_until`].
     ///
     /// Every static-source drain helper is internally drain-to-empty. The mio reactor's
     /// edge-triggered convention REQUIRES drain-to-empty on every ready fd: a partial drain leaves
     /// kernel-side state non-empty, the next arrival can't transition empty→ non-empty, and the edge
     /// silently misses. Each `drain_*` helper loops internally until the underlying source reports
-    /// `WouldBlock` / `EAGAIN`.
+    /// none left.
     ///
     /// Listener and per-conn readiness are surfaced as flags / token vectors on the returned
     /// [`DrainedTick`]; the caller delegates to [`super::Hub`] for accept / per-conn drain.
     ///
     /// # Errors
     ///
-    /// Propagates [`io::Error`] from `poll.poll` or any drain that reports a non-`WouldBlock` syscall
-    /// error. The caller treats any error as terminal for the Reactor (mio errors here are
-    /// programmer-error / kernel-pressure).
+    /// Propagates [`io::Error`] from `poll.poll`, any drain that reports a non-`WouldBlock` syscall
+    /// error, or the watcher's registration in the poll. The caller treats any error as terminal
+    /// for the Reactor (mio errors here are programmer-error / kernel-pressure).
     pub(super) fn poll_and_drain(&mut self, timeout: Option<Duration>) -> io::Result<DrainedTick> {
         let mut out = DrainedTick::default();
         match self.poll.poll(&mut self.events, timeout) {
@@ -371,12 +395,13 @@ impl<W: FsWatcher> Reactor<W> {
         // be reaped, and the tick steps fs events before probe answers and completions, so every
         // note queued before a completion or an answer was taken above is stepped before it. Read
         // any earlier, a write queued in between would be stepped after the completion it preceded.
-        self.drain_watcher(&mut out)?;
+        let read = self.drain_watcher(&mut out)?;
+        self.pace_watcher(read)?;
         Ok(out)
     }
 
-    /// Drain the watcher fd to EAGAIN. Pushes each [`WatcherEvent`] into the matching [`DrainedTick`]
-    /// field.
+    /// Drain the watcher, pushing each [`WatcherEvent`] into the matching [`DrainedTick`] field.
+    /// Returns how many records it read.
     ///
     /// # Errors
     ///
@@ -384,7 +409,7 @@ impl<W: FsWatcher> Reactor<W> {
     /// — every drain error is structurally a syscall failure on the watcher fd. The caller
     /// ([`Self::poll_and_drain`]) propagates upward; the Reactor's caller treats any error as
     /// terminal.
-    fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
+    fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<usize> {
         let read = self.watcher.drain_ready(&mut self.watcher_events);
         // Partitioned before the result is read, so the buffer is empty again even after a failure.
         for ev in self.watcher_events.drain(..) {
@@ -397,8 +422,47 @@ impl<W: FsWatcher> Reactor<W> {
                 }
             }
         }
-        read.map(drop)
-            .map_err(|f| io::Error::other(format!("watcher drain failed: errno={}", f.errno())))
+        read.map_err(|f| io::Error::other(format!("watcher drain failed: errno={}", f.errno())))
+    }
+
+    /// Move the watcher's wake on after a drain that read `read` records ([`WatcherWake`]): its
+    /// descriptor leaves the poll at a record within a pace of the last, and comes back once a drain
+    /// at the bound reads none.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`io::Error`] from the descriptor's deregistration or registration; the wake is
+    /// then as it was.
+    fn pace_watcher(&mut self, read: usize) -> io::Result<()> {
+        let now = Instant::now();
+        let watcher_raw = self.watcher.as_fd().as_raw_fd();
+        self.watcher_wake = match (self.watcher_wake, read) {
+            (WatcherWake::Edge { until: Some(until) }, 1..) if now < until => {
+                self.poll.registry().deregister(&mut SourceFd(&watcher_raw))?;
+                WatcherWake::Paced { until: now + W::PACE }
+            }
+            (WatcherWake::Edge { .. }, 1..) => WatcherWake::Edge { until: Some(now + W::PACE) },
+            (WatcherWake::Paced { .. }, 1..) => WatcherWake::Paced { until: now + W::PACE },
+            (WatcherWake::Paced { until }, 0) if now >= until => {
+                self.poll.registry().register(
+                    &mut SourceFd(&watcher_raw),
+                    TOKEN_WATCHER,
+                    Interest::READABLE,
+                )?;
+                WatcherWake::Edge { until: Some(until) }
+            }
+            (wake, _) => wake,
+        };
+        Ok(())
+    }
+
+    /// Until when a busy watcher's descriptor is out of the poll: [`Self::poll_and_drain`]'s caller
+    /// bounds its poll by it.
+    pub(super) const fn paced_until(&self) -> Option<Instant> {
+        match self.watcher_wake {
+            WatcherWake::Paced { until } => Some(until),
+            WatcherWake::Edge { .. } => None,
+        }
     }
 
     /// Drain the config watcher fd to EAGAIN. Sets `out.config_event_pulse = true` if any substantive
@@ -485,19 +549,21 @@ impl<W: FsWatcher> Drop for Reactor<W> {
     /// Source against a fresh selector regardless.
     fn drop(&mut self) {
         let registry = self.poll.registry();
-        let watcher_raw = self.watcher.as_fd().as_raw_fd();
-        let _ = registry.deregister(&mut SourceFd(&watcher_raw));
+        if let WatcherWake::Edge { .. } = self.watcher_wake {
+            let watcher_raw = self.watcher.as_fd().as_raw_fd();
+            let _ = registry.deregister(&mut SourceFd(&watcher_raw));
+        }
         if let Some(cw) = self.config_watcher.as_mut() {
             let cw_raw = cw.as_fd().as_raw_fd();
             let _ = registry.deregister(&mut SourceFd(&cw_raw));
         }
         let signal_raw = self.signals.as_fd().as_raw_fd();
         let _ = registry.deregister(&mut SourceFd(&signal_raw));
-        // Field-order drop (signals → config_watcher → watcher → events → watcher_events → waker →
-        // poll → receivers) runs after this method returns. The `waker` field's drop releases the
-        // Reactor's [`Arc<mio::Waker>`] reference while the Poll is still alive — matching mio's
-        // "Source dies before Selector" convention (see the module rustdoc's "Lifetime anchoring"
-        // section for the load-bearing cross-platform rationale).
+        // Field-order drop (signals → config_watcher → watcher → events → watcher_events →
+        // watcher_wake → waker → poll → receivers) runs after this method returns. The `waker`
+        // field's drop releases the Reactor's [`Arc<mio::Waker>`] reference while the Poll is still
+        // alive — matching mio's "Source dies before Selector" convention (see the module rustdoc's
+        // "Lifetime anchoring" section for the load-bearing cross-platform rationale).
     }
 }
 
@@ -518,7 +584,7 @@ mod tests {
         ClassSet, CorrelationId, DedupKey, EffectCompletion, EffectOutcome, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, WatchFailure, WatchOutcome,
     };
-    use specter_sensor::testkit::MockFsWatcher;
+    use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
     use std::os::fd::BorrowedFd;
     use std::path::Path;
     use std::sync::Arc;
@@ -668,6 +734,8 @@ mod tests {
     }
 
     impl FsWatcher for ReadAfterChannels {
+        const PACE: Duration = MockFsWatcher::PACE;
+
         fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
             self.inner.watch(r, path, events)
         }
@@ -732,5 +800,74 @@ mod tests {
         assert_eq!(drained.probe_responses.len(), 1);
         assert_eq!(drained.effect_completions.len(), 1);
         assert_eq!(reactor.watcher_mut().reads, [(true, true)]);
+    }
+
+    /// A reactor over a [`PacedMockFsWatcher`], its descriptor on its edge.
+    fn paced() -> Reactor<PacedMockFsWatcher> {
+        let signals = register_signal_handlers().expect("signal pipe init");
+        let (_prober_tx, prober_rx) = unbounded::<Input>();
+        let (_effect_tx, effect_rx) = unbounded::<Input>();
+        Reactor::new(PacedMockFsWatcher::default(), None, signals, prober_rx, effect_rx)
+            .expect("reactor init")
+    }
+
+    /// Queue a record on `reactor`'s watcher.
+    fn record(reactor: &mut Reactor<PacedMockFsWatcher>) {
+        reactor.watcher_mut().0.inject(ResourceId::default(), FsEvent::Changed(ClassSet::CONTENT));
+    }
+
+    /// Poll `reactor` for `timeout` at most: the events its watcher's drain made, and how long the
+    /// poll took.
+    fn timed_poll(
+        reactor: &mut Reactor<PacedMockFsWatcher>, timeout: Duration,
+    ) -> (usize, Duration) {
+        let start = Instant::now();
+        let read = reactor.poll_and_drain(Some(timeout)).expect("poll").fs_events.len();
+        (read, start.elapsed())
+    }
+
+    /// A lone record ends the poll at once and leaves the watcher on its edge, and so does one a
+    /// pace after it: records further apart than a pace are read as they come.
+    #[test]
+    fn records_a_pace_apart_leave_the_watcher_on_its_edge() {
+        let mut reactor = paced();
+        for _ in 0..2 {
+            record(&mut reactor);
+            let (read, took) = timed_poll(&mut reactor, Duration::from_secs(5));
+            assert!(read == 1 && took < Duration::from_millis(500), "{read} after {took:?}");
+            assert_eq!(reactor.paced_until(), None, "the record took no bound");
+            std::thread::sleep(PacedMockFsWatcher::PACE);
+        }
+    }
+
+    /// A record within a pace of the last takes the watcher's descriptor out of the poll: a record
+    /// queued then ends no poll, and the poll's return reads it and moves the bound on. A drain that
+    /// reads none keeps the descriptor out until the bound has passed, and then puts it back.
+    #[test]
+    fn records_within_a_pace_take_the_watcher_out_of_the_poll_until_its_bound_reads_none() {
+        let pace = PacedMockFsWatcher::PACE;
+        let mut reactor = paced();
+        for _ in 0..2 {
+            record(&mut reactor);
+            let (read, took) = timed_poll(&mut reactor, Duration::from_secs(5));
+            assert!(read == 1 && took < Duration::from_millis(500), "{read} after {took:?}");
+        }
+        let until = reactor.paced_until().expect("the second record took the watcher out");
+
+        record(&mut reactor);
+        let (read, took) = timed_poll(&mut reactor, pace / 4);
+        assert!(took >= pace / 5, "the record ended the poll after {took:?}");
+        assert_eq!(read, 1, "the poll's return read the record");
+        let moved = reactor.paced_until().expect("the watcher is still out");
+        assert!(moved > until, "the bound moved on");
+
+        assert_eq!(timed_poll(&mut reactor, Duration::ZERO).0, 0);
+        assert_eq!(reactor.paced_until(), Some(moved), "a drain before the bound kept it out");
+
+        assert_eq!(timed_poll(&mut reactor, moved.saturating_duration_since(Instant::now())).0, 0);
+        assert_eq!(reactor.paced_until(), None, "the bound's drain, reading none, put it back");
+        record(&mut reactor);
+        let (read, took) = timed_poll(&mut reactor, Duration::from_secs(5));
+        assert!(read == 1 && took < Duration::from_millis(500), "{read} after {took:?}");
     }
 }

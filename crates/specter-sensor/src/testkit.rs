@@ -26,7 +26,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The stat a bind answers with at a path no test served.
 ///
@@ -186,6 +186,10 @@ impl Default for MockFsWatcher {
 }
 
 impl FsWatcher for MockFsWatcher {
+    /// Read at every record: a reactor steps each injection as it comes ([`PacedMockFsWatcher`] paces
+    /// one).
+    const PACE: Duration = Duration::ZERO;
+
     /// A slot the mock holds is kept, any other placed, each with the stat served for its path; an
     /// answer a test set for this call overrides it.
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
@@ -244,6 +248,33 @@ impl FsWatcher for MockFsWatcher {
 impl AsFd for MockFsWatcher {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.read_fd.as_fd()
+    }
+}
+
+/// [`MockFsWatcher`], paced: its [`FsWatcher::PACE`] is long enough that the records a test injects
+/// back to back fall within one pace.
+#[derive(Debug, Default)]
+pub struct PacedMockFsWatcher(pub MockFsWatcher);
+
+impl FsWatcher for PacedMockFsWatcher {
+    const PACE: Duration = Duration::from_millis(100);
+
+    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.0.watch(r, path, events)
+    }
+
+    fn unwatch(&mut self, r: ResourceId) {
+        self.0.unwatch(r);
+    }
+
+    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+        self.0.drain_ready(out)
+    }
+}
+
+impl AsFd for PacedMockFsWatcher {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 

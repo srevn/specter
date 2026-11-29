@@ -35,7 +35,8 @@ use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach, attach_returning, attach_seeded, drain_due,
     pid_of, pre_place_dir, rebase_post_fire_to_idle, seed_to_idle, verify,
 };
-use specter_sensor::testkit::{MockFsWatcher, MockProber};
+use specter_sensor::FsWatcher;
+use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::net::UnixStream;
@@ -61,8 +62,8 @@ fn dummy_meta() -> FileMeta {
 ///
 /// Field order is the drop order — the driver (owning the Hub and Reactor) drops before `_tmp`, so
 /// the listener fd closes before the tempdir reaps the socket file.
-struct TestRig {
-    driver: EngineDriver<MockFsWatcher>,
+struct TestRig<W: FsWatcher = MockFsWatcher> {
+    driver: EngineDriver<W>,
     /// Held so the actuator-thread side of the bundle survives — `ActuatorIO::pair` returns the
     /// consumer halves here; without holding them, the driver's `effects_tx` senders would observe
     /// Disconnected on the first `try_send`.
@@ -97,17 +98,21 @@ struct TestRig {
     _tmp: tempfile::TempDir,
 }
 
-/// Build a [`TestRig`] for the supplied config + config_path. Every kernel-side resource is freshly
-/// allocated per call: a bound `UnixListener`, a fresh `mio::Poll` (via [`Reactor::new`]), the Hub's
-/// `Registry` clone (via [`Reactor::registry_clone`]), a [`WakeHandle`] clone (via
-/// [`Reactor::wake_handle`]), a fresh `Signals` iterator, two unbounded crossbeam channels for the
-/// wake'd Input streams, and a fresh `MockFsWatcher` with its socketpair-backed readiness substrate.
+/// [`rig_with`] a fresh `MockFsWatcher`, with its socketpair-backed readiness substrate.
 fn rig_for(config: Config, config_path: PathBuf) -> TestRig {
+    rig_with(MockFsWatcher::new(), config, config_path)
+}
+
+/// Build a [`TestRig`] over `watcher` for the supplied config + config_path. Every other kernel-side
+/// resource is freshly allocated per call: a bound `UnixListener`, a fresh `mio::Poll` (via
+/// [`Reactor::new`]), the Hub's `Registry` clone (via [`Reactor::registry_clone`]), a [`WakeHandle`]
+/// clone (via [`Reactor::wake_handle`]), a fresh `Signals` iterator, and two unbounded crossbeam
+/// channels for the wake'd Input streams.
+fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let socket_path = tmp.path().join("specter-test.sock");
     let listener =
         std::os::unix::net::UnixListener::bind(&socket_path).expect("bind tmp ipc socket");
-    let watcher = MockFsWatcher::new();
     let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
     let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded::<Input>();
     let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded::<Input>();
@@ -152,7 +157,7 @@ fn rig_for(config: Config, config_path: PathBuf) -> TestRig {
     }
 }
 
-impl TestRig {
+impl<W: FsWatcher> TestRig<W> {
     /// Borrow the effect-complete sender for test injection. Panics if the sender has already been
     /// taken via [`Self::drop_effect_complete_tx`].
     fn effect_complete_tx(&self) -> &Sender<Input> {
@@ -3350,6 +3355,27 @@ fn fs_event_and_effect_complete_both_drain_in_one_tick() {
     arm_zero_timeout(&mut rig);
     let outcome = rig.driver.tick();
     assert_eq!(outcome, TickOutcome::Continue);
+}
+
+// ============================================================
+// A busy watcher's pace bounds the poll
+// ============================================================
+
+/// A watcher whose records come within a pace of one another bounds the driver's poll by its pace,
+/// though nothing else is due: the tick reads it at the bound.
+#[test]
+fn a_busy_watcher_bounds_the_drivers_poll_by_its_pace() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let config = Config::from_str("").expect("empty config parses");
+    let mut rig = rig_with(PacedMockFsWatcher::default(), config, tmp.path().join("specter.toml"));
+    assert_eq!(rig.driver.compute_block_timeout(Instant::now()), None, "nothing is due");
+    for _ in 0..2 {
+        let content = FsEvent::Changed(ClassSet::CONTENT);
+        rig.driver.reactor.watcher_mut().0.inject(ResourceId::default(), content);
+        assert_eq!(rig.driver.tick(), TickOutcome::Continue);
+    }
+    let timeout = rig.driver.compute_block_timeout(Instant::now());
+    assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
 }
 
 // ============================================================
