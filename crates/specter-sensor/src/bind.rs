@@ -1,10 +1,11 @@
-//! What both backends' binds share: the stat of what a descriptor is on, and the answers a bind gives
-//! where it places no watch.
+//! What both backends' binds share: the stat of what a descriptor is on, the look at its name once
+//! a watch is registered through it, and the answers a bind gives where it places no watch.
 
 use crate::{WatchFailure, WatchFailureExt, uninterrupted};
-use specter_core::{EntryStat, WatchOutcome};
+use specter_core::{EntryStat, FsIdentity, WatchOutcome};
 use std::fs::{File, Metadata};
 use std::io;
+use std::path::Path;
 
 /// What a watch is on. A bind puts one on a regular file or a directory and on nothing else, so no
 /// other kind reaches a translator or a normalizer.
@@ -59,11 +60,37 @@ fn watchable(meta: io::Result<Metadata>) -> Result<EntryStat, WatchOutcome> {
     EntryStat::from_metadata(&meta.map_err(|e| unbound(&e))?).ok_or(UNWATCHABLE_KIND)
 }
 
+/// The stat a watch just registered through `file`, its flags picked for `kind`, answers with: that
+/// of the object `file` is on, where it is of `kind` and `path` still holds it once the registration
+/// stands. The name was resolved before the registration stood, and a change of hands in between is
+/// no change the registration reports: where the name holds another object, or none, the object the
+/// bind found has left it.
+pub(crate) fn placed(file: &File, path: &Path, kind: Kind) -> Result<EntryStat, WatchOutcome> {
+    let stat = stat(file)?;
+    if Kind::of(stat) == kind && names(path, stat.fs_id()).map_err(|e| failed(&e))? {
+        Ok(stat)
+    } else {
+        Err(WatchOutcome::Vanished)
+    }
+}
+
+/// Whether `path` holds the object `id`, looked at without following it. A name that holds nothing
+/// holds no object.
+fn names(path: &Path, id: FsIdentity) -> io::Result<bool> {
+    match uninterrupted(|| std::fs::symlink_metadata(path)) {
+        Ok(meta) => Ok(FsIdentity::from_metadata(&meta) == id),
+        Err(e) if absent(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{failed, unbound};
-    use specter_core::{WatchFailure, WatchOutcome};
+    use super::{Kind, failed, placed, unbound};
+    use specter_core::{EntryStat, WatchFailure, WatchOutcome};
+    use std::fs::{self, File};
     use std::io;
+    use std::os::unix::fs::PermissionsExt;
 
     /// A read of the bind's name that finds nothing there answers so, and one the name refused fails
     /// with what it met. A registration reads no name: even its `ENOENT` fails.
@@ -80,5 +107,47 @@ mod tests {
         let registration = failed(&io::Error::from_raw_os_error(libc::ENOENT));
         let met = WatchOutcome::Failed(WatchFailure::Invariant { errno: libc::ENOENT });
         assert_eq!(registration, met);
+    }
+
+    /// A registration is placed where its name still holds what it is on, an object of the kind its
+    /// flags were picked for. Where the name holds nothing or another object, or the descriptor is
+    /// on another kind, the object the bind found has left the name.
+    #[test]
+    fn a_registration_is_placed_only_where_its_name_still_holds_its_object() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f");
+        fs::write(&path, "x").unwrap();
+        let file = File::open(&path).unwrap();
+
+        let held = placed(&file, &path, Kind::File);
+        assert!(matches!(held, Ok(EntryStat::File { .. })), "{held:?}");
+        let other_kind = placed(&file, &path, Kind::Dir);
+        assert_eq!(other_kind, Err(WatchOutcome::Vanished), "flags picked for another kind");
+
+        fs::rename(&path, tmp.path().join("g")).unwrap();
+        let nothing = placed(&file, &path, Kind::File);
+        assert_eq!(nothing, Err(WatchOutcome::Vanished), "nothing at the name");
+
+        fs::write(&path, "y").unwrap();
+        let another = placed(&file, &path, Kind::File);
+        assert_eq!(another, Err(WatchOutcome::Vanished), "another object at the name");
+    }
+
+    /// A closing look the name refuses fails with what it met: the bind cannot tell the name's
+    /// object, so it does not say the object left.
+    #[test]
+    fn a_closing_look_the_name_refuses_fails_with_what_it_met() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("f");
+        fs::write(&path, "x").unwrap();
+        let file = File::open(&path).unwrap();
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = placed(&file, &path, Kind::File);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let met = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EACCES });
+        assert_eq!(refused, Err(met));
     }
 }

@@ -185,10 +185,11 @@ pub enum WatcherEvent {
 pub trait FsWatcher: Send + AsFd {
     /// Put `r`'s watch on what `path` names, registered for `events` — the slot's class union;
     /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found
-    /// ([`WatchOutcome`]): the slot's watch kept on the name's object, or placed on it, letting go
-    /// of one on an object the name no longer holds, each with the stat taken once the registration
-    /// stood; nothing at the name; or what the install met. On anything but a placed watch the slot
-    /// keeps exactly what it held.
+    /// ([`WatchOutcome`]): the slot's watch kept on the name's object, or placed on it where the
+    /// name still holds it once the registration stands, letting go of one on an object the name no
+    /// longer holds, each with the stat taken once the registration stood; the name found holding
+    /// nothing, or another object since the bind resolved it; or what the install met. On anything
+    /// but a placed watch the slot keeps exactly what it held.
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome;
 
     /// Remove a watch. Idempotent on stale ids. The sensor releases its kernel-level registration

@@ -353,16 +353,17 @@ impl WatchOp {
 /// What the sensor found when it put a slot's watch on a name: a watch op's answer.
 ///
 /// A kept or placed watch's stat is taken once its registration stands: a change to its object after
-/// it is the kernel's to report, and one before it shows in the stat. The name is resolved before
-/// the registration stands, so a rename or removal at the name in between shows in neither.
+/// it is the kernel's to report, and one before it shows in the stat.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum WatchOutcome {
     /// The slot's watch already stood on the name's object.
     Kept(EntryStat),
-    /// A watch was registered on the name's object: the slot held none, or one on an object the name
-    /// no longer holds, which was let go for it.
+    /// A watch was registered on the name's object, which the name still held once the registration
+    /// stood: the slot held none, or one on an object the name no longer holds, which was let go
+    /// for it.
     Placed(EntryStat),
-    /// Nothing is at the name. The slot keeps whatever it held.
+    /// The name does not hold the object the bind found there: nothing is at it, or another object
+    /// took it before the bind's registration stood. The slot keeps whatever it held.
     Vanished,
     /// The watch could not be put on the name. The slot keeps whatever it held.
     Failed(WatchFailure),

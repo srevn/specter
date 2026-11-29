@@ -65,8 +65,9 @@ impl KqueueWatcher {
     /// Put `r`'s watch on what `path` names. Where the slot holds a descriptor, the name is looked
     /// at first: on the object the descriptor is on, the watch is kept, and registered again only
     /// where its fflags moved. Otherwise the name's object is opened and registered, and the
-    /// descriptor the slot held is let go for it. Where the bind places no watch, the slot keeps
-    /// what it held, and a new descriptor closes.
+    /// descriptor the slot held is let go for it where the name still holds that object once the
+    /// registration stands ([`bind::placed`]). Where the bind places no watch, the slot keeps what
+    /// it held, and a new descriptor closes.
     fn bind(
         &mut self, r: ResourceId, path: &Path, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -88,7 +89,7 @@ impl KqueueWatcher {
         let kind = Kind::of(bind::stat(&file)?);
         let fflags = translate::class_set_to_fflags(events, kind);
         register(&self.kq, file.as_fd(), r, fflags)?;
-        let stat = bind::stat(&file)?;
+        let stat = bind::placed(&file, path, kind)?;
         tracing::debug!(
             ?r,
             ?path,

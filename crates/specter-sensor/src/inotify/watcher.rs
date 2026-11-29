@@ -123,9 +123,9 @@ impl InotifyWatcher {
     /// Put `r`'s watch on what `path` names. The watch descriptor the add hands back says what the
     /// name holds: the slot's own is the inode the slot watches, kept, its mask replaced; another
     /// slot's is a second link to that slot's inode, refused, with that slot's mask given back; a
-    /// new one is placed once its stat is taken, and a watch the slot held on another inode is let
-    /// go for it. Where the bind places no watch, the slot keeps the watch it held, and a new one
-    /// goes.
+    /// new one is placed where the name still holds its inode once the add stands ([`bind::placed`]),
+    /// and a watch the slot held on another inode is let go for it. Where the bind places no watch,
+    /// the slot keeps the watch it held, and a new one goes.
     fn bind(
         &mut self, r: ResourceId, path: &Path, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -153,7 +153,7 @@ impl InotifyWatcher {
                 self.give_mask_back(other, wd, file.as_fd());
                 Err(WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST }))
             }
-            None => match bind::stat(&file) {
+            None => match bind::placed(&file, path, kind) {
                 Ok(stat) => {
                     self.by_wd.insert(wd, r);
                     if let Some(held) = self.by_resource.insert(r, InotifyEntry { wd, mask, kind })
