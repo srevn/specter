@@ -17,7 +17,7 @@ use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
-use crate::transitions::ParkNarration;
+use crate::transitions::{Driven, ParkNarration};
 use compact_str::format_compact;
 // Only the inline test module names `CompactString`, reaching it via `use super::*`; gating keeps
 // the lib build warning-free.
@@ -331,15 +331,14 @@ impl Engine {
             ProfileOrigin::Fresh => self.seed_at_anchor(profile_id, entry.into(), now, out),
             ProfileOrigin::Existing(join) => {
                 self.join_profile(profile_id, join, now, out);
-                if entry == MintEntry::Appeared {
-                    self.drive_burst(
-                        profile_id,
-                        terminus,
-                        &path,
-                        FsEvent::StructureChanged,
-                        now,
-                        out,
-                    );
+                if entry == MintEntry::Appeared
+                    && self.drive_burst(profile_id, terminus, &path, now, out) == Driven::Folded
+                {
+                    out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
+                        profile: profile_id,
+                        resource: terminus,
+                        event: FsEvent::StructureChanged,
+                    });
                 }
             }
         }

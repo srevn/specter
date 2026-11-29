@@ -194,7 +194,13 @@ impl Engine {
                 // or terminal at a covered descendant whose class matches: drive the burst forward.
                 // Descendant terminal events drive the burst; the next probe response reconciles
                 // the slot via the diff-against-prior pass.
-                self.drive_burst(profile_id, resource, &event_path, event, now, out);
+                if self.drive_burst(profile_id, resource, &event_path, now, out) == Driven::Folded {
+                    out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
+                        profile: profile_id,
+                        resource,
+                        event,
+                    });
+                }
             }
         }
     }
@@ -1218,29 +1224,28 @@ impl Engine {
             .collect()
     }
 
-    /// Start a new burst (Seed if no baseline yet, Standard if baseline established); pre-fire
-    /// `Active` → fold the event through `event_drives_batching` (notes into `dirty`, emits a Cancel
-    /// iff a probe was in flight, arms a fresh settle timer); post-fire `Active` (`Awaiting` /
-    /// `Rebasing`) → defer it via `absorb_event_into_fire_tail`.
+    /// Name the entry at `resource` (`path`) for `profile_id`'s next read, as what the Profile is
+    /// doing takes it: at rest a burst opens on it — Seed if no baseline yet, Standard if one is
+    /// established; pre-fire `Active` folds it through `event_drives_batching` (notes into `dirty`,
+    /// emits a Cancel iff a probe was in flight, arms a fresh settle timer); post-fire `Active`
+    /// (`Awaiting` / `Rebasing`) defers it via `absorb_event_into_fire_tail`. Each caller narrates
+    /// its own cause, by where the entry went.
     ///
     /// Pre-fire, `dirty` is the single accumulator — its captured paths both derive the probe scope
     /// (their component-LCA, resolved to a live id) and are projected to the `Chains` proof
-    /// obligation at the emission choke. The post-fire absorb notes `(event_resource, event_path)`
-    /// into the post-fire `dirty` (the fire-tail residual): the next `WholeSubtree` rebase read
-    /// re-observes it by construction (that obligation never mtime-skips), and a non-empty residual
-    /// restarts a fresh Standard burst instead of finishing to Idle — the post-command self-trigger
-    /// guard.
+    /// obligation at the emission choke. The post-fire absorb notes `(resource, path)` into the
+    /// post-fire `dirty` (the fire-tail residual): the next `WholeSubtree` rebase read re-observes
+    /// it by construction (that obligation never mtime-skips), and a non-empty residual restarts a
+    /// fresh Standard burst instead of finishing to Idle — the post-command self-trigger guard.
     ///
-    /// `event` is threaded purely for the `EventAbsorbedByFireTail` diagnostic so the operator can
-    /// correlate logs to the deferred FsEvent. The "no baseline → Seed" branch handles the degenerate
-    /// post-`Vanished` Idle state (`current.is_none()`): a Standard burst with no baseline cannot
-    /// dispatch a stability verdict.
+    /// The "no baseline → Seed" branch handles the degenerate post-`Vanished` Idle state
+    /// (`current.is_none()`): a Standard burst with no baseline cannot dispatch a stability verdict.
     pub(crate) fn drive_burst(
-        &mut self, profile_id: ProfileId, event_resource: ResourceId, event_path: &Arc<Path>,
-        event: FsEvent, now: Instant, out: &mut StepOutput,
-    ) {
+        &mut self, profile_id: ProfileId, resource: ResourceId, path: &Arc<Path>, now: Instant,
+        out: &mut StepOutput,
+    ) -> Driven {
         let Some(p) = self.profiles.get(profile_id) else {
-            return;
+            return Driven::Dropped;
         };
         match p.state() {
             ProfileState::Idle => {
@@ -1255,41 +1260,32 @@ impl Engine {
                 // — "is the anchor absent ⇒ loss-recovery candidate?" — and correctly stays
                 // `current_is_some()`.)
                 if p.baseline_is_some() {
-                    self.start_standard_burst(profile_id, event_resource, event_path, now, out);
+                    self.start_standard_burst(profile_id, resource, path, now, out);
                 } else {
-                    // Thread the triggering FsEvent into the Seed's provenance so an isolated
-                    // post-recovery change (Idle+!baseline reached via the `Abandon` ceiling
-                    // terminal) is witnessed — symmetric with `start_standard_burst`.
-                    self.start_seed_burst(
-                        profile_id,
-                        Some((event_resource, Arc::clone(event_path))),
-                        now,
-                        out,
-                    );
+                    // Thread the named entry into the Seed's provenance so an isolated post-recovery
+                    // change (Idle+!baseline reached via the `Abandon` ceiling terminal) is witnessed
+                    // — symmetric with `start_standard_burst`.
+                    self.start_seed_burst(profile_id, Some((resource, Arc::clone(path))), now, out);
                 }
+                Driven::Opened
             }
             // The post-fire absorb arm is *the* typed-disjoint path from the pre-fire
-            // `event_drives_batching` arm: noting into `dirty` and emitting `EventAbsorbedByFireTail`
-            // belongs to `PostFireBurst` alone, and the helper owns the mutation in `burst.rs` so
-            // `transitions.rs` never reaches for burst internals.
+            // `event_drives_batching` arm: noting into `dirty` belongs to `PostFireBurst` alone,
+            // and the helper owns the mutation in `burst.rs` so `transitions.rs` never reaches for
+            // burst internals.
             ProfileState::Active(ActiveBurst::PostFire(_), _) => {
-                self.absorb_event_into_fire_tail(
-                    profile_id,
-                    event_resource,
-                    event_path,
-                    event,
-                    now,
-                    out,
-                );
+                self.absorb_event_into_fire_tail(profile_id, resource, path, now, out);
+                Driven::Folded
             }
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
-                self.event_drives_batching(profile_id, event_resource, event_path, now, out);
+                self.event_drives_batching(profile_id, resource, path, now, out);
+                Driven::Joined
             }
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
             // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
             // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
             // route to the recovery arm instead). Defensive no-ops.
-            ProfileState::Pending(_) | ProfileState::Parked => {}
+            ProfileState::Pending(_) | ProfileState::Parked => Driven::Dropped,
         }
     }
 
@@ -2766,6 +2762,19 @@ impl Engine {
             self.start_pending_recovery(pid, out);
         }
     }
+}
+
+/// Where [`Engine::drive_burst`] put a named entry — what the Profile was doing decided it.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(crate) enum Driven {
+    /// At rest: a burst opened on it.
+    Opened,
+    /// A pre-fire burst took it in.
+    Joined,
+    /// A command runs: the fire tail took it in, for the read after the run.
+    Folded,
+    /// No burst can take it: the Profile is gone, or holds no anchor.
+    Dropped,
 }
 
 /// Whether a park entry narrates. Threaded into [`Engine::park_profile`] (and through

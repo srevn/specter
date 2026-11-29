@@ -92,9 +92,8 @@ use crate::Engine;
 use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, Diagnostic, DirSnapshot,
-    DirtyProvenance, FsEvent, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile,
-    ProfileId, ProfileState, ReapTrigger, ResourceId, ResourceKind, Run, StepOutput, TimerId,
-    TimerKind, Tree,
+    DirtyProvenance, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileId,
+    ProfileState, ReapTrigger, ResourceId, ResourceKind, Run, StepOutput, TimerId, TimerKind, Tree,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -1267,11 +1266,11 @@ impl Engine {
     /// `event_drives_batching` follows on the Batching side — the two halves of the mirror are now
     /// structurally symmetric.
     ///
-    /// `event` is threaded purely for the diagnostic so an operator can correlate logs to the
-    /// deferred FsEvent.
+    /// What it absorbs is an entry named while the command runs — by an event, or by a bind that
+    /// found it not as read; its caller narrates which.
     pub(crate) fn absorb_event_into_fire_tail(
         &mut self, profile_id: ProfileId, event_resource: ResourceId, event_path: &Arc<Path>,
-        event: FsEvent, now: Instant, out: &mut StepOutput,
+        now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::AbsorbEventIntoFireTail, out) {
             return;
@@ -1283,11 +1282,6 @@ impl Engine {
             // An absorbed in-mask event explains the rebase loop's sample motion — the mask-blindspot
             // streak breaks, mirroring `event_drives_batching`'s pre-fire reset.
             post.retry_streak = 0;
-            out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
-                profile: profile_id,
-                resource: event_resource,
-                event,
-            });
         }
     }
 
