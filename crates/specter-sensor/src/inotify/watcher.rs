@@ -200,6 +200,11 @@ impl FsWatcher for InotifyWatcher {
         }
     }
 
+    /// A slot whose watch another took is owed its departure ([`Watches::place`]).
+    fn owes(&self) -> bool {
+        self.watches.owes()
+    }
+
     /// Loops on [`ffi::read_inotify`] (which under `IN_NONBLOCK` returns `Ok(0)` on an empty queue)
     /// until the kernel signals `EAGAIN`, gathering each watch's records: the kernel merges no
     /// records of two files, so one drain can read thousands of one watch's.

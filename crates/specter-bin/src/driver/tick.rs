@@ -224,16 +224,16 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Two cases:
     /// - **No deadline armed**: `None` — mio blocks until any Source readies.
-    /// - **Deadline armed (an engine timer, the settle expiry, the listener's pause, the watcher's
-    ///   pace)**: the `min` of the active deadlines, clamped to a non-negative duration from `now`.
-    ///   `saturating_duration_since` returns `ZERO` if the deadline already elapsed — the next poll
-    ///   is non-blocking, and the body's drain pass acts on it immediately.
+    /// - **Deadline armed (an engine timer, the settle expiry, the listener's pause, a drain the
+    ///   watcher is due)**: the `min` of the active deadlines, clamped to a non-negative duration
+    ///   from `now`. `saturating_duration_since` returns `ZERO` if the deadline already elapsed —
+    ///   the next poll is non-blocking, and the body's drain pass acts on it immediately.
     pub(super) fn compute_block_timeout(&self, now: Instant) -> Option<Duration> {
         [
             self.engine.next_deadline(),
             self.config_settle_until,
             self.ipc.paused_until(),
-            self.reactor.paced_until(),
+            self.reactor.watcher_due(now),
         ]
         .into_iter()
         .flatten()

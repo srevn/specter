@@ -86,6 +86,11 @@ impl Watches {
         Some(held.wd)
     }
 
+    /// Whether a slot is owed a departure.
+    pub(super) const fn owes(&self) -> bool {
+        !self.owed.is_empty()
+    }
+
     /// The slots owed a departure since this was last asked, each once.
     pub(super) fn take_owed(&mut self) -> impl Iterator<Item = ResourceId> + '_ {
         self.owed.drain(..)

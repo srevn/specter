@@ -123,8 +123,8 @@ pub enum WatcherEvent {
     Overflow { scope: OverflowScope },
 }
 
-/// Single-owner filesystem watcher. Its three calls are the whole of its protocol: no call silences
-/// a standing watch, and whether an event counts is the engine's to decide.
+/// Single-owner filesystem watcher. Its calls are the whole of its protocol: no call silences a
+/// standing watch, and whether an event counts is the engine's to decide.
 ///
 /// `Send + AsFd`. One thread at a time owns the watcher and drives every [`watch`](FsWatcher::watch)
 /// / [`unwatch`](FsWatcher::unwatch) / [`drain_ready`](FsWatcher::drain_ready) call. The `Send` bound
@@ -148,7 +148,8 @@ pub enum WatcherEvent {
 /// - **Readability ⇒ events queued.** The kernel must mark the fd readable iff at least one record
 ///   is queued for delivery via [`drain_ready`](FsWatcher::drain_ready). A spurious wake (readable,
 ///   drain returns no events) is permitted but should be rare; a missed wake (events queued, fd stays
-///   non-readable) silently strands the records.
+///   non-readable) silently strands the records. An event the watcher makes itself, inside
+///   [`watch`](FsWatcher::watch), raises no record: [`owes`](FsWatcher::owes) says one is held.
 /// - **Edge-triggered support.** Reactors register with edge semantics (`Interest::READABLE`); the
 ///   fd must transition from "drained" to "non-drained" via the kernel's internal queue state on
 ///   every fresh event arrival. [`drain_ready`](FsWatcher::drain_ready)'s drain-to-empty discipline
@@ -202,6 +203,11 @@ pub trait FsWatcher: Send + AsFd {
     /// closed fd; inotify: events queued on the soon-to-be-reaped wd before `IN_IGNORED`) are
     /// sensor-internal and never cross the trait boundary.
     fn unwatch(&mut self, r: ResourceId);
+
+    /// Whether the watcher holds an event of its own making, which no record announces: what a
+    /// [`watch`](Self::watch) found of another slot, handed over by the next
+    /// [`drain_ready`](Self::drain_ready).
+    fn owes(&self) -> bool;
 
     /// Read every record queued on the kqueue or inotify fd, until the kernel has none left
     /// (`EAGAIN`, or a `kevent(2)` that fills less than its buffer), and push the [`WatcherEvent`]s

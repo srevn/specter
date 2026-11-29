@@ -67,6 +67,9 @@ pub struct MockFsWatcher {
     /// [`WatcherEvent::Overflow`] **after** the per-resource events. Tests use this to exercise the
     /// bin's overflow-routing path without wiring a real inotify backend.
     pub queued_overflow: Vec<OverflowScope>,
+    /// Events the mock owes, as a backend owes what a `watch` found of another slot: handed over
+    /// first at the next `drain_ready`, announced by no readiness byte ([`Self::owe`]).
+    pub owed: Vec<(ResourceId, FsEvent)>,
     /// Set by [`Self::answer_next_watch`]: what the next `watch()` calls answer, in turn, each
     /// consumed by the call it answers.
     pub answers: VecDeque<WatchOutcome>,
@@ -101,6 +104,7 @@ impl MockFsWatcher {
             installed: SecondaryMap::new(),
             queued_events: Vec::new(),
             queued_overflow: Vec::new(),
+            owed: Vec::new(),
             answers: VecDeque::new(),
             stats: BTreeMap::new(),
             read_fd,
@@ -127,6 +131,12 @@ impl MockFsWatcher {
     pub fn inject_overflow(&mut self, scope: OverflowScope) {
         self.queued_overflow.push(scope);
         self.bump_fd();
+    }
+
+    /// Owe `ev` at `r`: the next `drain_ready` hands it over first, and no readiness byte announces
+    /// it.
+    pub fn owe(&mut self, r: ResourceId, ev: FsEvent) {
+        self.owed.push((r, ev));
     }
 
     /// Have the next `watch` call no answer is set for yet answer `outcome`, holding the slot only
@@ -213,6 +223,10 @@ impl FsWatcher for MockFsWatcher {
         self.installed.remove(r);
     }
 
+    fn owes(&self) -> bool {
+        !self.owed.is_empty()
+    }
+
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
         // 1. Drain the readiness substrate to empty. Edge-triggered reactors require this: leaving
         //    residual bytes strands the next event behind a missing not-readable→readable edge.
@@ -235,7 +249,9 @@ impl FsWatcher for MockFsWatcher {
                 Err(_) => break,
             }
         }
-        // 2. Drain queued events, each injection a record read.
+        // 2. Hand over what the mock owes, then drain queued events, each injection a record read.
+        let owed = std::mem::take(&mut self.owed);
+        out.extend(owed.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }));
         let fs = std::mem::take(&mut self.queued_events);
         let overflow = std::mem::take(&mut self.queued_overflow);
         let read = fs.len() + overflow.len();
@@ -265,6 +281,10 @@ impl FsWatcher for PacedMockFsWatcher {
 
     fn unwatch(&mut self, r: ResourceId) {
         self.0.unwatch(r);
+    }
+
+    fn owes(&self) -> bool {
+        self.0.owes()
     }
 
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {

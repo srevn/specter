@@ -178,6 +178,11 @@ impl FsWatcher for KqueueWatcher {
         tracing::debug!(?r, removed, "kqueue unwatch");
     }
 
+    /// A bind touches no descriptor but its own slot's: every event comes from a note.
+    fn owes(&self) -> bool {
+        false
+    }
+
     /// Reads with `ffi::kevent_drain` (zero `timespec`) until a call returns fewer notes than it
     /// had room for: the queue held no more when the kernel answered, and a note queued after it
     /// makes the kqueue readable again. xnu wakes the kqueue's readers when a note lands in its empty

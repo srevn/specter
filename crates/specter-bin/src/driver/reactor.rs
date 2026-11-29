@@ -324,7 +324,7 @@ impl<W: FsWatcher> Reactor<W> {
     /// `timeout` follows mio's convention: `None` blocks forever; `Some(Duration::ZERO)` polls once
     /// non-blockingly; any positive duration is the upper wait bound. While the watcher is busy its
     /// descriptor is out of the poll ([`WatcherWake`]), and `timeout` must not pass
-    /// [`Self::paced_until`].
+    /// [`Self::watcher_due`].
     ///
     /// Every static-source drain helper is internally drain-to-empty. The mio reactor's
     /// edge-triggered convention REQUIRES drain-to-empty on every ready fd: a partial drain leaves
@@ -456,10 +456,12 @@ impl<W: FsWatcher> Reactor<W> {
         Ok(())
     }
 
-    /// Until when a busy watcher's descriptor is out of the poll: [`Self::poll_and_drain`]'s caller
-    /// bounds its poll by it.
-    pub(super) const fn paced_until(&self) -> Option<Instant> {
+    /// When the watcher is due a drain its descriptor will not wake the poll for: `now` where it
+    /// owes an event of its own making, the pace's bound while its descriptor is out of the poll.
+    /// [`Self::poll_and_drain`]'s caller bounds its poll by it.
+    pub(super) fn watcher_due(&self, now: Instant) -> Option<Instant> {
         match self.watcher_wake {
+            _ if self.watcher.owes() => Some(now),
             WatcherWake::Paced { until } => Some(until),
             WatcherWake::Edge { .. } => None,
         }
@@ -744,6 +746,10 @@ mod tests {
             self.inner.unwatch(r);
         }
 
+        fn owes(&self) -> bool {
+            self.inner.owes()
+        }
+
         fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
             self.reads.push((self.probe_answers.is_empty(), self.completions.is_empty()));
             self.inner.drain_ready(out)
@@ -835,7 +841,7 @@ mod tests {
             record(&mut reactor);
             let (read, took) = timed_poll(&mut reactor, Duration::from_secs(5));
             assert!(read == 1 && took < Duration::from_millis(500), "{read} after {took:?}");
-            assert_eq!(reactor.paced_until(), None, "the record took no bound");
+            assert_eq!(reactor.watcher_due(Instant::now()), None, "the record took no bound");
             std::thread::sleep(PacedMockFsWatcher::PACE);
         }
     }
@@ -852,20 +858,29 @@ mod tests {
             let (read, took) = timed_poll(&mut reactor, Duration::from_secs(5));
             assert!(read == 1 && took < Duration::from_millis(500), "{read} after {took:?}");
         }
-        let until = reactor.paced_until().expect("the second record took the watcher out");
+        let until =
+            reactor.watcher_due(Instant::now()).expect("the second record took the watcher out");
 
         record(&mut reactor);
         let (read, took) = timed_poll(&mut reactor, pace / 4);
         assert!(took >= pace / 5, "the record ended the poll after {took:?}");
         assert_eq!(read, 1, "the poll's return read the record");
-        let moved = reactor.paced_until().expect("the watcher is still out");
+        let moved = reactor.watcher_due(Instant::now()).expect("the watcher is still out");
         assert!(moved > until, "the bound moved on");
 
         assert_eq!(timed_poll(&mut reactor, Duration::ZERO).0, 0);
-        assert_eq!(reactor.paced_until(), Some(moved), "a drain before the bound kept it out");
+        assert_eq!(
+            reactor.watcher_due(Instant::now()),
+            Some(moved),
+            "a drain before the bound kept it out"
+        );
 
         assert_eq!(timed_poll(&mut reactor, moved.saturating_duration_since(Instant::now())).0, 0);
-        assert_eq!(reactor.paced_until(), None, "the bound's drain, reading none, put it back");
+        assert_eq!(
+            reactor.watcher_due(Instant::now()),
+            None,
+            "the bound's drain, reading none, put it back"
+        );
         record(&mut reactor);
         let (read, took) = timed_poll(&mut reactor, Duration::from_secs(5));
         assert!(read == 1 && took < Duration::from_millis(500), "{read} after {took:?}");

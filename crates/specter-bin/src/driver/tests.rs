@@ -26,8 +26,8 @@ use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf};
 use specter_core::{
-    ClassSet, Diagnostic, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity, Input, ProbeOp,
-    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
+    ClassSet, Departure, Diagnostic, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
+    ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
     StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
 };
 use specter_engine::Engine;
@@ -3358,7 +3358,7 @@ fn fs_event_and_effect_complete_both_drain_in_one_tick() {
 }
 
 // ============================================================
-// A busy watcher's pace bounds the poll
+// A drain the watcher is due bounds the poll
 // ============================================================
 
 /// A watcher whose records come within a pace of one another bounds the driver's poll by its pace,
@@ -3376,6 +3376,22 @@ fn a_busy_watcher_bounds_the_drivers_poll_by_its_pace() {
     }
     let timeout = rig.driver.compute_block_timeout(Instant::now());
     assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
+}
+
+/// A watcher that owes an event of its own making, which no record announces, is due at once: the
+/// driver's poll does not wait, and the tick's drain hands the event over.
+#[test]
+fn a_watcher_that_owes_an_event_bounds_the_drivers_poll_at_once() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let config = Config::from_str("").expect("empty config parses");
+    let mut rig = rig_for(config, tmp.path().join("specter.toml"));
+    let now = Instant::now();
+    assert_eq!(rig.driver.compute_block_timeout(now), None, "nothing is due");
+    let departure = FsEvent::Gone(Departure::Renamed);
+    rig.driver.reactor.watcher_mut().owe(ResourceId::default(), departure);
+    assert_eq!(rig.driver.compute_block_timeout(now), Some(Duration::ZERO));
+    assert_eq!(rig.driver.tick(), TickOutcome::Continue);
+    assert_eq!(rig.driver.compute_block_timeout(Instant::now()), None, "the tick handed it over");
 }
 
 // ============================================================

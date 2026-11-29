@@ -114,6 +114,36 @@ fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
     assert_eq!(out, [(ra, FsEvent::Gone(Departure::Renamed))]);
 }
 
+/// A takeover where nothing is queued, the inode's name left above its watch by an ancestor's rename,
+/// owes the old slot its departure, and says so until a drain hands it over.
+#[test]
+fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::create_dir(tmp.path().join("p")).unwrap();
+    let (a, b) = (path(&tmp, "p/a"), path(&tmp, "q/a"));
+    std::fs::write(&a, "x").unwrap();
+    let mut w = InotifyWatcher::new().unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let (ra, rb) = (sm.insert(()), sm.insert(()));
+    assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    std::fs::rename(tmp.path().join("p"), tmp.path().join("q")).unwrap();
+    assert!(!w.owes(), "nothing is owed before the takeover");
+
+    let asked = w.watch(rb, &b, ClassSet::CONTENT);
+    assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
+    assert!(w.owes(), "the takeover owes the old slot its departure");
+    let mut drained = Vec::new();
+    assert_eq!(w.drain_ready(&mut drained).expect("drain"), 0, "no record was queued");
+    assert!(
+        matches!(
+            &drained[..],
+            [WatcherEvent::Fs { resource, event: FsEvent::Gone(Departure::Renamed) }] if *resource == ra
+        ),
+        "{drained:?}"
+    );
+    assert!(!w.owes(), "the drain handed it over");
+}
+
 /// A second link to a watched inode is refused, and the inode's watch keeps the mask of the slot
 /// that holds it: the asker's add replaced it, and it is given back.
 #[test]
