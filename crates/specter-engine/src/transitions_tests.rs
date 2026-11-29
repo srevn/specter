@@ -1339,15 +1339,13 @@ fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
 
-    // Materialize a covered descendant. Bump `watch_demand` so the event passes the
+    // Materialize a covered descendant. Claim its watch so the event passes the
     // `EventOnUnwatchedResource` head guard; the Profile's unbounded scan covers it.
     let child =
         e.tree.ensure_child(root, "child.txt", ResourceRole::User).expect("test live parent");
     e.tree.set_kind(child, ResourceKind::File);
-    e.tree
-        .get_mut(child)
-        .unwrap()
-        .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
+    let _ =
+        e.tree.claim(child, specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
 
     let out = e.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
@@ -1399,10 +1397,8 @@ fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
 
     let child = e.tree.ensure_child(r, "f.txt", ResourceRole::User).expect("test live parent");
     e.tree.set_kind(child, ResourceKind::File);
-    e.tree
-        .get_mut(child)
-        .unwrap()
-        .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::STRUCTURE);
+    let _ =
+        e.tree.claim(child, specter_core::ContribKey::ProfileDescendant(pid), ClassSet::STRUCTURE);
 
     let out = e.step(
         Input::FsEvent { resource: child, event: FsEvent::Gone(Departure::Removed) },
@@ -1481,7 +1477,8 @@ fn fs_event_at_watched_resource_with_no_consumer_emits_event_no_consumer_not_unw
     // watch_demand > 0 ensures the event isn't routed through the `EventOnUnwatchedResource` path.
     let r = e.tree.ensure_root("lonely", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
-    e.tree.get_mut(r).unwrap().insert_contribution(
+    let _ = e.tree.claim(
+        r,
         specter_core::ContribKey::ProfileAnchor(specter_core::ProfileId::default()),
         ClassSet::STRUCTURE,
     );
@@ -1962,47 +1959,6 @@ fn probe_op_for_file_anchor_is_file_kind() {
 }
 
 // ---- refused ----
-
-#[test]
-fn watch_op_rejected_clamps_watch_demand_to_zero() {
-    // Build a Resource with watch_demand=2 (multi-Profile co-located). Inject WatchOpRejected. Expect
-    // watch_demand → 0, Unwatch emitted, Diagnostic.
-    let mut e = Engine::new();
-    let r = e.tree.ensure_root("x", ResourceRole::User);
-    e.tree.set_kind(r, ResourceKind::Dir);
-    let mut out = StepOutput::default();
-    let pid = specter_core::ProfileId::default();
-    crate::watch::claim_watch(
-        &mut e.tree,
-        r,
-        specter_core::ContribKey::ProfileAnchor(pid),
-        NO_EVENTS,
-        &mut out,
-    );
-    crate::watch::claim_watch(
-        &mut e.tree,
-        r,
-        specter_core::ContribKey::ProfileParent(pid),
-        NO_EVENTS,
-        &mut out,
-    );
-    assert_eq!(e.tree.get(r).unwrap().watch_demand(), 2);
-
-    let result = e.step(
-        MockSensor::refused(r, specter_core::WatchFailure::Pressure { errno: 24 }),
-        Instant::now(),
-    );
-
-    assert_eq!(e.tree.get(r).unwrap().watch_demand(), 0);
-    assert!(result.watch_ops.iter().any(|op| matches!(op, WatchOp::Unwatch { .. })));
-    assert!(result.diagnostics.iter().any(|d| matches!(
-        d,
-        Diagnostic::WatchOpRejected {
-            failure: specter_core::WatchFailure::Pressure { errno: 24 },
-            ..
-        }
-    )),);
-}
 
 #[test]
 fn watch_op_rejected_already_unwatched_emits_diagnostic_only() {

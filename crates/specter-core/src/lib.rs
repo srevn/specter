@@ -64,7 +64,7 @@ pub use sub::{
     Removed, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
     SubRegistry, SubRegistryDiff,
 };
-pub use tree::{AttachPathError, FS_ROOT_SEGMENT, StaleIdError, Tree, TreePath};
+pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, StaleIdError, Tree, TreePath};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

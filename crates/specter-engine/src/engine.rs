@@ -310,8 +310,7 @@ impl Engine {
             return;
         };
         // A Profile takes its anchor's kind from the slot when it is founded, and the pass meets
-        // slots the graft never kinded: one a watch rejection reset, one a reap took and the pass
-        // made anew.
+        // slots the graft never kinded: one a reap took and the pass made anew.
         self.tree.set_kind(terminus, kind);
         let (profile_id, origin) = find_or_create_profile(
             &mut self.profiles,
@@ -637,17 +636,15 @@ impl Engine {
     ///    the helper's rustdoc).
     ///
     /// 2. **Release quartet** — `release_descent_prefix_claim`, `release_descendant_claim`,
-    ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent,
-    ///    counter-aware, and safe on a post-vacate slot. None reads or mutates state another might
-    ///    also touch:
+    ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
+    ///    counter-aware. None reads or mutates state another might also touch:
     ///    - `release_descendant_claim` `take()`s `Profile.current`; the other three never read it.
     ///    - `release_anchor_claim` removes `ProfileAnchor(pid)` from the anchor's contributions;
     ///      the other three never read the anchor's contribution map.
-    ///    - `release_watch_root_parent_claim` calls `try_reap` on the *parent* slot (no-op while
-    ///      the anchor is still a child); the anchor's eventual `try_reap` in (5) cascades upward
-    ///      and reaps the parent then.
-    ///    - `release_descent_prefix_claim` releases the descent-prefix contribution and transitions
-    ///      `Pending → Idle`; mutually exclusive with anchor by the trichotomy invariant.
+    ///    - `release_watch_root_parent_claim` gives the parent's claim back and reaps nothing; the
+    ///      anchor's `try_reap` in (4) cascades upward and reaps the parent then.
+    ///    - `release_descent_prefix_claim` releases the descent-prefix contribution and parks the
+    ///      Profile; mutually exclusive with anchor by the trichotomy invariant.
     ///
     ///    Cardinality order chosen for readability: 1-to-1 prefixed claims first, the 1-to-N
     ///    descendant walk, then the remaining 1-to-1 claims. Any of 4! = 24 permutations is correct.
@@ -742,10 +739,8 @@ impl Engine {
         // scaffold survives here), other Profiles attached at the same slot, or any co-resident
         // contribution. On success, [`Tree::try_reap`] cascades upward through any now-orphaned
         // ancestors — the watch-root parent slot whose only remaining claim was *this* Profile's
-        // anchor as its sole child is freed in the same step. `try_reap` folds in `Tree::vacate` as
-        // its closing-emission step, so any residual kernel-watch protocol (the closing `Unwatch`)
-        // is emitted before the slot leaves the Tree.
-        self.tree.try_reap(anchor, out);
+        // anchor as its sole child is freed in the same step.
+        self.tree.try_reap(anchor);
 
         out.diagnostics.push(Diagnostic::ProfileReaped { profile: profile_id, via });
     }

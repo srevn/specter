@@ -457,15 +457,16 @@ fn it_ef_6_descendant_metadata_drops_on_content_only_sub() {
     );
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
 
-    // Materialize a covered descendant File. Bump watch_demand so the event passes the
+    // Materialize a covered descendant File. Claim its watch so the event passes the
     // EventOnUnwatchedResource head guard.
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::File);
-    e.tree_mut()
-        .get_mut(child)
-        .unwrap()
-        .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
+    let _ = e.tree_mut().claim(
+        child,
+        specter_core::ContribKey::ProfileDescendant(pid),
+        ClassSet::CONTENT,
+    );
 
     // chmod on the descendant file → a metadata change.
     let out = e.step(
@@ -517,10 +518,11 @@ fn it_ef_6_descendant_content_changed_drives_burst_on_content_sub() {
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::File);
-    e.tree_mut()
-        .get_mut(child)
-        .unwrap()
-        .insert_contribution(specter_core::ContribKey::ProfileDescendant(pid), ClassSet::CONTENT);
+    let _ = e.tree_mut().claim(
+        child,
+        specter_core::ContribKey::ProfileDescendant(pid),
+        ClassSet::CONTENT,
+    );
 
     let _ = e.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },

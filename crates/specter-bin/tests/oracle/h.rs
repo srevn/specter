@@ -306,13 +306,15 @@ fn h10_a_rotated_log_under_two_watches_of_one_mask() {
         1804 w idle
         1804 w2 idle
         4002 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-        4002 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
         4304 w idle
-        4304 w2 idle
-        end w: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
-        {app.log=3 app.log.1=11}
-        end w2: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
-        {app.log=3 app.log.1=11}
+        4504 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4806 w2 idle
+        8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+        8702 w2 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+        9004 w idle
+        9004 w2 idle
+        end w: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
         ",
     );
 }
@@ -365,12 +367,16 @@ fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
         1806 outer #1 held {build/{first=0}} diff c:[build/first]
         2108 outer idle
         4500 inner pending
-        5002 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
         5004 inner #2 held {} diff -
-        5304 outer idle
+        5004 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
         5306 inner idle
-        end inner: idle; disk {second=0}; view {}; reference {}
-        end outer: idle; disk {build/{second=0}}; view {build/{}}; reference {build/{}}
+        5306 outer idle
+        9502 inner #3 held {second=0} diff c:[second]
+        9804 inner idle
+        9806 outer #3 held {build/{second=0}} diff c:[build/second]
+        10108 outer idle
+        end inner: idle; view = disk; reference = disk
+        end outer: idle; view = disk; reference = disk
         ",
     );
 }
@@ -426,7 +432,11 @@ fn h10_a_watched_path_made_again_under_its_parent_claim() {
         1502 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        end: pending; view unset; reference unset
+        8004 #2 held {} diff -
+        8306 idle
+        10502 #3 held {second=0} diff c:[second]
+        10804 idle
+        end: idle; view = disk; reference = disk
         ",
     );
 }
@@ -504,7 +514,11 @@ fn h10_a_watched_path_made_again_in_two_steps() {
         1502 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        end: pending; view unset; reference unset
+        8004 #2 held {} diff -
+        8306 idle
+        10502 #3 held {second=0} diff c:[second]
+        10804 idle
+        end: idle; view = disk; reference = disk
         ",
     );
 }
@@ -527,14 +541,17 @@ fn h10_an_inner_anchor_replaced_before_the_outer_commits_it() {
         .pins(
             "
             6 inner idle
-            1002 outer idle
-            1003 inner pending
+            1002 inner pending
             2005 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
-            2007 inner #1 held {} diff -
+            2006 inner #1 held {} diff -
             2307 outer idle
-            2309 inner idle
-            end inner: idle; disk {g=1}; view {}; reference {}
-            end outer: idle; disk {build/{g=1}}; view {build/{}}; reference {build/{}}
+            2308 inner idle
+            5002 inner #2 held {g=1} diff c:[g]
+            5304 inner idle
+            5306 outer #2 held {build/{g=1}} diff c:[build/g]
+            5608 outer idle
+            end inner: idle; view = disk; reference = disk
+            end outer: idle; view = disk; reference = disk
             ",
         );
 }
@@ -592,7 +609,6 @@ fn h10_a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it(
         .pins(
             "
             4 w idle
-            1002 late idle
             4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4002 late #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4304 w idle

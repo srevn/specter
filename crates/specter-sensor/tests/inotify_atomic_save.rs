@@ -4,9 +4,7 @@
 //! the rename's destination component, which the translator routes through `IN_CREATE | IN_DELETE |
 //! IN_MOVED_FROM | IN_MOVED_TO` → a `structure` change).
 //!
-//! The engine vacates the slot on the terminal event; the next dir `structure` change triggers a
-//! reprobe that discovers the new file at the same path with a fresh `ResourceId`. Mirror of
-//! `kqueue_atomic_save.rs`.
+//! Mirror of `kqueue_atomic_save.rs`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
 // allocation across drain-loop iterations.

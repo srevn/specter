@@ -2393,7 +2393,7 @@ mod tests {
             &["a", "a/gone", "a/kept"],
         );
         let (a, gone) = (slots[0], slots[1]);
-        assert!(e.tree.try_reap(gone, &mut StepOutput::default()));
+        assert!(e.tree.try_reap(gone));
         assert!(
             e.tree.get(a).is_some(),
             "fixture: the sibling slot keeps `a` live across the reap's upward cascade",

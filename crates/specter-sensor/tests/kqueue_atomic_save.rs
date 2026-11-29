@@ -1,9 +1,6 @@
 //! Atomic save: `cp file file.tmp; mv file.tmp file` replaces the destination file's inode
 //! atomically. The watched file fd's old inode is unlinked → terminal `FsEvent` (Removed or Renamed,
 //! depending on kernel-side semantics); the watched dir fd sees a `structure` change.
-//!
-//! The engine vacates the slot on the terminal event; the next dir `structure` change triggers a
-//! reprobe that discovers the new file at the same path with a fresh `ResourceId`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
 // allocation across drain-loop iterations.

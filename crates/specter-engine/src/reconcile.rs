@@ -160,7 +160,7 @@ pub(crate) fn release_deleted(
     for entry in deleted.rev() {
         if let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) {
             release_watch(tree, resource, key, out);
-            tree.try_reap(resource, out);
+            tree.try_reap(resource);
         }
     }
 }
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(kind, ResourceKind::Dir, "new slot must be re-typed to Dir");
 
         // 3. New slot carries the Profile's descendant contribution.
-        let has_contribution = tree.get(new_foo_id).is_some_and(specter_core::Resource::is_watched);
+        let has_contribution = tree.get(new_foo_id).is_some_and(specter_core::Resource::is_claimed);
         assert!(
             has_contribution,
             "new Dir slot must carry the Profile's descendant contribution \
@@ -933,7 +933,7 @@ mod tests {
         let nested_id = tree
             .lookup(Some(new_foo_id), "nested.rs")
             .expect("descendant `nested.rs` must be materialised");
-        let nested_watched = tree.get(nested_id).is_some_and(specter_core::Resource::is_watched);
+        let nested_watched = tree.get(nested_id).is_some_and(specter_core::Resource::is_claimed);
         assert!(
             nested_watched,
             "covered descendant of the new Dir must carry its own watch \

@@ -2186,8 +2186,8 @@ pub enum TimerKind {
 ///
 /// Two-state machine:
 /// - [`Self::None`] — Profile holds no anchor contribution. Reachable when the Profile is `Pending`
-///   (descent prefix carries the STRUCTURE watch instead), `Purged` (a refused watch op vacated the
-///   slot), or freshly constructed pre-attach.
+///   (descent prefix carries the STRUCTURE watch instead), `Purged` (a refused watch op purged the
+///   claim), or freshly constructed pre-attach.
 /// - [`Self::Held`] — Profile contributes `+1` (at its `events` mask) to its anchor's `watch_demand`.
 ///   Set with that contribution by `Engine::install_anchor_claim` when the anchor goes live (an
 ///   immediate attach, a descent's terminus); cleared with it on the matching decrement (anchor
@@ -3631,7 +3631,6 @@ mod tests {
     };
     use crate::fs_id::FsIdentity;
     use crate::ids::{ProfileId, ResourceId};
-    use crate::output::StepOutput;
     use crate::pattern::PatternSpec;
     use crate::probe::ProbeSlot;
     use crate::resource::{ResourceKind, ResourceRole};
@@ -3859,10 +3858,7 @@ mod tests {
         let _pid =
             profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
 
-        assert!(
-            !tree.try_reap(r, &mut StepOutput::default()),
-            "Profile-anchored resource must not reap",
-        );
+        assert!(!tree.try_reap(r), "Profile-anchored resource must not reap");
     }
 
     #[test]
@@ -3889,7 +3885,7 @@ mod tests {
             profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
 
         profiles.detach(&mut tree, pid);
-        assert!(tree.try_reap(r, &mut StepOutput::default()));
+        assert!(tree.try_reap(r));
         assert!(tree.get(r).is_none());
     }
 

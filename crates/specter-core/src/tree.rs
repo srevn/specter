@@ -1,4 +1,5 @@
-//! `Tree` — Resource container and slot semantics.
+//! `Tree` — the slots of watched paths, the claims on each slot's watch, and whether that watch is
+//! bound: on the object under the slot's name.
 //!
 //! `Tree` is a **single-arena** structure: a generational `SlotMap` of `Resource`s plus a flat
 //! `roots: Vec`. Each `Resource` owns its `segment` string outright, so there is no second store to
@@ -6,18 +7,18 @@
 //! the only growth class is bounded by the live-slot count.
 //!
 //! Identity model: `(parent, segment)` is the slot. The same `(parent, segment)` always returns the
-//! same `ResourceId`. Recreation at a vacated-but-anchored slot reuses the id; a reaped slot mints
+//! same `ResourceId`. Recreation at a slot something still holds reuses the id; a reaped slot mints
 //! a fresh id on the next `ensure_root` / `ensure_child`.
 //!
 //! The public API is `&str`-keyed; segment lookups are allocation-free (`CompactString:
 //! Borrow<str>`), and a segment string is materialised only when a slot is actually created.
 
 use crate::ids::ResourceId;
-use crate::op::WatchOp;
-use crate::output::StepOutput;
-use crate::resource::{Resource, ResourceKind, ResourceRole};
+use crate::resource::{ContribKey, Resource, ResourceKind, ResourceRole};
+use crate::sub::ClassSet;
 use compact_str::CompactString;
 use slotmap::SlotMap;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -119,10 +120,34 @@ impl TreePath {
     }
 }
 
+/// Why a claimed slot's watch is not on the object under its name.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Unbound {
+    /// The watched object left its name: a departure note, or an ask that found nothing there.
+    Departed,
+    /// The sensor could not put the watch on the name's object.
+    Refused,
+}
+
+/// What the sensor is owed once a claim lets go of a slot's watch ([`Tree::release`]).
+#[must_use]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Release {
+    /// Nothing: the claim was not held, the union stands, or the slot is unbound.
+    Unchanged,
+    /// The union narrowed on a bound slot: the watch is asked for with it.
+    Narrowed(ClassSet),
+    /// No claim is left: the watch goes, whatever object it is on.
+    Emptied,
+}
+
 #[derive(Debug, Default)]
 pub struct Tree {
     nodes: SlotMap<ResourceId, Resource>,
     roots: Vec<ResourceId>,
+    /// The claimed slots whose watch is not on the object under their name, by why. A claimed slot
+    /// absent from it is bound; a slot no claim holds is never in it.
+    unbound: BTreeMap<ResourceId, Unbound>,
 }
 
 impl Tree {
@@ -330,60 +355,65 @@ impl Tree {
             .find(|&r| self.nodes.get(r).is_some_and(|n| n.segment.as_str() == segment))
     }
 
-    /// Finalise the slot's kernel-watch protocol, emitting the closing `Unwatch` the slot still owes,
-    /// and reset `kind` to `Unknown`. The slot is then ready for [`Tree::try_reap`] (no back-refs)
-    /// or for re-entry via [`Tree::ensure_child`] (back-refs persist).
-    ///
-    /// `vacate` is the **protocol terminus** for the per-Resource contributions map: the `Unwatch`
-    /// branch is the symmetric closer for the matching `claim_watch` 0→non-empty emission. Subsequent
-    /// `release_watch` calls from co-resident bookkeeping short-circuit on the post-clear state
-    /// (absent key).
-    ///
-    /// **Two production callers, one role for the defensive branch:**
-    ///
-    /// - [`Tree::try_reap`] folds `vacate` into the slot lifecycle terminus, calling it for every
-    ///   slot entering the cascade. The reap precondition (`has_anchors() == false`) guarantees
-    ///   `contributions` is empty here, so the `Unwatch` branch is dormant — the closing op was
-    ///   already emitted by the per-key `release_watch` that drained the slot.
-    /// - The engine's kernel-watch rejection path (`refused`) invokes `vacate` directly to atomically
-    ///   tear down every contribution at the rejected slot. The `Unwatch` branch is load-bearing
-    ///   here: it closes the kernel-watch protocol, and the per-claimer cleanup loops that follow
-    ///   run `release_watch`, which short-circuits on the post-vacate state (absent key) and relies
-    ///   on `vacate` to have emitted the closing op. This is the only standalone-clamp call site;
-    ///   every other reap path flows through `try_reap`'s folded-in vacate.
-    ///
-    /// Emitting the op unconditionally (rather than asserting on preconditions) makes any future
-    /// caller correct by construction: misuse degrades to "one extra closing op" — the Sensor's
-    /// idempotence absorbs the duplicate — rather than to a panic or a silent kernel-watch leak.
-    ///
-    /// **What survives.** Children, profiles, `role`, `parent`, and `segment` all stay untouched.
-    /// Of those, children and profiles (alongside the contributions map, which `vacate` itself just
-    /// cleared) drive [`Resource::has_anchors`] — i.e., they decide whether a follow-on
-    /// [`Tree::try_reap`] keeps the slot alive. Role is metadata: it records *what* the slot is (User
-    /// anchor / watch-root parent / descent scaffold) for diagnostic clarity, but does not anchor
-    /// the slot. Vacated-but-anchored slots are recreated by [`Tree::ensure_child`] returning the
-    /// same [`ResourceId`].
-    pub fn vacate(&mut self, id: ResourceId, out: &mut StepOutput) {
-        let Some(r) = self.nodes.get_mut(id) else {
-            return;
+    /// `key` claims `r`'s watch with `mask`, in place of what it claimed there before. Returns the
+    /// union to ask the sensor for where an ask is owed — the slot held no claim or is unbound, the
+    /// union moved, or `key` is a descendant's, whose entry a walk read before its watch, and has
+    /// just arrived — and the slot is then bound, until an answer that finds nothing at the name or
+    /// refuses unbinds it again ([`Self::depart`], [`Self::refuse`]). A stale `r` owes nothing.
+    #[must_use]
+    pub fn claim(&mut self, r: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
+        let slot = self.nodes.get_mut(r)?;
+        // The union a bound watch was registered for: none where the slot held no claim or was
+        // unbound, its mark going with this claim, which then asks.
+        let held =
+            (self.unbound.remove(&r).is_none() && slot.is_claimed()).then(|| slot.events_union());
+        let arrived = slot.contributions.insert(key, mask).is_none();
+        let union = slot.events_union();
+        (held != Some(union) || arrived && key.reads_first()).then_some(union)
+    }
+
+    /// `key` lets go of `r`'s watch. A key `r` does not hold, or a stale `r`, owes nothing.
+    pub fn release(&mut self, r: ResourceId, key: ContribKey) -> Release {
+        let Some(slot) = self.nodes.get_mut(r) else {
+            return Release::Unchanged;
         };
-        if r.clear_contributions() > 0 {
-            out.watch_ops.push(WatchOp::Unwatch { resource: id });
+        let held = slot.events_union();
+        if slot.contributions.remove(&key).is_none() {
+            return Release::Unchanged;
         }
-        r.kind = ResourceKind::Unknown;
+        if !slot.is_claimed() {
+            self.unbound.remove(&r);
+            return Release::Emptied;
+        }
+        let union = slot.events_union();
+        // An unbound slot is asked again by a claim that arrives, never by a narrowing: a refused
+        // watch is not retried, and a departure's own releases would ask at a name holding nothing.
+        if union == held || self.unbound.contains_key(&r) {
+            Release::Unchanged
+        } else {
+            Release::Narrowed(union)
+        }
+    }
+
+    /// The object at `r` left its name: a bound slot is unbound by it. A refused slot stays refused:
+    /// its kept watch reporting the old object's departure says nothing of the object the sensor
+    /// would not watch.
+    pub fn depart(&mut self, r: ResourceId) {
+        if self.nodes.get(r).is_some_and(Resource::is_claimed) {
+            self.unbound.entry(r).or_insert(Unbound::Departed);
+        }
+    }
+
+    /// The sensor refused `r`'s watch: the slot is unbound by it, a departed one included.
+    pub fn refuse(&mut self, r: ResourceId) {
+        if self.nodes.get(r).is_some_and(Resource::is_claimed) {
+            self.unbound.insert(r, Unbound::Refused);
+        }
     }
 
     /// Remove the slot iff [`Resource::has_anchors`] is `false`, then cascade the same check up the
     /// parent chain. Returns `true` iff the **caller's** slot was removed (the cascade past it is
     /// best-effort hygiene); the caller's `ResourceId` becomes stale on a `true` return.
-    ///
-    /// **Slot lifecycle terminus.** Each cascade iteration calls [`Tree::vacate`] as the
-    /// closing-emission step before unlinking and removing the slot. The slot is reapable here by
-    /// definition (`has_anchors() == false`), so the contributions map is empty by invariant —
-    /// `vacate`'s `Unwatch` branch is dormant (the per-key `release_watch` that drained the slot
-    /// already emitted it). Folding `vacate` into the terminus keeps the kernel-watch protocol closed
-    /// by construction for any future caller that reaches reap with a stranded contribution,
-    /// regardless of caller.
     ///
     /// **Why cascade.** Reaping a slot unlinks it from its parent's `children` map. If the parent
     /// now has no anchors of its own — no remaining children, no profiles, no contributions — it is
@@ -396,7 +426,7 @@ impl Tree {
     /// **Cascade stop conditions.** The walk halts as soon as it encounters a parent that still has
     /// anchors (the normal case — a sibling child, a co-resident Profile, or another contribution
     /// keeps it alive) or reaches a root (parent = `None`).
-    pub fn try_reap(&mut self, id: ResourceId, out: &mut StepOutput) -> bool {
+    pub fn try_reap(&mut self, id: ResourceId) -> bool {
         let Some(r) = self.nodes.get(id) else {
             return false;
         };
@@ -410,11 +440,6 @@ impl Tree {
             // enters here from the gate above; subsequent iterations enter after the cascade check
             // below.
             //
-            // `vacate` is the closing-emission step of the slot lifecycle terminus. `contributions`
-            // is empty here (has_anchors's contract), so the `Unwatch` branch is dormant; the `kind`
-            // reset is harmless on the about-to-be-removed slot.
-            self.vacate(current, out);
-
             // Take ownership of the slot out of the slotmap. `parent` and `segment` are then read
             // off the owned `Resource` with no clone — the segment string dies *with* the slot, which
             // is exactly why there is no unbounded store of segment strings by construction.
@@ -522,11 +547,10 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{StaleIdError, Tree};
-    use crate::ids::ResourceId;
-    use crate::op::WatchOp;
-    use crate::output::StepOutput;
-    use crate::resource::ResourceRole;
+    use super::{Release, StaleIdError, Tree};
+    use crate::ids::{ProfileId, ResourceId};
+    use crate::resource::{ContribKey, ResourceRole};
+    use crate::sub::ClassSet;
     use proptest::prelude::*;
     use std::path::PathBuf;
 
@@ -559,7 +583,7 @@ mod tests {
     fn ensure_root_after_reap_mints_fresh_slot() {
         let mut tree = Tree::new();
         let id1 = tree.ensure_root("gamma", ResourceRole::User);
-        assert!(tree.try_reap(id1, &mut discard()));
+        assert!(tree.try_reap(id1));
         let id2 = tree.ensure_root("gamma", ResourceRole::User);
         assert_ne!(id1, id2);
     }
@@ -580,7 +604,7 @@ mod tests {
     fn ensure_child_returns_stale_parent_for_reaped_id() {
         let mut tree = Tree::new();
         let parent = tree.ensure_root("/p", ResourceRole::User);
-        assert!(tree.try_reap(parent, &mut discard()));
+        assert!(tree.try_reap(parent));
         let err = tree.ensure_child(parent, "child", ResourceRole::User);
         assert_eq!(err, Err(StaleIdError::StaleParent(parent)));
     }
@@ -596,29 +620,105 @@ mod tests {
     }
 
     #[test]
-    fn ensure_child_returns_existing_slot_after_vacate() {
-        let mut tree = Tree::new();
-        let parent = tree.ensure_root("p", ResourceRole::User);
-        let child = tree.ensure_child(parent, "c", ResourceRole::User).expect("parent live");
-        tree.vacate(child, &mut discard());
-        let again = tree
-            .ensure_child(parent, "c", ResourceRole::DescentScaffold)
-            .expect("parent still live");
-        assert_eq!(child, again);
-        assert!(matches!(tree.get(again).unwrap().role, ResourceRole::User));
-    }
-
-    #[test]
     fn ensure_path_returns_empty_components_for_empty_input() {
         let mut tree = Tree::new();
         let err = tree.ensure_path(&[], ResourceRole::User);
         assert_eq!(err, Err(StaleIdError::EmptyComponents));
     }
 
-    /// Throwaway `StepOutput` for tests that don't inspect the emitted ops. Keeping it as a tiny
-    /// helper keeps the in-file tests below terse.
-    fn discard() -> StepOutput {
-        StepOutput::default()
+    /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
+    /// on a departed or a refused one — and its ask binds the slot.
+    #[test]
+    fn a_claim_asks_where_no_bound_watch_stands() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let pid = ProfileId::default();
+        let (anchor, parent) = (ContribKey::ProfileAnchor(pid), ContribKey::ProfileParent(pid));
+        let none = ClassSet::EMPTY;
+        assert_eq!(tree.claim(r, anchor, none), Some(none), "a slot no claim held");
+        assert_eq!(tree.claim(r, parent, none), None, "a bound watch, its union standing");
+        tree.depart(r);
+        assert_eq!(tree.claim(r, parent, none), Some(none), "a departed slot");
+        assert_eq!(tree.claim(r, parent, none), None, "bound by the ask");
+        tree.refuse(r);
+        assert_eq!(tree.claim(r, parent, none), Some(none), "a refused slot");
+    }
+
+    /// A claim asks where the union moves, its own mask replaced in it.
+    #[test]
+    fn a_claim_asks_where_the_union_moves() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let pid = ProfileId::default();
+        let (anchor, parent) = (ContribKey::ProfileAnchor(pid), ContribKey::ProfileParent(pid));
+        let _ = tree.claim(r, anchor, ClassSet::CONTENT);
+        assert_eq!(
+            tree.claim(r, parent, ClassSet::STRUCTURE),
+            Some(ClassSet::CONTENT | ClassSet::STRUCTURE)
+        );
+        assert_eq!(tree.claim(r, parent, ClassSet::CONTENT), Some(ClassSet::CONTENT));
+    }
+
+    /// A claim whose entry is read before its watch asks when it arrives, whatever stands; the same
+    /// claim again does not.
+    #[test]
+    fn a_claim_that_reads_first_asks_when_it_arrives() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let pid = ProfileId::default();
+        let _ = tree.claim(r, ContribKey::ProfileAnchor(pid), ClassSet::CONTENT);
+        let descendant = ContribKey::ProfileDescendant(pid);
+        assert_eq!(tree.claim(r, descendant, ClassSet::CONTENT), Some(ClassSet::CONTENT));
+        assert_eq!(tree.claim(r, descendant, ClassSet::CONTENT), None);
+    }
+
+    /// A release narrows the union only on a bound slot, and owes nothing where the union stands or
+    /// the key held no claim.
+    #[test]
+    fn a_release_narrows_only_a_bound_slot() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let pid = ProfileId::default();
+        let (anchor, parent, descent) = (
+            ContribKey::ProfileAnchor(pid),
+            ContribKey::ProfileParent(pid),
+            ContribKey::ProfileDescent(pid),
+        );
+        let _ = tree.claim(r, anchor, ClassSet::CONTENT);
+        let _ = tree.claim(r, parent, ClassSet::STRUCTURE);
+        let _ = tree.claim(r, descent, ClassSet::STRUCTURE);
+        assert_eq!(tree.release(r, descent), Release::Unchanged, "the union stands");
+        assert_eq!(tree.release(r, descent), Release::Unchanged, "a claim not held");
+        assert_eq!(tree.release(r, parent), Release::Narrowed(ClassSet::CONTENT));
+        let _ = tree.claim(r, parent, ClassSet::STRUCTURE);
+        tree.depart(r);
+        assert_eq!(tree.release(r, parent), Release::Unchanged, "an unbound slot");
+    }
+
+    /// The last claim's release lets the watch go whatever the slot's mark: the sensor keeps a
+    /// departed object's watch until then.
+    #[test]
+    fn the_last_release_lets_the_watch_go_whatever_the_mark() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let key = ContribKey::ProfileAnchor(ProfileId::default());
+        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        assert_eq!(tree.release(r, key), Release::Emptied, "a bound slot");
+        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        tree.depart(r);
+        assert_eq!(tree.release(r, key), Release::Emptied, "a departed slot");
+    }
+
+    #[test]
+    fn a_stale_slot_owes_nothing() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        assert!(tree.try_reap(r));
+        let key = ContribKey::ProfileAnchor(ProfileId::default());
+        tree.depart(r);
+        tree.refuse(r);
+        assert_eq!(tree.claim(r, key, ClassSet::CONTENT), None);
+        assert_eq!(tree.release(r, key), Release::Unchanged);
     }
 
     fn any_role() -> impl Strategy<Value = ResourceRole> {
@@ -655,7 +755,7 @@ mod tests {
         fn prop_reap_invalidates(seg in any_segment()) {
             let mut tree = Tree::new();
             let id = tree.ensure_root(&seg, ResourceRole::User);
-            prop_assert!(tree.try_reap(id, &mut discard()));
+            prop_assert!(tree.try_reap(id));
             prop_assert!(tree.get(id).is_none());
             prop_assert!(tree.lookup(None, &seg).is_none());
             prop_assert!(tree.is_empty());
@@ -672,7 +772,7 @@ mod tests {
             let parent = tree.ensure_root("p", ResourceRole::User);
             let _sibling = tree.ensure_child(parent, "sibling", ResourceRole::User).expect("test live parent");
             let id_old = tree.ensure_child(parent, &s_old, ResourceRole::User).expect("test live parent");
-            prop_assert!(tree.try_reap(id_old, &mut discard()));
+            prop_assert!(tree.try_reap(id_old));
             let id_new = tree.ensure_child(parent, &s_new, ResourceRole::User).expect("test live parent");
             prop_assert_ne!(id_old, id_new);
         }
@@ -722,9 +822,10 @@ mod tests {
 
             let mut tree = Tree::new();
             let parent = tree.ensure_root("anchor-root", ResourceRole::User);
-            tree.get_mut(parent).unwrap().insert_contribution(
-                crate::resource::ContribKey::ProfileAnchor(crate::ids::ProfileId::default()),
-                crate::sub::ClassSet::STRUCTURE,
+            let _ = tree.claim(
+                parent,
+                ContribKey::ProfileAnchor(ProfileId::default()),
+                ClassSet::STRUCTURE,
             );
             let base_len = tree.len(); // parent only
 
@@ -737,7 +838,7 @@ mod tests {
 
             for seg in &segs {
                 let id = tree.lookup(Some(parent), seg).expect("just created");
-                prop_assert!(tree.try_reap(id, &mut discard()));
+                prop_assert!(tree.try_reap(id));
             }
 
             // Every child slot released; the parent retained only by its contribution; the children
@@ -747,18 +848,15 @@ mod tests {
         }
     }
 
-    /// Role is metadata, not retention: a vacated `WatchRootParent` slot with no structural anchors
+    /// Role is metadata, not retention: a `WatchRootParent` slot with no structural anchors
     /// (children, profiles, contributions) is reapable. Were the role tag alone to pin the slot,
     /// every Profile reap would leak its watch-root parent slot. See `has_anchors`'s rustdoc for
     /// the contract.
     #[test]
-    fn try_reap_succeeds_for_role_only_slot_post_vacate() {
+    fn try_reap_succeeds_for_role_only_slot() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("watch-root", ResourceRole::WatchRootParent);
-        assert!(
-            tree.try_reap(id, &mut discard()),
-            "role is metadata; vacated slot with no structural anchors reaps",
-        );
+        assert!(tree.try_reap(id), "role is metadata; a slot with no structural anchors reaps");
         assert!(tree.get(id).is_none());
     }
 
@@ -768,7 +866,7 @@ mod tests {
         let parent = tree.ensure_root("parent", ResourceRole::User);
         let _child =
             tree.ensure_child(parent, "child", ResourceRole::User).expect("test live parent");
-        assert!(!tree.try_reap(parent, &mut discard()), "parent with child must not reap");
+        assert!(!tree.try_reap(parent), "parent with child must not reap");
         assert!(tree.get(parent).is_some());
     }
 
@@ -787,7 +885,7 @@ mod tests {
         assert!(matches!(tree.get(a).unwrap().role, ResourceRole::DescentScaffold));
         assert!(matches!(tree.get(b).unwrap().role, ResourceRole::DescentScaffold));
 
-        assert!(tree.try_reap(leaf, &mut discard()), "leaf reaps on the empty edge");
+        assert!(tree.try_reap(leaf), "leaf reaps on the empty edge");
 
         assert!(tree.get(leaf).is_none());
         assert!(tree.get(b).is_none(), "b cascaded — only the leaf held it");
@@ -807,7 +905,7 @@ mod tests {
         let a = tree.ensure_child(mid, "a", ResourceRole::User).expect("test live parent");
         let _b = tree.ensure_child(mid, "b", ResourceRole::User).expect("test live parent");
 
-        assert!(tree.try_reap(a, &mut discard()), "a reaps — no anchors of its own");
+        assert!(tree.try_reap(a), "a reaps — no anchors of its own");
 
         assert!(tree.get(a).is_none());
         assert!(tree.get(mid).is_some(), "mid still has sibling `b` as a child — cascade halts");
@@ -820,111 +918,10 @@ mod tests {
     fn try_reap_refused_with_live_contribution() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("root", ResourceRole::User);
-        tree.get_mut(id).unwrap().insert_contribution(
-            crate::resource::ContribKey::ProfileAnchor(crate::ids::ProfileId::default()),
-            crate::sub::ClassSet::STRUCTURE,
-        );
-        assert!(
-            !tree.try_reap(id, &mut discard()),
-            "live contribution is itself a retention anchor",
-        );
+        let _ =
+            tree.claim(id, ContribKey::ProfileAnchor(ProfileId::default()), ClassSet::STRUCTURE);
+        assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
         assert!(tree.get(id).is_some());
-    }
-
-    #[test]
-    fn ensure_at_same_slot_after_vacate_keeps_role() {
-        let mut tree = Tree::new();
-        let parent = tree.ensure_root("p", ResourceRole::User);
-        let id_first = tree
-            .ensure_child(parent, "child", ResourceRole::DescentScaffold)
-            .expect("test live parent");
-        // First insertion has the DescentScaffold role.
-        assert_eq!(tree.get(id_first).unwrap().role, ResourceRole::DescentScaffold);
-
-        // ensure again with a different role: must not change the existing role.
-        let id_second =
-            tree.ensure_child(parent, "child", ResourceRole::User).expect("test live parent");
-        assert_eq!(id_first, id_second);
-        assert_eq!(tree.get(id_first).unwrap().role, ResourceRole::DescentScaffold);
-    }
-
-    #[test]
-    fn vacate_clears_kind_keeps_children_on_drained_slot() {
-        // Drained slot (no contributions): vacate's contract is "reset `kind` to Unknown on a slot
-        // whose contributions map has already been drained". Children, role, and back-refs survive.
-        let mut tree = Tree::new();
-        let parent = tree.ensure_root("p", ResourceRole::User);
-        let _child = tree.ensure_child(parent, "c", ResourceRole::User).expect("test live parent");
-        tree.set_kind(parent, crate::resource::ResourceKind::Dir);
-        // `contributions` empty by construction (no refcount edges emitted) — vacate's precondition
-        // holds.
-
-        tree.vacate(parent, &mut discard());
-
-        let r = tree.get(parent).unwrap();
-        assert_eq!(r.kind, crate::resource::ResourceKind::Unknown);
-        assert_eq!(r.watch_demand(), 0);
-        assert_eq!(r.children().len(), 1, "children survive vacate");
-    }
-
-    #[test]
-    fn vacate_emits_unwatch_when_contributions_nonempty() {
-        // Defensive branch: a future caller that reaches vacate without first draining the
-        // contributions map would have left a live FD orphaned at the sensor. The protocol-closer
-        // contract emits the `Unwatch` and clears the map atomically, so the misuse degrades to "one
-        // extra closing op" rather than a panic / silent kernel-watch leak.
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("x", ResourceRole::User);
-        // Simulate a stranded contribution by inserting directly via the typed mutator — the
-        // production path goes through `engine::watch::claim_watch`.
-        tree.get_mut(r).unwrap().insert_contribution(
-            crate::resource::ContribKey::ProfileAnchor(crate::ids::ProfileId::default()),
-            crate::sub::ClassSet::STRUCTURE,
-        );
-
-        let mut out = StepOutput::default();
-        tree.vacate(r, &mut out);
-
-        assert_eq!(tree.get(r).unwrap().watch_demand(), 0);
-        assert_eq!(out.watch_ops.len(), 1);
-        assert!(matches!(
-            out.watch_ops[0],
-            WatchOp::Unwatch { resource } if resource == r,
-        ));
-    }
-
-    #[test]
-    fn vacate_emits_one_unwatch_for_multi_contribution_slot() {
-        // The protocol terminus clears the whole contributions map atomically and emits exactly one
-        // closing `Unwatch` on the non-empty → empty edge, regardless of how many distinct
-        // contribution keys the slot carried. Exercises the `clear_contributions() > 0` branch with
-        // a refcount of 2 — distinct from the single-key
-        // `vacate_emits_unwatch_when_contributions_nonempty`.
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("x", ResourceRole::User);
-        {
-            let res = tree.get_mut(r).unwrap();
-            // Two distinct contribution keys ⇒ refcount of 2.
-            res.insert_contribution(
-                crate::resource::ContribKey::ProfileAnchor(crate::ids::ProfileId::default()),
-                crate::sub::ClassSet::STRUCTURE,
-            );
-            res.insert_contribution(
-                crate::resource::ContribKey::ProfileParent(crate::ids::ProfileId::default()),
-                crate::sub::ClassSet::STRUCTURE,
-            );
-        }
-
-        let mut out = StepOutput::default();
-        tree.vacate(r, &mut out);
-
-        let res = tree.get(r).unwrap();
-        assert_eq!(res.watch_demand(), 0);
-        assert_eq!(out.watch_ops.len(), 1);
-        assert!(matches!(
-            out.watch_ops[0],
-            WatchOp::Unwatch { resource } if resource == r,
-        ));
     }
 
     #[test]
@@ -954,7 +951,7 @@ mod tests {
     fn path_of_returns_none_for_stale_id() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("x", ResourceRole::User);
-        assert!(tree.try_reap(id, &mut discard()));
+        assert!(tree.try_reap(id));
         assert!(tree.path_of(id).is_none());
     }
 
@@ -1036,7 +1033,7 @@ mod tests {
     fn promote_scaffold_on_stale_id_is_noop() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("x", ResourceRole::DescentScaffold);
-        assert!(tree.try_reap(id, &mut discard()));
+        assert!(tree.try_reap(id));
         tree.promote_scaffold(id, ResourceRole::User);
         // No panic; the reaped slot stays gone.
         assert!(tree.get(id).is_none());

@@ -1,11 +1,13 @@
-use specter_core::testkit::{MockSensor, dir_snap, empty_program};
+use specter_core::testkit::{MockSensor, covered_at, dir_snap, dir_snap_nested, empty_program};
 use specter_core::{
-    AnchorClaim, ClaimKind, ClassSet, Departure, Diagnostic, EffectScope, FsEvent, Input, ProbeOp,
-    ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchFailure,
+    AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, EffectScope, FsEvent,
+    Input, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind,
+    ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchFailure, WatchOp,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{SETTLE, first_probe_correlation, seed_to_idle};
+use specter_engine::testkit::{
+    SETTLE, attach_returning, attach_seeded, first_probe_correlation, pre_place_dir, seed_to_idle,
+};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -250,7 +252,7 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     let purge_out =
         e.step(MockSensor::refused(foo, WatchFailure::Pressure { errno: 24 }), Instant::now());
 
-    // Descent vacated — the purge parks the Profile (no recovery channel).
+    // The descent's claim purged — the Profile parks (no recovery channel).
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
     // Cancel + ProfileClaimPurged{DescentPrefix} surface.
     assert!(
@@ -279,4 +281,73 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
         Instant::now(),
     );
     assert!(late.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. })));
+}
+
+// ───────────────────────────────────────────────────────────────────────
+// The slot's mark
+// ───────────────────────────────────────────────────────────────────────
+
+/// A refusal unbinds its slot and keeps a view's claim on it: the anchor's purge asks no narrowed
+/// union of the refused watch, the outer watch's entry stays claimed, and the next claim to arrive
+/// asks.
+#[test]
+fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
+    let mut e = Engine::new();
+    let w = pre_place_dir(&mut e, &["p", "w"]);
+    let p = e.tree().parent(w).expect("w's parent");
+    let scan = SubtreeScan::builder().build();
+    let start = Instant::now();
+    let _ = attach_seeded(
+        &mut e,
+        "inner",
+        SubAttachAnchor::Resource(w),
+        scan.clone(),
+        ClassSet::CONTENT,
+        MAX_SETTLE,
+        &dir_snap(&[]),
+        start,
+    );
+    let (_, outer, at) = attach_seeded(
+        &mut e,
+        "outer",
+        SubAttachAnchor::Resource(p),
+        scan.clone(),
+        ClassSet::STRUCTURE,
+        MAX_SETTLE,
+        &dir_snap_nested(&[("w", covered_at(2, &[]))]),
+        start,
+    );
+
+    let out = e.step(MockSensor::refused(w, WatchFailure::Pressure { errno: 24 }), at);
+
+    assert!(
+        !out.watch_ops
+            .iter()
+            .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == w)),
+        "no narrowed union is asked of the refused watch: {:?}",
+        out.watch_ops,
+    );
+    let claims: Vec<ContribKey> =
+        e.tree().get(w).expect("the view holds w").contributions().keys().copied().collect();
+    assert_eq!(claims, [ContribKey::ProfileDescendant(outer)], "the view's claim stays");
+
+    let (_, late, attach) = attach_returning(
+        &mut e,
+        "late",
+        SubAttachAnchor::Resource(w),
+        scan,
+        ClassSet::STRUCTURE,
+        MAX_SETTLE,
+        at,
+    );
+    assert!(
+        attach.watch_ops.iter().any(|op| matches!(
+            op,
+            WatchOp::Watch { resource, asker: Some(key), .. }
+                if *resource == w && *key == ContribKey::ProfileAnchor(late)
+        )),
+        "the next claim to arrive asks: {:?}",
+        attach.watch_ops,
+    );
+    let _ = e.cancel_all_in_flight_probes();
 }

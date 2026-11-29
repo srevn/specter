@@ -100,7 +100,7 @@ impl Engine {
                 classes
             }
             FsEvent::Gone(_) => {
-                self.depart(&carriers, now, out);
+                self.depart(resource, &carriers, now, out);
                 departure_class(resource_kind)
             }
         };

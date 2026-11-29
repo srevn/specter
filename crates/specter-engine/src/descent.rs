@@ -59,8 +59,8 @@
 //!      symlink or a special file says so, `PendingPathUnwatchable`; any other witnessed park
 //!      narrates via `PendingPathAwaitingSegment` — the delete-then-write recovery shape).
 //!    - `Vanished`: the prefix itself is gone — an absence observation for the whole remaining chain.
-//!      Sub the prefix's contribution; vacate; rewind to the next-existing ancestor; emit a fresh
-//!      probe.
+//!      Release the prefix's claim; rewind to the next-existing ancestor, claiming its watch; emit
+//!      a fresh probe.
 //!    - `Failed { errno }`: retain Pending state; emit Diagnostic; await next event.
 //! 4. `on_descent_event` triggers a fresh probe (no settle) on a `structure` change at
 //!    `current_prefix` — pure mechanism, no witness write. I5 bounds it to at most one descent probe
@@ -187,10 +187,11 @@ impl crate::Engine {
 
         // Walk forward to the deepest *contiguous* disk-observed prefix. Breaking at the first
         // unobserved segment is load-bearing: observation flows strictly downward through a chain,
-        // but a vacated mid-chain slot (watch rejected, kind reset) can leave a deeper observed slot
-        // stranded behind it — re-descending through the gap re-observes it, which is the disk-honest
-        // choice. The FS-root axiom guarantees `pre_existed[0] == true`, so `prefix_idx` is always
-        // at least `0` — no `Option<usize>` trichotomy is needed.
+        // but a mid-chain slot whose kind was cleared since (a symlink or a special file took its
+        // name) can leave a deeper observed slot stranded behind it — re-descending through the gap
+        // re-observes it, which is the disk-honest choice. The FS-root axiom guarantees
+        // `pre_existed[0] == true`, so `prefix_idx` is always at least `0` — no `Option<usize>`
+        // trichotomy is needed.
         let mut prefix_idx: usize = 0;
         for (i, &observed) in pre_existed.iter().enumerate() {
             if observed {

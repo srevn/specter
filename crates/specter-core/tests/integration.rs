@@ -7,8 +7,8 @@
 use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, ExecAction, GlobPattern,
-    Placeholder, Profile, ProfileIdentity, ProfileMap, ResourceRole, SpawnSpec, StepOutput, Sub,
-    SubParams, SubRegistry, SubtreeScan, Tree,
+    Placeholder, Profile, ProfileIdentity, ProfileMap, ResourceRole, SpawnSpec, Sub, SubParams,
+    SubRegistry, SubtreeScan, Tree,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -153,10 +153,10 @@ fn detach_clears_back_references_on_both_sides() {
 
 #[test]
 fn rename_after_detach_yields_fresh_id() {
-    // Mimics the engine's rename handling: detach Profile → vacate + try_reap → ensure with a new
-    // segment. The cascade in `try_reap` also frees the now-orphaned `/dir` parent (no other claims),
-    // so the post-reap re-attach re-creates the full path — the engine's own `attach_sub_inner` does
-    // exactly this via `materialize_path_or_pending`.
+    // Mimics the engine's rename handling: detach Profile → try_reap → ensure with a new segment.
+    // The cascade in `try_reap` also frees the now-orphaned `/dir` parent (no other claims), so the
+    // post-reap re-attach re-creates the full path — the engine's own `attach_sub_inner` does exactly
+    // this via `materialize_path_or_pending`.
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
     let parent = tree.ensure_root("/dir", ResourceRole::User);
@@ -169,7 +169,7 @@ fn rename_after_detach_yields_fresh_id() {
 
     // Rename: engine detaches the Profile, then try_reaps the slot.
     profiles.detach(&mut tree, pid);
-    assert!(tree.try_reap(id_old, &mut StepOutput::default()), "post-detach reap must succeed");
+    assert!(tree.try_reap(id_old), "post-detach reap must succeed");
     assert!(tree.get(parent).is_none(), "cascade reaped the now-orphaned parent");
 
     // Re-ensure the path (the engine's own re-attach flow). The fresh `/dir` slot gets a new id;
@@ -194,7 +194,7 @@ fn recreate_at_anchored_slot_keeps_id() {
     );
 
     // try_reap without detach: slot is anchored by Profile, refused.
-    assert!(!tree.try_reap(id, &mut StepOutput::default()), "Profile-anchored slot must not reap");
+    assert!(!tree.try_reap(id), "Profile-anchored slot must not reap");
 
     // Same (parent, segment) returns the same id.
     let id_again =

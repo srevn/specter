@@ -1,9 +1,9 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what its news does
 //! to the claims waiting at the slot.
 //!
-//! A claim's arrival or release sends the sensor an op only where the slot's registration moves: a
-//! `Watch` on the edge from no claim or where the union of the claims' masks changed, an `Unwatch`
-//! on the edge back to none. Every answer is stepped in the forward that applied its op
+//! A claim's arrival or release sends the sensor what the Tree's edge says it is owed
+//! ([`Tree::claim`], [`Tree::release`]), and a departure or a refusal unbinds the slot
+//! ([`Tree::depart`], [`Tree::refuse`]). Every answer is stepped in the forward that applied its op
 //! ([`Engine::on_watch_response`]). Nothing at the name is the slot's departure, not a failure; a
 //! failure routes one way, whatever the install met; and a watch that binds answers with the stat
 //! taken once its registration stood, which the engine compares with the views the registration
@@ -17,57 +17,34 @@ use crate::transitions::ParkNarration;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
-    EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, ResourceId, StepOutput, Tree,
-    TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, subtree_at_dir,
+    EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId, StepOutput,
+    Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, subtree_at_dir,
 };
 use std::time::Instant;
 
-/// `key` claims `r`'s watch with `mask`, in place of what it claimed there before. The sensor is
-/// asked, by `key`, where the slot held no claim or its union moved. A stale `r` is a no-op.
+/// `key` claims `r`'s watch with `mask`, in place of what it claimed there before, and the sensor
+/// is asked, by `key`, where [`Tree::claim`] owes it an ask.
 pub(crate) fn claim_watch(
     tree: &mut Tree, r: ResourceId, key: ContribKey, mask: ClassSet, out: &mut StepOutput,
 ) {
-    let Some(res) = tree.get_mut(r) else {
-        return;
-    };
-    let was_empty = res.contributions().is_empty();
-    let prev_union = res.events_union();
-    res.insert_contribution(key, mask);
-    let new_union = res.events_union();
-
-    if was_empty || new_union != prev_union {
+    if let Some(events) = tree.claim(r, key, mask) {
         let path = tree.path_of(r).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch {
-            resource: r,
-            path,
-            events: new_union,
-            asker: Some(key),
-        });
+        out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: Some(key) });
     }
 }
 
-/// `key` lets go of `r`'s watch: the sensor lets the watch go where no claim is left, and is asked
-/// again, by no claim, where the union moved. The slot stays: what else holds it is the Tree's to
-/// weigh ([`Tree::try_reap`]), where a holder lets go of it. A key `r` does not hold, or a stale
-/// `r`, is a no-op — reachable after [`Tree::vacate`], or a release earlier in the same step.
+/// `key` lets go of `r`'s watch, and the sensor is sent what [`Tree::release`] owes it: the watch
+/// let go where no claim is left, or asked for again, by no claim, with the narrowed union. The slot
+/// stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]), where a holder lets go of
+/// it.
 pub(crate) fn release_watch(tree: &mut Tree, r: ResourceId, key: ContribKey, out: &mut StepOutput) {
-    let Some(res) = tree.get_mut(r) else {
-        return;
-    };
-    let prev_union = res.events_union();
-    if res.remove_contribution(key).is_none() {
-        return;
-    }
-
-    if res.contributions().is_empty() {
-        out.watch_ops.push(WatchOp::Unwatch { resource: r });
-        return;
-    }
-
-    let new_union = res.events_union();
-    if new_union != prev_union {
-        let path = tree.path_of(r).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource: r, path, events: new_union, asker: None });
+    match tree.release(r, key) {
+        Release::Unchanged => {}
+        Release::Narrowed(events) => {
+            let path = tree.path_of(r).unwrap_or_else(empty_path);
+            out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: None });
+        }
+        Release::Emptied => out.watch_ops.push(WatchOp::Unwatch { resource: r }),
     }
 }
 
@@ -195,9 +172,9 @@ impl Engine {
     /// **O(1) carrier gate.** The scan body is O(profiles), but under a sustained storm every Profile
     /// is in a steady `Active` burst, so it iterates the full registry only to return empty. The
     /// registry maintains a `nonsteady` count of the carrier-*eligible* owners
-    /// ([`Profile::is_nonsteady`]); when it is zero no carrier of either class can exist, so the
-    /// scan is provably empty and skipped in O(1) — the keeps-up-storm win an operator feels as the
-    /// daemon no longer pegging a core during a build.
+    /// ([`specter_core::Profile::is_nonsteady`]); when it is zero no carrier of either class can
+    /// exist, so the scan is provably empty and skipped in O(1) — the keeps-up-storm win an operator
+    /// feels as the daemon no longer pegging a core during a build.
     ///
     /// The count is over the pure state bucket `Pending ∨ Parked`, deliberately *not* the
     /// per-resource index a naïve reading invites: the carrier predicates key on per-Profile fields
@@ -242,11 +219,18 @@ impl Engine {
         out
     }
 
-    /// The object at a slot left its name, and `carriers` are the slot's, taken before any acts:
-    /// each descent waiting there rewinds now ([`Self::on_descent_departure`]), and each park the
-    /// slot can end re-descends. Taken after, they would include a descent the rewind parked at `/`,
-    /// which would descend again into the slot that just departed.
-    pub(crate) fn depart(&mut self, carriers: &EventCarriers, now: Instant, out: &mut StepOutput) {
+    /// The object at `resource` left its name, and `carriers` are the slot's, taken before any acts:
+    /// the slot is unbound ([`Tree::depart`]), each descent waiting there rewinds now
+    /// ([`Self::on_descent_departure`]), and each park the slot can end re-descends. Taken after,
+    /// the carriers would include a descent the rewind parked at `/`, which would descend again into
+    /// the slot that just departed.
+    pub(crate) fn depart(
+        &mut self, resource: ResourceId, carriers: &EventCarriers, now: Instant,
+        out: &mut StepOutput,
+    ) {
+        // Unbound before anything waiting there acts: a release of a claim on the slot then asks no
+        // narrowed union at a name that holds nothing.
+        self.tree.depart(resource);
         for &owner in &carriers.descents {
             self.on_descent_departure(owner, now, out);
         }
@@ -274,11 +258,9 @@ impl Engine {
     ) {
         match outcome {
             // The watch stood: only a claim that read its entry before it asked holds a read the
-            // watch did not cover, and only while it still claims the slot.
+            // watch did not cover. One let go since its ask took its entry out of the view with it.
             WatchOutcome::Kept(bound) => {
-                if let Some(key @ ContribKey::ProfileDescendant(pid)) = asker
-                    && self.tree.get(resource).is_some_and(|r| r.contributions().contains_key(&key))
-                {
+                if let Some(ContribKey::ProfileDescendant(pid)) = asker {
                     self.check_view(Viewer::Entry(pid), resource, &bound, now, out);
                 }
             }
@@ -296,7 +278,7 @@ impl Engine {
             // that waits there, and each view of it — an anchor's whether its Seed read yet or not.
             WatchOutcome::Vanished => {
                 let carriers = self.classify_event_carriers(resource);
-                self.depart(&carriers, now, out);
+                self.depart(resource, &carriers, now, out);
                 for viewer in self.viewers(resource) {
                     self.departed(viewer, resource, now, out);
                 }
@@ -392,11 +374,10 @@ impl Engine {
         }
     }
 
-    /// The one route of a watch op whose install failed, whatever it met: the slot is vacated, and
-    /// every Profile's claim on it — as anchor, watch-root parent or descent prefix, several at once
-    /// — is purged with its owner's bookkeeping, which would otherwise contradict the vacated slot
-    /// and hand a later release the wrong union. Each purge is narrated beside the slot's
-    /// `WatchOpRejected`.
+    /// The one route of a watch op whose install failed, whatever it met: the slot is unbound
+    /// ([`Tree::refuse`]), and every claim on it but a view's — as anchor, watch-root parent or
+    /// descent prefix, several at once — is purged with its owner's bookkeeping. Each purge is
+    /// narrated beside the slot's `WatchOpRejected`.
     ///
     /// A slot let go since its op was emitted — by the step that emitted it, or by an answer stepped
     /// before this one in the same forward — is a no-op beside the `WatchOpRejected` diagnostic:
@@ -412,10 +393,9 @@ impl Engine {
             .get(resource)
             .map_or_default(|slot| slot.contributions().keys().copied().collect());
 
-        // Atomic terminus for the rejected slot: clear the contributions map, emitting the closing
-        // `Unwatch`. The purges below run their owners' bookkeeping, whose `release_watch` finds no
-        // key left. One slot, one terminus.
-        self.tree.vacate(resource, out);
+        // Unbound before any claim is purged: a purge's release then asks no narrowed union of the
+        // watch the sensor refused, and the last one lets it go.
+        self.tree.refuse(resource);
 
         for claim in claims {
             let (profile, kind) = match claim {
@@ -439,10 +419,8 @@ impl Engine {
                     self.release_descent_prefix_claim(pid, ParkNarration::Operational, out);
                     (pid, ClaimKind::DescentPrefix)
                 }
-                // Vacated with the slot, and nobody told: the post-graft reconciler re-watches only
-                // diff-created entries, so a refused descendant watch never self-heals while the
-                // entry stays in the snapshot. Accepted debt: a refusal is rare — a descriptor or
-                // watch limit, or an entry the daemon may not open.
+                // A view's claim stays on the unbound slot, its entry in the view, and the next claim
+                // that arrives there asks again.
                 ContribKey::ProfileDescendant(_) => continue,
             };
             out.diagnostics.push(Diagnostic::ProfileClaimPurged {
@@ -465,10 +443,10 @@ mod tests {
     };
     use specter_core::testkit::{MockSensor, covered_at, dir_snap, dir_snap_nested, file_leaf};
     use specter_core::{
-        ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMeta, EntryKind,
-        EntryStat, FsIdentity, Input, ProbeOutcome, ProbeResponse, ProfileId, Resource, ResourceId,
-        ResourceRole, Stamp, StateLabel, StepOutput, SubAttachAnchor, SubtreeScan, Tree,
-        WatchFailure, WatchOp, WatchOutcome,
+        ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMeta,
+        EntryKind, EntryStat, FsEvent, FsIdentity, Input, ProbeOutcome, ProbeResponse, ProfileId,
+        Resource, ResourceId, ResourceRole, Stamp, StateLabel, StepOutput, SubAttachAnchor,
+        SubtreeScan, Tree, WatchFailure, WatchOp, WatchOutcome,
     };
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -543,7 +521,7 @@ mod tests {
 
     /// A watch that stood vouches for the views on its slot, all but the asker's, which read its
     /// entry before it asked: as bound, it draws nothing; moved, it is named itself for a read, and
-    /// opens a burst from rest. An asker whose claim an answer before it let go is told nothing.
+    /// opens a burst from rest.
     #[test]
     fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
         let mut e = Engine::new();
@@ -574,10 +552,6 @@ mod tests {
         let moved = e.step(kept(dir(2, 1)), at);
         assert_eq!(unread(&moved), [(pid, d)]);
         assert_eq!(label(&e, pid), StateLabel::Batching);
-
-        let _ = e.step(MockSensor::refused(d, WatchFailure::Pressure { errno: 24 }), at);
-        let after_release = e.step(kept(dir(2, 2)), at);
-        assert_eq!(unread(&after_release), [], "the refusal let the asker's claim go");
 
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w/d"), "the moved directory, read itself");
@@ -749,6 +723,53 @@ mod tests {
         let _ = e.cancel_all_in_flight_probes();
     }
 
+    /// A departure unbinds its slot before what waits there acts: the descent that rewinds off it,
+    /// beside a claim of another mask, asks no narrowed union of a watch on nothing.
+    #[test]
+    fn a_departure_unbinds_its_slot_before_what_waits_there_acts() {
+        let mut e = Engine::new();
+        let q = pre_place_dir(&mut e, &["q"]);
+        let scan = SubtreeScan::builder().build();
+        let (_, _, at) = attach_seeded(
+            &mut e,
+            "q",
+            SubAttachAnchor::Resource(q),
+            scan.clone(),
+            ClassSet::CONTENT,
+            MAX_SETTLE,
+            &dir_snap(&[]),
+            Instant::now(),
+        );
+        let _ = attach_returning(
+            &mut e,
+            "deep",
+            SubAttachAnchor::Path(PathBuf::from("/q/r/s")),
+            scan,
+            NO_EVENTS,
+            MAX_SETTLE,
+            at,
+        );
+
+        let out =
+            e.step(Input::FsEvent { resource: q, event: FsEvent::Gone(Departure::Removed) }, at);
+
+        assert!(
+            !out.watch_ops
+                .iter()
+                .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == q)),
+            "{:?}",
+            out.watch_ops
+        );
+        assert!(
+            out.watch_ops
+                .iter()
+                .any(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == q)),
+            "the last claim's release lets the watch go: {:?}",
+            out.watch_ops
+        );
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
     /// An anchor whose own watch finds nothing at its name is lost, whether its Seed has read or
     /// not: its claim would otherwise rest on no watch. The loss is witnessed, as an observed loss
     /// is.
@@ -813,152 +834,40 @@ mod tests {
         (tree, r)
     }
 
-    /// Last `WatchOp::Watch` emitted, for asserting on its `events`.
-    fn last_watch_events(out: &StepOutput) -> Option<ClassSet> {
-        out.watch_ops.iter().rev().find_map(|op| match op {
-            WatchOp::Watch { events, .. } => Some(*events),
-            WatchOp::Unwatch { .. } => None,
-        })
-    }
-
+    /// A claim the Tree owes an ask is sent as a `Watch` by its key, with the slot's path and union.
     #[test]
-    fn claim_watch_zero_to_one_emits_watch_with_contribution() {
+    fn claim_watch_asks_by_its_key() {
         let (mut tree, r) = fresh();
         let mut out = StepOutput::default();
         let key = ContribKey::ProfileAnchor(ProfileId::default());
         claim_watch(&mut tree, r, key, ClassSet::CONTENT, &mut out);
-        assert_eq!(tree.get(r).unwrap().watch_demand(), 1);
-        assert_eq!(tree.get(r).unwrap().events_union(), ClassSet::CONTENT);
-        assert_eq!(out.watch_ops.len(), 1);
-        match &out.watch_ops[0] {
-            WatchOp::Watch { resource, events, .. } => {
-                assert_eq!(*resource, r);
-                assert_eq!(*events, ClassSet::CONTENT);
-            }
-            op @ WatchOp::Unwatch { .. } => panic!("expected Watch, got {op:?}"),
-        }
+        assert!(matches!(
+            &out.watch_ops[..],
+            [WatchOp::Watch { resource, path, events: ClassSet::CONTENT, asker: Some(asker) }]
+                if *resource == r && **path == *Path::new("anchor") && *asker == key
+        ));
     }
 
+    /// A release that narrows the union asks again by no claim; the last one lets the watch go.
     #[test]
-    fn claim_watch_distinct_keys_widen_union_and_emit_watch() {
-        // Two distinct keys at the same resource ⇒ refcount 2, union is the OR of the two masks.
-        // Each `claim_watch` past the empty edge emits a `Watch` iff the union widens.
+    fn release_watch_asks_for_a_narrowed_union_and_lets_the_last_claim_go() {
         let (mut tree, r) = fresh();
         let mut out = StepOutput::default();
-        let key_a = ContribKey::ProfileAnchor(ProfileId::default());
-        let key_b = ContribKey::ProfileParent(ProfileId::default());
-
-        claim_watch(&mut tree, r, key_a, ClassSet::CONTENT, &mut out);
+        let pid = ProfileId::default();
+        let (anchor, parent) = (ContribKey::ProfileAnchor(pid), ContribKey::ProfileParent(pid));
+        claim_watch(&mut tree, r, anchor, ClassSet::CONTENT, &mut out);
+        claim_watch(&mut tree, r, parent, ClassSet::METADATA, &mut out);
         out.watch_ops.clear();
 
-        // Same key, same mask ⇒ no-op (map already has it; no union change).
-        claim_watch(&mut tree, r, key_a, ClassSet::CONTENT, &mut out);
-        assert_eq!(tree.get(r).unwrap().watch_demand(), 1);
-        assert!(out.watch_ops.is_empty(), "no Watch emitted when (key, mask) idempotent");
-
-        // Distinct key, distinct mask ⇒ widens union ⇒ emit.
-        claim_watch(&mut tree, r, key_b, ClassSet::METADATA, &mut out);
-        assert_eq!(tree.get(r).unwrap().watch_demand(), 2);
-        assert_eq!(tree.get(r).unwrap().events_union(), ClassSet::CONTENT | ClassSet::METADATA);
-        assert_eq!(out.watch_ops.len(), 1);
-        assert_eq!(last_watch_events(&out), Some(ClassSet::CONTENT | ClassSet::METADATA));
-    }
-
-    #[test]
-    fn claim_watch_with_empty_mask_at_zero_emits_identity_floor_watch() {
-        // 0→1 with EMPTY mask: still emits Watch (existence edge), but `opts.events == EMPTY` ⇒
-        // Sensor degrades to identity floor.
-        let (mut tree, r) = fresh();
-        let mut out = StepOutput::default();
-        let key = ContribKey::ProfileAnchor(ProfileId::default());
-        claim_watch(&mut tree, r, key, ClassSet::EMPTY, &mut out);
-        assert_eq!(tree.get(r).unwrap().watch_demand(), 1);
-        assert_eq!(tree.get(r).unwrap().events_union(), ClassSet::EMPTY);
-        assert_eq!(out.watch_ops.len(), 1);
-        assert_eq!(last_watch_events(&out), Some(ClassSet::EMPTY));
-    }
-
-    /// The last claim's release lets the watch go, and leaves the slot to whatever else holds it.
-    #[test]
-    fn release_watch_of_the_last_claim_lets_the_watch_go() {
-        let (mut tree, r) = fresh();
-        let mut out = StepOutput::default();
-        let key = ContribKey::ProfileAnchor(ProfileId::default());
-        claim_watch(&mut tree, r, key, ClassSet::CONTENT, &mut out);
+        release_watch(&mut tree, r, anchor, &mut out);
+        assert!(matches!(
+            out.watch_ops[..],
+            [WatchOp::Watch { resource, events: ClassSet::METADATA, asker: None, .. }] if resource == r
+        ));
         out.watch_ops.clear();
 
-        release_watch(&mut tree, r, key, &mut out);
-
-        assert_eq!(tree.get(r).map(Resource::watch_demand), Some(0), "the slot stays");
+        release_watch(&mut tree, r, parent, &mut out);
         assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource }] if resource == r));
-    }
-
-    /// Another claim left on the slot holds it, and the sensor is asked again for the narrowed union.
-    #[test]
-    fn release_watch_with_a_claim_left_asks_for_the_narrowed_union() {
-        let (mut tree, r) = fresh();
-        let mut out = StepOutput::default();
-        let key_a = ContribKey::ProfileAnchor(ProfileId::default());
-        let key_b = ContribKey::ProfileParent(ProfileId::default());
-        claim_watch(&mut tree, r, key_a, ClassSet::CONTENT, &mut out);
-        claim_watch(&mut tree, r, key_b, ClassSet::METADATA, &mut out);
-        out.watch_ops.clear();
-
-        release_watch(&mut tree, r, key_a, &mut out);
-
-        assert_eq!(tree.get(r).map(Resource::watch_demand), Some(1));
-        assert_eq!(last_watch_events(&out), Some(ClassSet::METADATA));
-        assert!(!out.watch_ops.iter().any(|op| matches!(op, WatchOp::Unwatch { .. })));
-    }
-
-    #[test]
-    fn release_watch_sends_nothing_where_the_union_stands() {
-        let (mut tree, r) = fresh();
-        let mut out = StepOutput::default();
-        let key_a = ContribKey::ProfileAnchor(ProfileId::default());
-        let key_b = ContribKey::ProfileParent(ProfileId::default());
-        claim_watch(&mut tree, r, key_a, ClassSet::CONTENT, &mut out);
-        claim_watch(&mut tree, r, key_b, ClassSet::CONTENT, &mut out);
-        out.watch_ops.clear();
-
-        release_watch(&mut tree, r, key_a, &mut out);
-
-        assert_eq!(tree.get(r).map(Resource::events_union), Some(ClassSet::CONTENT));
-        assert!(out.watch_ops.is_empty());
-    }
-
-    /// A key the slot does not hold — released earlier in the step — sends nothing.
-    #[test]
-    fn release_watch_of_a_key_the_slot_does_not_hold_sends_nothing() {
-        let (mut tree, r) = fresh();
-        let mut out = StepOutput::default();
-        release_watch(&mut tree, r, ContribKey::ProfileAnchor(ProfileId::default()), &mut out);
-        assert!(out.watch_ops.is_empty());
-    }
-
-    #[test]
-    fn claim_watch_stale_resource_is_noop() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("ghost", ResourceRole::User);
-        let mut out = StepOutput::default();
-        assert!(tree.try_reap(r, &mut out));
-        claim_watch(
-            &mut tree,
-            r,
-            ContribKey::ProfileAnchor(ProfileId::default()),
-            ClassSet::STRUCTURE,
-            &mut out,
-        );
-        assert!(out.watch_ops.is_empty());
-    }
-
-    #[test]
-    fn release_watch_stale_resource_is_noop() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("ghost", ResourceRole::User);
-        let mut out = StepOutput::default();
-        assert!(tree.try_reap(r, &mut out));
-        release_watch(&mut tree, r, ContribKey::ProfileAnchor(ProfileId::default()), &mut out);
-        assert!(out.watch_ops.is_empty());
+        assert_eq!(tree.get(r).map(Resource::watch_demand), Some(0), "the slot stays");
     }
 }

@@ -28,11 +28,8 @@
 //! registry walk, so a flag and its `claim_watch` / `release_watch` can be written in either order.
 //! This module writes the flag first throughout, one order for every helper.
 //!
-//! Each helper is:
-//! - **Idempotent.** Flag already in the edge's target state ⇒ no-op. Safe to call from any site
-//!   without first checking the claim.
-//! - **Safe in any post-vacate state.** [`crate::watch::release_watch`] silently skips an absent
-//!   key — reachable after [`specter_core::Tree::vacate`] cleared the map.
+//! Each helper is **idempotent**: a flag already in the edge's target state ⇒ no-op, so it is safe
+//! to call from any site without first checking the claim.
 
 use crate::Engine;
 use crate::reconcile::release_deleted;
@@ -61,8 +58,7 @@ impl Engine {
         claim_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), events, out);
     }
 
-    /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op). Safe
-    /// on a post-vacate slot — [`crate::watch::release_watch`] silently skips an absent key.
+    /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op).
     pub(crate) fn release_anchor_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get_mut(pid) else {
             return;
@@ -127,8 +123,7 @@ impl Engine {
         );
     }
 
-    /// Release the Profile's watch-root parent contribution if held. Idempotent; safe in any
-    /// post-vacate state.
+    /// Release the Profile's watch-root parent contribution if held. Idempotent.
     pub(crate) fn release_watch_root_parent_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         // `take_watch_root_parent` reads and clears the cached id in one move, under one `get_mut`.
         let Some(parent) =
@@ -181,10 +176,6 @@ impl Engine {
     /// **Idempotent.** `current.is_none()` ⇒ no-op. A second invocation in the same step finds `None`
     /// after the first call's `take`. Pending Profiles (no `current` by invariant) and File-anchored
     /// Profiles (`TreeSnapshot::File`, no descendants) short-circuit on the dispatch.
-    ///
-    /// **Safe in any post-vacate state.** [`crate::reconcile::release_deleted`] calls
-    /// [`crate::watch::release_watch`] unconditionally; the helper silently skips absent keys
-    /// (post-vacate slots, or slots a prior sub-walk in this take-and-apply pass already drained).
     ///
     /// **Sole call sites.** [`Engine::reap_profile`] and [`Engine::discard_anchor_state`] (reached
     /// through the `finalize_anchor_lost` coordinator in `transitions.rs`). Completes the four-claim
@@ -275,10 +266,6 @@ impl Engine {
     /// already-`Unclassified` anchor preserves the carried witness rather than overwriting it;
     /// `release_anchor_claim` sees `AnchorClaim::None` and short-circuits.
     ///
-    /// **Safe in any post-vacate state.** Inherits from [`Engine::release_anchor_claim`]'s tolerance
-    /// — [`crate::watch::release_watch`] silently skips an absent key ([`specter_core::Tree::vacate`]
-    /// from a refused watch op is the dominant source of this state).
-    ///
     /// **Snapshot-shape coherence is structural.** The anchor sum's discriminant *is* the kind, so
     /// `current = Some(K) ⇒ kind == Some(K)` cannot be violated by any representable value — there
     /// is no separate kind/baseline/current triple to keep in agreement.
@@ -329,8 +316,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     //! Unit tests for `Engine::discard_anchor_state` — pins the helper's contract: which Profile
-    //! fields are cleared, which are preserved, idempotence, post-vacate safety, and invariance of
-    //! the lifetime-fixed fields (`events_union`, `has_per_file_fds`).
+    //! fields are cleared, which are preserved, idempotence, and invariance of the lifetime-fixed
+    //! fields (`events_union`, `has_per_file_fds`).
     //!
     //! Goes hand-in-hand with the per-site `dispatch_*_clears_profile_kind` assertions in
     //! `transitions_tests.rs`, which exercise the helper through each production call site.
@@ -606,42 +593,6 @@ mod tests {
     }
 
     #[test]
-    fn discard_anchor_state_safe_after_vacate() {
-        // anchor contributions were cleared (e.g., by WatchOpRejected → `Tree::vacate`);
-        // `release_anchor_claim`'s `release_watch` must silently skip the absent
-        // `ContribKey::ProfileAnchor(pid)` key and skip emitting a second Unwatch (vacate already
-        // emitted one).
-        let (mut e, _sid, pid, anchor, _parent) = engine_with_materialised_profile(ClassSet::EMPTY);
-
-        // Capture the pre-vacate counter to make sure vacate actually fires.
-        assert!(e.tree().get(anchor).is_some_and(|r| r.watch_demand() > 0));
-
-        let mut vacate_out = StepOutput::default();
-        e.tree_mut().vacate(anchor, &mut vacate_out);
-        assert_eq!(
-            e.tree().get(anchor).map_or(0, specter_core::Resource::watch_demand),
-            0,
-            "vacate zeroed the counter",
-        );
-
-        let mut out = StepOutput::default();
-        e.discard_anchor_state(pid, &mut out);
-        // Anchor's edge already fired during vacate; the helper must not emit a second Unwatch on
-        // the post-vacate counter.
-        assert!(
-            !out.watch_ops
-                .iter()
-                .any(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == anchor)),
-            "no stray Unwatch on post-vacate anchor; got {:?}",
-            out.watch_ops,
-        );
-        // Profile state still cleared correctly.
-        let p = e.profiles().get(pid).expect("Profile lives");
-        assert_eq!(p.anchor_claim(), AnchorClaim::None);
-        assert!(p.kind().is_none());
-    }
-
-    #[test]
     fn discard_anchor_state_no_op_on_already_lost_profile() {
         let (mut e, _sid, pid, _anchor, _parent) =
             engine_with_materialised_profile(ClassSet::EMPTY);
@@ -721,11 +672,9 @@ mod tests {
         let _ = sid;
     }
 
-    /// Anchor-loss mid-burst with a dirty descendant: the abnormal-end path through `Tree::vacate`
-    /// cleanly reaps the descendant slot with the kernel-watch protocol balanced. `vacate` is a
-    /// single-protocol (`Unwatch`-only) terminus, so no suppress-precondition can be violated. This
-    /// pins the *positive* invariant — exactly one `Unwatch(b)` closes the descendant's watch via
-    /// the terminus, the slot reaps, and the Profile reverts to anchor-loss state.
+    /// Anchor-loss mid-burst with a dirty descendant: a refusal at the anchor cleanly reaps the
+    /// descendant slot with the kernel-watch protocol balanced — exactly one `Unwatch(b)` closes
+    /// the descendant's watch, the slot reaps, and the Profile reverts to anchor-loss state.
     ///
     /// Lifecycle reproduced:
     /// 1. Profile P at `/a` (Dir), STRUCTURE-only, with materialised descendant `/a/b` (Dir) —
@@ -735,11 +684,10 @@ mod tests {
     ///    `dirty` provenance.
     /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `finalize_anchor_lost(P)` ⇒
     ///    `discard_anchor_state(P)` ⇒ `release_descendant_claim(P)` walks the snapshot ⇒
-    ///    `delete_child(b)` ⇒ `release_watch(b)`: the last contribution drains (emits
-    ///    `WatchOp::Unwatch { resource: b }`) then `try_reap` removes the slot — `vacate`'s `Unwatch`
-    ///    branch is dormant there (the map is already empty by `has_anchors`' contract).
+    ///    `release_watch(b)`: the last contribution drains (emits `WatchOp::Unwatch { resource: b
+    ///    }`), then `try_reap` removes the slot.
     #[test]
-    fn release_descendant_claim_clean_reaps_dirty_descendant_via_vacate() {
+    fn release_descendant_claim_clean_reaps_dirty_descendant() {
         // Materialise P at /a with Dir descendant /a/b. STRUCTURE-only ⇒ `has_per_file_fds = false`,
         // so the descendant clause's Dir branch is the contribution this exercises.
         let mut e = Engine::new();
@@ -804,9 +752,8 @@ mod tests {
         }
 
         // WatchOpRejected on the anchor: the abnormal-end path through finalize_anchor_lost →
-        // discard_anchor_state → release_descendant_claim → delete_child(b) → vacate. The
-        // single-protocol terminus makes the old suppress-precondition dev-panic unconstructable;
-        // the test reaching its asserts is itself the no-panic witness.
+        // discard_anchor_state → release_descendant_claim → release_watch(b); the test reaching its
+        // asserts is itself the no-panic witness.
         let purge_out = e.step(
             MockSensor::refused(anchor, specter_core::WatchFailure::Pressure { errno: 24 }),
             Instant::now(),
@@ -815,8 +762,8 @@ mod tests {
         // Clean reap: the single-contributor descendant slot is gone.
         assert!(e.tree().get(b_id).is_none(), "descendant b reaped after delete_child + try_reap");
 
-        // The kernel-watch protocol stays balanced through the single-protocol vacate terminus:
-        // exactly one Unwatch(b), no other op references the reaped descendant.
+        // The kernel-watch protocol stays balanced: exactly one Unwatch(b), no other op references
+        // the reaped descendant.
         let unwatch_b = purge_out
             .watch_ops
             .iter()
@@ -824,8 +771,7 @@ mod tests {
             .count();
         assert_eq!(
             unwatch_b, 1,
-            "exactly one Unwatch(b) closes b's watch via the vacate terminus; \
-             got {:?}",
+            "exactly one Unwatch(b) closes b's watch; got {:?}",
             purge_out.watch_ops,
         );
 

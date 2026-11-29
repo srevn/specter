@@ -120,10 +120,12 @@ fn h10_a_rotated_log_under_two_watches_of_one_mask() {
         "
         w #1 held {app.log=11}
         w #2 held {app.log=3 app.log.1=11}
+        w #3 held {app.log=8 app.log.1=11}
         w2 #1 held {app.log=11}
         w2 #2 held {app.log=3 app.log.1=11}
-        end w: idle; fired 2
-        end w2: idle; fired 2
+        w2 #3 held {app.log=8 app.log.1=11}
+        end w: idle; fired 3
+        end w2: idle; fired 3
         ",
     );
 }
@@ -169,10 +171,12 @@ fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
         "
         inner #1 held {first=0}
         inner #2 held {}
+        inner #3 held {second=0}
         outer #1 held {build/first=0}
         outer #2 held {}
-        end inner: idle; fired 2
-        end outer: idle; fired 2
+        outer #3 held {build/second=0}
+        end inner: idle; fired 3
+        end outer: idle; fired 3
         ",
     );
 }
@@ -230,7 +234,9 @@ fn h10_a_watched_path_made_again_under_its_parent_claim() {
     .pins(
         "
         #1 held {first=0}
-        end: pending; fired 1
+        #2 held {}
+        #3 held {second=0}
+        end: idle; fired 3
         ",
     );
 }

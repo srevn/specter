@@ -233,7 +233,7 @@ pub enum Diagnostic {
     /// is benign normal-operation noise, not a race or bug.
     EventNoConsumer { resource: ResourceId },
     /// The sensor could not put `resource`'s watch on its name ([`crate::WatchOutcome::Failed`]):
-    /// the slot is vacated and each claim on it purged, each narrated by a
+    /// the slot is unbound, and each claim on it but a descendant's purged, each narrated by a
     /// [`Self::ProfileClaimPurged`]. A slot let go since its op was emitted is reported too, with
     /// no state mutation. `failure` says what the install met.
     WatchOpRejected { resource: ResourceId, failure: WatchFailure },
@@ -320,7 +320,7 @@ pub enum Diagnostic {
     /// re-derives the parent from the Tree), an operator re-attach, or detach.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
     /// A Profile's claim on `resource` was purged because the sensor could not put the watch on it
-    /// ([`Self::WatchOpRejected`] beside it, the slot vacated). One emission per affected (Profile,
+    /// ([`Self::WatchOpRejected`] beside it, the slot unbound). One emission per affected (Profile,
     /// claim_kind) pair — a single rejection at a multi-claim resource (anchor of P,
     /// watch-root-parent of Q, descent prefix of R) emits three.
     ///

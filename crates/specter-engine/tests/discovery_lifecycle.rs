@@ -10,15 +10,15 @@
 //! probe cadence is an implementation detail; only the resulting registry is the contract.
 
 use specter_core::testkit::{
-    MockSensor, anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program,
-    file_leaf, leaf, proven, uncovered,
+    anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program, file_leaf,
+    leaf, proven, uncovered,
 };
 use specter_core::{
     ActiveBurst, ChildEntry, ClassSet, ContribKey, Departure, DetachReason, Diagnostic, DirChild,
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
     Input, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId,
-    ProfileState, ProofAuthority, Resource, ResourceId, ResourceKind, SpawnSpec, StepOutput,
-    SubAttachAnchor, SubId, SubtreeScan, TimerKind, WatchFailure, WatchOp,
+    ProfileState, ProofAuthority, ResourceId, ResourceKind, SpawnSpec, StepOutput, SubAttachAnchor,
+    SubId, SubtreeScan, TimerKind, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -1232,11 +1232,11 @@ fn second_template_shares_profile_and_walk_mints_per_template() {
 }
 
 /// A mint founds its Profile kinded as the snapshot lists the match, even on a slot the Tree holds
-/// unkinded: a Profile takes its anchor's kind from the slot when it is founded. A watch rejection
-/// at `a` resets the slot's kind and parks the Profile anchored there; a second template, minting
-/// under another identity, then founds a Profile of its own on that slot.
+/// unkinded: a Profile takes its anchor's kind from the slot when it is founded. A second template
+/// joins; the first detaches, and the reap of its minted Profile takes the slot `a`; the joiner's
+/// pass then mints at the slot it makes anew, unkinded.
 #[test]
-fn a_mint_at_a_slot_a_watch_rejection_vacated_founds_its_profile_kinded() {
+fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
     let mut e = Engine::new();
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
@@ -1244,18 +1244,14 @@ fn a_mint_at_a_slot_a_watch_rejection_vacated_founds_its_profile_kinded() {
     let listing = dir_snap(&[("a", EntryKind::Dir, 1)]);
     let _ = respond(&mut e, pid, &listing, now);
     settle_minted_seeds(&mut e, alpha, now);
-    let a = e.tree().lookup(Some(data), "a").expect("a slot");
-    let t1 = now + Duration::from_millis(10);
-    let _ = e.step(MockSensor::refused(a, WatchFailure::Pressure { errno: 24 }), t1);
-    assert_eq!(
-        e.tree().get(a).map(Resource::kind),
-        Some(None),
-        "premise: the rejection leaves the slot unkinded",
-    );
 
+    let t1 = now + Duration::from_millis(10);
     let mut flat = discovery_req("beta", "/data/*");
     flat.scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let (beta, _, _) = attach_request(&mut e, flat, t1);
+    let _ = e.step(Input::DetachSub(alpha), t1);
+    assert_eq!(e.tree().lookup(Some(data), "a"), None, "premise: the reap took the slot");
+
     let out = respond(&mut e, pid, &listing, t1);
     let narrated: Vec<ResourceKind> = out
         .diagnostics
@@ -1267,7 +1263,6 @@ fn a_mint_at_a_slot_a_watch_rejection_vacated_founds_its_profile_kinded() {
         .collect();
     assert_eq!(narrated, [ResourceKind::Dir], "the mint narrates the listed kind");
     let minted = pid_of(&e, minted_under(&e, beta, data, &["a"]));
-    assert_ne!(minted, pid_of(&e, minted_under(&e, alpha, data, &["a"])));
     assert_eq!(
         e.profiles().get(minted).and_then(Profile::kind),
         Some(ResourceKind::Dir),
