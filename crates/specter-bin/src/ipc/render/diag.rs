@@ -27,7 +27,7 @@
 use std::fmt::{Display, Write as _};
 
 use crate::ipc::render::style::{self, Severity, Styler};
-use crate::ipc::wire::{WireDiagnostic, WireTime};
+use crate::ipc::wire::{WireDiagnostic, WireTime, WireWatchFailure};
 
 /// Render one event as a single newline-terminated line into the caller's buffer.
 ///
@@ -119,13 +119,16 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
 /// so a `tail` line's tail colour matches the level the same event carries in the daemon log:
 ///
 /// - `error!` → [`Severity::Error`] — a violated engine invariant the daemon flags loudly (a
-///   malformed attach request, an anchor-kind mismatch, a walker-contract breach). Exactly three
-///   variants.
+///   malformed attach request, an anchor-kind mismatch, a walker-contract breach, a watcher's own
+///   invariant broken).
 /// - `warn!` → [`Severity::Warn`] — a degraded-but-recovered edge: a failed / vanished probe (the
 ///   errno self-recovers), a purged claim, a forced ceiling, an overflow reseed, a gate deadline, a
 ///   routing breach the helper bailed on.
 /// - `info!` / `debug!` / `trace!` → [`Severity::Info`] — routine lifecycle, benign races, and class
 ///   / consumer drops.
+///
+/// A refused watch takes its tier from its failure's class, as its level does: want of a resource
+/// is `debug!`, its watcher warning of it once in the daemon log.
 ///
 /// Two deliberate departures from a literal level mirror:
 ///
@@ -146,7 +149,8 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         // `error!` in the log — a violated engine invariant.
         W::AttachPathInvalid { .. }
         | W::AnchorKindMismatch { .. }
-        | W::WalkerContractViolated { .. } => Severity::Error,
+        | W::WalkerContractViolated { .. }
+        | W::WatchOpRejected { failure: WireWatchFailure::Invariant { .. }, .. } => Severity::Error,
 
         // `warn!` in the log — a degraded-but-recovered edge — plus the wire-only `Missed` data-loss
         // marker.
@@ -157,7 +161,7 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::ProbeVanished { .. }
         | W::ProbeFailed { .. }
         | W::EventOnUnwatchedResource { .. }
-        | W::WatchOpRejected { .. }
+        | W::WatchOpRejected { failure: WireWatchFailure::Resource { .. }, .. }
         | W::PendingPathProbeVanished { .. }
         | W::PendingPathProbeFailed { .. }
         | W::PendingPathUnwatchable { .. }
@@ -204,7 +208,8 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::SubDetached { .. }
         | W::SubRebound { .. }
         | W::DiscoveryMinted { .. }
-        | W::DiscoverySubReaped { .. } => Severity::Info,
+        | W::DiscoverySubReaped { .. }
+        | W::WatchOpRejected { failure: WireWatchFailure::Pressure { .. }, .. } => Severity::Info,
     }
 }
 
@@ -455,7 +460,8 @@ mod tests {
     use crate::ipc::protocol::WireId;
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireBurstIntent, WireDetachReason, WireDiagnostic, WireFsEvent, WireOverflowScope, WireTime,
+        WireBurstIntent, WireDetachReason, WireDiagnostic, WireFsEvent, WireOverflowScope,
+        WireTime, WireWatchFailure,
     };
     use std::time::UNIX_EPOCH;
 
@@ -868,6 +874,24 @@ mod tests {
             }),
             Severity::Info,
         );
+    }
+
+    /// A refused watch takes its failure's tier: want of a resource is unstyled, its watcher warning
+    /// of it once in the daemon log; a name no watch is put on is a warn, and a watcher's own
+    /// invariant broken an error.
+    #[test]
+    fn a_refused_watch_takes_its_failures_tier() {
+        use super::severity;
+        use crate::ipc::render::style::Severity;
+
+        let refused = |failure| WireDiagnostic::WatchOpRejected {
+            at: WireTime::from(UNIX_EPOCH),
+            resource: WireId(1),
+            failure,
+        };
+        assert_eq!(severity(&refused(WireWatchFailure::Pressure { errno: 24 })), Severity::Info);
+        assert_eq!(severity(&refused(WireWatchFailure::Resource { errno: 13 })), Severity::Warn);
+        assert_eq!(severity(&refused(WireWatchFailure::Invariant { errno: 9 })), Severity::Error);
     }
 
     /// Under `Styler::Active` the variant tag wears its severity hue (`Ok`→green for `sub_fired`,

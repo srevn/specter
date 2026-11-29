@@ -23,7 +23,8 @@ use super::ipc::conns::DiagSub;
 use crate::ipc::wire::WireTime;
 use crossbeam::channel::TrySendError;
 use specter_core::{
-    Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchOp, WatchOutcome, WatchResponse,
+    Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchFailure, WatchOp, WatchOutcome,
+    WatchResponse,
 };
 use specter_engine::Engine;
 use specter_sensor::FsWatcher;
@@ -292,14 +293,18 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
                 "FsEvent had no consumer (watched, but no covering Profile / descent / recovery)"
             );
         }
-        Diagnostic::WatchOpRejected { resource, failure } => {
-            tracing::warn!(
-                ?resource,
-                ?failure,
-                errno = failure.errno(),
-                "watch op rejected by sensor",
-            );
-        }
+        // Want of a resource is its watcher's to warn of, once: each refusal for it is a debug line.
+        Diagnostic::WatchOpRejected { resource, failure } => match failure {
+            WatchFailure::Pressure { errno } => {
+                tracing::debug!(?resource, ?failure, errno, "watch op rejected by sensor");
+            }
+            WatchFailure::Unwatchable { errno } => {
+                tracing::warn!(?resource, ?failure, errno, "watch op rejected by sensor");
+            }
+            WatchFailure::Invariant { errno } => {
+                tracing::error!(?resource, ?failure, errno, "watch op rejected by sensor");
+            }
+        },
         Diagnostic::BoundNotAsRead { profile, resource } => tracing::debug!(
             ?profile,
             ?resource,
