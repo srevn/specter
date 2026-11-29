@@ -44,13 +44,14 @@
 //!
 //! # Single-threaded reactor
 //!
-//! The daemon has FOUR threads at idle: driver (main) + actuator + N prober workers +
-//! tracing-appender (if file destination). No watcher thread, no config-watcher thread, no signal
-//! thread, no IPC server thread, no per-conn worker threads. Every kernel-event source the daemon
-//! cares about (watcher fd, config-watcher fd, signal pipe, listener fd, per-conn streams, and the
-//! [`mio::Waker`] the worker threads pulse) is registered against ONE [`mio::Poll`] owned by
-//! [`Reactor`] — the [`Hub`] registers against the same selector via a [`mio::Registry::try_clone()`]
-//! handle. The driver's `tick` body is one drain pass over the partitioned ready set.
+//! At idle the daemon's threads are the driver (main), the actuator's controller, the prober's
+//! workers, and the log's appender where the log is a file. No watcher thread, no config-watcher
+//! thread, no signal thread, no IPC server thread, no per-conn worker threads. Every kernel-event
+//! source the daemon cares about (watcher fd, config-watcher fd, signal pipe, listener fd, per-conn
+//! streams, and the [`mio::Waker`] the worker threads pulse) is registered against ONE [`mio::Poll`]
+//! owned by [`Reactor`] — the [`Hub`] registers against the same selector via a
+//! [`mio::Registry::try_clone()`] handle. The driver's `tick` body is one drain pass over the
+//! partitioned ready set.
 
 use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, ReloadTrigger, WakingSink};
