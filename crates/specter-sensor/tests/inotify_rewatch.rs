@@ -1,10 +1,7 @@
-//! Re-registration on mask change — the per-resource `(wd, mask)` cache + the kernel's "replace mask"
-//! semantics (per `inotify(7)`: "If the pathname referred to by pathname is already being watched,
-//! then the existing watch is updated").
-//!
-//! These tests exercise [`InotifyWatcher::watch`] on a resource that already holds a watch: the add
-//! hands back the slot's own descriptor, the watch is kept, and its mask is the new one. Mirror of
-//! `kqueue_rewatch.rs`. Linux only.
+//! A slot asked again: [`InotifyWatcher::watch`] on a resource that already holds a watch. The add
+//! hands back the slot's own descriptor, the kernel replacing the watch's mask (per `inotify(7)`:
+//! "If the pathname referred to by pathname is already being watched, then the existing watch is
+//! updated"), and the watch is kept for the new classes. Mirror of `kqueue_rewatch.rs`. Linux only.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
 // allocation across drain-loop iterations.
@@ -99,8 +96,8 @@ const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
 
 /// Re-watch with a widened mask should make new event classes deliverable. Specifically: a
 /// CONTENT-only registration filters out a `metadata` change; widening to `CONTENT | METADATA` (a
-/// fresh `Watch` op the engine emits when `Resource.events_union` changes) must re-register the wd
-/// with `IN_ATTRIB`, and a subsequent chmod then fires a `metadata` change.
+/// fresh `Watch` op the engine emits when `Resource.events_union` changes) reports it, and a
+/// subsequent chmod then fires a `metadata` change.
 #[test]
 fn rewatch_with_widened_mask_delivers_new_classes() {
     let tmp = TempDir::new().unwrap();
@@ -111,15 +108,14 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    // First registration: CONTENT only. `IN_ATTRIB` is not installed, so chmod must not fire a
-    // `metadata` change.
+    // First registration: CONTENT only, so chmod must not fire a `metadata` change.
     let first = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
 
     // Drain any pending registration acks / spurious events.
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
-    // chmod — should NOT fire a `metadata` change since `IN_ATTRIB` isn't registered.
+    // chmod — should NOT fire a `metadata` change.
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o600);
     std::fs::set_permissions(&path, perms).unwrap();
@@ -129,10 +125,8 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
         "CONTENT-only mask must not deliver a metadata change; got {early:?}"
     );
 
-    // Re-register with widened mask. Same path, same resource — the watcher takes the re-watch path,
-    // diffs cached mask vs new, and re-registers via `inotify_add_watch` with `IN_ATTRIB` now in
-    // the mask. The kernel's "replace mask" semantics return the same wd for the same inode, so
-    // `wd == prior.wd` and the inode-swap branch does not fire.
+    // Re-register with widened mask. Same path, same resource — the add returns the slot's own wd
+    // for the same inode, and the watch is kept for both classes.
     let widened = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(widened, WatchOutcome::Kept(_)), "{widened:?}");
 
@@ -153,27 +147,22 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     drop(w);
 }
 
-/// Re-watch with a narrowed mask should drop classes from the registration. Specifically: an initial
-/// `STRUCTURE | METADATA` registration on a Dir delivers both a `structure` change on child write
-/// and a `metadata` change on chmod. Re-registering with `STRUCTURE` only must remove `IN_ATTRIB`,
-/// so chmod no longer fires.
+/// Re-watch with a narrowed mask reports only the classes left: a file watched for `content` and
+/// `metadata` is told of a chmod; narrowed to `content`, it is told of a write and not of a chmod.
 #[test]
 fn rewatch_with_narrowed_mask_drops_classes() {
     let tmp = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    std::fs::write(&path, "x").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    // First: STRUCTURE | METADATA on the dir.
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let first = w.watch(r, &dir, ClassSet::STRUCTURE | ClassSet::METADATA);
+    let first = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
-    // Verify METADATA is currently registered: chmod fires.
-    let mut perms = std::fs::metadata(tmp.path()).unwrap().permissions();
-    perms.set_mode(0o700);
-    std::fs::set_permissions(tmp.path(), perms).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let pre = drain_until(
         &mut w,
         |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA),
@@ -184,37 +173,61 @@ fn rewatch_with_narrowed_mask_drops_classes() {
         "pre-narrow: chmod should fire a metadata change; got {pre:?}"
     );
 
-    // Narrow to STRUCTURE only. Re-watch path: re-registers without `IN_ATTRIB`.
-    let narrowed = w.watch(r, &dir, ClassSet::STRUCTURE);
+    let narrowed = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(narrowed, WatchOutcome::Kept(_)), "{narrowed:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
-    // chmod again — must NOT fire a metadata change anymore.
-    let mut perms = std::fs::metadata(tmp.path()).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(tmp.path(), perms).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let post = drain_for(&mut w, Duration::from_millis(300));
     assert!(
         !post.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA)),
-        "post-narrow: METADATA dropped, chmod must not fire a metadata change; got {post:?}"
+        "post-narrow: chmod must not fire a metadata change; got {post:?}"
     );
 
-    // STRUCTURE still works — child write fires a structure change.
-    std::fs::write(tmp.path().join("child.txt"), "x").unwrap();
-    let post_struct = drain_until(
+    std::fs::write(&path, "y").unwrap();
+    let written = drain_until(
         &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::STRUCTURE),
+        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
         Duration::from_secs(2),
     );
     assert!(
-        post_struct.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::STRUCTURE)),
-        "post-narrow: STRUCTURE still active, child write should fire a structure change; got {post_struct:?}"
+        written.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
+        "post-narrow: a write should still fire a content change; got {written:?}"
     );
-
-    drop(w);
 }
 
-/// Re-watch with the same mask keeps the watch as it was: a normal write still fires a `content`
+/// A watch kept by a re-ask keeps the stat its records are judged against: a `touch` queued before
+/// a re-ask that moves its classes is still content when the drain judges it.
+#[test]
+fn a_touch_queued_before_a_reask_is_judged_against_the_stat_before_it() {
+    let tmp = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    std::fs::write(&path, "abcd").unwrap();
+    let mut w = InotifyWatcher::new().unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let r = sm.insert(());
+
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
+    let _ = drain_for(&mut w, Duration::from_millis(100));
+
+    let then = std::time::SystemTime::UNIX_EPOCH;
+    let times = std::fs::FileTimes::new().set_accessed(then).set_modified(then);
+    std::fs::File::open(&path).unwrap().set_times(times).unwrap();
+    let kept = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    assert!(matches!(kept, WatchOutcome::Kept(_)), "{kept:?}");
+
+    let out = drain_until(
+        &mut w,
+        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
+        Duration::from_secs(2),
+    );
+    assert!(
+        out.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
+        "the touch is content: {out:?}"
+    );
+}
+
 /// change after it (re-watching did not clear the mask).
 #[test]
 fn rewatch_with_same_mask_preserves_registration() {

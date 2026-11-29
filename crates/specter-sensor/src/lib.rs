@@ -368,8 +368,6 @@ pub trait ProberResponseSender: Send + Sync + 'static {
 }
 
 mod bind;
-
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod held;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]

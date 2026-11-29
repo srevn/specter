@@ -1,25 +1,19 @@
 //! The kernel watches an [`InotifyWatcher`](super::InotifyWatcher) holds, by slot and by watch
 //! descriptor.
 
-use crate::bind::Kind;
+use crate::held::Held;
 use slotmap::SecondaryMap;
-use specter_core::{FsIdentity, ResourceId};
+use specter_core::ResourceId;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::sync::Arc;
 
-/// A slot's watch: its watch descriptor; the mask last passed to `inotify_add_watch` (directional
-/// flags such as `IN_ONLYDIR` included), which an add through a second link replaces and the watcher
-/// gives back; the watched inode's kind, which never changes while the entry lives; and the slot's
-/// name and the inode's identity, by which another slot's add that reaches the inode tells a second
-/// link from the inode moved to its own name.
-#[derive(Debug, Clone)]
+/// A slot's watch: its watch descriptor, and what the watch holds of the inode, whose name and
+/// identity tell another slot's add that reaches the inode a second link from the inode moved to
+/// its own name. It is registered for the mask its held classes translate to, which an add through
+/// a second link replaces and the watcher gives back.
+#[derive(Debug)]
 pub(super) struct InotifyEntry {
     pub(super) wd: libc::c_int,
-    pub(super) mask: u32,
-    pub(super) kind: Kind,
-    pub(super) path: Arc<Path>,
-    pub(super) id: FsIdentity,
+    pub(super) held: Held,
 }
 
 /// Each slot's watch, and each watch descriptor's way back to its slot: a record names its watch by
@@ -52,7 +46,7 @@ impl Watches {
         self.by_resource.get(r)
     }
 
-    /// The watch `r` holds, to set its mask.
+    /// The watch `r` holds, to set its classes or judge its records.
     pub(super) fn get_mut(&mut self, r: ResourceId) -> Option<&mut InotifyEntry> {
         self.by_resource.get_mut(r)
     }
@@ -110,12 +104,12 @@ impl Watches {
         self.by_wd.remove(&wd);
     }
 
-    /// The slot a record of `wd`, carrying `mask`, is for, with its watch's kind. A record of a watch
-    /// let go or reaped is for none: one queued before its `IN_IGNORED`; the `IN_IGNORED` itself,
-    /// which ends a release, and reaps the watch where the kernel removed it unasked (its inode
-    /// deleted or unmounted, the departure already read); and one the kernel queues after it, while
-    /// another task's event on the inode races the removal.
-    pub(super) fn route(&mut self, wd: libc::c_int, mask: u32) -> Option<(ResourceId, Kind)> {
+    /// The slot a record of `wd`, carrying `mask`, is for. A record of a watch let go or reaped is
+    /// for none: one queued before its `IN_IGNORED`; the `IN_IGNORED` itself, which ends a release,
+    /// and reaps the watch where the kernel removed it unasked (its inode deleted or unmounted, the
+    /// departure read before it); and one the kernel queues after it, while another task's event on
+    /// the inode races the removal.
+    pub(super) fn route(&mut self, wd: libc::c_int, mask: u32) -> Option<ResourceId> {
         if mask & libc::IN_IGNORED != 0 {
             if !self.draining.remove(&wd)
                 && let Some(r) = self.by_wd.remove(&wd)
@@ -136,24 +130,29 @@ impl Watches {
             );
             return None;
         };
-        let held = self.by_resource.get(r);
-        debug_assert!(held.is_some(), "inotify wd {wd} maps to {r:?}, which holds no entry");
-        held.map(|entry| (r, entry.kind))
+        debug_assert!(
+            self.by_resource.contains_key(r),
+            "inotify wd {wd} maps to {r:?}, which holds no entry"
+        );
+        Some(r)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{InotifyEntry, Watches};
-    use crate::bind::Kind;
+    use crate::held::Held;
     use slotmap::SlotMap;
-    use specter_core::{FsIdentity, ResourceId};
+    use specter_core::{ClassSet, EntryStat, ResourceId};
     use std::path::Path;
     use std::sync::Arc;
 
+    /// The watch `wd`, on `/`: the table reads nothing of what a watch holds.
     fn entry(wd: libc::c_int) -> InotifyEntry {
-        let id = FsIdentity::synthetic(u64::from(wd.unsigned_abs()), 0);
-        InotifyEntry { wd, mask: 0, kind: Kind::File, path: Arc::from(Path::new("/w")), id }
+        let meta = std::fs::symlink_metadata("/").expect("a look at /");
+        let stat = EntryStat::from_metadata(&meta).expect("/ is a directory");
+        let held = Held::new(Arc::from(Path::new("/")), stat, &meta, ClassSet::EMPTY);
+        InotifyEntry { wd, held }
     }
 
     fn slots<const N: usize>() -> [ResourceId; N] {
@@ -204,6 +203,6 @@ mod tests {
         watches.place(new, entry(7));
         assert_eq!(watches.route(7, libc::IN_MODIFY), None, "the old watch's record");
         assert_eq!(watches.route(7, libc::IN_IGNORED), None);
-        assert_eq!(watches.route(7, libc::IN_MODIFY), Some((new, Kind::File)), "the new watch's");
+        assert_eq!(watches.route(7, libc::IN_MODIFY), Some(new), "the new watch's");
     }
 }

@@ -91,7 +91,8 @@ fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order()
 }
 
 /// A takeover from a slot whose departure is still queued, undrained, on the watch it loses: that
-/// slot is told it at the next drain. The queued move-self itself is read on the watch's new slot.
+/// slot is told it at the next drain. The queued move-self is read on the watch's new slot, whose
+/// name holds the inode: another name's move, a link note, which a content watch does not hear.
 #[test]
 fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
     let tmp = TempDir::new().unwrap();
@@ -110,8 +111,7 @@ fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
 
     let out = drain_for(&mut w, Duration::from_millis(300));
-    assert_eq!(out.first(), Some(&(ra, FsEvent::Gone(Departure::Renamed))), "{out:?}");
-    assert!(out.contains(&(rb, FsEvent::Gone(Departure::Renamed))), "{out:?}");
+    assert_eq!(out, [(ra, FsEvent::Gone(Departure::Renamed))]);
 }
 
 /// A second link to a watched inode is refused, and the inode's watch keeps the mask of the slot

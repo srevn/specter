@@ -10,12 +10,11 @@
 //!
 //! This test attempts the **non-root patient** path: it generates a large burst of structural events
 //! on a Dir watch without intervening drains, expects the kernel to overflow, and asserts that
-//! [`WatcherEvent::Overflow`] is emitted. If the burst doesn't trigger overflow within reasonable
-//! bounds, we skip cleanly.
+//! [`WatcherEvent::Overflow`] is emitted once, after the rest of its drain. If the burst doesn't
+//! trigger overflow within reasonable bounds, we skip cleanly.
 //!
 //! Linux only.
 
-#![allow(clippy::iter_with_drain)]
 #![cfg(target_os = "linux")]
 
 use mio::unix::SourceFd;
@@ -112,21 +111,15 @@ fn massive_event_burst_emits_overflow() {
         if w.drain_ready(&mut buf).is_err() {
             break;
         }
-        if buf.is_empty() {
-            // No records this edge — keep blocking on the reactor until the deadline.
-            continue;
-        }
-        for ev in buf.drain(..) {
-            total_events += 1;
-            if let WatcherEvent::Overflow { scope } = ev {
-                assert_eq!(
-                    scope,
-                    OverflowScope::Global,
-                    "inotify must emit Global-scoped overflow"
-                );
-                overflow_seen = true;
-                break;
-            }
+        total_events += buf.len();
+        let overflows = buf.iter().filter(|ev| matches!(ev, WatcherEvent::Overflow { .. })).count();
+        if overflows > 0 {
+            assert_eq!(overflows, 1, "one overflow a drain: {buf:?}");
+            assert!(
+                matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
+                "a Global overflow, after what its drain heard: {buf:?}"
+            );
+            overflow_seen = true;
         }
     }
 

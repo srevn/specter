@@ -12,7 +12,7 @@
 //! - `inotify_fd` ([`OwnedFd`]) drops first → the kernel reaps every per-watch descriptor on this
 //!   instance (per `inotify(7)`) and queues the corresponding `IN_IGNORED` records on a stream no
 //!   consumer reads (benign).
-//! - `watches`, `read_buf`, `seen` — heap drops; no syscalls. The per-resource bookkeeping has no
+//! - `watches`, `notes`, `read_buf` — heap drops; no syscalls. The per-resource bookkeeping has no
 //!   kernel obligation of its own — closing the `inotify_fd` is the sole deregister signal for every
 //!   wd on it.
 //!
@@ -27,9 +27,11 @@
 //! follows, the slot it leaves told so at the next drain.
 
 use crate::bind::{self, Kind};
+use crate::held::{Held, Notes, Said};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
+use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, OverflowScope, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
@@ -58,22 +60,11 @@ pub struct InotifyWatcher {
     inotify_fd: OwnedFd,
 
     watches: Watches,
+    notes: Notes,
 
     /// Drain buffer for inotify event records. Sized at construction and reused across drains —
     /// `drain_ready` performs no allocation on the hot path.
     read_buf: Vec<u8>,
-    /// Per-drain dedup horizon. Cleared at the start of every [`FsWatcher::drain_ready`] call so
-    /// the kernel's `IN_MODIFY` + `IN_CLOSE_WRITE` pair (both normalising to a `content` change for
-    /// the same resource) collapses to one emitted event — including when the kernel splits the pair
-    /// across separate `read_inotify` calls within the same drain-to-empty loop (the dedup horizon
-    /// spans every batch in one `drain_ready` invocation, not per batch).
-    ///
-    /// `Vec` rather than `BTreeSet`: a typical burst yields ~20–50 distinct `(ResourceId, FsEvent)`
-    /// pairs, well inside the "linear scan beats logarithmic node-walk" regime — the comparisons
-    /// are cache-resident tuple compares. The load-bearing property is [`Vec::clear`]'s
-    /// capacity-preserving reset: across the watcher's lifetime, only the first few drains pay any
-    /// allocation cost; subsequent calls reuse the stabilised buffer.
-    seen: Vec<(ResourceId, FsEvent)>,
 }
 
 impl InotifyWatcher {
@@ -85,18 +76,18 @@ impl InotifyWatcher {
         Ok(Self {
             inotify_fd,
             watches: Watches::default(),
+            notes: Notes::default(),
             read_buf: vec![0u8; READ_BUF_BYTES],
-            seen: Vec::new(),
         })
     }
 
     /// Put `r`'s watch on what `path` names. The watch descriptor the add hands back says what the
-    /// name holds: the slot's own is the inode the slot watches, kept, its mask replaced; another
-    /// slot's is that slot's inode, taken over where that slot's name no longer holds it, and
-    /// otherwise a second link to it, refused, with that slot's mask given back; a new one is placed
-    /// where the name still holds its inode once the add stands ([`bind::placed`]). A watch placed
-    /// lets go of the one the slot held on another inode. Where the bind places no watch, the slot
-    /// keeps the watch it held, and a new one goes.
+    /// name holds: the slot's own is the inode the slot watches, kept for `events`; another slot's
+    /// is that slot's inode, taken over where that slot's name no longer holds it, and otherwise a
+    /// second link to it, refused, with that slot's mask given back; a new one is placed where the
+    /// name still holds its inode once the add stands ([`bind::placed`]). A watch placed lets go of
+    /// the one the slot held on another inode. Where the bind places no watch, the slot keeps the
+    /// watch it held, and a new one goes.
     fn bind(
         &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -113,22 +104,22 @@ impl InotifyWatcher {
             mask = format_args!("{mask:#x}"),
             "inotify add"
         );
-        let stat = match self.watches.owner(wd) {
+        let (stat, meta) = match self.watches.owner(wd) {
             Some(owner) if owner == r => {
-                if let Some(held) = self.watches.get_mut(r) {
-                    held.mask = mask;
+                if let Some(entry) = self.watches.get_mut(r) {
+                    entry.held.set_events(events);
                 }
                 return bind::stat(&file).map(|(stat, _)| WatchOutcome::Kept(stat));
             }
             // That watch stood before this name was resolved: it reports every move of the inode
             // since, so the takeover needs no look at the name once more.
-            Some(other) if self.watches.get(other).is_some_and(left) => bind::stat(&file)?.0,
+            Some(other) if self.watches.get(other).is_some_and(left) => bind::stat(&file)?,
             Some(other) => {
                 self.give_mask_back(other, wd, file.as_fd());
                 return Err(SECOND_LINK);
             }
             None => match bind::placed(&file, path, kind) {
-                Ok((stat, _)) => stat,
+                Ok(found) => found,
                 Err(unplaced) => {
                     self.watches.unroute(wd);
                     self.release(wd);
@@ -136,7 +127,7 @@ impl InotifyWatcher {
                 }
             },
         };
-        let entry = InotifyEntry { wd, mask, kind, path: Arc::clone(path), id: stat.fs_id() };
+        let entry = InotifyEntry { wd, held: Held::new(Arc::clone(path), stat, &meta, events) };
         if let Some(held) = self.watches.place(r, entry) {
             self.release(held);
         }
@@ -155,7 +146,11 @@ impl InotifyWatcher {
     /// asker's descriptor on that inode. Best effort: where it fails, `other` keeps the asker's mask
     /// until its next bind.
     fn give_mask_back(&mut self, other: ResourceId, wd: libc::c_int, fd: BorrowedFd<'_>) {
-        let Some(mask) = self.watches.get(other).map(|entry| entry.mask) else {
+        let Some(mask) = self
+            .watches
+            .get(other)
+            .map(|entry| compute_install_mask(entry.held.events(), entry.held.kind()))
+        else {
             tracing::error!(
                 ?other,
                 wd,
@@ -194,84 +189,108 @@ impl FsWatcher for InotifyWatcher {
     }
 
     /// Non-blocking drain-to-empty of the inotify queue. Loops on [`ffi::read_inotify`] (which under
-    /// `IN_NONBLOCK` returns `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`, demuxing
-    /// each record onto `out`.
+    /// `IN_NONBLOCK` returns `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`, gathering
+    /// each watch's records, then makes one [`WatcherEvent::Fs`] a watch of them, in the order the
+    /// watches were first named: the kernel merges no records of two files, so one drain can read
+    /// thousands of one watch's.
     ///
     /// The drain-to-empty loop is the structural enforcement of the edge-triggered contract: with
     /// the inotify fd registered in the reactor's edge-triggered mode, residual records would strand
     /// future events until the next edge transition. The loop terminates only when
     /// [`ffi::read_inotify`] returns `0`, guaranteeing the kernel-side queue is empty.
     ///
-    /// **Dedup horizon ([`Self::seen`]).** Cleared at entry, then scanned per emitted record so the
-    /// kernel's `IN_MODIFY` + `IN_CLOSE_WRITE` pair (both normalising to a `content` change for the
-    /// same resource) collapses to one emitted event. The horizon spans every `read_inotify` call
-    /// within this `drain_ready` invocation — kernel-split fragments of one logical burst dedup
-    /// correctly. First-write wins; the natural FIFO order from the kernel matches the emission
-    /// order.
-    ///
-    /// **Per-record demux.** An `IN_Q_OVERFLOW` — the per-instance event queue overflowed — lifts
-    /// to [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], and the engine reseeds every
-    /// in-scope Profile. Any other record is routed to its slot ([`Watches::route`]), normalized
-    /// via [`normalize::mask_to_fs_event`], deduped via `self.seen` and pushed as
-    /// [`WatcherEvent::Fs`]. A slot whose watch another took is told its departure before them
-    /// ([`Watches::place`]).
+    /// A slot whose watch another took is told its departure first ([`Watches::place`]). An
+    /// `IN_Q_OVERFLOW` — the per-instance event queue overflowed — lifts to one
+    /// [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], after the drain's other events:
+    /// the engine reseeds every Profile in scope, and a reseed's whole read covers what they said.
     ///
     /// **Errors.** `EINTR` retry lives inside [`ffi::read_inotify`]. Any other syscall error
-    /// classifies through [`WatchFailureExt::from_io`] and terminates the drain mid-stream; `out`
-    /// may be partially populated on `Err`. The caller treats any `Err` as terminal for the watcher.
+    /// classifies through [`WatchFailureExt::from_io`] and terminates the drain before it judges a
+    /// record. The caller treats any `Err` as terminal for the watcher.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
-        // Reset the dedup horizon. `Vec::clear` preserves capacity, so only the first few drains
-        // pay any allocation cost; subsequent calls reuse the stabilised buffer. See [`Self::seen`]
-        // for the sizing rationale.
-        self.seen.clear();
-        let mut total_emitted = 0usize;
-        for resource in self.watches.take_owed() {
-            out.push(WatcherEvent::Fs { resource, event: FsEvent::Gone(Departure::Renamed) });
-            total_emitted += 1;
-        }
+        let before = out.len();
+        out.extend(self.watches.take_owed().map(|resource| WatcherEvent::Fs {
+            resource,
+            event: FsEvent::Gone(Departure::Renamed),
+        }));
+        let mut overflowed = false;
         loop {
             let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)
                 .map_err(|e| WatchFailure::from_io(&e))?;
             if n_bytes == 0 {
-                // EAGAIN under IN_NONBLOCK ⇒ kernel queue drained; edge-triggered contract satisfied.
-                // One log per drain_ready call — per-iteration logging would explode on bursts.
-                tracing::trace!(total = total_emitted, "inotify drain complete");
-                return Ok(total_emitted);
+                break;
             }
             for rec in record::parse(&self.read_buf[..n_bytes]) {
-                if rec.mask & libc::IN_Q_OVERFLOW != 0 {
-                    out.push(WatcherEvent::Overflow { scope: OverflowScope::Global });
-                    total_emitted += 1;
-                    continue;
+                if rec.mask & IN_Q_OVERFLOW != 0 {
+                    overflowed = true;
+                } else if let Some(r) = self.watches.route(rec.wd, rec.mask) {
+                    self.notes.gather(r, rec.mask);
                 }
-                let Some((r, kind)) = self.watches.route(rec.wd, rec.mask) else {
-                    continue;
-                };
-                // No actionable bit — a record with only orientation flags (`IN_ISDIR`).
-                let Some(fs_event) = normalize::mask_to_fs_event(rec.mask, kind) else {
-                    continue;
-                };
-
-                // Per-drain dedup over `(ResourceId, FsEvent)`. First-write wins, so the kernel's
-                // `IN_MODIFY` precedes its `IN_CLOSE_WRITE` in the emitted stream — matching the
-                // natural FIFO drain order. Linear scan rather than a sorted set; see [`Self::seen`]
-                // for the sizing rationale.
-                let key = (r, fs_event);
-                if self.seen.contains(&key) {
-                    continue;
-                }
-                self.seen.push(key);
-                out.push(WatcherEvent::Fs { resource: r, event: fs_event });
-                total_emitted += 1;
             }
         }
+        for (r, mask) in self.notes.take() {
+            // Read off the mask before the slot's watch is looked up: the `IN_IGNORED` that follows
+            // a delete-self or an unmount took the watch from its slot as the drain read it.
+            let event = match normalize::gone(mask) {
+                Some(departure) => Some(FsEvent::Gone(departure)),
+                None => {
+                    let entry = self.watches.get_mut(r);
+                    debug_assert!(
+                        entry.is_some(),
+                        "an inotify record for {r:?}, which holds no watch"
+                    );
+                    entry.and_then(|entry| entry.event(mask))
+                }
+            };
+            if let Some(event) = event {
+                out.push(WatcherEvent::Fs { resource: r, event });
+            }
+        }
+        if overflowed {
+            out.push(WatcherEvent::Overflow { scope: OverflowScope::Global });
+        }
+        let total = out.len() - before;
+        // EAGAIN under IN_NONBLOCK ⇒ kernel queue drained; edge-triggered contract satisfied. One
+        // log per drain_ready call — per-iteration logging would explode on bursts.
+        tracing::trace!(total, "inotify drain complete");
+        Ok(total)
+    }
+}
+
+impl InotifyEntry {
+    /// What the records a drain read for this watch, carrying `mask` between them, say of its inode,
+    /// where none is its unmount or its delete-self. A file is looked at by its name: the drain's
+    /// one stat of it, and the test of the name. A move-self is the inode's departure where the look
+    /// does not find it there, a look that fails keeping the record's word; where the name still
+    /// holds it, another of its names was moved, and the record is a link note. An attribute record
+    /// is the file's departure where the look finds another object at its name, or none — the record
+    /// a name unlinked while another link or a holder keeps the inode raises alone. A file whose
+    /// name holds it no more, and that drew neither, left it before and is still written: its records
+    /// are judged as though everything moved. A directory is looked at only at a move-self.
+    fn event(&mut self, mask: u32) -> Option<FsEvent> {
+        let moved = mask & IN_MOVE_SELF != 0;
+        let said = normalize::said(mask);
+        let look = match self.held.kind() {
+            Kind::File => Some(self.held.named()),
+            Kind::Dir => moved.then(|| self.held.named()),
+        };
+        let (said, look) = match look {
+            Some(Ok(Some(meta))) => (if moved { said | Said::LINK } else { said }, Some(meta)),
+            Some(Ok(None)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
+            Some(Ok(None)) if mask & IN_ATTRIB != 0 => {
+                return Some(FsEvent::Gone(Departure::Removed));
+            }
+            Some(Err(_)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
+            _ => (said, None),
+        };
+        FsEvent::changed(self.held.classes(said, || look))
     }
 }
 
 /// Whether the inode `entry` watches has left the slot's name: a look there finds nothing, or another
 /// object. A look that fails says neither.
 fn left(entry: &InotifyEntry) -> bool {
-    matches!(bind::named(&entry.path, entry.id), Ok(None))
+    matches!(entry.held.named(), Ok(None))
 }
 
 impl AsFd for InotifyWatcher {

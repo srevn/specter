@@ -1,22 +1,17 @@
-//! Translator: `(ClassSet, Kind) → inotify mask`.
+//! `(ClassSet, Kind) → inotify mask`: what a watch registers for its slot's classes.
 //!
-//! Single platform-specific translation point for Linux. Mirror of [`crate::kqueue::translate`].
-//! The identity floor is OR-ed unconditionally onto every registration so the engine's reconciler
-//! always sees terminal events (delete / rename / unmount) regardless of the user's class mask.
+//! | Class       | Dir bits                                                  | File bits                     |
+//! |-------------|-----------------------------------------------------------|-------------------------------|
+//! | `STRUCTURE` | `IN_CREATE \| IN_DELETE \| IN_MOVED_FROM \| IN_MOVED_TO`  | ∅                             |
+//! | `CONTENT`   | ∅                                                         | `IN_MODIFY \| IN_CLOSE_WRITE` |
+//! | `METADATA`  | ∅                                                         | ∅                             |
 //!
-//! ## Mapping table
-//!
-//! | Class       | Dir bits                                                  | File bits                          |
-//! |-------------|-----------------------------------------------------------|------------------------------------|
-//! | `STRUCTURE` | `IN_CREATE \| IN_DELETE \| IN_MOVED_FROM \| IN_MOVED_TO`  | ∅                                  |
-//! | `CONTENT`   | ∅                                                         | `IN_MODIFY \| IN_CLOSE_WRITE`      |
-//! | `METADATA`  | `IN_ATTRIB`                                               | `IN_ATTRIB`                        |
-//!
-//! Identity floor (always OR-ed): `IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT`. Defensive flags
-//! (always OR-ed): `IN_EXCL_UNLINK`.
-//!
-//! Dir-anchored watches additionally OR `IN_ONLYDIR` at install time; that lives in the watcher,
-//! not in the translator — it's an `inotify_add_watch` directional flag, not part of the event mask.
+//! Every file watch registers `IN_ATTRIB`, whatever its slot's classes: it is the one record raised
+//! where the watched name is unlinked while another link or an open descriptor keeps the inode, and
+//! the one a `touch` raises; it is a link count's record too, inotify raising no link record. A
+//! directory registers it under no mask: its own attributes are no part of what a read compares. A
+//! directory watch adds `IN_ONLYDIR` at install, a flag of the add and no event
+//! (`super::watcher::compute_install_mask`).
 //!
 //! ## Why no `IN_DONT_FOLLOW`
 //!
@@ -31,14 +26,6 @@
 //! is also set) because magic symlinks aren't watchable inodes. The user-path symlink defense is
 //! satisfied entirely by `O_NOFOLLOW`; adding `IN_DONT_FOLLOW` would actively break the race-free
 //! install.
-//!
-//! ## kqueue parity
-//!
-//! kqueue's `NOTE_LINK` is kind-aware: STRUCTURE on Dir, METADATA on File. inotify has no `NOTE_LINK`
-//! analogue — hardlink count changes on a File surface as `IN_ATTRIB` (per `inotify(7)`: "link count
-//! since Linux 2.6.25"), which the translator already routes through METADATA. The
-//! kind-disambiguating branch the kqueue translator carries is therefore collapsed: `IN_ATTRIB` is
-//! set whenever METADATA is requested, regardless of kind.
 
 use crate::bind::Kind;
 use libc::{
@@ -47,16 +34,8 @@ use libc::{
 };
 use specter_core::ClassSet;
 
-/// Identity floor — OR-ed onto every inotify registration regardless of the user's `events` mask.
-/// These three bits drive Tree integrity (slot vacate on `IN_DELETE_SELF`) and watch lifecycle
-/// (re-resolve on `IN_MOVE_SELF` / `IN_UNMOUNT`); they must always reach the engine even when the
-/// user opted out of CONTENT / STRUCTURE / METADATA. The engine's entry filter folds terminal events
-/// into the appropriate class for per-Profile filtering (CONTENT for files, STRUCTURE for dirs);
-/// see `engine::transitions::fs_event_to_class`.
-///
-/// `IN_IGNORED` is *not* in this floor: it is not part of the user-visible class surface. The kernel
-/// emits it unconditionally as a cleanup signal when a watch descriptor is reaped; the watcher
-/// consumes it before normalization.
+/// A watch's own departure — its deletion, its move, its volume's unmount — registered whatever its
+/// slot's classes: the engine is owed every departure.
 pub(super) const IDENTITY_FLOOR: u32 = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT;
 
 /// Defensive flags applied on every `inotify_add_watch`:
@@ -72,32 +51,24 @@ pub(super) const IDENTITY_FLOOR: u32 = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUN
 /// therefore not included here.
 pub(super) const ADD_WATCH_DEFENCE: u32 = IN_EXCL_UNLINK;
 
-/// Compute the inotify mask for an `inotify_add_watch` call given the user's [`ClassSet`] and the
-/// kind of the object watched. The result always contains `IDENTITY_FLOOR | ADD_WATCH_DEFENCE`.
-///
-/// Pure / `const fn`: no I/O, no allocation, branches only on its inputs. Excludes `IN_ONLYDIR` —
-/// that is an `add_watch` directional flag the watcher OR-s post-fstat once the kind has been
-/// verified, not part of the event-mask translation.
+/// The mask a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`] and
+/// [`ADD_WATCH_DEFENCE`], and `IN_ATTRIB` on a file.
 #[must_use]
 pub(super) const fn class_set_to_mask(events: ClassSet, kind: Kind) -> u32 {
     let mut mask = IDENTITY_FLOOR | ADD_WATCH_DEFENCE;
-
-    // STRUCTURE — Dir-only; child create/delete/move surface here.
-    if events.intersects(ClassSet::STRUCTURE) && matches!(kind, Kind::Dir) {
-        mask |= IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
+    match kind {
+        Kind::Dir => {
+            if events.intersects(ClassSet::STRUCTURE) {
+                mask |= IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
+            }
+        }
+        Kind::File => {
+            mask |= IN_ATTRIB;
+            if events.intersects(ClassSet::CONTENT) {
+                mask |= IN_MODIFY | IN_CLOSE_WRITE;
+            }
+        }
     }
-
-    // CONTENT — File-only.
-    if events.intersects(ClassSet::CONTENT) && matches!(kind, Kind::File) {
-        mask |= IN_MODIFY | IN_CLOSE_WRITE;
-    }
-
-    // METADATA — both kinds. inotify has no NOTE_LINK analogue (hardlink count changes surface as
-    // IN_ATTRIB on Linux), so the kind-aware branching kqueue's translator carries collapses here.
-    if events.intersects(ClassSet::METADATA) {
-        mask |= IN_ATTRIB;
-    }
-
     mask
 }
 
@@ -159,17 +130,13 @@ mod tests {
         );
     }
 
-    /// EMPTY × any-kind always degrades to identity-floor + defence only. v1 fallback for
-    /// fixture-defaulted `ClassSet::EMPTY` watches.
+    /// EMPTY registers the floor and the defence on a directory, and `IN_ATTRIB` beside them on a
+    /// file: every file watch hears its name unlinked while its inode is held.
     #[test]
-    fn empty_class_set_yields_floor_and_defence_only() {
-        for kind in [Kind::Dir, Kind::File] {
-            assert_eq!(
-                class_set_to_mask(ClassSet::EMPTY, kind),
-                IDENTITY_FLOOR | ADD_WATCH_DEFENCE,
-                "EMPTY × {kind:?} leaked non-floor / non-defence bits"
-            );
-        }
+    fn empty_class_set_yields_floor_and_defence_and_a_files_attrib() {
+        let floor = IDENTITY_FLOOR | ADD_WATCH_DEFENCE;
+        assert_eq!(class_set_to_mask(ClassSet::EMPTY, Kind::Dir), floor);
+        assert_eq!(class_set_to_mask(ClassSet::EMPTY, Kind::File), floor | IN_ATTRIB);
     }
 
     // ── STRUCTURE ─────────────────────────────────────────────────────
@@ -194,7 +161,7 @@ mod tests {
         // STRUCTURE is dir-only; on File it contributes no extra bits.
         assert_eq!(
             class_set_to_mask(ClassSet::STRUCTURE, Kind::File),
-            IDENTITY_FLOOR | ADD_WATCH_DEFENCE,
+            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB,
         );
     }
 
@@ -203,7 +170,7 @@ mod tests {
     #[test]
     fn content_on_file_adds_modify_close_write() {
         let m = class_set_to_mask(ClassSet::CONTENT, Kind::File);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE);
+        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 
     #[test]
@@ -217,16 +184,16 @@ mod tests {
 
     // ── METADATA ──────────────────────────────────────────────────────
 
+    /// A directory registers no attribute record under any mask.
     #[test]
-    fn metadata_on_dir_adds_attrib() {
+    fn metadata_on_dir_is_noop() {
         let m = class_set_to_mask(ClassSet::METADATA, Kind::Dir);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB);
+        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE);
     }
 
+    /// A file's metadata is heard by the attribute record every file watch registers.
     #[test]
-    fn metadata_on_file_adds_attrib() {
-        // No NOTE_LINK analogue under inotify — IN_ATTRIB covers hardlink count changes on its own
-        // (per inotify(7)). The kind-aware branch the kqueue translator carries is collapsed here.
+    fn metadata_on_file_adds_nothing_more() {
         let m = class_set_to_mask(ClassSet::METADATA, Kind::File);
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB);
     }
@@ -251,7 +218,7 @@ mod tests {
     fn default_subtree_root_on_file_yields_content_only() {
         // STRUCTURE | CONTENT × File = CONTENT (STRUCTURE no-op on File).
         let m = class_set_to_mask(ClassSet::DEFAULT_SUBTREE_ROOT, Kind::File);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE);
+        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 
     #[test]
@@ -264,8 +231,7 @@ mod tests {
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let m = class_set_to_mask(all, Kind::Dir);
-        // Dir gets STRUCTURE (CREATE | DELETE | MOVED_*) + METADATA (ATTRIB); CONTENT is no-op on
-        // Dir.
+        // Dir gets STRUCTURE (CREATE | DELETE | MOVED_*); CONTENT and METADATA are no-ops on Dir.
         assert_eq!(
             m,
             IDENTITY_FLOOR
@@ -273,8 +239,7 @@ mod tests {
                 | IN_CREATE
                 | IN_DELETE
                 | IN_MOVED_FROM
-                | IN_MOVED_TO
-                | IN_ATTRIB,
+                | IN_MOVED_TO,
         );
     }
 
@@ -282,7 +247,7 @@ mod tests {
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let m = class_set_to_mask(all, Kind::File);
-        // File gets CONTENT (MODIFY | CLOSE_WRITE) + METADATA (ATTRIB); STRUCTURE is no-op on File.
+        // File gets ATTRIB + CONTENT (MODIFY | CLOSE_WRITE); STRUCTURE and METADATA add nothing.
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 

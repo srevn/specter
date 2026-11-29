@@ -1,7 +1,7 @@
 //! What a slot's watch holds of its object, and what a drain makes of the notes it raised: each
 //! backend reads its kernel's flags, and both judge them here.
 
-use crate::bind;
+use crate::bind::{self, Kind};
 use slotmap::SecondaryMap;
 use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, Stamp};
 use std::fs::Metadata;
@@ -43,8 +43,17 @@ impl Held {
         Self { path, id: stat.fs_id(), events, on }
     }
 
+    /// Asked by kqueue's bind alone: inotify's kernel tells a bind whose watch an inode holds.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     pub(crate) const fn id(&self) -> FsIdentity {
         self.id
+    }
+
+    pub(crate) const fn kind(&self) -> Kind {
+        match self.on {
+            On::File(_) => Kind::File,
+            On::Dir => Kind::Dir,
+        }
     }
 
     pub(crate) const fn events(&self) -> ClassSet {

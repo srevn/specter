@@ -78,7 +78,7 @@ impl KqueueWatcher {
         if let Some(entry) = self.by_resource.get_mut(r)
             && entry.held.id() == found.fs_id()
         {
-            if fflags != translate::class_set_to_fflags(entry.held.events(), kind) {
+            if fflags != translate::class_set_to_fflags(entry.held.events(), entry.held.kind()) {
                 register(&self.kq, entry.file.as_fd(), r, fflags)?;
             }
             entry.held.set_events(events);
