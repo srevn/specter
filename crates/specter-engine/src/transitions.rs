@@ -19,6 +19,7 @@ use crate::engine::is_timer_referenced;
 use crate::path::empty_path;
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::reconcile::{ensure_descendant, graft, lookup_descendant};
+use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
@@ -914,11 +915,13 @@ impl Engine {
         // The single-StepOutput sort happens at `step`'s caller.
     }
 
-    /// Sensor reports it dropped events at the kernel level (inotify's `IN_Q_OVERFLOW`). Reseed every
-    /// Profile in scope so the engine's post-probe Seed-Ok (`dispatch_quiescence_ok`) re-establishes
-    /// baseline against disk reality and runs drift detection. Active-mode drift (`baseline.hash()
-    /// != current.hash()`) fires once for every SubtreeRoot Sub on the Profile that has fired, then
-    /// rebases.
+    /// The sensor dropped notes over `scope` (inotify's `IN_Q_OVERFLOW`), and a watch's departure
+    /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
+    /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
+    /// takes its route ([`Self::on_watch_response`]). Every Profile in scope is reseeded, so its
+    /// post-probe Seed-Ok (`dispatch_quiescence_ok`) re-establishes baseline against disk reality
+    /// and runs drift detection. Active-mode drift (`baseline.hash() != current.hash()`) fires once
+    /// for every SubtreeRoot Sub on the Profile that has fired, then rebases.
     ///
     /// # Per-Profile dispatch
     ///
@@ -948,24 +951,32 @@ impl Engine {
     ///
     /// # Scope
     ///
-    /// [`OverflowScope::Global`] (the v1 inotify backend's only emit) reseeds every Profile in the
-    /// registry. [`OverflowScope::Resource`] reseeds Profiles whose anchor is `r` or a descendant
-    /// of `r` — the FSEvents per-stream signal; `profiles_in_subtree(r)` walks the tree's ancestor
-    /// chain to compute membership.
+    /// [`OverflowScope::Global`] (the v1 inotify backend's only emit) covers every slot and every
+    /// Profile. [`OverflowScope::Resource`] covers the slots at or under `r` and the Profiles
+    /// anchored there — the FSEvents per-stream signal.
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-Profile annotation that they were triggered by overflow.
     pub(crate) fn on_sensor_overflow(
         &mut self, scope: OverflowScope, now: Instant, out: &mut StepOutput,
     ) {
+        let in_scope = |r: ResourceId| match scope {
+            OverflowScope::Global => true,
+            OverflowScope::Resource(root) => {
+                r == root || self.tree.ancestors(r).any(|above| above == root)
+            }
+        };
+
+        // Taken from the Tree as the overflow found it, so a claim the reseed makes — a park's
+        // recovery descent — asks for itself alone. A slot the Tree holds unbound is not asked: a
+        // refused one waits for a claim to arrive, a departed one for the commit that still shows
+        // its entry.
+        let bound: Vec<ResourceId> = self.tree.bound().filter(|&r| in_scope(r)).collect();
+
         // Snapshot the in-scope ProfileId set BEFORE any mutation. The loop below transitions
         // Profiles through Idle and re-into Active(Seed); a fresh `iter()` mid-loop would observe
         // the partial transitions and could double-handle a Profile.
-        let profiles_to_reseed: SmallVec<[ProfileId; 8]> = match scope {
-            OverflowScope::Global => self.profiles.iter().map(|(pid, _)| pid).collect(),
-            OverflowScope::Resource(r) => self.profiles_in_subtree(r),
-        };
-
+        //
         // Exclude the snapshot-time `Draining` Profiles. A `Draining` Profile holds a verified-stable
         // `current` plus a descendant-driven, deadline-bounded reconfirm; a Seed re-walk is no
         // fresher (it mtime-skips against that same `current`) and tearing it down to a Seed discards
@@ -976,11 +987,16 @@ impl Engine {
         // so by iteration time it is no longer Draining and the guard would never fire. Removing it
         // from the snapshot also means that, once the sweep has armed the lone reconfirm probe for
         // such an ancestor, the loop never reaches a second same-owner emission for it.
-        let profiles_to_reseed: SmallVec<[ProfileId; 8]> = profiles_to_reseed
-            .into_iter()
-            .filter(|&pid| self.profiles.get(pid).is_some_and(|p| !p.state().is_draining()))
+        let profiles_to_reseed: SmallVec<[ProfileId; 8]> = self
+            .profiles
+            .iter()
+            .filter(|(_, p)| in_scope(p.resource()) && !p.state().is_draining())
+            .map(|(pid, _)| pid)
             .collect();
 
+        for r in bound {
+            reask_watch(&mut self.tree, r, out);
+        }
         for pid in profiles_to_reseed {
             // The Profile may have been reaped between snapshot and this iteration via a prior
             // iteration's `finish_burst_to_idle` (a `reap_pending` Profile reaps when its burst
@@ -1065,22 +1081,6 @@ impl Engine {
         }
 
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
-    }
-
-    /// Enumerate Profiles whose anchor lies in the subtree rooted at `r` (the anchor itself is `r`,
-    /// or `r` is on the anchor's ancestor chain). Used by [`Self::on_sensor_overflow`] to scope a
-    /// per-resource overflow signal — the FSEvents-style "this stream's queue overflowed" case. v1
-    /// inotify always emits [`OverflowScope::Global`] so this is dead-stream-equipment in the inotify
-    /// path; kept for the engine API's symmetric handling across backends.
-    ///
-    /// Worst-case `O(profiles × tree-depth)`. Acceptable for typical per-resource overflow rates
-    /// (rare under healthy invariants).
-    fn profiles_in_subtree(&self, r: ResourceId) -> SmallVec<[ProfileId; 8]> {
-        self.profiles
-            .iter()
-            .filter(|(_, p)| p.resource() == r || self.tree.ancestors(p.resource()).any(|a| a == r))
-            .map(|(pid, _)| pid)
-            .collect()
     }
 
     /// Name the entry at `resource` (`path`) for `profile_id`'s next read, as what the Profile is

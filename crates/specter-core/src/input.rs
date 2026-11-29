@@ -87,15 +87,8 @@ pub enum Input {
     /// `by_name` index, then applies the buckets atomically in one step — removals → modifications
     /// → additions — all merging into a single sorted [`crate::StepOutput`].
     ConfigDiff(SubRegistryDiff),
-    /// Sensor reports it dropped events at the kernel level — the watch state is intact but the event
-    /// stream is no longer trustworthy over `scope`. The engine response is to reseed every Profile
-    /// in scope (`Engine::on_sensor_overflow`): cancel any in-flight burst and start a fresh Seed
-    /// burst whose post-probe Seed-Ok (`dispatch_quiescence_ok`) re-establishes baseline against
-    /// disk reality and runs the drift detection. Active-mode drift (overflow path: `baseline`
-    /// persists across the reseed) compares `baseline.hash()` against the post-graft
-    /// `current.hash()`; survival-mode drift (anchor-loss recovery path) compares
-    /// `last_settled_hash_at_loss` against `current.hash()`. On drift, fires once for every
-    /// SubtreeRoot Sub on the Profile that has fired ([`crate::Sub::has_fired`]), then rebases.
+    /// The sensor dropped notes over `scope` — a change, or a watch's departure, the kernel had
+    /// queued — so no view and no watch there is vouched for across them.
     ///
     /// Always [`OverflowScope::Global`] on the v1 inotify backend (`IN_Q_OVERFLOW` is queue-wide).
     /// The [`OverflowScope::Resource`] variant exists for FSEvents (per-stream overflow) and to keep

@@ -1,15 +1,15 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what its news does
 //! to the claims waiting at the slot.
 //!
-//! A claim's arrival or release sends the sensor what the Tree's edge says it is owed
-//! ([`Tree::claim`], [`Tree::release`]), and a departure or a refusal unbinds the slot
-//! ([`Tree::depart`], [`Tree::refuse`]). Every answer is stepped in the forward that applied its op
-//! ([`Engine::on_watch_response`]). Nothing at the name is the slot's departure, not a failure; a
-//! failure routes one way, whatever the install met; and a watch that binds answers with the stat
-//! taken once its registration stood, which the engine compares with the views the registration
-//! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
-//! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
-//! has just asked, and — where the registration is new — every view on the slot.
+//! A claim's arrival or release, and an overflow, send the sensor what the Tree's edge says it is
+//! owed ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]), and a departure or a refusal unbinds
+//! the slot ([`Tree::depart`], [`Tree::refuse`]). Every answer is stepped in the forward that applied
+//! its op ([`Engine::on_watch_response`]). Nothing at the name is the slot's departure, not a
+//! failure; a failure routes one way, whatever the install met; and a watch that binds answers with
+//! the stat taken once its registration stood, which the engine compares with the views the
+//! registration cannot vouch for. A watch that stood vouches for every change after it was
+//! registered, so what it cannot vouch for is a read taken before: the view of a claim that read
+//! its entry first and has just asked, and — where the registration is new — every view on the slot.
 
 use crate::Engine;
 use crate::path::empty_path;
@@ -45,6 +45,15 @@ pub(crate) fn release_watch(tree: &mut Tree, r: ResourceId, key: ContribKey, out
             out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: None });
         }
         Release::Emptied => out.watch_ops.push(WatchOp::Unwatch { resource: r }),
+    }
+}
+
+/// An overflow lost what `r`'s watch said, and the sensor is asked for it again, by no claim, where
+/// [`Tree::reask`] owes it an ask.
+pub(crate) fn reask_watch(tree: &mut Tree, r: ResourceId, out: &mut StepOutput) {
+    if let Some(events) = tree.reask(r) {
+        let path = tree.path_of(r).unwrap_or_else(empty_path);
+        out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: None });
     }
 }
 

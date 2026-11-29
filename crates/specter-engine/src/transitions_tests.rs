@@ -2564,6 +2564,101 @@ fn sensor_overflow_resource_scope_filters_profiles() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
+/// An overflow asks again at once, by no claim, for each bound watch in its scope that no read would
+/// ask for — an anchor's, a parent's — and leaves a watch only views claim to the commit that still
+/// shows its entry, which asks after the reseed's read; a refused slot is asked by neither, and an
+/// overflow scoped to a slot asks at or under it.
+#[test]
+fn an_overflow_asks_again_for_each_bound_watch_in_its_scope() {
+    let mut e = Engine::new();
+    let w = crate::testkit::pre_place_dir(&mut e, &["w"]);
+    let listing = specter_core::testkit::dir_snap_nested(&[
+        ("viewed", specter_core::testkit::covered_at(2, &[])),
+        ("departed", specter_core::testkit::covered_at(3, &[])),
+        ("refused", specter_core::testkit::covered_at(4, &[])),
+    ]);
+    let (_, pid, at) = crate::testkit::attach_seeded(
+        &mut e,
+        "w",
+        SubAttachAnchor::Resource(w),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        &listing,
+        Instant::now(),
+    );
+    let [viewed, departed, refused] =
+        ["viewed", "departed", "refused"].map(|name| e.tree.lookup(Some(w), name).expect("listed"));
+    let parent = e.tree.parent(w).expect("w's parent, which its Profile claims");
+    let gone = FsEvent::Gone(Departure::Removed);
+    let _ = e.step(Input::FsEvent { resource: departed, event: gone }, at);
+    let unwatchable = specter_core::WatchFailure::Unwatchable { errno: 13 };
+    let _ = e.step(MockSensor::refused(refused, unwatchable), at);
+    let asked = |out: &StepOutput| -> Vec<(ResourceId, Option<specter_core::ContribKey>)> {
+        out.watch_ops
+            .iter()
+            .map(|op| match *op {
+                WatchOp::Watch { resource, asker, .. } => (resource, asker),
+                WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
+            })
+            .collect()
+    };
+
+    let overflow = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+    let mut at_once = vec![(parent, None), (w, None)];
+    at_once.sort();
+    assert_eq!(asked(&overflow), at_once);
+
+    let reseed = crate::testkit::verify(&mut e, pid, &listing, at);
+    let view = Some(specter_core::ContribKey::ProfileDescendant(pid));
+    let mut at_its_commit = vec![(viewed, view), (departed, view)];
+    at_its_commit.sort();
+    assert_eq!(asked(&reseed.out), at_its_commit);
+
+    let scoped = e.step(Input::SensorOverflow { scope: OverflowScope::Resource(w) }, reseed.at);
+    assert_eq!(asked(&scoped), [(w, None)]);
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// At an overflow the reseed's walk stands where the ask finds the anchor's watch kept; where it is
+/// placed on another object, the anchor is lost, and the walk is cancelled for a descent born a
+/// witness.
+#[test]
+fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_cancelled() {
+    let mut e = Engine::new();
+    let w = crate::testkit::pre_place_dir(&mut e, &["w"]);
+    let (_, pid, at) = crate::testkit::attach_seeded(
+        &mut e,
+        "w",
+        SubAttachAnchor::Resource(w),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        &specter_core::testkit::dir_snap_nested(&[]),
+        Instant::now(),
+    );
+    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+    let reseed = e.pending_probe_for(pid).expect("the reseed walks");
+    let dir = |inode| {
+        specter_core::EntryStat::Dir(DirMeta::synthetic(
+            UNIX_EPOCH,
+            FsIdentity::synthetic(inode, 0),
+        ))
+    };
+    let answer = |outcome| MockSensor::watch_response(w, None, outcome);
+
+    let _ = e.step(answer(specter_core::WatchOutcome::Kept(dir(0))), at);
+    assert_eq!(e.pending_probe_for(pid), Some(reseed), "a kept watch leaves the walk standing");
+
+    let _ = e.step(answer(specter_core::WatchOutcome::Placed(dir(9))), at);
+    assert_eq!(
+        e.descent_state(pid).map(specter_core::DescentState::witness),
+        Some(DescentWitness::Appeared)
+    );
+    assert!(e.pending_probe_for(pid).is_some_and(|walk| walk != reseed), "the descent walks");
+    let _ = e.cancel_all_in_flight_probes();
+}
+
 // ---- P11.0: anchor_claim drives reap correctness ----
 
 #[test]

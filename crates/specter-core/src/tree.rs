@@ -120,10 +120,11 @@ impl TreePath {
     }
 }
 
-/// Why a claimed slot's watch is not on the object under its name.
+/// Why a claimed slot's watch is not taken to be on the object under its name.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Unbound {
-    /// The watched object left its name: a departure note, or an ask that found nothing there.
+    /// The watched object left its name — a departure note, an ask that found nothing there — or an
+    /// overflow lost word of it ([`Tree::reask`]): the commit that still shows the entry asks again.
     Departed,
     /// The sensor could not put the watch on the name's object.
     Refused,
@@ -145,8 +146,8 @@ pub enum Release {
 pub struct Tree {
     nodes: SlotMap<ResourceId, Resource>,
     roots: Vec<ResourceId>,
-    /// The claimed slots whose watch is not on the object under their name, by why. A claimed slot
-    /// absent from it is bound; a slot no claim holds is never in it.
+    /// The claimed slots whose watch is not taken to be on the object under their name, by why. A
+    /// claimed slot absent from it is bound; a slot no claim holds is never in it.
     unbound: BTreeMap<ResourceId, Unbound>,
 }
 
@@ -358,8 +359,9 @@ impl Tree {
     /// `key` claims `r`'s watch with `mask`, in place of what it claimed there before. Returns the
     /// union to ask the sensor for where an ask is owed — the slot held no claim or is unbound, the
     /// union moved, or `key` is a descendant's, whose entry a walk read before its watch, and has
-    /// just arrived — and the slot is then bound, until an answer that finds nothing at the name or
-    /// refuses unbinds it again ([`Self::depart`], [`Self::refuse`]). A stale `r` owes nothing.
+    /// just arrived — and the slot is then bound, until its object leaves its name, the sensor
+    /// refuses its watch, or an overflow loses word of it ([`Self::depart`], [`Self::refuse`],
+    /// [`Self::reask`]). A stale `r` owes nothing.
     #[must_use]
     pub fn claim(&mut self, r: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
         let slot = self.nodes.get_mut(r)?;
@@ -411,9 +413,33 @@ impl Tree {
         }
     }
 
-    /// The claimed slots whose object left its name, and that no ask has bound since.
+    /// An overflow lost what `r`'s watch said, its object's departure maybe among it. Returns the
+    /// union to ask the sensor for again, by no claim, where a claim on the bound slot reads its
+    /// entry after its watch: no read asks for that watch again. A bound slot whose claims all read
+    /// first is unbound instead, and the commit that still shows its entry asks again, after its
+    /// read. A stale or unbound `r` owes nothing.
+    #[must_use]
+    pub fn reask(&mut self, r: ResourceId) -> Option<ClassSet> {
+        let slot =
+            self.nodes.get(r).filter(|slot| slot.is_claimed() && !self.unbound.contains_key(&r))?;
+        if slot.contributions.keys().all(|key| key.reads_first()) {
+            self.unbound.insert(r, Unbound::Departed);
+            return None;
+        }
+        Some(slot.events_union())
+    }
+
+    /// The claimed slots whose object left its name, or an overflow lost word of it
+    /// ([`Self::reask`]), and that no ask has bound since.
     pub fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.unbound.iter().filter_map(|(&r, &why)| (why == Unbound::Departed).then_some(r))
+    }
+
+    /// The claimed slots whose watch is taken to be on the object under their name.
+    pub fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
+        self.nodes.iter().filter_map(|(r, slot)| {
+            (slot.is_claimed() && !self.unbound.contains_key(&r)).then_some(r)
+        })
     }
 
     /// Remove the slot iff [`Resource::has_anchors`] is `false`, then cascade the same check up the
@@ -734,6 +760,49 @@ mod tests {
         assert_eq!(departed(&tree), [], "the last release");
     }
 
+    /// A claimed slot is bound until its object departs or its watch is refused, and again once a
+    /// claim's ask binds it; a slot no claim holds never is.
+    #[test]
+    fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("r", ResourceRole::User);
+        let key = ContribKey::ProfileDescendant(ProfileId::default());
+        let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
+        assert_eq!(bound(&tree), [], "a slot no claim holds");
+        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        assert_eq!(bound(&tree), [r]);
+        tree.depart(r);
+        assert_eq!(bound(&tree), [], "departed");
+        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        assert_eq!(bound(&tree), [r], "an ask binds it");
+        tree.refuse(r);
+        assert_eq!(bound(&tree), [], "refused");
+    }
+
+    /// An overflow asks again at once for a bound slot a claim reading its entry after its watch
+    /// holds, and unbinds one whose claims all read first, which the commit that shows it asks again;
+    /// an unbound slot owes nothing.
+    #[test]
+    fn an_overflow_asks_now_where_no_read_would_and_unbinds_the_rest() {
+        let mut tree = Tree::new();
+        let [anchored, viewed] = ["a", "v"].map(|name| tree.ensure_root(name, ResourceRole::User));
+        let pid = ProfileId::default();
+        let view = ContribKey::ProfileDescendant(pid);
+        let _ = tree.claim(anchored, ContribKey::ProfileAnchor(pid), ClassSet::CONTENT);
+        let _ = tree.claim(anchored, view, ClassSet::STRUCTURE);
+        let _ = tree.claim(viewed, view, ClassSet::CONTENT);
+        assert_eq!(tree.reask(anchored), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
+        assert_eq!(tree.reask(viewed), None);
+        assert_eq!(tree.departed().collect::<Vec<_>>(), [viewed], "left to its commit");
+        assert_eq!(
+            tree.bound().collect::<Vec<_>>(),
+            [anchored],
+            "an ask by no claim binds nothing"
+        );
+        tree.refuse(anchored);
+        assert_eq!(tree.reask(anchored), None, "an unbound slot owes nothing");
+    }
+
     /// A refusal overwrites a departure, and a departure no refusal: the refused slot's kept watch
     /// reporting its old object gone says nothing of the object the sensor would not watch.
     #[test]
@@ -758,6 +827,7 @@ mod tests {
         let key = ContribKey::ProfileAnchor(ProfileId::default());
         tree.depart(r);
         tree.refuse(r);
+        assert_eq!(tree.reask(r), None);
         assert_eq!(tree.claim(r, key, ClassSet::CONTENT), None);
         assert_eq!(tree.release(r, key), Release::Unchanged);
     }
