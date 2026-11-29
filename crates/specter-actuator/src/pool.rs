@@ -23,6 +23,7 @@ use crate::env::EnvSnapshot;
 use crate::os::OsSpawner;
 use crate::spawner::Spawner;
 use crossbeam::channel::{Receiver, Sender};
+use nix::sys::resource::{RLIM_INFINITY, rlim_t};
 use specter_core::EffectOp;
 use state::{ActuatorState, Reaped};
 use std::num::NonZeroUsize;
@@ -106,23 +107,30 @@ pub struct SubprocessActuator {
     /// SIGTERM → SIGKILL grace, read by the shutdown drain and by every step's timer
     /// ([`crate::timer::arm_timer`]).
     shutdown_grace: Duration,
+    /// The soft open-file limit every command starts with, where the daemon raised its own
+    /// ([`OsSpawner::open_file_limit`]).
+    open_file_limit: Option<rlim_t>,
 }
 
 impl SubprocessActuator {
     /// Construct with `concurrency` global permits. The bin resolves "unset → default" via
     /// [`default_concurrency`] before this call; the [`NonZeroUsize`] type retires the
     /// `0`-as-sentinel pattern, so everything below receives a non-zero value and trusts it.
+    /// `open_file_limit` is the soft open-file limit the daemon was started with, where it has since
+    /// raised its own: every command starts with it.
     ///
     /// Captures the env snapshot, the temp directory and the pid once here, so the spawn path makes
     /// no `getenv` / `getpid` syscall per Effect.
     #[must_use]
-    pub fn new(concurrency: NonZeroUsize) -> Self {
+    pub fn new(concurrency: NonZeroUsize, open_file_limit: Option<usize>) -> Self {
         Self {
             concurrency,
             env_snapshot: EnvSnapshot::capture(),
             temp_dir: std::env::temp_dir(),
             pid: std::process::id(),
             shutdown_grace: SHUTDOWN_GRACE,
+            // A limit past what the kernel's type holds is none.
+            open_file_limit: open_file_limit.map(|n| rlim_t::try_from(n).unwrap_or(RLIM_INFINITY)),
         }
     }
 
@@ -152,7 +160,14 @@ impl SubprocessActuator {
     pub(crate) const fn new_with_grace_and_env_and_tmp(
         concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot, temp_dir: PathBuf, pid: u32,
     ) -> Self {
-        Self { concurrency, env_snapshot: env, temp_dir, pid, shutdown_grace: grace }
+        Self {
+            concurrency,
+            env_snapshot: env,
+            temp_dir,
+            pid,
+            shutdown_grace: grace,
+            open_file_limit: None,
+        }
     }
 
     /// Block until shutdown. Drains [`EffectOp`]s (submit + cancel) off `wiring.effects_rx`,
@@ -175,7 +190,7 @@ impl SubprocessActuator {
     /// owned for the call's lifetime. Only the controller calls `engine_in.send(...)`, so a
     /// single-threaded `&dyn` is sufficient.
     pub fn run(&self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender) {
-        self.run_with(wiring, engine_in, &OsSpawner);
+        self.run_with(wiring, engine_in, &OsSpawner { open_file_limit: self.open_file_limit });
     }
 
     /// [`Self::run`] over `spawner` — the entry the pool's tests reach with their mock.

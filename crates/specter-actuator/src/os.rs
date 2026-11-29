@@ -1,12 +1,5 @@
 //! Production [`Spawner`] impl using `std::process::Command` + `nix::sys::signal`.
 //!
-//! On macOS, `Command::spawn` is forced down the fork+exec path via a no-op `pre_exec` hook — see
-//! [`disqualify_posix_spawn`] for the full rationale. macOS `posix_spawn` returns `EBADF` once the
-//! parent crosses ~10,200 open fds (`OPEN_MAX = 10240`), which deep kqueue watch trees trip on the
-//! first Effect spawn; fork+exec has no such cap. Linux glibc / FreeBSD / illumos already implement
-//! `posix_spawn` as fork+exec internally with no equivalent cap, so the hook (and its `unsafe`
-//! surface) is unnecessary there and the non-macOS arm of the helper is an empty stub.
-//!
 //! The PID-reuse race during shutdown signaling is *narrowed* — not eliminated — by two layers.
 //! [`OsChildWaiter::wait`] marks a shared [`crate::lifecycle::DeadFlag`] immediately after
 //! `child.wait()` returns; a controller signal observing `is_dead == true` short-circuits and never
@@ -19,10 +12,11 @@
 
 use crate::lifecycle::DeadFlag;
 use crate::spawner::{ChildSignaler, ChildWaiter, SpawnHandles, Spawner, StageSpec};
+use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
 use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -32,7 +26,12 @@ use std::sync::Arc;
 /// cwd is passed to `Command::current_dir` and validated at spawn time: a cwd the child cannot enter
 /// fails the spawn with an `io::Error`.
 #[derive(Debug)]
-pub(crate) struct OsSpawner;
+pub(crate) struct OsSpawner {
+    /// The soft open-file limit a command is started with, where the daemon's own is not the one it
+    /// was started with: the daemon raises its own for its watcher's descriptors, and a command that
+    /// sizes a table by the limit, or `select`s, starts with what the daemon found.
+    pub(crate) open_file_limit: Option<rlim_t>,
+}
 
 impl Spawner for OsSpawner {
     fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<SpawnHandles>> {
@@ -46,7 +45,7 @@ impl Spawner for OsSpawner {
         let mut children = Vec::with_capacity(stages.len());
         let mut link: Option<OwnedFd> = None;
         for (idx, stage) in stages.iter().enumerate() {
-            let mut cmd = build_command(stage, cwd);
+            let mut cmd = build_command(stage, cwd, self.open_file_limit);
             if let Some(read) = link.take() {
                 cmd.stdin(read);
             }
@@ -61,9 +60,10 @@ impl Spawner for OsSpawner {
     }
 }
 
-/// The [`Command`] every child is spawned from, with stdin, stdout and stderr on `/dev/null`. Specter
-/// keeps nothing a command prints — an inherited fd would interleave its bytes with the daemon's
-/// own lines and with every other command's — so a command that keeps its output routes it itself.
+/// The [`Command`] every child is spawned from, with stdin, stdout and stderr on `/dev/null`, and
+/// its soft open-file limit set back to `open_file_limit` where one is given. Specter keeps nothing
+/// a command prints — an inherited fd would interleave its bytes with the daemon's own lines and
+/// with every other command's — so a command that keeps its output routes it itself.
 /// [`OsSpawner::spawn`] rewires only a pipe's interior links. `Command` inherits all three by
 /// default: a line dropped here hands the child the daemon's own fd, its terminal or its log.
 ///
@@ -91,7 +91,7 @@ impl Spawner for OsSpawner {
 /// Operators who run specter under a credential-bearing supervisor should scrub the supervisor's
 /// env before spawning specter (a `systemd` unit with `Environment=` is the canonical shape), since
 /// v1 has no actuator-side scrub.
-fn build_command(stage: &StageSpec<'_>, cwd: &Path) -> Command {
+fn build_command(stage: &StageSpec<'_>, cwd: &Path, open_file_limit: Option<rlim_t>) -> Command {
     let mut cmd = Command::new(&stage.program);
     cmd.args(&stage.args)
         .envs(stage.env.iter().map(|e| (e.key, e.value.as_ref())))
@@ -99,36 +99,28 @@ fn build_command(stage: &StageSpec<'_>, cwd: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    disqualify_posix_spawn(&mut cmd);
+    // The hook runs in the child once its descriptors are arranged, before its exec. std spawns a
+    // command with no hook through `posix_spawn`, which on macOS fails `EBADF` once the parent holds
+    // more than `OPEN_MAX` (10 240) descriptors, as a kqueue watcher over a large tree does; fork
+    // and exec have no such cap, so there a hook is installed whatever it sets.
+    if cfg!(target_os = "macos") || open_file_limit.is_some() {
+        // SAFETY: the hook makes two syscalls and allocates nothing, so it may run between a fork
+        // and an exec while another thread of the parent holds a lock.
+        #[allow(unsafe_code)]
+        unsafe {
+            cmd.pre_exec(move || open_file_limit.map_or(Ok(()), set_open_file_limit));
+        }
+    }
     cmd
 }
 
-/// Force [`Command::spawn`] down the fork+exec path on macOS by installing a no-op `pre_exec` hook
-/// (Rust std's `posix_spawn` fast path requires zero `pre_exec` hooks, so adding any hook
-/// disqualifies it).
-///
-/// macOS `posix_spawn` returns `EBADF` once the parent process holds more than ~10,200 open file
-/// descriptors (the kernel's `OPEN_MAX = 10240`); the kqueue watcher opens one `O_EVTONLY` fd per
-/// watched directory, so trees with ~10k+ directories trip it on the first Effect spawn. fork+exec
-/// iterates the child's fd table without that cap.
-///
-/// Linux glibc / FreeBSD / illumos already implement `posix_spawn` as fork+exec (or vfork+exec)
-/// internally with no equivalent cap, so the workaround — and the `unsafe` surface that comes with
-/// it — is unnecessary there; the non-macOS arm of this fn is an empty stub that the compiler
-/// eliminates.
-#[cfg(target_os = "macos")]
-fn disqualify_posix_spawn(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: the hook is an empty `Ok(())` — no I/O, no allocation, no signal-unsafe work. Sole
-    // purpose is to disqualify posix_spawn so the spawn falls back to fork+exec.
-    #[allow(unsafe_code)]
-    unsafe {
-        cmd.pre_exec(|| Ok(()));
-    }
+/// Set the soft open-file limit to `soft`. The hard one is read here, not carried from the daemon's
+/// start: FreeBSD clamps it to `kern.maxfilesperproc` when the daemon raises its soft one, and an
+/// unprivileged process may not raise it back.
+fn set_open_file_limit(soft: rlim_t) -> io::Result<()> {
+    let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE)?;
+    setrlimit(Resource::RLIMIT_NOFILE, soft, hard).map_err(io::Error::from)
 }
-
-#[cfg(not(target_os = "macos"))]
-const fn disqualify_posix_spawn(_cmd: &mut Command) {}
 
 /// The handles of a freshly-spawned [`Child`]: an `OsChildWaiter` and an `OsChildSignaler` sharing
 /// one [`DeadFlag`], so a controller-side signal observing `is_dead == true` short-circuits the
@@ -323,7 +315,7 @@ mod recovery_tests {
     /// (the pid is gone or has been recycled — either way, the zombie has been drained).
     #[test]
     fn signaler_reap_blocking_drains_orphan_after_dropped_waiter() {
-        let spawner = OsSpawner;
+        let spawner = OsSpawner { open_file_limit: None };
         // `/bin/sleep 30` keeps the child alive long enough that the SIGKILL + reap exercises the
         // actual zombie-cleanup path (not a child that exited before we got around to reaping).
         let sleeper = stage(&["/bin/sleep", "30"]);
@@ -365,7 +357,7 @@ mod recovery_tests {
     /// `/bin/sleep`.
     #[test]
     fn signaler_reap_blocking_is_idempotent_after_first_reap() {
-        let spawner = OsSpawner;
+        let spawner = OsSpawner { open_file_limit: None };
         let cwd = Path::new("/tmp");
 
         let handles = pipe::join(
@@ -406,7 +398,8 @@ mod pipe_tests {
     #[test]
     fn pipe_echo_then_cat_completes_ok() {
         let stages = [stage(&["/bin/echo", "hello"]), stage(&["/bin/cat"])];
-        let children = OsSpawner.spawn(&stages, Path::new("/tmp")).expect("spawn");
+        let children =
+            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
         assert_eq!(children.len(), 2);
         let cat = children[1].pid;
 
@@ -429,7 +422,7 @@ mod pipe_tests {
         });
         let handles = pipe::join(
             DedupKey::default(),
-            OsSpawner.spawn(&stages, Path::new("/tmp")).expect("spawn"),
+            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn"),
         );
         assert_eq!(handles.waiter.wait().expect("wait"), EffectOutcome::Ok);
     }
@@ -446,7 +439,7 @@ mod pipe_tests {
     /// verify the kernel-level disposition).
     #[test]
     fn pipe_partial_spawn_failure_rolls_back_prior_stages() {
-        let spawner = OsSpawner;
+        let spawner = OsSpawner { open_file_limit: None };
         let sleeper = stage(&["/bin/sleep", "30"]);
         // ENOENT — exec(2) returns ENOENT, std::process::Command surfaces it as io::Error with kind
         // NotFound. Use a path that's guaranteed not to exist on any sane host.
@@ -500,7 +493,7 @@ mod stdio_tests {
              && [ /dev/stderr -ef /dev/null ]");
         let handles = pipe::join(
             DedupKey::default(),
-            OsSpawner.spawn(&[check], Path::new("/tmp")).expect("spawn"),
+            OsSpawner { open_file_limit: None }.spawn(&[check], Path::new("/tmp")).expect("spawn"),
         );
         assert_eq!(handles.waiter.wait().expect("wait"), EffectOutcome::Ok);
     }
@@ -521,15 +514,45 @@ mod stdio_tests {
         ];
         let handles = pipe::join(
             DedupKey::default(),
-            OsSpawner.spawn(&stages, Path::new("/tmp")).expect("spawn"),
+            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn"),
         );
         assert_eq!(handles.waiter.wait().expect("wait"), EffectOutcome::Ok);
     }
 }
 
+#[cfg(test)]
+mod limit_tests {
+    //! The open-file limit a child starts with: the one its spawner sets back, else the daemon's.
+
+    use super::*;
+    use crate::pipe;
+    use crate::spawner::Spawner;
+    use nix::sys::resource::RLIM_INFINITY;
+    use specter_core::DedupKey;
+    use std::path::Path;
+
+    /// How a command run under `open_file_limit` ends, its script exiting 0 where its own soft limit
+    /// reads `shown`, as `ulimit -n` shows it.
+    fn starts_with(open_file_limit: Option<rlim_t>, shown: &str) -> EffectOutcome {
+        let check = format!(r#"[ "$(ulimit -n)" = {shown} ]"#);
+        let spawned = OsSpawner { open_file_limit }
+            .spawn(&[stage(&["/bin/sh", "-c", &check])], Path::new("/tmp"))
+            .expect("spawn");
+        pipe::join(DedupKey::default(), spawned).waiter.wait().expect("wait")
+    }
+
+    #[test]
+    fn a_command_starts_with_the_limit_set_back_or_else_the_daemons() {
+        assert_eq!(starts_with(Some(200), "200"), EffectOutcome::Ok, "the limit set back");
+        let (own, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("the test's own limit");
+        let own = if own == RLIM_INFINITY { String::from("unlimited") } else { own.to_string() };
+        assert_eq!(starts_with(None, &own), EffectOutcome::Ok, "the daemon's own");
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    #![allow(unsafe_code)] // mirrors the production site (`disqualify_posix_spawn`); the test exercises it.
+    #![allow(unsafe_code)] // opens descriptors as the kqueue watcher does, and reads the limit.
 
     use super::*;
     use crate::pipe;
@@ -542,7 +565,8 @@ mod tests {
     /// descriptors (the kernel's `OPEN_MAX = 10240`). Specter's kqueue watcher opens one `O_EVTONLY`
     /// fd per watched directory, so trees with ~10k+ directories trip this limit on the first Effect
     /// spawn — the user-visible symptom is "deep tree, file changed, command silently never runs".
-    /// The fix routes spawn through fork+exec via a no-op `pre_exec` hook.
+    /// The fix routes spawn through fork+exec via a `pre_exec` hook, installed there whatever it
+    /// sets.
     ///
     /// This test pre-opens enough `O_EVTONLY` fds to push the process across the `OPEN_MAX` boundary,
     /// then asserts that `OsSpawner::spawn` succeeds. macOS-only: Linux/glibc `posix_spawn` is
@@ -599,7 +623,7 @@ mod tests {
         // The actual assertion: `OsSpawner::spawn` must succeed. Without the `pre_exec` hook, Rust
         // std would route through posix_spawn and fail with EBADF here. With the hook, fork+exec is
         // used and succeeds.
-        let spawner = OsSpawner;
+        let spawner = OsSpawner { open_file_limit: None };
         let cwd = Path::new("/tmp");
         let handles = pipe::join(
             DedupKey::default(),

@@ -328,7 +328,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     //     reaped completion.
     let actuator_concurrency = concurrency.unwrap_or_else(specter_actuator::default_concurrency);
     let actuator_handle =
-        match spawn_actuator_thread(actuator_concurrency, actuator_wiring, effect_sink) {
+        match spawn_actuator_thread(actuator_concurrency, None, actuator_wiring, effect_sink) {
             Ok(h) => h,
             Err(e) => {
                 tracing::error!(?e, "failed to spawn actuator thread");
@@ -525,9 +525,9 @@ impl EffectCompleteSender for WakingEffectCompleteSender {
     }
 }
 
-/// Spawn the actuator thread. Constructs [`SubprocessActuator`] with the resolved concurrency, runs
-/// the controller blocking until either `wiring.effects_rx` disconnects or `wiring.shutdown_rx`
-/// fires.
+/// Spawn the actuator thread. Constructs [`SubprocessActuator`] with the resolved concurrency and
+/// the open-file limit its commands start with, runs the controller blocking until either
+/// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` fires.
 ///
 /// `engine_in` is the wake-bearing [`EffectCompleteSender`] — production passes a boxed
 /// [`WakingEffectCompleteSender`] constructed at `App::run` wiring time with a clone of the Reactor's
@@ -543,10 +543,11 @@ impl EffectCompleteSender for WakingEffectCompleteSender {
 /// Returns [`io::Error`] on `thread::Builder::spawn` failure; the caller translates to a startup-fail
 /// [`ExitCode`], same shape as every other init path in [`run`].
 fn spawn_actuator_thread(
-    concurrency: NonZeroUsize, wiring: RunWiring, engine_in: Box<dyn EffectCompleteSender>,
+    concurrency: NonZeroUsize, open_file_limit: Option<usize>, wiring: RunWiring,
+    engine_in: Box<dyn EffectCompleteSender>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("specter-actuator".into()).spawn(move || {
-        let act = SubprocessActuator::new(concurrency);
+        let act = SubprocessActuator::new(concurrency, open_file_limit);
         // No `catch_unwind` wrapper: on panic, `run` unwinds, the run's state signals every job still
         // running SIGTERM then SIGKILL as it drops, and the thread exits with the panic payload
         // intact. The caller's `actuator_handle.join()` becomes the load-bearing observation point
