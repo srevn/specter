@@ -168,7 +168,7 @@ impl KqueueConfigWatcher {
         let kq = ffi::kqueue_new()?;
 
         let parent_fd = ffi::open_for_watch(&parent_path)?;
-        ffi::register_vnode(&kq, &parent_fd, PARENT_UDATA, PARENT_FFLAGS)?;
+        ffi::register_vnode(&kq, parent_fd.as_fd(), PARENT_UDATA, PARENT_FFLAGS)?;
 
         // The TOCTOU window here is the price of `Config::from_path_with_meta` running before the
         // watcher: bytes captured atomically with `FileMeta`, then watcher constructed. An edit
@@ -177,7 +177,7 @@ impl KqueueConfigWatcher {
         // immediate `reload_signal_tx` pulse if the on-disk state diverged.
         let file_fd = match ffi::open_for_watch(&canonical) {
             Ok(fd) => {
-                ffi::register_vnode(&kq, &fd, FILE_UDATA, FILE_FFLAGS)?;
+                ffi::register_vnode(&kq, fd.as_fd(), FILE_UDATA, FILE_FFLAGS)?;
                 Some(fd)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -203,7 +203,7 @@ impl KqueueConfigWatcher {
         }
         let path = self.parent_path.join(&self.config_basename);
         match ffi::open_for_watch(&path) {
-            Ok(fd) => match ffi::register_vnode(&self.kq, &fd, FILE_UDATA, FILE_FFLAGS) {
+            Ok(fd) => match ffi::register_vnode(&self.kq, fd.as_fd(), FILE_UDATA, FILE_FFLAGS) {
                 Ok(()) => {
                     tracing::debug!(
                         path = %path.display(),

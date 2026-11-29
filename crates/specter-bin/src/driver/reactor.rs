@@ -516,11 +516,12 @@ mod tests {
     use crossbeam::channel::unbounded;
     use specter_core::{
         ClassSet, CorrelationId, DedupKey, EffectCompletion, EffectOutcome, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, ResourceKind, WatchFailure,
+        ProbeOutcome, ProbeResponse, ProfileId, WatchFailure, WatchOutcome,
     };
     use specter_sensor::testkit::MockFsWatcher;
     use std::os::fd::BorrowedFd;
     use std::path::Path;
+    use std::sync::Arc;
     use std::time::Instant;
 
     /// `poll_and_drain(Some(ZERO))` returns immediately with no events queued. Pins the non-blocking
@@ -667,10 +668,8 @@ mod tests {
     }
 
     impl FsWatcher for ReadAfterChannels {
-        fn watch(
-            &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-        ) -> Result<(), WatchFailure> {
-            self.inner.watch(r, path, kind, events)
+        fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+            self.inner.watch(r, path, events)
         }
 
         fn unwatch(&mut self, r: ResourceId) {

@@ -9,11 +9,9 @@
 //!   libc::kevent`. Accessors return raw `flags` / `fflags` / `udata`; the `udata` token is opaque
 //!   at this layer — consumers encode/decode at their own boundary.
 //!
-//! - **Path-to-FD primitives** ([`open_for_watch`], [`stat_kind`]). The watcher's race-free install
-//!   pattern: open with the platform's "event-only" flag, `fstat` to discover the kind. The inotify
-//!   backend integrates the same shape directly into its `ffi` module
-//!   (`crate::inotify::ffi::open_o_path` / `crate::inotify::ffi::fstat_kind`); we mirror that here
-//!   so the `unsafe` surface per backend is one file.
+//! - **The path-to-FD primitive** ([`open_for_watch`]): open with the platform's "event-only" flag.
+//!   The inotify backend's twin is `crate::inotify::ffi::open_o_path`; each keeps its backend's
+//!   `unsafe` surface in one file.
 //!
 //! ## Non-blocking discipline
 //!
@@ -25,11 +23,10 @@
 #![allow(unsafe_code)]
 
 use libc::{c_int, kevent, kqueue, timespec};
-use specter_core::ResourceKind;
 use std::ffi::CString;
 use std::io::{self, Error};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -86,14 +83,14 @@ pub(super) fn kqueue_new() -> io::Result<OwnedFd> {
 /// `watch()` path. `EV_ADD` on an existing `(fd, EVFILT_VNODE)` entry overwrites the prior fflags
 /// atomically.
 pub(super) fn register_vnode(
-    kq: &OwnedFd, target: &OwnedFd, udata: u64, fflags: u32,
+    kq: &OwnedFd, target: BorrowedFd<'_>, udata: u64, fflags: u32,
 ) -> io::Result<()> {
     vnode_change(kq, target, udata, libc::EV_ADD | libc::EV_CLEAR, fflags)
 }
 
 #[allow(clippy::similar_names)]
 fn vnode_change(
-    kq: &OwnedFd, target: &OwnedFd, udata: u64, flags: u16, fflags: u32,
+    kq: &OwnedFd, target: BorrowedFd<'_>, udata: u64, flags: u16, fflags: u32,
 ) -> io::Result<()> {
     let mut ev = Kevent::zeroed();
     // `OwnedFd::as_raw_fd` returns a non-negative `RawFd` by API contract (the type wraps an owned,
@@ -175,8 +172,8 @@ fn kevent_change(kq: &OwnedFd, ev: &libc::kevent) -> io::Result<()> {
 /// thread that applies every watch op; the descriptor is only registered and `fstat`ed, so nothing
 /// else reads the flag.
 ///
-/// Errors propagate verbatim (`EMFILE` / `ENFILE` / `ENOENT` / `EACCES` / `ELOOP` are the FD-pressure
-/// / pending-path / symlink cases the engine surfaces via `WatchOpRejected`).
+/// Errors propagate verbatim: `EMFILE` / `ENFILE` want of a descriptor, `ENOENT` nothing at the name,
+/// `EACCES` an entry the daemon may not open, `ELOOP` a symlink.
 pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
     let cstr = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::other("path contains NUL byte"))?;
@@ -197,25 +194,6 @@ pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
     }
     // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-}
-
-/// Stat the open fd to determine `ResourceKind`. Used by the watcher's per-resource kind cache —
-/// `NOTE_WRITE` on a Dir means structural change; on a File, content modification.
-pub(super) fn stat_kind(fd: &OwnedFd) -> io::Result<ResourceKind> {
-    let mut s = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fd` is a valid open fd; `s` is a writable `*mut libc::stat`. `fstat` returns 0 on
-    // success, populating `s`.
-    let n = unsafe { libc::fstat(fd.as_raw_fd(), s.as_mut_ptr()) };
-    if n < 0 {
-        return Err(Error::last_os_error());
-    }
-    // SAFETY: `fstat` returned 0 above, so every field of `s` is now initialized.
-    let s = unsafe { s.assume_init() };
-    Ok(match s.st_mode & libc::S_IFMT {
-        libc::S_IFDIR => ResourceKind::Dir,
-        libc::S_IFREG => ResourceKind::File,
-        _ => ResourceKind::Unknown,
-    })
 }
 
 #[cfg(test)]

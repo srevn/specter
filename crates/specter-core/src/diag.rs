@@ -241,18 +241,20 @@ pub enum Diagnostic {
     /// `StructureChanged` for an entry the engine doesn't track. Logged at TRACE: this is benign
     /// normal-operation noise, not a race or bug.
     EventNoConsumer { resource: ResourceId },
-    /// `Input::WatchOpRejected` arrived from the Sensor. Engine clamped `watch_demand := 0` on
-    /// `resource` and emitted no further `Watch` op for it — recovery is on the parent's next
-    /// `StructureChanged` event via the `created` reconciliation. Variants where `watch_demand ==
-    /// 0` already (the Sensor's queue race) are reported here too with no state mutation.
-    ///
-    /// `failure` carries the typed kernel-error class (Pressure / Resource / Invariant) — operators
-    /// read the variant directly without translating errno values per-platform.
+    /// The sensor could not put `resource`'s watch on its name ([`crate::WatchOutcome::Failed`]):
+    /// the slot is vacated and each claim on it purged, each narrated by a
+    /// [`Self::ProfileClaimPurged`]. A slot let go since its op was emitted is reported too, with
+    /// no state mutation. `failure` says what the install met.
     WatchOpRejected { resource: ResourceId, failure: WatchFailure },
+    /// A watch bound at `resource` found the entry not as `profile`'s view holds it — moved since
+    /// its read, another object under its name, or nothing there — and names it for the Profile's
+    /// next read: a bind's finding, not an event.
+    BoundNotAsRead { profile: ProfileId, resource: ResourceId },
     /// Pending-path descent probe returned `Vanished` for `prefix` — the probed prefix is itself
-    /// gone. The usual consequence is a rewind: descent retreats to the next-existing ancestor of
-    /// `prefix` and re-probes (repeated occurrences during scaffold tear-down are normal, and the
-    /// FS-root bootstrap guarantees a rewind target for every non-root prefix). The one exception
+    /// gone — or the prefix's own departure, or a watch that found nothing there, said so before a
+    /// probe could. The usual consequence is a rewind: descent retreats to the next-existing ancestor
+    /// of `prefix` and re-probes (repeated occurrences during scaffold tear-down are normal, and
+    /// the FS-root bootstrap guarantees a rewind target for every non-root prefix). The one exception
     /// is a vanished root prefix with no parent to descend from: the Profile parks instead, narrated
     /// by a trailing [`Self::ProfileParked`] in the same step. So the operator-visible distinction
     /// is in the stream — this variant alone is the self-healing rewind; this variant *followed by*
@@ -316,9 +318,9 @@ pub enum Diagnostic {
     /// automatically; `None` is a channel-less park — recovery waits on a sensor overflow (which
     /// re-derives the parent from the Tree), an operator re-attach, or detach.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
-    /// A Profile's claim on `resource` was purged because the kernel rejected the watch on it
-    /// (`Input::WatchOpRejected` arrived, clamping `watch_demand := 0`). One emission per affected
-    /// (Profile, claim_kind) pair — a single rejection at a multi-claim resource (anchor of P,
+    /// A Profile's claim on `resource` was purged because the sensor could not put the watch on it
+    /// ([`Self::WatchOpRejected`] beside it, the slot vacated). One emission per affected (Profile,
+    /// claim_kind) pair — a single rejection at a multi-claim resource (anchor of P,
     /// watch-root-parent of Q, descent prefix of R) emits three.
     ///
     /// - [`ClaimKind::Anchor`]: the Profile lost its anchor watch. The engine cancels any in-flight

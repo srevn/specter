@@ -130,10 +130,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
 
     // Park via kernel watch rejection on the anchor.
     let t1 = t_seeded + SETTLE;
-    let _ = e.step(
-        Input::WatchOpRejected { resource: src, failure: WatchFailure::Pressure { errno: 24 } },
-        t1,
-    );
+    let _ = e.step(MockSensor::refused(src, WatchFailure::Pressure { errno: 24 }), t1);
     {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
@@ -186,10 +183,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
         t0,
     );
     let t1 = t_seeded + SETTLE;
-    let _ = e.step(
-        Input::WatchOpRejected { resource: src, failure: WatchFailure::Pressure { errno: 24 } },
-        t1,
-    );
+    let _ = e.step(MockSensor::refused(src, WatchFailure::Pressure { errno: 24 }), t1);
     let t2 = t1 + SETTLE;
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     // The overflow's recovery descent observes the awaited segment absent — the descent parks
@@ -237,10 +231,7 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
 
     // Kernel rejects the descent-prefix watch → purge → channel-less park.
     let t1 = t0 + SETTLE;
-    let _ = e.step(
-        Input::WatchOpRejected { resource: watch, failure: WatchFailure::Pressure { errno: 24 } },
-        t1,
-    );
+    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t1);
     {
         let p = e.profiles().get(pid_a).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
@@ -291,10 +282,7 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
         t0,
     );
     let t1 = t0 + SETTLE;
-    let _ = e.step(
-        Input::WatchOpRejected { resource: watch, failure: WatchFailure::Pressure { errno: 24 } },
-        t1,
-    );
+    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t1);
     assert!(matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Parked));
 
     // Sub C: same path, different identity (max_settle folds into config_hash) → fresh Profile.
@@ -579,10 +567,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
 
     // Kernel rejects the descent-prefix watch → channel-less park.
     let t1 = t0 + SETTLE;
-    let _ = e.step(
-        Input::WatchOpRejected { resource: watch, failure: WatchFailure::Pressure { errno: 24 } },
-        t1,
-    );
+    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t1);
     {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
@@ -607,10 +592,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
 
     // The kernel rejects again — the purge re-parks, probe cancelled. Bounded by overflow rate.
     let t3 = t2 + SETTLE;
-    let _ = e.step(
-        Input::WatchOpRejected { resource: watch, failure: WatchFailure::Pressure { errno: 24 } },
-        t3,
-    );
+    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t3);
     let p = e.profiles().get(pid).unwrap();
     assert!(matches!(p.state(), ProfileState::Parked), "re-rejection re-parks");
     assert!(e.pending_probe_for(pid).is_none(), "descent probe cancelled by the purge");
@@ -635,10 +617,7 @@ fn park_narrates_counts_as_carrier_and_detach_reaps_to_zero() {
         t0,
     );
 
-    let out = e.step(
-        Input::WatchOpRejected { resource: watch, failure: WatchFailure::Pressure { errno: 24 } },
-        t0 + SETTLE,
-    );
+    let out = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t0 + SETTLE);
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,

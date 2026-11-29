@@ -560,6 +560,9 @@ impl World {
                 );
                 notes.push(format!("{} refused {failure:?}", self.slot(*resource)));
             }
+            Diagnostic::BoundNotAsRead { resource, .. } => {
+                notes.push(format!("{} bound not as read", self.slot(*resource)));
+            }
             Diagnostic::SubFired { .. }
             | Diagnostic::StaleTimer { .. }
             | Diagnostic::EventClassDropped { .. }

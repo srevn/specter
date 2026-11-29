@@ -16,32 +16,28 @@
 //!   per-resource bookkeeping has no kernel obligation of its own — closing the `inotify_fd` is the
 //!   sole deregister signal for every wd on it.
 //!
-//! # Per-resource entry cache
+//! # A slot's watch
 //!
-//! Each entry caches `(wd, mask, kind)`: the watch descriptor returned by `inotify_add_watch`, the
-//! kernel-side mask we last installed, and the fstat-verified inode shape (established at fresh-watch
-//! time; refreshed only on the slow path of [`InotifyWatcher::rewatch_inner`] — see its docstring).
-//! The triple is stored as a single struct (not three parallel maps keyed by `ResourceId`) so every
-//! install path writes it atomically and every teardown clears it atomically — the "forgot to update
-//! one of three maps" failure mode is unrepresentable. Mirror of kqueue's `KqueueEntry { fd, fflags,
-//! kind }`.
-//!
-//! A re-`watch()` with an unchanged mask short-circuits without a kernel install. The fast path
-//! (cached kind is `File` / `Dir`) short-circuits with **zero syscalls** — the cache predicts the
-//! install mask from `events × cached_kind` and the kernel's "replace mask" semantics on an existing
-//! path would produce identical bits. The slow path (cached kind is `Unknown`, the rare socket /
-//! fifo / device case) reopens and `fstat`s before the short-circuit check because the
-//! Unknown-collapse mask cannot be trusted to match the live inode shape. See
-//! [`InotifyWatcher::rewatch_inner`].
+//! inotify watches an inode: one kernel watch an inode on this instance, whatever names it has, its
+//! descriptor the same for every add of that inode. A bind opens the name's object by `O_PATH` —
+//! which opens nothing: no FIFO's reader, no device's driver — and adds the watch through that
+//! descriptor, so the watch descriptor the kernel hands back is the bind's test
+//! ([`InotifyWatcher::bind`]).
 
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
+use crate::{
+    FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, kind_of, unbound,
+};
 use slotmap::SecondaryMap;
-use specter_core::{ClassSet, FsEvent, OverflowScope, ResourceId, ResourceKind};
+use specter_core::{
+    ClassSet, EntryStat, FsEvent, OverflowScope, ResourceId, ResourceKind, WatchOutcome,
+};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Drain buffer size in bytes. Per `inotify(7)`, the per-event minimum is `sizeof(struct
 /// inotify_event) + NAME_MAX + 1` ≈ 273 bytes; 16 KiB drains a typical event burst in one `read()`
@@ -57,11 +53,7 @@ pub struct InotifyWatcher {
     /// every queued event.
     inotify_fd: OwnedFd,
 
-    /// `ResourceId → (wd, mask, kind)`. Populated by `watch()` on successful install, cleared by
-    /// `unwatch()`. The mask cache lets a re-`watch()` skip the syscall when the install mask is
-    /// unchanged (mirror of kqueue's `fflags` discipline); the kind cache is consumed by
-    /// [`crate::inotify::normalize::mask_to_fs_event`] for File-vs-Dir disambiguation. See
-    /// [`InotifyEntry`] for the field-level lifecycle.
+    /// `ResourceId → InotifyEntry`: the slot's watch descriptor and what it is registered for.
     by_resource: SecondaryMap<ResourceId, InotifyEntry>,
 
     /// `wd → ResourceId`. inotify events don't carry userdata (kqueue's `udata` analogue), so the
@@ -102,32 +94,10 @@ pub struct InotifyWatcher {
     seen: Vec<(ResourceId, FsEvent)>,
 }
 
-/// Per-resource cached install state — the `(wd, mask, kind)` triple installed at fresh-watch time
-/// and updated atomically on rewatch.
-///
-/// - `wd` is the watch descriptor returned by `inotify_add_watch`. Stable across same-inode
-///   re-installs (the kernel's "replace mask" semantics return the same wd); changes on inode-swap
-///   — see the `wd != prior.wd` branch in the re-watch path.
-/// - `mask` is the exact bits last passed to `inotify_add_watch`, including install-time directional
-///   flags like `IN_ONLYDIR` for Dir watches. A re-`watch()` recomputes the mask from the user's
-///   `events` set and the cached / observed kind; an unchanged mask short-circuits without a kernel
-///   install (zero syscalls on the fast path, one open + fstat pair on the slow path — see
-///   [`InotifyWatcher::rewatch_inner`]).
-/// - `kind` is the fstat-verified inode shape, closing the TOCTOU window between the engine's
-///   `WatchOp::Watch.kind` and the kernel's path-resolution at install time. Established at
-///   fresh-watch time and refreshed only on the slow path of [`InotifyWatcher::rewatch_inner`] —
-///   the rare case where the fresh-watch fstat returned `Unknown` (socket / fifo / device target).
-///   The fast path treats the cached kind as invariant: an inode swap surfaces as `IN_DELETE_SELF`
-///   / `IN_UNMOUNT` on the prior wd, the watcher's `drain_ready` clears `by_resource[r]` via the
-///   `IN_IGNORED` cleanup arm, and the engine's next `Watch` re-runs the open + fstat + classify
-///   chain through fresh-watch. Consumed by [`crate::inotify::normalize::mask_to_fs_event`] to
-///   disambiguate `IN_MODIFY` on Dir vs File defensive paths.
-///
-/// Stored as a single struct so the triple is atomic: every install path writes all three fields
-/// together, every teardown clears them together. Mirror of kqueue's `KqueueEntry { fd, fflags, kind
-/// }` — inotify's `kind` is *almost* invariant the way kqueue's strictly is; the asymmetry tracks
-/// the underlying substrate (inotify reopens per rewatch via `/proc/self/fd/N`; kqueue binds an fd
-/// per resource).
+/// A slot's watch: its watch descriptor; the mask last passed to `inotify_add_watch` (directional
+/// flags such as `IN_ONLYDIR` included), which an add through a second link replaces and
+/// [`InotifyWatcher::give_mask_back`] restores; and the watched inode's kind, as the stat before
+/// its add saw it, which never changes while the entry lives.
 #[derive(Debug, Clone, Copy)]
 struct InotifyEntry {
     wd: libc::c_int,
@@ -152,412 +122,106 @@ impl InotifyWatcher {
         })
     }
 
-    /// Internal `watch` body — dispatches by entry presence. The trait wrapper maps the inner
-    /// `io::Error` set into a typed [`WatchFailure`] at the boundary so `?` propagation across the
-    /// open / fstat / add_watch chain stays uniform.
-    ///
-    /// - `by_resource[r]` populated → [`Self::rewatch_inner`] (re-register on the same `ResourceId`,
-    ///   with inode-swap detection).
-    /// - `by_resource[r]` empty → [`Self::fresh_watch_inner`] (open + fstat verify + install).
-    ///
-    /// The engine-supplied `kind` is structurally irrelevant on rewatch (both backends ignore it;
-    /// the cached / observed value is the source of truth). The split makes this explicit at the
-    /// call boundary — [`Self::rewatch_inner`] does not take `kind`.
-    fn watch_inner(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> io::Result<()> {
-        if self.by_resource.contains_key(r) {
-            self.rewatch_inner(r, path, events)
-        } else {
-            self.fresh_watch_inner(r, path, kind, events)
-        }
-    }
-
-    /// Re-register `r`'s entry against the path. Engine triggers this when `Resource.events_union`
-    /// changes at non-zero refcount.
-    ///
-    /// Splits on the cached kind:
-    ///
-    /// - **Fast path** (`cached_kind ∈ { File, Dir }`). The cache is structurally reliable: an inode
-    ///   swap under the path queues `IN_DELETE_SELF` / `IN_UNMOUNT` on the prior wd, the next
-    ///   `drain_ready` reaps `by_resource[r]` via the `IN_IGNORED` cleanup arm, and a subsequent
-    ///   `Watch` re-enters through `fresh_watch_inner` — so re-entry to *this* function means the
-    ///   cached kind still matches the live inode. The install mask is predictable from `events ×
-    ///   cached_kind`; an unchanged mask short-circuits with **zero syscalls**. A changed mask
-    ///   reopens to detect the rare same-kind atomic rename (the wd-swap window between unlink and
-    ///   the drain), verifies the kind via `matches_or_unknown` (a kind flip surfaces as `ENOTDIR`
-    ///   so the engine reseeds via descent), and commits.
-    ///
-    /// - **Slow path** (`cached_kind == Unknown`). Fresh-watch's fstat classified the inode as
-    ///   non-Dir / non-regular (socket / fifo / device). The Unknown-collapse install mask is
-    ///   File-shape (via [`ResourceKind::effective`]); if an inode swap mutates the path to a Dir /
-    ///   File without an intervening drain, predicting the mask from `cached_kind == Unknown` would
-    ///   silently install File-shape bits on a Dir (missing `IN_CREATE` / `IN_DELETE` / `IN_MOVED_*`
-    ///   / `IN_ONLYDIR`). This branch always reopens + fstats first, derives the install mask from
-    ///   the observed kind, and refreshes the cached kind on commit. No `matches_or_unknown` gate —
-    ///   `Unknown` is the wildcard.
-    ///
-    /// Doesn't take the engine-supplied `kind` — the cached / observed value is the source of truth
-    /// on rewatch (kqueue's rewatch is the same shape by construction; inotify mirrors it).
-    ///
-    /// # Precondition
-    ///
-    /// `by_resource[r]` must be populated. The dispatcher [`Self::watch_inner`] enforces this;
-    /// calling this directly with an empty entry panics.
-    fn rewatch_inner(&mut self, r: ResourceId, path: &Path, events: ClassSet) -> io::Result<()> {
-        let prior =
-            self.by_resource.get(r).copied().expect("rewatch_inner invoked without existing entry");
-        let cached_kind = prior.kind;
-
-        if matches!(cached_kind, ResourceKind::Unknown) {
-            return self.rewatch_slow_unknown(r, path, events, prior);
-        }
-        self.rewatch_fast_known(r, path, events, prior)
-    }
-
-    /// Fast-path rewatch for `cached_kind ∈ { File, Dir }`. Predicts the install mask from the cache;
-    /// short-circuits with zero syscalls on no diff. See [`Self::rewatch_inner`] for the branch's
-    /// structural invariants.
-    fn rewatch_fast_known(
-        &mut self, r: ResourceId, path: &Path, events: ClassSet, prior: InotifyEntry,
-    ) -> io::Result<()> {
-        let cached_kind = prior.kind;
-        let install_mask = compute_install_mask(events, cached_kind);
-        if install_mask == prior.mask {
-            tracing::trace!(
-                ?r,
-                ?events,
-                mask = format_args!("{install_mask:#x}"),
-                "inotify re-watch noop (mask unchanged)"
-            );
-            return Ok(());
-        }
-
-        // Reopen + fstat. Verifies the inode shape hasn't mutated under the path during the wd-swap
-        // window (rare; bounded by the bin's drain cadence). `matches_or_unknown` enforces
-        // `observed == cached_kind` here — the `Unknown` wildcard self-branch is excluded by this
-        // function's entry condition, so the gate trips iff the inode actually flipped kind. A
-        // disagreement maps to `ENOTDIR` (path-fatal); the engine reseeds via descent rather than
-        // installing a kind-incoherent watch.
-        let fd = ffi::open_o_path(path)?;
-        let observed_kind = ffi::fstat_kind(&fd)?;
-        if !cached_kind.matches_or_unknown(observed_kind) {
-            tracing::warn!(
-                ?r,
-                ?path,
-                expected = ?cached_kind,
-                observed = ?observed_kind,
-                "inotify re-watch kind mismatch — cached != fstat"
-            );
-            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
-        }
-
-        // Gate passed ⇒ `observed_kind == cached_kind` (gate excludes the Unknown-wildcard arm on
-        // this branch), so the predicted `install_mask` is the install mask. Cache stays at
-        // `cached_kind`.
-        self.commit_rewatch(r, &fd, install_mask, cached_kind, prior)
-    }
-
-    /// Slow-path rewatch for `cached_kind == Unknown`. Always reopens and fstats to derive the
-    /// install mask from the live inode shape; refreshes the cached kind on commit. See
-    /// [`Self::rewatch_inner`] for why the fast-path optimization is unsound here.
-    fn rewatch_slow_unknown(
-        &mut self, r: ResourceId, path: &Path, events: ClassSet, prior: InotifyEntry,
-    ) -> io::Result<()> {
-        let fd = ffi::open_o_path(path)?;
-        let observed_kind = ffi::fstat_kind(&fd)?;
-        let install_mask = compute_install_mask(events, observed_kind);
-
-        // Genuine noop: mask unchanged AND the inode is still non-classifiable. Skip the kernel
-        // install; the cache stays at Unknown so the next rewatch re-checks. The mask-equal check
-        // alone is not sufficient — a flip from Unknown to File can produce the same File-shape mask
-        // but must still refresh the cached kind so future rewatches take the fast path.
-        if install_mask == prior.mask && matches!(observed_kind, ResourceKind::Unknown) {
-            tracing::trace!(
-                ?r,
-                ?events,
-                mask = format_args!("{install_mask:#x}"),
-                "inotify re-watch noop (mask unchanged; cached kind still Unknown)"
-            );
-            return Ok(());
-        }
-        self.commit_rewatch(r, &fd, install_mask, observed_kind, prior)
-    }
-
-    /// Shared rewatch commit: install via [`ffi::inotify_add_watch_fd`] (the fused `O_PATH` →
-    /// `/proc/self/fd/N` → `inotify_add_watch` helper), detect wd-swap (atomic rename of the path
-    /// between prior install and this re-add), guard against hardlink aliasing, then atomically
-    /// replace `r`'s [`InotifyEntry`].
-    ///
-    /// `kind` is the value to store in the refreshed entry — the fast path passes the (invariant)
-    /// `prior.kind`; the slow path passes the freshly observed kind.
-    ///
-    /// Failure shape: `inotify_add_watch_fd` errors propagate before any state mutation. A successful
-    /// add followed by hardlink-aliasing rejection routes through [`Self::reject_aliased_install`],
-    /// which restores the aliased resource's mask and clears `r`'s entry — the engine sees a clean
-    /// unwatched state for `r`.
-    fn commit_rewatch(
-        &mut self, r: ResourceId, fd: &OwnedFd, install_mask: u32, kind: ResourceKind,
-        prior: InotifyEntry,
-    ) -> io::Result<()> {
-        let wd = self.add_watch(fd, install_mask)?;
-
-        // Inode-swap detection. A different wd means the path now resolves to a different inode
-        // (atomic rename swapped the path between the prior install and this re-add). Mark the prior
-        // wd as draining so any pre-rm events on it are dropped from the next `drain_ready` iteration
-        // — the kernel's `IN_IGNORED` arrives later in the drain stream and reaps the flag.
-        if wd != prior.wd {
-            tracing::debug!(
-                ?r,
-                old_wd = prior.wd,
-                new_wd = wd,
-                "inotify rewatch resolved to different inode"
-            );
-            self.draining_wds.insert(prior.wd);
-            self.by_wd.remove(&prior.wd);
-            if let Err(e) = ffi::inotify_rm_watch(&self.inotify_fd, prior.wd) {
-                // EINVAL ⇒ kernel already reaped the wd (the old inode was deleted out from under
-                // us). The `IN_IGNORED` was queued synchronously and will arrive on the drain stream;
-                // `draining_wds` covers the gap.
-                if e.raw_os_error() != Some(libc::EINVAL) {
-                    tracing::warn!(
-                        ?r,
-                        wd = prior.wd,
-                        error = ?e,
-                        "inotify_rm_watch on prior (inode-swap) failed"
-                    );
-                }
-            }
-        }
-
-        // Hardlink aliasing guard — see [`Self::reject_aliased_install`].
-        if let Some(&existing) = self.by_wd.get(&wd)
-            && existing != r
-        {
-            self.reject_aliased_install(existing, r, wd, fd);
-            return Err(io::Error::from_raw_os_error(libc::EEXIST));
-        }
-
-        // Commit the new (wd, mask, kind) triple atomically.
-        self.by_resource.insert(r, InotifyEntry { wd, mask: install_mask, kind });
-        self.by_wd.insert(wd, r);
+    /// Put `r`'s watch on what `path` names. The watch descriptor the add hands back says what the
+    /// name holds: the slot's own is the inode the slot watches, kept, its mask replaced; another
+    /// slot's is a second link to that slot's inode, refused, with that slot's mask given back; a
+    /// new one is placed once its stat is taken, and a watch the slot held on another inode is let
+    /// go for it. Where a call fails, the slot keeps the watch it held, and a new one goes.
+    fn bind(&mut self, r: ResourceId, path: &Path, events: ClassSet) -> io::Result<WatchOutcome> {
+        let file = File::from(ffi::open_o_path(path)?);
+        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(kind_of) else {
+            return Ok(UNWATCHABLE_KIND);
+        };
+        let mask = compute_install_mask(events, kind);
+        let wd = self.add_watch(file.as_fd(), mask)?;
         tracing::debug!(
             ?r,
+            ?path,
+            ?kind,
+            ?events,
             wd,
-            old_mask = format_args!("{:#x}", prior.mask),
-            new_mask = format_args!("{install_mask:#x}"),
-            old_kind = ?prior.kind,
-            new_kind = ?kind,
-            "inotify rewatch (mask or kind changed)"
+            mask = format_args!("{mask:#x}"),
+            "inotify add"
         );
-        Ok(())
+        match self.by_wd.get(&wd).copied() {
+            Some(owner) if owner == r => {
+                if let Some(held) = self.by_resource.get_mut(r) {
+                    held.mask = mask;
+                }
+                Ok(EntryStat::from_metadata(&file.metadata()?)
+                    .map_or(UNWATCHABLE_KIND, WatchOutcome::Kept))
+            }
+            Some(other) => {
+                self.give_mask_back(other, wd, file.as_fd());
+                Ok(WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST }))
+            }
+            None => match file.metadata().map(|meta| EntryStat::from_metadata(&meta)) {
+                Ok(Some(stat)) => {
+                    self.by_wd.insert(wd, r);
+                    if let Some(held) = self.by_resource.insert(r, InotifyEntry { wd, mask, kind })
+                    {
+                        self.release(held.wd);
+                    }
+                    Ok(WatchOutcome::Placed(stat))
+                }
+                unplaced => {
+                    self.release(wd);
+                    unplaced.map(|_| UNWATCHABLE_KIND)
+                }
+            },
+        }
     }
 
     /// Install or update the kernel's watch on `fd`'s inode: the one way a wd enters the watcher.
-    fn add_watch(&mut self, fd: &OwnedFd, mask: u32) -> io::Result<libc::c_int> {
+    fn add_watch(&mut self, fd: BorrowedFd<'_>, mask: u32) -> io::Result<libc::c_int> {
         let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, mask)?;
         self.highest_wd = self.highest_wd.max(wd);
         Ok(wd)
     }
 
-    /// First-install for `r` on the 0→1 `watch_demand` edge.
-    ///
-    /// Race-free install via [`ffi::open_o_path`] + `/proc/self/fd/N`: the fd binds to a specific
-    /// inode, and `inotify_add_watch` on the magic-symlink path resolves to that inode regardless
-    /// of intervening renames at `path`. The fstat verification then matches the engine's expected
-    /// `kind`; a kind disagreement maps to `ENOTDIR`, which the trait wrapper classifies as
-    /// [`WatchFailure::Resource`] so the engine routes through the path-fatal recovery channel.
-    ///
-    /// On hardlink aliasing (a second `ResourceId` resolving to the same inode as an existing entry),
-    /// the kernel returns the already-allocated wd; the install is rejected and
-    /// [`Self::reject_aliased_install`] restores the existing resource's mask.
-    ///
-    /// # Precondition
-    ///
-    /// `by_resource[r]` must be empty. The dispatcher [`Self::watch_inner`] enforces this.
-    fn fresh_watch_inner(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> io::Result<()> {
-        // 1) Open with `O_PATH | O_NOFOLLOW`. The fd binds to a specific inode regardless of
-        //    subsequent renames at `path`. `O_PATH` permits `fstat` even without read permission
-        //    and does not pin the inode against `unlink` — exactly the discipline kqueue's
-        //    `O_EVTONLY` provides on Darwin.
-        let fd = ffi::open_o_path(path)?;
-
-        // 2) `fstat` the fd. Race-stable kind discovery — the fd binds to a single inode whose kind
-        //    cannot mutate underneath us.
-        let observed_kind = ffi::fstat_kind(&fd)?;
-
-        // 3) Verify against the engine's expectation. Unknown is a wildcard; otherwise the kinds
-        //    must agree.
-        if !kind.matches_or_unknown(observed_kind) {
-            tracing::warn!(
-                ?r,
-                ?path,
-                expected = ?kind,
-                observed = ?observed_kind,
-                "inotify watch kind mismatch — engine expected != fstat"
+    /// An add through a second link to the inode `other` watches replaced `other`'s mask with the
+    /// asker's (the kernel keeps one watch an inode): give `other` its own back, through `fd`, the
+    /// asker's descriptor on that inode. Best effort: where it fails, `other` keeps the asker's mask
+    /// until its next bind.
+    fn give_mask_back(&mut self, other: ResourceId, wd: libc::c_int, fd: BorrowedFd<'_>) {
+        let Some(mask) = self.by_resource.get(other).map(|entry| entry.mask) else {
+            tracing::error!(
+                ?other,
+                wd,
+                "a mapped wd's slot holds no entry; its mask stays replaced"
             );
-            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+            return;
+        };
+        if let Err(e) = self.add_watch(fd, mask) {
+            tracing::warn!(?other, wd, error = ?e, "inotify mask give-back failed; it keeps the asker's");
         }
-
-        // 4) Compute the install mask using the verified kind. `compute_install_mask` ORs
-        //    `IN_ONLYDIR` for Dir watches as defense-in-depth — the fstat already confirmed Dir-ness
-        //    and the `/proc/self/fd/N` install is race-free, but the kernel-side guard is a free
-        //    belt-and-braces safety net.
-        let install_mask = compute_install_mask(events, observed_kind);
-
-        // 5) Install via the fused FFI helper. The kernel's procfs resolver returns the exact inode
-        //    `fd` refers to, closing the TOCTOU window between fstat and add_watch that a naive
-        //    `inotify_add_watch(path)` would leave open.
-        let wd = self.add_watch(&fd, install_mask)?;
-
-        // 6) Hardlink aliasing guard — see [`Self::reject_aliased_install`]. `fd` is intentionally
-        //    still alive here so the helper can re-use the same `O_PATH` fd for the kernel-side mask
-        //    restoration on the existing resource's behalf.
-        if let Some(&existing) = self.by_wd.get(&wd)
-            && existing != r
-        {
-            self.reject_aliased_install(existing, r, wd, &fd);
-            return Err(io::Error::from_raw_os_error(libc::EEXIST));
-        }
-
-        // 7) Commit the (wd, mask, kind) triple atomically. `fd` drops at end of scope; the kernel
-        //    watches the inode the fd resolved to at `add_watch` time, independent of fd lifetime
-        //    (per `inotify(7)`).
-        self.by_resource.insert(r, InotifyEntry { wd, mask: install_mask, kind: observed_kind });
-        self.by_wd.insert(wd, r);
-        tracing::debug!(
-            ?r,
-            ?path,
-            kind = ?observed_kind,
-            ?events,
-            wd,
-            mask = format_args!("{install_mask:#x}"),
-            "inotify watch"
-        );
-        Ok(())
     }
 
-    /// Common epilogue for the two hardlink-aliasing rejection sites (one in
-    /// [`Self::fresh_watch_inner`], one in [`Self::rewatch_inner`]).
-    ///
-    /// Two `ResourceId`s pointing to the same inode receive the same `wd` from the kernel — there
-    /// is one kernel-side watch entry per `(inotify_fd, inode)` pair (per `inotify(7)`'s "the
-    /// existing watch is updated" semantics). v1 rejects the second attachment, but the just-issued
-    /// `inotify_add_watch` has already clobbered the existing watch's mask with the new resource's
-    /// requested mask (the kernel's "replace mask" semantics). A naive `inotify_rm_watch` would tear
-    /// down the existing resource's kernel-side registration entirely; the safe recovery is to
-    /// restore the existing resource's mask via a follow-up [`ffi::inotify_add_watch_fd`] on the
-    /// same `O_PATH` fd. The restoration is best-effort; on failure the existing resource's mask
-    /// remains the rejected resource's requested mask until its next reconcile triggers a re-add —
-    /// a documented v1 limitation, not a correctness regression.
-    ///
-    /// After the mask-restore, this helper clears `r`'s entry so the engine sees a clean
-    /// "unwatched-and-unknown" state on retry. The mask-restore and removal steps are separate so
-    /// the borrow checker tolerates the intermediate `&self.by_resource` immutable borrow before
-    /// the `self.by_resource.remove(r)` mutable borrow.
-    ///
-    /// `fd` is the caller's `O_PATH` fd for the alias-causing path; the caller must keep it alive
-    /// across this call (the kernel resolves the magic-symlink path at syscall time inside
-    /// [`ffi::inotify_add_watch_fd`], and a closed fd would surface as `ENOENT`).
-    fn reject_aliased_install(
-        &mut self, existing: ResourceId, r: ResourceId, wd: libc::c_int, fd: &OwnedFd,
-    ) {
-        match self.by_resource.get(existing).copied() {
-            Some(existing_entry) => {
-                if let Err(e) = self.add_watch(fd, existing_entry.mask) {
-                    tracing::warn!(
-                        ?r,
-                        ?existing,
-                        wd,
-                        error = ?e,
-                        "inotify mask restore failed after hardlink aliasing rejection \
-                         — existing resource's kernel-side mask is now this resource's \
-                         requested mask (v1 limitation)"
-                    );
-                }
-            }
-            None => {
-                tracing::error!(
-                    ?r,
-                    ?existing,
-                    wd,
-                    "by_wd[wd] = existing but by_resource[existing] missing — \
-                     watcher state inconsistent; mask restoration skipped"
-                );
-            }
+    /// Let go of the kernel watch `wd`: it routes nowhere, and its records are dropped until the
+    /// kernel's `IN_IGNORED` for it. `EINVAL` means the kernel had reaped it already (its inode was
+    /// deleted), its `IN_IGNORED` queued then; anything else is unexpected.
+    fn release(&mut self, wd: libc::c_int) {
+        self.draining_wds.insert(wd);
+        self.by_wd.remove(&wd);
+        if let Err(e) = ffi::inotify_rm_watch(&self.inotify_fd, wd)
+            && e.raw_os_error() != Some(libc::EINVAL)
+        {
+            tracing::warn!(wd, error = ?e, "inotify_rm_watch failed (non-EINVAL); kernel-side state may leak");
         }
-
-        // r either had no install (fresh-watch) or had its prior wd drained (re-watch with inode
-        // swap). No new watch is bound to r — remove the entry so the engine's clamp → re-resolve
-        // flow starts from a clean slate. `remove` is idempotent on the fresh-watch case where no
-        // entry was ever inserted.
-        self.by_resource.remove(r);
     }
 }
 
 impl FsWatcher for InotifyWatcher {
-    /// Trait wrapper around [`Self::watch_inner`]: classifies the inner `io::Error` into a typed
-    /// [`WatchFailure`] at the boundary so the engine demuxes on the variant rather than on raw errno
-    /// values. The errno-name match lives in [`crate::WatchFailureExt::from_io`]; the
-    /// inotify-specific vocabulary stops at this seam.
-    fn watch(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> Result<(), WatchFailure> {
-        self.watch_inner(r, path, kind, events).map_err(|e| WatchFailure::from_io(&e))
+    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.bind(r, path, events).unwrap_or_else(|e| unbound(&e))
     }
 
-    /// Tear down `r`'s kernel-side registration with the wd-reuse race mitigation: the wd is marked
-    /// **draining** BEFORE the `inotify_rm_watch` so any pre-existing events on it are dropped from
-    /// the next `drain_ready` iteration; the kernel's synchronous `IN_IGNORED` arrives later in the
-    /// drain stream and reaps the flag.
-    ///
-    /// Idempotent on stale ids — the early-return guard short-circuits when `by_resource` has no
-    /// entry. The `(wd, mask, kind)` triple lives in one struct, so a single `remove(r)` covers all
-    /// three pieces; the kernel-side `rm_watch` only runs when there was an entry to remove.
-    ///
-    /// `EINVAL` from `rm_watch` is benign: the kernel had already reaped the wd (the inode was
-    /// deleted out from under us) and queued `IN_IGNORED` synchronously at that time. The
-    /// `draining_wds` flag still covers the window — any pre-deletion events queued before the
-    /// kernel's reap are dropped, and the `IN_IGNORED` consumption clears the flag.
+    /// Let go of `r`'s kernel watch ([`InotifyWatcher::release`]). Idempotent on stale ids.
     fn unwatch(&mut self, r: ResourceId) {
-        let Some(entry) = self.by_resource.remove(r) else {
-            // Stale id — no entry, no kernel-side work to do.
-            return;
-        };
-
-        let wd = entry.wd;
-
-        // Mark the wd as draining BEFORE `rm_watch`. The kernel queues `IN_IGNORED` synchronously
-        // at rm_watch time; pre-existing events on `wd` that haven't reached our drain buffer yet
-        // are stale (the inode is no longer the ResourceId's intent), and a subsequent
-        // `inotify_add_watch` from a fresh `watch()` call may return the same `wd` for an unrelated
-        // inode before our drain consumes the `IN_IGNORED`. The flag drops every event on `wd` until
-        // the `IN_IGNORED` arrives and reaps it.
-        self.draining_wds.insert(wd);
-
-        // Drop the `by_wd` entry NOW. A subsequent `watch()` on the same kernel-reused wd installs
-        // a fresh `by_wd[wd]` mapping with the new ResourceId; the draining flag still holds, so
-        // stale events on the old inode drop until `IN_IGNORED` clears it.
-        self.by_wd.remove(&wd);
-
-        if let Err(e) = ffi::inotify_rm_watch(&self.inotify_fd, wd) {
-            // EINVAL ⇒ kernel had already reaped the wd (the inode was deleted before our explicit
-            // `rm_watch`). The `IN_IGNORED` was queued at deletion time and will arrive on the drain
-            // stream; `draining_wds` covers the gap. Anything else is unexpected and worth a warn —
-            // EBADF on inotify_fd, for instance, would be a structural break.
-            if e.raw_os_error() != Some(libc::EINVAL) {
-                tracing::warn!(
-                    ?r,
-                    wd,
-                    error = ?e,
-                    "inotify_rm_watch failed (non-EINVAL); kernel-side state may leak"
-                );
-            }
+        if let Some(entry) = self.by_resource.remove(r) {
+            self.release(entry.wd);
+            tracing::debug!(?r, wd = entry.wd, "inotify unwatch");
         }
-
-        tracing::debug!(?r, wd, "inotify unwatch");
     }
 
     /// Non-blocking drain-to-empty of the inotify queue. Loops on [`ffi::read_inotify`] (which under

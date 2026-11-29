@@ -202,8 +202,9 @@ fn e11_a_write_between_a_cold_seeds_read_and_the_watch() {
         .run()
         .pins(
             "
-            4 idle
-            end: idle; disk {f=2}; view {f=1}; reference {f=1}
+            1006 #1 held {f=2} diff m:[f]
+            1308 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }

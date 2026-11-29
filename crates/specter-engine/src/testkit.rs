@@ -17,7 +17,7 @@ use specter_core::{
     PostFirePhase, PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome,
     ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec,
     StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan,
-    TimerId, WatchFailure,
+    TimerId,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -549,12 +549,6 @@ pub fn pre_place_dir(e: &mut Engine, segments: &[&str]) -> ResourceId {
         cur = id;
     }
     leaf
-}
-
-/// `Input::WatchOpRejected` with the fixture failure (`Pressure { errno: 24 }`).
-#[must_use]
-pub const fn watch_op_rejected_input(resource: ResourceId) -> Input {
-    Input::WatchOpRejected { resource, failure: WatchFailure::Pressure { errno: 24 } }
 }
 
 /// The fixtures' dynamic watch over `pattern`.

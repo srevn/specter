@@ -21,9 +21,11 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, OverflowScope, ResourceId, ResourceKind};
+use specter_core::{ClassSet, OverflowScope, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -65,7 +67,9 @@ fn massive_event_burst_emits_overflow() {
 
     // Watch the dir with STRUCTURE — every child create fires `IN_CREATE`, queueing an event into
     // the inotify instance.
-    w.watch(r_dir, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).expect("watch dir");
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
 
     // Burst: create `queue_cap + headroom` files without any drain intervening. The kernel queues
     // each `IN_CREATE` on the per-instance queue; once it crosses `max_queued_events`, the kernel

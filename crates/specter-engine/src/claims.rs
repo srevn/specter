@@ -154,11 +154,11 @@ impl Engine {
     /// previously promoted it) is metadata; it does not affect this reap.
     ///
     /// **Cancel-first contract.** Callers that may have an in-flight probe (e.g., `reap_profile`,
-    /// `on_watch_op_rejected` descent purge) MUST invoke [`Engine::cancel_owner_probe`] before this
-    /// helper. `ProbeSlot`'s Drop tripwire enforces this structurally: the park transition below
-    /// drops the prior `Pending(DescentState)`, and an armed descent slot reaching that drop panics
-    /// in every build — its orphaned correlation would otherwise stale-detect its own response. The
-    /// discard *is* the enforcement site; no local witness is needed.
+    /// `refused` descent purge) MUST invoke [`Engine::cancel_owner_probe`] before this helper.
+    /// `ProbeSlot`'s Drop tripwire enforces this structurally: the park transition below drops the
+    /// prior `Pending(DescentState)`, and an armed descent slot reaching that drop panics in every
+    /// build — its orphaned correlation would otherwise stale-detect its own response. The discard
+    /// *is* the enforcement site; no local witness is needed.
     pub(crate) fn release_descent_prefix_claim(
         &mut self, pid: ProfileId, narration: ParkNarration, out: &mut StepOutput,
     ) {
@@ -261,8 +261,8 @@ impl Engine {
     ///
     /// **Preserved — by design.**
     /// - `Profile.watch_root_parent` — the recovery channel. Releasing it here would close
-    ///   auto-recovery on anchor reappearance; only `reap_profile` and `on_watch_op_rejected`'s
-    ///   parent purge clear it.
+    ///   auto-recovery on anchor reappearance; only `reap_profile` and `refused`'s parent purge clear
+    ///   it.
     /// - The per-Sub fire history ([`specter_core::Sub::has_fired`]) — not a Profile field at all,
     ///   so it is outside this helper's reach by construction: it lives on the Subs in the registry,
     ///   which anchor loss does not touch, so it survives the loss→recovery window for free. The
@@ -301,7 +301,7 @@ impl Engine {
     ///
     /// **Safe in any post-vacate state.** Inherits from [`Engine::release_anchor_claim`]'s tolerance
     /// — [`crate::refcounts::sub_watch`] silently skips an absent key ([`specter_core::Tree::vacate`]
-    /// from `Input::WatchOpRejected` is the dominant source of this state).
+    /// from a refused watch op is the dominant source of this state).
     ///
     /// **Snapshot-shape coherence is structural.** The anchor sum's discriminant *is* the kind, so
     /// `current = Some(K) ⇒ kind == Some(K)` cannot be violated by any representable value — there
@@ -369,7 +369,7 @@ mod tests {
 
     use crate::Engine;
     use compact_str::CompactString;
-    use specter_core::testkit::single_exec_program;
+    use specter_core::testkit::{MockSensor, single_exec_program};
     use specter_core::{
         ActionProgram, AnchorClaim, ArgPart, ArgTemplate, ChildEntry, ClassSet, DirChild, DirMeta,
         DirSnapshot, EffectScope, EntryKind, FsIdentity, Input, LeafEntry, ProbeOutcome,
@@ -757,7 +757,7 @@ mod tests {
     /// 2. `FsEvent` at `/a` ⇒ `start_standard_burst` ⇒ `Active(PreFire(Batching))`.
     /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `event_drives_batching` tracks `b`'s path in the burst's
     ///    `dirty` provenance.
-    /// 4. `WatchOpRejected` on the anchor ⇒ `on_watch_op_rejected` ⇒ `finalize_anchor_lost(P)` ⇒
+    /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `finalize_anchor_lost(P)` ⇒
     ///    `discard_anchor_state(P)` ⇒ `release_descendant_claim(P)` walks the snapshot ⇒
     ///    `delete_child(b)` ⇒ `sub_watch_then_try_reap(b)`: the last contribution drains (emits
     ///    `WatchOp::Unwatch { resource: b }`) then `try_reap` removes the slot — `vacate`'s `Unwatch`
@@ -832,10 +832,7 @@ mod tests {
         // single-protocol terminus makes the old suppress-precondition dev-panic unconstructable;
         // the test reaching its asserts is itself the no-panic witness.
         let purge_out = e.step(
-            Input::WatchOpRejected {
-                resource: anchor,
-                failure: specter_core::WatchFailure::Pressure { errno: 24 },
-            },
+            MockSensor::refused(anchor, specter_core::WatchFailure::Pressure { errno: 24 }),
             Instant::now(),
         );
 

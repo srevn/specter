@@ -24,13 +24,13 @@ use crate::reconcile::{ensure_descendant, graft, lookup_descendant};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ActiveBurst, AnchorClaim, AwaitVerdict, BurstFinish, BurstIntent, ClaimKind,
-    ClassSet, CorrelationId, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason,
-    Diagnostic, Diff, Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope,
-    EntryKind, FsEvent, OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse,
-    Profile, ProfileId, ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness,
-    Reaction, ResourceId, ResourceKind, Run, StableReason, StepOutput, SubId, SubParams,
-    SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot, WatchFailure, quiescence_verdict,
+    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, ContribKey,
+    CorrelationId, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic,
+    Diff, Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
+    OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId,
+    ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId,
+    ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId,
+    TimerKind, Tree, TreeSnapshot, quiescence_verdict,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -950,111 +950,6 @@ impl Engine {
         // The single-StepOutput sort happens at `step`'s caller.
     }
 
-    /// Dispatch a [`specter_core::Input::WatchOpRejected`].
-    ///
-    /// The Sensor failed to install a kernel watch (typically `EMFILE` / `ENFILE` on FD exhaustion).
-    /// Three things must happen:
-    ///
-    /// 1. [`specter_core::Tree::vacate`] the rejected slot — clear every contribution atomically,
-    ///    so the engine's view of "is this slot watched?" matches reality.
-    /// 2. Walk every Profile that holds a claim on `resource` (anchor / watch-root parent / descent
-    ///    prefix) and clean up its bookkeeping — otherwise the owner flag contradicts the post-vacate
-    ///    counter, and any subsequent owner-driven release path would either see the wrong union on
-    ///    recompute or silently drift further out of sync.
-    /// 3. Emit one `ProfileClaimPurged` Diagnostic per affected (owner, claim_kind) pair, plus the
-    ///    umbrella `WatchOpRejected` diagnostic.
-    ///
-    /// A single resource may be claimed by several owners via different roles — anchor of P,
-    /// watch-root parent of Q, descent prefix of R — so the fan-out walks every claim slot
-    /// independently.
-    ///
-    /// A slot let go since its op was emitted — by the step that emitted it, or by a refusal stepped
-    /// before this one in the same forward — is a no-op beside the `WatchOpRejected` diagnostic:
-    /// its claims left with their flags, so the per-claim walk finds none.
-    pub(crate) fn on_watch_op_rejected(
-        &mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput,
-    ) {
-        out.diagnostics.push(Diagnostic::WatchOpRejected { resource, failure });
-
-        // Snapshot every claimer BEFORE any mutation. Borrow checker (we'll mutate self.profiles in
-        // the loops) and we want a stable view of the pre-clamp world: a Profile that's `Pending(d)`
-        // with `d.current_prefix() == resource` must be detected here, because the helpers we run
-        // below transition the Profile to Idle.
-        let mut anchor_claimers: SmallVec<[ProfileId; 2]> = SmallVec::new();
-        let mut parent_claimers: SmallVec<[ProfileId; 2]> = SmallVec::new();
-        let mut descent_claimers: SmallVec<[ProfileId; 2]> = SmallVec::new();
-        for (pid, p) in self.profiles.iter() {
-            if matches!(p.anchor_claim(), AnchorClaim::Held) && p.resource() == resource {
-                anchor_claimers.push(pid);
-            }
-            if p.watch_root_parent() == Some(resource) {
-                parent_claimers.push(pid);
-            }
-            if let ProfileState::Pending(d) = p.state()
-                && d.current_prefix() == resource
-            {
-                descent_claimers.push(pid);
-            }
-        }
-
-        // Atomic terminus for the rejected slot: clear the contributions map, emitting the closing
-        // `Unwatch`. The per-claimer loops below run their owner-bookkeeping and call `sub_watch`,
-        // which short-circuits on the post-vacate state (absent key). One slot, one terminus.
-        //
-        // The three claimer classes below — anchor, watch-root parent, descent prefix — are the only
-        // owners notified. A vacated `ProfileDescendant` contribution notifies no one, and the
-        // post-graft reconciler re-watches only diff-created entries, so a rejected chain /
-        // descendant watch never self-heals while the entry stays in the snapshot; observation
-        // converges opportunistically through probes from still-watched ancestors. Accepted debt:
-        // watch rejection is EMFILE-rare.
-        self.tree.vacate(resource, out);
-
-        // Anchor claimers: synthesise an anchor-loss and park. The park wrapper — deliberately not
-        // the descend wrapper: the anchor still exists on disk, the *kernel* refused the watch, so
-        // a descent would re-materialize and loop materialize → Watch → reject. The coordinator
-        // cancels any in-flight Active probe, releases the anchor flag (silent no-op on the
-        // post-vacate contributions map), finishes the burst, and parks. Net Sensor ops match the
-        // pre-vacate accounting. Recovery: a parent / anchor-slot event, an overflow's one descent
-        // attempt (re-trying the watch the kernel may now accept), or an operator re-attach.
-        for pid in anchor_claimers {
-            self.finalize_anchor_lost_and_park(pid, out);
-            out.diagnostics.push(Diagnostic::ProfileClaimPurged {
-                profile: pid,
-                claim: ClaimKind::Anchor,
-                resource,
-                failure,
-            });
-        }
-
-        // Watch-root parent claimers: clear the flag. The Profile's anchor stays watched (different
-        // `resource`), but re-establishing the parent watch after a rename / recreation requires an
-        // operator restart; there is no auto-recovery.
-        for pid in parent_claimers {
-            self.release_watch_root_parent_claim(pid, out);
-            out.diagnostics.push(Diagnostic::ProfileClaimPurged {
-                profile: pid,
-                claim: ClaimKind::WatchRootParent,
-                resource,
-                failure,
-            });
-        }
-
-        // Descent claimers: `cancel_owner_probe` (disarm + Cancel iff a descent probe was in flight,
-        // idempotent), then release the prefix claim (transitions Profile → Idle). Without the
-        // cancel-before-release, a late `ProbeResponse` would arrive after the Profile transitions
-        // out of Pending and drop with `StaleProbeResponse` — wasted I/O.
-        for pid in descent_claimers {
-            self.cancel_owner_probe(pid, out);
-            self.release_descent_prefix_claim(pid, ParkNarration::Operational, out);
-            out.diagnostics.push(Diagnostic::ProfileClaimPurged {
-                profile: pid,
-                claim: ClaimKind::DescentPrefix,
-                resource,
-                failure,
-            });
-        }
-    }
-
     /// Sensor reports it dropped events at the kernel level (inotify's `IN_Q_OVERFLOW`). Reseed every
     /// Profile in scope so the engine's post-probe Seed-Ok (`dispatch_quiescence_ok`) re-establishes
     /// baseline against disk reality and runs drift detection. Active-mode drift (`baseline.hash()
@@ -1327,7 +1222,7 @@ impl Engine {
     /// **The single anchor-loss coordinator, reachable only through the two loss wrappers.** Every
     /// loss route funnels here: the five observed-loss sites through
     /// [`Self::finalize_anchor_lost_and_descend`] (which re-enters descent after this returns), the
-    /// three probe-`Failed` dispatches and `on_watch_op_rejected`'s anchor purge through
+    /// three probe-`Failed` dispatches and `refused`'s anchor purge through
     /// [`Self::finalize_anchor_lost_and_park`] (no descent — their failure modes would loop it; the
     /// park is the honest terminal). The probe-dispatch callers reach this with their slot already
     /// disarmed (`take_owner_probe` ran before dispatch), so the `cancel_owner_probe` below is a
@@ -1351,13 +1246,13 @@ impl Engine {
     ///
     /// **Pending / Parked exclusion.** `ProfileState::Pending` is defensive on the FsEvent route
     /// (`covering_profiles` filters Pending Profiles at the source) and vacuous on the probe-dispatch
-    /// routes (`profile_probe_gate` proves `Active(Verifying | Rebasing)`). `on_watch_op_rejected`
-    /// reaches this through its wrapper after iterating the full registry, where the guard does
-    /// load-bearing work: a Pending Profile holds no anchor (it is still descending toward one) —
-    /// anchor-loss finalization does not apply to it, and its descent-prefix watch rejection is
-    /// handled separately as a descent-prefix claim purge. `Parked` joins the guard for idempotence:
-    /// a second loss signal against an already-parked Profile (e.g. a watch rejection racing a probe
-    /// failure) must not re-discard or double-narrate.
+    /// routes (`profile_probe_gate` proves `Active(Verifying | Rebasing)`). `refused` reaches this
+    /// through its wrapper after iterating the full registry, where the guard does load-bearing work:
+    /// a Pending Profile holds no anchor (it is still descending toward one) — anchor-loss
+    /// finalization does not apply to it, and its descent-prefix watch rejection is handled
+    /// separately as a descent-prefix claim purge. `Parked` joins the guard for idempotence: a second
+    /// loss signal against an already-parked Profile (e.g. a watch rejection racing a probe failure)
+    /// must not re-discard or double-narrate.
     fn finalize_anchor_lost(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get(profile_id) else {
             return;
@@ -1404,10 +1299,12 @@ impl Engine {
     ///
     /// Callers are the five observed-loss sites: the anchor-terminal event path, the kind-mismatch
     /// certifier arm, and the three probe-`Vanished` dispatches. The three probe-`Failed` dispatches
-    /// and `on_watch_op_rejected`'s anchor purge take the sibling wrapper
-    /// [`Self::finalize_anchor_lost_and_park`] — descending there would loop tightly (probe → fail;
-    /// materialize → watch → reject) against a condition the descent cannot fix.
-    fn finalize_anchor_lost_and_descend(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    /// and `refused`'s anchor purge take the sibling wrapper [`Self::finalize_anchor_lost_and_park`]
+    /// — descending there would loop tightly (probe → fail; materialize → watch → reject) against a
+    /// condition the descent cannot fix.
+    pub(crate) fn finalize_anchor_lost_and_descend(
+        &mut self, profile_id: ProfileId, out: &mut StepOutput,
+    ) {
         self.finalize_anchor_lost(profile_id, out);
         // `finish_burst_to_idle` may have honoured a deferred reap (`BurstFinish::Reap`); a reaped
         // Profile has nothing to recover.
@@ -1435,14 +1332,16 @@ impl Engine {
     /// Unhealable-loss terminal: [`Self::finalize_anchor_lost`], then park. The wrapper for the loss
     /// routes where an immediate descent would tight-loop against a condition descent cannot fix —
     /// the three probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`ELOOP`/`EIO`: the anchor
-    /// typically never left disk, so probe → fail repeats) and `on_watch_op_rejected`'s anchor purge
-    /// (the kernel refused the watch, so materialize → Watch → reject repeats).
+    /// typically never left disk, so probe → fail repeats) and `refused`'s anchor purge (the kernel
+    /// refused the watch, so materialize → Watch → reject repeats).
     ///
     /// The park is the typed home of "anchorless, awaiting recovery or operator action": the Profile
     /// leaves every burst-routing surface (`covering_profiles` filters `Parked`) and gains the
     /// recovery doors — a `StructureChanged` at `watch_root_parent` or at the co-claimed anchor slot,
     /// a sensor overflow, an operator re-attach — each re-entering descent, never a Seed.
-    fn finalize_anchor_lost_and_park(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn finalize_anchor_lost_and_park(
+        &mut self, profile_id: ProfileId, out: &mut StepOutput,
+    ) {
         self.finalize_anchor_lost(profile_id, out);
         // A reaped Profile has nothing to park; a non-Idle or still-anchored Profile means finalize
         // declined (already Pending / Parked, the idempotence guard) — same backstop as the descend
@@ -2707,7 +2606,7 @@ impl Engine {
     /// flows through the `ProfileMap` state chokepoints (`transition_state` / `map_state` /
     /// `materialize_anchor`). A `#[cfg(debug_assertions)]` full recount tripwire below pins each
     /// maintained count every call; release pays only the O(1) compare.
-    fn classify_event_carriers(&self, resource: ResourceId) -> EventCarriers {
+    pub(crate) fn classify_event_carriers(&self, resource: ResourceId) -> EventCarriers {
         #[cfg(debug_assertions)]
         {
             debug_assert_eq!(
@@ -2743,7 +2642,7 @@ impl Engine {
     /// each descent waiting there rewinds now ([`Self::on_descent_departure`]), and each park the
     /// slot can end re-descends. Taken after, they would include a descent the rewind parked at `/`,
     /// which would descend again into the slot that just departed.
-    fn depart(&mut self, carriers: &EventCarriers, now: Instant, out: &mut StepOutput) {
+    pub(crate) fn depart(&mut self, carriers: &EventCarriers, now: Instant, out: &mut StepOutput) {
         for &owner in &carriers.descents {
             self.on_descent_departure(owner, now, out);
         }
@@ -2754,7 +2653,7 @@ impl Engine {
 
     /// A slot's watch said something of its object other than its departure, and `carriers` are the
     /// slot's: each descent waiting there probes again, and each park the slot can end re-descends.
-    fn reobserve(&mut self, carriers: &EventCarriers, out: &mut StepOutput) {
+    pub(crate) fn reobserve(&mut self, carriers: &EventCarriers, out: &mut StepOutput) {
         for &owner in &carriers.descents {
             self.on_descent_event(owner, out);
         }
@@ -2803,7 +2702,7 @@ pub(crate) enum ParkNarration {
 /// helpers. After an observed loss the same Profile moves from the recoveries class to the descents
 /// class within the loss step itself — only probe-`Failed` / watch-rejection Profiles linger in the
 /// recoveries class.
-struct EventCarriers {
+pub(crate) struct EventCarriers {
     descents: SmallVec<[ProfileId; 2]>,
     recoveries: SmallVec<[ProfileId; 2]>,
 }
@@ -2817,6 +2716,15 @@ impl EventCarriers {
 
     fn is_empty(&self) -> bool {
         self.descents.is_empty() && self.recoveries.is_empty()
+    }
+
+    /// The carriers but the descent that asked for the slot's watch: its walk went with the ask,
+    /// and follows the registration.
+    pub(crate) fn but_asker(mut self, asker: Option<ContribKey>) -> Self {
+        if let Some(ContribKey::ProfileDescent(owner)) = asker {
+            self.descents.retain(|descent| *descent != owner);
+        }
+        self
     }
 }
 

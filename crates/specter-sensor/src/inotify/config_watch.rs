@@ -237,7 +237,7 @@ impl InotifyConfigWatcher {
         // immediate reload pulse if the on-disk state diverged.
         let file_wd = match ffi::open_o_path(&canonical) {
             Ok(fd) => {
-                let wd = ffi::inotify_add_watch_fd(&inotify_fd, &fd, FILE_MASK)?;
+                let wd = ffi::inotify_add_watch_fd(&inotify_fd, fd.as_fd(), FILE_MASK)?;
                 // `fd` drops at end of scope; the kernel watches the inode the fd resolved to at
                 // `add_watch` time, independent of fd lifetime (per `inotify(7)`).
                 Some(wd)
@@ -276,7 +276,7 @@ impl InotifyConfigWatcher {
         let path = self.parent_path.join(&self.config_basename);
         match ffi::open_o_path(&path) {
             Ok(fd) => {
-                match ffi::inotify_add_watch_fd(&self.inotify_fd, &fd, FILE_MASK) {
+                match ffi::inotify_add_watch_fd(&self.inotify_fd, fd.as_fd(), FILE_MASK) {
                     Ok(wd) => {
                         tracing::debug!(
                             path = %path.display(),

@@ -2,10 +2,10 @@
 
 use crate::effect::Effect;
 use crate::ids::{ProbeCorrelation, ProfileId, ResourceId};
-use crate::resource::ResourceKind;
+use crate::resource::ContribKey;
 use crate::scan_config::ScanConfig;
 use crate::snapshot::EntryKind;
-use crate::snapshot::tree::{DirSnapshot, LeafEntry};
+use crate::snapshot::tree::{DirSnapshot, EntryStat, LeafEntry};
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use std::collections::BTreeSet;
@@ -324,24 +324,15 @@ pub enum ProbeOutcome {
 
 #[derive(Debug, Clone)]
 pub enum WatchOp {
-    /// Install (or re-register) a watch on `resource` at `path`.
-    ///
-    /// `kind` is the engine's authoritative classification of the slot (`File` / `Dir` / `Unknown`).
-    /// The sensor uses it as a verification step against the inode its `O_PATH` / `open` fd resolved
-    /// to — rejecting installs where the path's on-disk kind diverges from the engine's expectation.
-    /// `Unknown` is a wildcard: the engine emits it for slots it has not yet classified (descent
-    /// prefix placeholder, post-`add_watch` before the first probe), and the sensor accepts whatever
-    /// inode resolves while caching the observed kind for normalization / mask translation.
-    ///
-    /// `events` is the carrier for the per-Resource event-class union: the engine ships
-    /// [`crate::Resource::events_union`] on every `Watch` op, the sensor diffs the cached per-FD
-    /// mask, and re-registers iff different. `ClassSet::EMPTY` degrades to identity-floor-only
-    /// delivery (kqueue: `NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE`).
+    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
+    /// ([`crate::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor alone.
+    /// `asker` is the claim whose arrival asked, none where a release narrowed the union; its answer
+    /// echoes it ([`WatchResponse`]).
     Watch {
         resource: ResourceId,
         path: Arc<Path>,
-        kind: ResourceKind,
         events: ClassSet,
+        asker: Option<ContribKey>,
     },
     Unwatch {
         resource: ResourceId,
@@ -359,36 +350,49 @@ impl WatchOp {
     }
 }
 
-/// Typed failure of a [`WatchOp::Watch`] install.
+/// What the sensor found when it put a slot's watch on a name: a watch op's answer.
 ///
-/// The engine demuxes on the variant — never on `errno` — so backends can map their kernel-specific
-/// errno values once at the trait boundary without forcing the engine to learn each kernel's
-/// vocabulary. Each variant names *what the engine should do*; the inner `errno` is diagnostic
-/// context, not a behavioural switch.
+/// A kept or placed watch's stat is taken once its registration stands: a change to its object after
+/// it is the kernel's to report, and one before it shows in the stat. The name is resolved before
+/// the registration stands, so a rename or removal at the name in between shows in neither.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum WatchOutcome {
+    /// The slot's watch already stood on the name's object.
+    Kept(EntryStat),
+    /// A watch was registered on the name's object: the slot held none, or one on an object the name
+    /// no longer holds, which was let go for it.
+    Placed(EntryStat),
+    /// Nothing is at the name. The slot keeps whatever it held.
+    Vanished,
+    /// The watch could not be put on the name. The slot keeps whatever it held.
+    Failed(WatchFailure),
+}
+
+/// Sensor→engine answer to a [`WatchOp::Watch`], its `resource` and `asker` echoed from the op.
+#[derive(Copy, Clone, Debug)]
+pub struct WatchResponse {
+    pub resource: ResourceId,
+    pub asker: Option<ContribKey>,
+    pub outcome: WatchOutcome,
+}
+
+/// What a watch's install met, as [`ProbeFailure`] says what a read met.
 ///
-/// The `From<io::Error>` translation lives in `specter-sensor` (via `WatchFailureExt::from_io`)
-/// because errno-name matching needs `libc`, which is banned in `core` per `deny.toml`.
+/// Absence is no failure: it answers [`WatchOutcome::Vanished`]. The engine routes every class alike;
+/// the class and its `errno` are the operator's.
+///
+/// The `From<io::Error>` translation lives in `specter-sensor` (`WatchFailureExt::from_io`):
+/// errno-name matching needs `libc`, which `deny.toml` keeps out of `core`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum WatchFailure {
-    /// Backpressure: kernel resource limit reached. Engine clamps `watch_demand := 0` on the affected
-    /// resource and waits for natural retry on the parent's next reconcile.
-    ///
-    /// kqueue: `EMFILE` / `ENFILE` from `open(O_EVTONLY)`. inotify: `ENOSPC` from `inotify_add_watch`
-    /// (`max_user_watches`). Both: `ENOMEM`, when the kernel cannot allocate.
+    /// The daemon lacked a descriptor or a watch: kqueue's `EMFILE` / `ENFILE`, inotify's `ENOSPC`
+    /// at `max_user_watches`, `ENOMEM` on both. Nothing is said of the path.
     Pressure { errno: i32 },
-
-    /// Path-fatal: the path doesn't resolve to an inode the engine expects. Engine treats as terminal
-    /// for the resource and re-resolves via descent (anchor case ⇒ `finalize_anchor_lost`; descendant
-    /// case ⇒ clamp + wait for parent).
-    ///
-    /// kqueue: `ENOENT` / `EACCES` / `ELOOP` / `ENOTDIR`. inotify: same set, plus `ENOTDIR` under
-    /// `IN_ONLYDIR`.
-    Resource { errno: i32 },
-
-    /// Programmer error or trait-misuse: the watcher's invariant has been violated. Engine logs at
-    /// error level and clamps the slot; in practice these never fire on a healthy bin. Examples:
-    /// path with embedded NUL, `EBADF` against the inotify_fd, double-mapping of one wd to two
-    /// `ResourceId`s (hardlink aliasing).
+    /// The name holds what a watch cannot be put on: a symlink, a special file, an entry the daemon
+    /// may not open; on inotify, a second link to an inode another slot watches.
+    Unwatchable { errno: i32 },
+    /// The watcher's own invariant broke: a path with an embedded NUL, `EBADF` against its own
+    /// descriptor.
     Invariant { errno: i32 },
 }
 
@@ -398,7 +402,7 @@ impl WatchFailure {
     #[must_use]
     pub const fn errno(&self) -> i32 {
         match self {
-            Self::Pressure { errno } | Self::Resource { errno } | Self::Invariant { errno } => {
+            Self::Pressure { errno } | Self::Unwatchable { errno } | Self::Invariant { errno } => {
                 *errno
             }
         }

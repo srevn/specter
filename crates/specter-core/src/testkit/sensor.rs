@@ -8,8 +8,8 @@
 //! the helpers reflect what the Sensor would have observed at the moment of the last edge.
 
 use crate::{
-    Diagnostic, Effect, FsEvent, Input, ProbeOp, ProbeResponse, ResourceId, StepOutput,
-    WatchFailure, WatchOp,
+    ContribKey, Diagnostic, Effect, FsEvent, Input, ProbeOp, ProbeResponse, ResourceId, StepOutput,
+    WatchFailure, WatchOp, WatchOutcome, WatchResponse,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -84,11 +84,18 @@ impl MockSensor {
         Input::ProbeResponse(response)
     }
 
-    /// Mirror of [`fs_event`](Self::fs_event) for FD-pressure recovery — wraps the rejected
-    /// `resource` + typed [`WatchFailure`] into the engine input shape.
+    /// A watch op's answer for `resource`, the op asked for by `asker`.
     #[must_use]
-    pub const fn watch_op_rejected(resource: ResourceId, failure: WatchFailure) -> Input {
-        Input::WatchOpRejected { resource, failure }
+    pub const fn watch_response(
+        resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
+    ) -> Input {
+        Input::WatchResponse(WatchResponse { resource, asker, outcome })
+    }
+
+    /// The sensor's refusal of `resource`'s watch, as a narrowed union's op would draw it.
+    #[must_use]
+    pub const fn refused(resource: ResourceId, failure: WatchFailure) -> Input {
+        Self::watch_response(resource, None, WatchOutcome::Failed(failure))
     }
 }
 
@@ -102,7 +109,7 @@ enum Edge {
 mod tests {
     use super::MockSensor;
     use crate::{
-        ClassSet, Diagnostic, Input, ProbeOp, ResourceId, ResourceKind, StepOutput, WatchOp,
+        ClassSet, Diagnostic, Input, ProbeOp, ResourceId, StepOutput, WatchOp, WatchOutcome,
     };
     use slotmap::SlotMap;
     use std::path::Path;
@@ -122,7 +129,7 @@ mod tests {
         step_one.watch_ops.push(WatchOp::Watch {
             resource: ids[0],
             path: Arc::from(Path::new("/tmp/a")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
         step_one.push_probe_op(ProbeOp::Cancel { owner: crate::ProfileId::default() });
@@ -170,7 +177,7 @@ mod tests {
         out.watch_ops.push(WatchOp::Watch {
             resource: watched,
             path: Arc::from(Path::new("/tmp/x")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
         sensor.observe(&out);
@@ -194,7 +201,7 @@ mod tests {
         out.watch_ops.push(WatchOp::Watch {
             resource: r,
             path: Arc::from(Path::new("/tmp/z")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
 
@@ -214,7 +221,7 @@ mod tests {
         out.watch_ops.push(WatchOp::Watch {
             resource: r,
             path: Arc::from(Path::new("/tmp/w")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
         out.watch_ops.push(WatchOp::Unwatch { resource: r });
@@ -235,14 +242,14 @@ mod tests {
         out.watch_ops.push(WatchOp::Watch {
             resource: r,
             path: Arc::from(Path::new("/tmp/w")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
         out.watch_ops.push(WatchOp::Unwatch { resource: r });
         out.watch_ops.push(WatchOp::Watch {
             resource: r,
             path: Arc::from(Path::new("/tmp/w")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
 
@@ -263,21 +270,19 @@ mod tests {
     }
 
     #[test]
-    fn watch_op_rejected_constructor_yields_input() {
+    fn refused_constructor_yields_a_failed_answer_no_claim_asked_for() {
         // `EMFILE` (Too many open files) is 24 on macOS / FreeBSD / Linux — hard-coded here so `core`
         // keeps its no-`libc` discipline.
         const EMFILE: i32 = 24;
 
         let ids = fresh_resource_ids(1);
         let r = ids[0];
-        let input =
-            MockSensor::watch_op_rejected(r, crate::WatchFailure::Pressure { errno: EMFILE });
-        match input {
-            Input::WatchOpRejected { resource, failure } => {
-                assert_eq!(resource, r);
-                assert_eq!(failure, crate::WatchFailure::Pressure { errno: EMFILE });
-            }
-            _ => panic!("expected WatchOpRejected{{ Pressure(EMFILE) }}"),
-        }
+        let input = MockSensor::refused(r, crate::WatchFailure::Pressure { errno: EMFILE });
+        let Input::WatchResponse(crate::WatchResponse { resource, asker: None, outcome }) = input
+        else {
+            panic!("expected a watch op's answer with no asker");
+        };
+        assert_eq!(resource, r);
+        assert_eq!(outcome, WatchOutcome::Failed(crate::WatchFailure::Pressure { errno: EMFILE }));
     }
 }

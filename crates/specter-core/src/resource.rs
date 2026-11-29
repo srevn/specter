@@ -171,24 +171,6 @@ impl ResourceKind {
             other => other,
         }
     }
-
-    /// Verification predicate for `WatchOp::Watch.kind` against the inode the watcher's open fd
-    /// resolved to.
-    ///
-    /// Returns `true` when `self` (the engine's expected kind on the `WatchOp`) matches `observed`
-    /// (the watcher's `fstat` of the freshly opened fd), with [`Self::Unknown`] acting as a wildcard.
-    /// Backends use it from their fresh-watch path to reject installs where the path's on-disk kind
-    /// diverges from the engine's expectation — closing the TOCTOU window between `stat(path)` and
-    /// `inotify_add_watch(path)` (linux) or `open(path)` and `kevent(EV_ADD)` (kqueue).
-    ///
-    /// `Unknown` is the engine's sentinel for unclassified slots (descent prefix placeholder,
-    /// post-`add_watch` before the first probe). Treating it as a wildcard lets the watcher proceed
-    /// against whatever inode resolved and cache the observed kind for downstream normalization /
-    /// mask translation.
-    #[must_use]
-    pub const fn matches_or_unknown(self, observed: Self) -> bool {
-        matches!(self, Self::Unknown) || self as u8 == observed as u8
-    }
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -378,20 +360,6 @@ impl Resource {
         self.kind.effective()
     }
 
-    /// Raw kind including [`ResourceKind::Unknown`]. Use only when the consumer needs to **preserve**
-    /// the unprobed signal — the kqueue / inotify watcher's [`ResourceKind::matches_or_unknown`]
-    /// verification expects `Unknown` as the engine's intentional wildcard, so
-    /// [`crate::WatchOp::Watch`] construction sites pass it through unchanged.
-    ///
-    /// All other engine-side sites should prefer [`Resource::kind`] (Option, `None` for unprobed)
-    /// or [`Resource::kind_or_file`] (collapses unprobed to File-shape). The accessor exists to make
-    /// "I want the raw value as a wildcard" an explicit choice distinguishable from a stale-bypass
-    /// bug.
-    #[must_use]
-    pub const fn kind_raw(&self) -> ResourceKind {
-        self.kind
-    }
-
     /// Read-only view of the per-Resource contributions map.
     ///
     /// Sole mutators are [`Self::insert_contribution`], [`Self::remove_contribution`], and
@@ -528,36 +496,6 @@ mod tests {
         assert_eq!(ResourceKind::Unknown.effective(), ResourceKind::File);
         assert_eq!(ResourceKind::File.effective(), ResourceKind::File);
         assert_eq!(ResourceKind::Dir.effective(), ResourceKind::Dir);
-    }
-
-    /// `matches_or_unknown` is the watcher-side verification predicate for `WatchOp::Watch.kind`.
-    /// It matches when both kinds agree OR the expected kind is `Unknown` (the engine's wildcard).
-    #[test]
-    fn matches_or_unknown_accepts_exact_matches() {
-        assert!(ResourceKind::File.matches_or_unknown(ResourceKind::File));
-        assert!(ResourceKind::Dir.matches_or_unknown(ResourceKind::Dir));
-    }
-
-    #[test]
-    fn matches_or_unknown_rejects_kind_disagreement() {
-        assert!(!ResourceKind::File.matches_or_unknown(ResourceKind::Dir));
-        assert!(!ResourceKind::Dir.matches_or_unknown(ResourceKind::File));
-    }
-
-    #[test]
-    fn matches_or_unknown_treats_unknown_expected_as_wildcard() {
-        assert!(ResourceKind::Unknown.matches_or_unknown(ResourceKind::File));
-        assert!(ResourceKind::Unknown.matches_or_unknown(ResourceKind::Dir));
-        assert!(ResourceKind::Unknown.matches_or_unknown(ResourceKind::Unknown));
-    }
-
-    #[test]
-    fn matches_or_unknown_is_one_directional_in_unknown() {
-        // `expected` Unknown is a wildcard; `observed` Unknown is not — the watcher's fstat must
-        // always classify to a concrete kind, and a concrete-expected kind paired with an
-        // unknown-observed signals a broken sensor invariant rather than a wildcard.
-        assert!(!ResourceKind::File.matches_or_unknown(ResourceKind::Unknown));
-        assert!(!ResourceKind::Dir.matches_or_unknown(ResourceKind::Unknown));
     }
 
     /// Fresh `Resource` carries an empty contributions map ⇒ `events_union()` returns `EMPTY` and

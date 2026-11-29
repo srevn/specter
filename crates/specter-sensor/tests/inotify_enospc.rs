@@ -15,8 +15,10 @@
 #![cfg(target_os = "linux")]
 
 use slotmap::SlotMap;
-use specter_core::{ClassSet, ResourceId, ResourceKind};
+use specter_core::{ClassSet, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatchFailure};
+use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 /// Read the per-user inotify watch ceiling. `Err` ⇒ skip the test.
@@ -55,9 +57,9 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
     // Pre-create paths to watch. We need at least `max + 1` distinct inodes; create `max + 100` for
     // headroom.
     let count = max + 100;
-    let mut paths: Vec<std::path::PathBuf> = Vec::with_capacity(count);
+    let mut paths: Vec<Arc<Path>> = Vec::with_capacity(count);
     for i in 0..count {
-        let p = tmp.path().join(format!("f{i}"));
+        let p: Arc<Path> = Arc::from(tmp.path().join(format!("f{i}")));
         std::fs::write(&p, "").unwrap();
         paths.push(p);
     }
@@ -69,13 +71,16 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
     let mut installed = 0usize;
     for p in &paths {
         let r = sm.insert(());
-        match w.watch(r, p, ResourceKind::File, ClassSet::EMPTY) {
-            Ok(()) => installed += 1,
-            Err(failure) => {
+        match w.watch(r, p, ClassSet::EMPTY) {
+            WatchOutcome::Placed(_) => installed += 1,
+            outcome => {
                 assert!(
-                    matches!(failure, WatchFailure::Pressure { errno: libc::ENOSPC }),
+                    matches!(
+                        outcome,
+                        WatchOutcome::Failed(WatchFailure::Pressure { errno: libc::ENOSPC })
+                    ),
                     "expected Pressure(ENOSPC) when exhausting max_user_watches; \
-                     got {failure:?} after {installed} successful watches"
+                     got {outcome:?} after {installed} successful watches"
                 );
                 pressure_seen = true;
                 break;

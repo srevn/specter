@@ -19,12 +19,14 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure, WatcherEvent};
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -112,7 +114,9 @@ fn watch_dir_observes_structure_changed_on_create() {
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_dir = fresh_id(&mut sm);
 
-    w.watch(r_dir, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).expect("watch dir ok");
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
     std::fs::write(tmp.path().join("foo.c"), "x").unwrap();
 
@@ -132,13 +136,14 @@ fn watch_dir_observes_structure_changed_on_create() {
 #[test]
 fn watch_file_observes_content_changed_on_write() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
-    w.watch(r_file, &path, ResourceKind::File, ClassSet::CONTENT).expect("watch file ok");
+    let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::write(&path, "updated more bytes here").unwrap();
 
@@ -158,14 +163,15 @@ fn watch_file_observes_content_changed_on_write() {
 #[test]
 fn watch_file_observes_removed_on_unlink() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("doomed.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("doomed.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
     // EMPTY events suffice: NOTE_DELETE is in the identity floor.
-    w.watch(r_file, &path, ResourceKind::File, ClassSet::EMPTY).expect("watch file ok");
+    let outcome = w.watch(r_file, &path, ClassSet::EMPTY);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::remove_file(&path).unwrap();
 
@@ -185,7 +191,7 @@ fn watch_file_observes_removed_on_unlink() {
 #[test]
 fn watch_file_observes_renamed_on_rename() {
     let tmp = TempDir::new().unwrap();
-    let src = tmp.path().join("src.txt");
+    let src: Arc<Path> = Arc::from(tmp.path().join("src.txt"));
     let dst = tmp.path().join("dst.txt");
     std::fs::write(&src, "x").unwrap();
 
@@ -193,7 +199,8 @@ fn watch_file_observes_renamed_on_rename() {
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
     // EMPTY events suffice: NOTE_RENAME is in the identity floor.
-    w.watch(r_file, &src, ResourceKind::File, ClassSet::EMPTY).unwrap();
+    let outcome = w.watch(r_file, &src, ClassSet::EMPTY);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::rename(&src, &dst).unwrap();
 
@@ -213,13 +220,14 @@ fn watch_file_observes_renamed_on_rename() {
 #[test]
 fn watch_file_observes_metadata_changed_on_chmod() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("perm.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("perm.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_file = fresh_id(&mut sm);
-    w.watch(r_file, &path, ResourceKind::File, ClassSet::METADATA).unwrap();
+    let outcome = w.watch(r_file, &path, ClassSet::METADATA);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o600);
@@ -245,51 +253,43 @@ fn watch_path_with_nul_byte_returns_error() {
     let r = fresh_id(&mut sm);
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
-    let bad_path = std::path::Path::new(bad);
+    let bad_path: Arc<Path> = Arc::from(Path::new(bad));
 
-    // `Unknown` kind: open fails before fstat, so kind verification never runs.
-    let res = w.watch(r, bad_path, ResourceKind::Unknown, ClassSet::EMPTY);
-    assert!(res.is_err());
+    // The open fails before fstat.
+    let res = w.watch(r, &bad_path, ClassSet::EMPTY);
+    assert!(matches!(res, WatchOutcome::Failed(_)), "{res:?}");
 }
 
 #[test]
-fn watch_nonexistent_path_returns_enoent() {
+fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
     let mut w = KqueueWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = fresh_id(&mut sm);
-
-    // `Unknown` kind: open fails with ENOENT before fstat, so kind verification never runs.
-    let res = w.watch(
-        r,
-        std::path::Path::new("/this/path/does/not/exist/specter"),
-        ResourceKind::Unknown,
-        ClassSet::EMPTY,
-    );
-    assert_eq!(res, Err(specter_sensor::WatchFailure::Resource { errno: libc::ENOENT }));
+    let r = fresh_id(&mut SlotMap::with_key());
+    let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
+    assert_eq!(w.watch(r, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
 }
 
-/// A regular file replaced by a FIFO before its Watch op applies: the watch opens what is there,
-/// finds another kind, and refuses it. On a thread with a deadline, so an `open` that waits for a
-/// writer fails the test rather than hanging the run.
+/// A watch named at a FIFO: the watch opens what is there — non-blocking, so it does not wait for a
+/// writer — finds no regular file and no directory, and refuses it. On a thread with a deadline, so
+/// an `open` that waits for a writer fails the test rather than hanging the run.
 #[test]
-fn watch_of_a_fifo_asked_as_a_file_is_refused() {
+fn watch_of_a_fifo_is_refused() {
     let tmp = TempDir::new().unwrap();
-    let fifo = tmp.path().join("fifo");
-    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let fifo: Arc<Path> = Arc::from(tmp.path().join("fifo"));
+    nix::unistd::mkfifo(&*fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
     let r = fresh_id(&mut SlotMap::with_key());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut w = KqueueWatcher::new().unwrap();
-        tx.send(w.watch(r, &fifo, ResourceKind::File, ClassSet::CONTENT)).unwrap();
+        tx.send(w.watch(r, &fifo, ClassSet::CONTENT)).unwrap();
     });
     let res = rx.recv_timeout(Duration::from_secs(5)).expect("the watch returns at once");
-    assert_eq!(res, Err(specter_sensor::WatchFailure::Resource { errno: libc::ENOTDIR }));
+    assert_eq!(res, WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP }));
 }
 
 #[test]
 fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
@@ -297,7 +297,8 @@ fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
     let r_file = fresh_id(&mut sm);
     // CONTENT so the kernel actually queues an event for the write below — exercising the
     // late-event-drain path the test's contract covers.
-    w.watch(r_file, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::write(&path, "changed").unwrap();
     w.unwatch(r_file);

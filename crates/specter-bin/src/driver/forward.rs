@@ -22,7 +22,9 @@ use super::EngineDriver;
 use super::ipc::conns::DiagSub;
 use crate::ipc::wire::WireTime;
 use crossbeam::channel::TrySendError;
-use specter_core::{Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchOp};
+use specter_core::{
+    Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchOp, WatchOutcome, WatchResponse,
+};
 use specter_engine::Engine;
 use specter_sensor::FsWatcher;
 use std::mem;
@@ -161,41 +163,48 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 }
 
-/// Apply `out`'s watch ops to `watcher`, and step each refusal they meet at `now`, until no op is
-/// left: a refusal's output is taken into `out` (`StepOutput`'s [`Extend`]), and its watch ops are
-/// the next round's.
+/// Apply `out`'s watch ops to `watcher`, and step each answer at `now`, until no op is left: an
+/// answer's output is taken into `out` (`StepOutput`'s [`Extend`]), and its watch ops are the next
+/// round's.
 ///
-/// A round applies its whole batch before it steps a refusal: a refusal's step may let go of what a
+/// A round applies its whole batch before it steps an answer: an answer's step may let go of what a
 /// later op of its batch asked for, and its op for that slot must land after the batch's.
 ///
-/// It ends: a refusal's step asks for no watch. It lets claims go, and lets any go only where its
-/// slot still held one, which it empties; nothing in the loop fills a slot again. So each round past
-/// the first follows one that emptied a slot, and the loop runs at most one round more than the slots
-/// it began with.
+/// It ends. An answer's step asks for a watch in two ways only. It lets a claim go — an anchor's
+/// loss, a refusal's purge, a descent's rewind from a slot — and removes one of the contributions
+/// that exist; or a descent arrives at a slot — at an anchor's loss, which comes to a Profile once,
+/// since nothing in the loop anchors one; at a rewind, a segment toward `/`, which nothing in the
+/// loop undoes; or at a park's end, which an answer at the park's parent or anchor slot brings —
+/// once to a park from before the loop, and to one the loop made only after the loss or rewind that
+/// made it. No step commits a view or fires. So the rounds are bounded by what each Profile can
+/// climb, and the loop asserts, in debug builds, a bound only a spin reaches: a climb from every
+/// slot, for every Profile, and back.
 pub(crate) fn answer_watch_ops<W: FsWatcher>(
     engine: &mut Engine, watcher: &mut W, out: &mut StepOutput, now: Instant,
 ) {
-    let slots = engine.tree().len();
+    let bound = 2 * (engine.tree().len() + 1) * (engine.profiles().len() + 1);
     let mut rounds = 0;
     while !out.watch_ops.is_empty() {
         rounds += 1;
-        debug_assert!(
-            rounds <= slots + 1,
-            "a refusal's step asked for a watch: {rounds} rounds over {slots} slots",
-        );
-        let refusals: Vec<Input> =
+        debug_assert!(rounds <= bound, "the answers' steps keep asking: {rounds} rounds");
+        let answers: Vec<WatchResponse> =
             mem::take(&mut out.watch_ops).into_iter().filter_map(|op| apply(watcher, op)).collect();
-        out.extend(refusals.into_iter().map(|refusal| engine.step(refusal, now)));
+        out.extend(
+            answers.into_iter().map(|answer| engine.step(Input::WatchResponse(answer), now)),
+        );
     }
 }
 
-/// Apply `op` to `watcher`: the refusal to step, where the sensor refused the watch it asks for.
-fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<Input> {
+/// Apply `op` to `watcher`: the answer to step, where it asks for a watch.
+fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
     match op {
-        WatchOp::Watch { resource, path, kind, events } => watcher
-            .watch(resource, &path, kind, events)
-            .err()
-            .map(|failure| Input::WatchOpRejected { resource, failure }),
+        WatchOp::Watch { resource, path, events, asker } => {
+            let outcome = watcher.watch(resource, &path, events);
+            if outcome == WatchOutcome::Vanished {
+                tracing::debug!(?resource, ?path, "watch found nothing at its name");
+            }
+            Some(WatchResponse { resource, asker, outcome })
+        }
         WatchOp::Unwatch { resource } => {
             watcher.unwatch(resource);
             None
@@ -287,6 +296,11 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
                 "watch op rejected by sensor",
             );
         }
+        Diagnostic::BoundNotAsRead { profile, resource } => tracing::debug!(
+            ?profile,
+            ?resource,
+            "a watch bound its entry not as the profile read it; named for its next read",
+        ),
         Diagnostic::PendingPathProbeVanished { profile, prefix } => {
             tracing::warn!(?profile, ?prefix, "pending-path descent probe Vanished");
         }
@@ -579,6 +593,7 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::EventOnUnwatchedResource { .. }
         | D::EventNoConsumer { .. }
         | D::WatchOpRejected { .. }
+        | D::BoundNotAsRead { .. }
         | D::PendingPathProbeVanished { .. }
         | D::PendingPathProbeFailed { .. }
         | D::PendingPathAwaitingSegment { .. }
@@ -612,15 +627,50 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
 
 #[cfg(test)]
 mod tests {
-    use super::diag_sub;
+    use super::{answer_watch_ops, diag_sub};
     use crate::driver::ipc::conns::DiagSub;
     use compact_str::CompactString;
     use slotmap::KeyData;
     use specter_core::{
-        BurstIntent, CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId, SubId,
+        BurstIntent, CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId,
+        StateLabel, SubAttachAnchor, SubId, SubtreeScan, WatchOutcome,
     };
-    use std::path::Path;
+    use specter_engine::Engine;
+    use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
+    use specter_sensor::testkit::MockFsWatcher;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Instant;
+
+    /// Every watch op finds nothing at its name. A descent rewinds a segment toward `/` at each
+    /// answer, and at `/`, which has no parent, it parks — once: the park is no carrier of the
+    /// departure that made it, so the loop ends with answers to spare.
+    #[test]
+    fn the_answer_loop_ends_where_no_watch_finds_anything() {
+        let mut engine = Engine::new();
+        let now = Instant::now();
+        let _ = pre_place_dir(&mut engine, &["x", "y"]);
+        let (_, pid, mut out) = attach_returning(
+            &mut engine,
+            "a",
+            SubAttachAnchor::Path(PathBuf::from("/x/y/a")),
+            SubtreeScan::builder().build(),
+            NO_EVENTS,
+            MAX_SETTLE,
+            now,
+        );
+        let mut watcher = MockFsWatcher::new();
+        for _ in 0..16 {
+            watcher.answer_next_watch(WatchOutcome::Vanished);
+        }
+
+        answer_watch_ops(&mut engine, &mut watcher, &mut out, now);
+
+        let state = engine.profiles().get(pid).expect("the watch's Profile").state().label();
+        assert_eq!(state, StateLabel::Parked);
+        assert_eq!(watcher.answers.len(), 13, "y, x and `/` each found empty, once");
+        let _ = engine.cancel_all_in_flight_probes();
+    }
 
     /// Mint a non-default [`SubId`] from a raw FFI value — the fan-out filter keys on `Some(sid)`
     /// vs `None`, so a slotmap default would be indistinguishable from an absent id.

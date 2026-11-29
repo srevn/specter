@@ -151,8 +151,8 @@ impl Engine {
             Input::EffectComplete(completion) => {
                 self.on_effect_complete(completion, now, &mut out);
             }
-            Input::WatchOpRejected { resource, failure } => {
-                self.on_watch_op_rejected(resource, failure, &mut out);
+            Input::WatchResponse(response) => {
+                self.on_watch_response(response, now, &mut out);
             }
             Input::ConfigDiff(diff) => {
                 self.on_config_diff(diff, now, &mut out);
@@ -622,8 +622,8 @@ impl Engine {
     /// **Trichotomy invariant** (preserved from prior shape, now within the quartet). Anchor and
     /// descent-prefix are mutually exclusive at any moment: either the Profile is `Pending` (descent
     /// prefix only) or materialized (anchor + descendants + watch-root parent). The clamp recovery
-    /// path (`Input::WatchOpRejected`) leaves the Profile with no contributions; the purge fan-out
-    /// cleans up the bookkeeping.
+    /// path (a refused watch op) leaves the Profile with no contributions; the purge fan-out cleans
+    /// up the bookkeeping.
     ///
     /// # Partial order
     ///
@@ -712,7 +712,7 @@ impl Engine {
         // Idle. Idempotent: emits Cancel iff a probe was in flight (Pending with a descent probe in
         // flight for this call path; an Active burst never reaches `reap_profile`'s entry armed —
         // `finish_burst_to_idle` runs `reap_profile` only after the slot was consumed, either by
-        // the burst response or by the overflow-reseed reap branch). Mirrors `on_watch_op_rejected`'s
+        // the burst response or by the overflow-reseed reap branch). Mirrors `refused`'s
         // descent-purge pattern. A missed disarm is not silently tolerated: the armed slot would
         // reach `release_descent_prefix_claim`'s state discard (or `profiles.detach`) and trip
         // `ProbeSlot`'s Drop tripwire in every build — the discard *is* the enforcement.
@@ -969,6 +969,7 @@ pub(crate) enum AttachSite {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use specter_core::testkit::MockSensor;
     use specter_core::{
         ClassSet, DedupKey, EffectCompletion, EffectOutcome, FsEvent, Input, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, ResourceId, StepOutput, SubId, SubRegistryDiff,
@@ -1058,10 +1059,10 @@ mod tests {
         // Stale ResourceId or already-Unwatched resource yields a Diagnostic + no other ops.
         let mut e = Engine::new();
         let out = e.step(
-            Input::WatchOpRejected {
-                resource: ResourceId::default(),
-                failure: specter_core::WatchFailure::Pressure { errno: 24 },
-            },
+            MockSensor::refused(
+                ResourceId::default(),
+                specter_core::WatchFailure::Pressure { errno: 24 },
+            ),
             Instant::now(),
         );
         assert!(out.watch_ops.is_empty());

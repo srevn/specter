@@ -264,7 +264,7 @@ impl LeafBody {
         let file_type = meta.file_type();
         Self::new(
             entry_kind_from_flags(file_type.is_file(), file_type.is_symlink()),
-            Stamp { size: meta.len(), mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) },
+            Stamp::of(meta),
         )
     }
 
@@ -285,6 +285,12 @@ impl LeafBody {
 }
 
 impl Stamp {
+    /// The size and mtime one stat read.
+    #[cfg(unix)]
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self { size: meta.len(), mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) }
+    }
+
     /// The leaf's byte size at `lstat` time.
     #[must_use]
     pub const fn size(self) -> u64 {
@@ -295,6 +301,54 @@ impl Stamp {
     #[must_use]
     pub const fn mtime(self) -> SystemTime {
         self.mtime
+    }
+
+    /// Test-only constructor from explicit halves, bypassing the single-stat provenance. Compiled
+    /// only under `cfg(test)` or the `testkit` feature, mirroring [`FsIdentity::synthetic`].
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub const fn synthetic(size: u64, mtime: SystemTime) -> Self {
+        Self { size, mtime }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EntryStat
+// ---------------------------------------------------------------------------
+
+/// What one stat says of an entry a watch can be on: a regular file or a directory.
+///
+/// A watch op answers with it ([`crate::WatchOutcome`]). Built from one `&Metadata`, as [`DirMeta`]
+/// and [`LeafEntry`] are, so its identity and its stamp are one stat's.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum EntryStat {
+    File { fs_id: FsIdentity, stamp: Stamp },
+    Dir(DirMeta),
+}
+
+impl EntryStat {
+    /// What `meta` says of its entry, where a watch can be on it: `None` for a symlink or a special
+    /// file.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        let file_type = meta.file_type();
+        if file_type.is_file() {
+            Some(Self::File { fs_id: FsIdentity::from_metadata(meta), stamp: Stamp::of(meta) })
+        } else if file_type.is_dir() {
+            Some(Self::Dir(DirMeta::from_metadata(meta)))
+        } else {
+            None
+        }
+    }
+
+    /// The entry's kernel identity.
+    #[must_use]
+    pub const fn fs_id(self) -> FsIdentity {
+        match self {
+            Self::File { fs_id, .. } => fs_id,
+            Self::Dir(meta) => meta.fs_id(),
+        }
     }
 }
 

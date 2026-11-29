@@ -921,7 +921,7 @@ mod tests {
 
     use crate::Engine;
     use compact_str::CompactString;
-    use specter_core::testkit::single_exec_program;
+    use specter_core::testkit::{MockSensor, single_exec_program};
     use specter_core::{
         ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic,
         EffectScope, EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome,
@@ -2097,19 +2097,16 @@ mod tests {
         let _ = e.cancel_all_in_flight_probes();
     }
 
-    /// `on_watch_op_rejected` purge transitions Pending → Idle.
+    /// `refused` purge transitions Pending → Idle.
     #[test]
-    fn on_watch_op_rejected_clears_pending_state() {
+    fn a_refused_prefix_watch_clears_the_pending_state() {
         use specter_core::ProfileState;
         let (mut e, _sid, pid) = setup_pending_one_level();
         let foo = lookup_foo(&e);
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
         let _ = e.step(
-            Input::WatchOpRejected {
-                resource: foo,
-                failure: specter_core::WatchFailure::Pressure { errno: 24 },
-            },
+            MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
             Instant::now(),
         );
 
@@ -2133,11 +2130,10 @@ mod tests {
     // contract on `release_descent_prefix_claim`.
     // ───────────────────────────────────────────────────────────────────────
 
-    /// `on_watch_op_rejected` descent purge: cancel-then-release ordering disarms the descent slot
-    /// and emits exactly one `ProbeOp::Cancel`. The Profile transitions Pending → Idle in the same
-    /// step.
+    /// `refused` descent purge: cancel-then-release ordering disarms the descent slot and emits
+    /// exactly one `ProbeOp::Cancel`. The Profile transitions Pending → Idle in the same step.
     #[test]
-    fn on_watch_op_rejected_descent_purge_clears_pending_probe_and_emits_cancel() {
+    fn a_refused_prefix_watch_cancels_the_descents_walk() {
         use specter_core::ProfileState;
         let (mut e, _sid, pid) = setup_pending_one_level();
         let foo = lookup_foo(&e);
@@ -2145,10 +2141,7 @@ mod tests {
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
         let out = e.step(
-            Input::WatchOpRejected {
-                resource: foo,
-                failure: specter_core::WatchFailure::Pressure { errno: 24 },
-            },
+            MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
             Instant::now(),
         );
 

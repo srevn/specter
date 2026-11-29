@@ -39,7 +39,7 @@ use crate::path::empty_path;
 use specter_core::{ClassSet, ContribKey, ResourceId, StepOutput, Tree, WatchOp};
 
 /// Install or update the contribution at `(r, key)` with `mask`, emitting `WatchOp::Watch` on the
-/// existence edge or when the per-Resource union widens (or otherwise changes).
+/// existence edge or when the per-Resource union widens (or otherwise changes), `key` its asker.
 ///
 /// **No registry walk.** Signature is purely Resource-local — `(&mut Tree, ResourceId, ContribKey,
 /// ClassSet, &mut StepOutput)`.
@@ -53,7 +53,7 @@ use specter_core::{ClassSet, ContribKey, ResourceId, StepOutput, Tree, WatchOp};
 ///
 /// The `WatchOp`'s `path` is resolved at emission via [`Tree::path_of`]; if path resolution fails
 /// (the slot exists but a segment doesn't resolve — unreachable for live slots), the op carries
-/// `PathBuf::new()` and the Sensor reports `WatchOpRejected` on attempt.
+/// `PathBuf::new()`, where the sensor finds nothing.
 pub(crate) fn add_watch(
     tree: &mut Tree, r: ResourceId, key: ContribKey, mask: ClassSet, out: &mut StepOutput,
 ) {
@@ -65,20 +65,20 @@ pub(crate) fn add_watch(
     res.insert_contribution(key, mask);
     let new_union = res.events_union();
 
-    let emit = was_empty || new_union != prev_union;
-    if emit {
-        // Sample `kind` and resolve the path only when actually emitting — saves the `kind_raw` field
-        // read and `path_of` walk for every idempotent re-insert (same key, same mask). Reborrow
-        // `tree` for `path_of` once the `res` borrow ends (the `kind_raw` read above is the last
-        // `res` use).
-        let kind = res.kind_raw();
+    if was_empty || new_union != prev_union {
         let path = tree.path_of(r).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource: r, path, kind, events: new_union });
+        out.watch_ops.push(WatchOp::Watch {
+            resource: r,
+            path,
+            events: new_union,
+            asker: Some(key),
+        });
     }
 }
 
 /// Remove the contribution at `(r, key)`. Emits `WatchOp::Unwatch` on the non-empty → empty edge;
-/// emits a fresh `WatchOp::Watch` when the per-Resource union changes but contributions remain.
+/// emits a fresh `WatchOp::Watch`, asked by no claim, when the per-Resource union changes but
+/// contributions remain.
 ///
 /// **No registry walk.** Removal is by key; no Profile state is read.
 ///
@@ -106,9 +106,8 @@ pub(crate) fn sub_watch(tree: &mut Tree, r: ResourceId, key: ContribKey, out: &m
 
     let new_union = res.events_union();
     if new_union != prev_union {
-        let kind = res.kind_raw();
         let path = tree.path_of(r).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource: r, path, kind, events: new_union });
+        out.watch_ops.push(WatchOp::Watch { resource: r, path, events: new_union, asker: None });
     }
 }
 
@@ -136,8 +135,8 @@ pub(crate) fn sub_watch(tree: &mut Tree, r: ResourceId, key: ContribKey, out: &m
 /// **Distinct from [`Tree::vacate`].** Vacate is the protocol terminus: it clears the entire
 /// contribution map in one atomic step, emitting the closing `Unwatch`. Use vacate when every
 /// contribution at the slot is being abandoned at once (kernel-watch rejection routed through
-/// `on_watch_op_rejected`, or `reconcile::delete_child` on a fully-drained slot). Use this helper
-/// for the **routine per-key release path** where one contributor releases its single key.
+/// `refused`, or `reconcile::delete_child` on a fully-drained slot). Use this helper for the
+/// **routine per-key release path** where one contributor releases its single key.
 ///
 /// Caller discipline:
 /// - Owner-side bookkeeping (state flag, snapshot field, etc.) is the caller's responsibility — this

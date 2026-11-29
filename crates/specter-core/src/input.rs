@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::effect::EffectCompletion;
 use crate::ids::{ProfileId, ResourceId, SubId, TimerId};
-use crate::op::{ProbeResponse, WatchFailure};
+use crate::op::{ProbeResponse, WatchResponse};
 use crate::profile::TimerKind;
 use crate::sub::{SubAttachRequest, SubRegistryDiff};
 
@@ -89,10 +89,9 @@ pub enum Input {
     /// Tuple-variant shape mirrors [`Input::ProbeResponse`] — both are envelope-bearing inbound
     /// facts, both destructure once at [`crate::Input`]'s engine-side dispatcher.
     EffectComplete(EffectCompletion),
-    WatchOpRejected {
-        resource: ResourceId,
-        failure: WatchFailure,
-    },
+    /// A watch op's answer, stepped in the forward that applied the op: every op's, kept, placed,
+    /// vanished or failed.
+    WatchResponse(WatchResponse),
     /// Hot-reload diff payload. **Name-keyed**: the loader carries operator names, never engine ids.
     /// The engine's `on_config_diff` resolves each name to its live id through the registry's
     /// `by_name` index, then applies the buckets atomically in one step — removals → modifications

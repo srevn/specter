@@ -19,11 +19,8 @@
 //! `NOTE_LINK` placement is kind-aware: on a Dir it's a structural signal (subdirectory `..` backref
 //! count change); on a File it's a metadata signal (hardlink count change).
 //!
-//! `ResourceKind::Unknown` (defensive path; the sensor's own `fstat` couldn't classify the inode as
-//! Dir or Reg) is treated as File via [`ResourceKind::effective`] — single source of truth for that
-//! convention. The engine's reconciler stamps the correct kind on its next probe; if that flips
-//! Dir↔File the engine emits Unwatch + Watch and the FD is reopened with the corrected mask. This
-//! branch is effectively dead code in v1's flow but kept as forward-compatible defense.
+//! `ResourceKind::Unknown` is treated as File ([`ResourceKind::effective`]); no bind registers it,
+//! since a watch is put on a regular file or a directory alone.
 
 use libc::{
     NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,

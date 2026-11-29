@@ -20,11 +20,9 @@
 #![allow(unsafe_code)]
 
 use libc::{self, IN_CLOEXEC, IN_NONBLOCK, c_int, c_void};
-use specter_core::ResourceKind;
 use std::ffi::{CStr, CString};
 use std::io::{self, Error};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -80,10 +78,10 @@ pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Res
 /// Add or replace a watch on the inode referred to by `watched_fd`, via the kernel's
 /// `/proc/self/fd/N` magic-symlink resolution.
 ///
-/// Fused variant of [`inotify_add_watch`] that closes the TOCTOU window between [`open_o_path`] /
-/// [`fstat_kind`] and the watch install: the caller's `O_PATH` fd binds to a specific inode at open
-/// time, and `inotify_add_watch` on the procfs path resolves to that exact inode regardless of
-/// intervening renames at the original pathname.
+/// Fused variant of [`inotify_add_watch`] that closes the TOCTOU window between [`open_o_path`] and
+/// the watch install: the caller's `O_PATH` fd binds to a specific inode at open time, and
+/// `inotify_add_watch` on the procfs path resolves to that exact inode regardless of intervening
+/// renames at the original pathname.
 ///
 /// Stack-formats the procfs path into a fixed-size buffer — no heap allocation on the hot path. The
 /// magic-symlink resolution is an FFI concern (mirror of
@@ -94,7 +92,7 @@ pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Res
 /// error set is `EACCES` (no `inotify(7)` permission on the inode), `ENOSPC`
 /// (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`.
 pub(super) fn inotify_add_watch_fd(
-    inotify_fd: &OwnedFd, watched_fd: &OwnedFd, mask: u32,
+    inotify_fd: &OwnedFd, watched_fd: BorrowedFd<'_>, mask: u32,
 ) -> io::Result<c_int> {
     let mut buf = [0u8; PROC_FD_PATH_BUF];
     let cstr = format_proc_fd_path(&mut buf, watched_fd.as_raw_fd());
@@ -225,34 +223,12 @@ pub(super) fn open_o_path(path: &Path) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-/// Stat an `O_PATH` fd to determine [`ResourceKind`].
-///
-/// Used by the watcher's verification step against the engine's expected `kind` on a fresh
-/// `WatchOp::Watch` — the `fstat` happens on the same fd that subsequently feeds `inotify_add_watch`
-/// via `/proc/self/fd/N`, so the kind we read here is the kind the kernel will resolve at install
-/// time.
-pub(super) fn fstat_kind(fd: &OwnedFd) -> io::Result<ResourceKind> {
-    let mut s = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fd` is a valid open fd; `s` is a writable `*mut libc::stat`. `fstat` returns 0 and
-    // populates every field on success.
-    let n = unsafe { libc::fstat(fd.as_raw_fd(), s.as_mut_ptr()) };
-    if n < 0 {
-        return Err(Error::last_os_error());
-    }
-    // SAFETY: `fstat` returned 0 above ⇒ every field of `s` is initialized.
-    let s = unsafe { s.assume_init() };
-    Ok(match s.st_mode & libc::S_IFMT {
-        libc::S_IFDIR => ResourceKind::Dir,
-        libc::S_IFREG => ResourceKind::File,
-        _ => ResourceKind::Unknown,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         PROC_FD_PATH_BUF, format_proc_fd_path, inotify_init, read_inotify, write_decimal_u32,
     };
+    use std::os::fd::AsFd;
     use std::time::{Duration, Instant};
 
     /// `u32::MAX = 4_294_967_295` is 10 digits — the boundary the scratch buffer in
@@ -289,7 +265,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let inotify_fd = super::inotify_init().expect("inotify_init");
         let target_fd = super::open_o_path(dir.path()).expect("open_o_path");
-        let wd = super::inotify_add_watch_fd(&inotify_fd, &target_fd, libc::IN_CREATE)
+        let wd = super::inotify_add_watch_fd(&inotify_fd, target_fd.as_fd(), libc::IN_CREATE)
             .expect("inotify_add_watch_fd");
         assert!(wd >= 0, "wd must be non-negative");
         let _ = super::inotify_rm_watch(&inotify_fd, wd);

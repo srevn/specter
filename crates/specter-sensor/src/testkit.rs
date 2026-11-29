@@ -16,27 +16,37 @@ pub mod kernel;
 
 use crate::{FsWatcher, OverflowScope, Prober, WatchFailure, WatcherEvent};
 use slotmap::SecondaryMap;
-use specter_core::{ClassSet, FsEvent, ProbeRequest, ProfileId, ResourceId, ResourceKind};
+use specter_core::{
+    ClassSet, DirMeta, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
+    WatchOutcome,
+};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+/// The stat a bind answers with at a path no test served.
+///
+/// It is a directory no view holds, so a view compared with it reads another object: a test whose
+/// binds meet entries its fixtures read serves their stats ([`MockFsWatcher::serve`]).
+pub const UNSERVED_STAT: EntryStat =
+    EntryStat::Dir(DirMeta::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
 
 /// One recorded call into the watcher's mutator surface.
 #[derive(Debug, Clone)]
 pub enum WatcherCall {
-    Watch { resource: ResourceId, path: PathBuf, kind: ResourceKind, events: ClassSet },
+    Watch { resource: ResourceId, path: PathBuf, events: ClassSet },
     Unwatch { resource: ResourceId },
 }
 
-/// Live record of an installed watch on the mock. One entry per successfully-`watch()`ed resource;
-/// cleared on `unwatch()`. Tests inspect this for the post-install state without walking the call
-/// log.
+/// Live record of a watch the mock holds. One entry per resource a `watch()` kept or placed; cleared
+/// on `unwatch()`. Tests inspect this for the post-install state without walking the call log.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MockEntry {
     pub path: PathBuf,
-    pub kind: ResourceKind,
     pub events: ClassSet,
 }
 
@@ -45,8 +55,9 @@ pub struct MockFsWatcher {
     /// Append-only log of every mutator call. Ordering is the order of invocation — useful for
     /// asserting cross-step sequences.
     pub calls: Vec<WatcherCall>,
-    /// Current installed-watch state: `r ∈ installed` ⇔ last `watch(r)` succeeded and no subsequent
-    /// `unwatch(r)` cleared it.
+    /// The watches the mock holds: `r ∈ installed` ⇔ a `watch(r)` kept or placed one and no
+    /// `unwatch(r)` has cleared it since — an answer that keeps or places nothing leaves the slot
+    /// as it was, as a watcher's does.
     pub installed: SecondaryMap<ResourceId, MockEntry>,
     /// Per-resource events queued for delivery on the next `drain_ready` call. Drained into
     /// [`WatcherEvent::Fs`] before any queued overflow scopes (preserves the natural "events first,
@@ -56,10 +67,12 @@ pub struct MockFsWatcher {
     /// [`WatcherEvent::Overflow`] **after** the per-resource events. Tests use this to exercise the
     /// bin's overflow-routing path without wiring a real inotify backend.
     pub queued_overflow: Vec<OverflowScope>,
-    /// Set by `fail_next_watch` to simulate FD pressure / kind mismatch / programmer error — the
-    /// **next** `watch()` call returns `Err(failure)` without modifying state. One-shot; consumed
-    /// on read.
-    pub next_watch_failure: Option<WatchFailure>,
+    /// Set by [`Self::answer_next_watch`]: what the next `watch()` calls answer, in turn, each
+    /// consumed by the call it answers.
+    pub answers: VecDeque<WatchOutcome>,
+    /// What a bind stats at a path, as a test serves it ([`Self::serve`]); [`UNSERVED_STAT`]
+    /// elsewhere.
+    pub stats: BTreeMap<PathBuf, EntryStat>,
     /// Read side of the readiness substrate, set non-blocking. A reactor (mio::Poll, libc::poll)
     /// registering [`AsFd::as_fd`] sees this fd; it becomes readable when `inject` /
     /// `inject_overflow` has written to `write_fd` and `drain_ready` has not yet drained it.
@@ -88,7 +101,8 @@ impl MockFsWatcher {
             installed: SecondaryMap::new(),
             queued_events: Vec::new(),
             queued_overflow: Vec::new(),
-            next_watch_failure: None,
+            answers: VecDeque::new(),
+            stats: BTreeMap::new(),
             read_fd,
             write_fd,
         }
@@ -115,10 +129,21 @@ impl MockFsWatcher {
         self.bump_fd();
     }
 
-    /// Cause the next `watch` call to fail with `failure`. Consumed on read — subsequent watches
-    /// succeed unless re-armed.
-    pub const fn fail_next_watch(&mut self, failure: WatchFailure) {
-        self.next_watch_failure = Some(failure);
+    /// Have the next `watch` call no answer is set for yet answer `outcome`, holding the slot only
+    /// where it keeps or places a watch.
+    pub fn answer_next_watch(&mut self, outcome: WatchOutcome) {
+        self.answers.push_back(outcome);
+    }
+
+    /// Have the next `watch` call no answer is set for yet fail with `failure`, the slot keeping
+    /// what it held.
+    pub fn fail_next_watch(&mut self, failure: WatchFailure) {
+        self.answer_next_watch(WatchOutcome::Failed(failure));
+    }
+
+    /// Serve `stat` as what a bind at `path` finds there.
+    pub fn serve(&mut self, path: impl Into<PathBuf>, stat: EntryStat) {
+        self.stats.insert(path.into(), stat);
     }
 
     /// Currently-registered event-class mask for `r`, derived from the last lifecycle op in `calls`:
@@ -161,15 +186,22 @@ impl Default for MockFsWatcher {
 }
 
 impl FsWatcher for MockFsWatcher {
-    fn watch(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> Result<(), WatchFailure> {
-        self.calls.push(WatcherCall::Watch { resource: r, path: path.to_owned(), kind, events });
-        if let Some(failure) = self.next_watch_failure.take() {
-            return Err(failure);
+    /// A slot the mock holds is kept, any other placed, each with the stat served for its path; an
+    /// answer a test set for this call overrides it.
+    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.calls.push(WatcherCall::Watch { resource: r, path: path.to_path_buf(), events });
+        let stat = self.stats.get(path.as_ref()).copied().unwrap_or(UNSERVED_STAT);
+        let answer = self.answers.pop_front().unwrap_or_else(|| {
+            if self.installed.contains_key(r) {
+                WatchOutcome::Kept(stat)
+            } else {
+                WatchOutcome::Placed(stat)
+            }
+        });
+        if let WatchOutcome::Kept(_) | WatchOutcome::Placed(_) = answer {
+            self.installed.insert(r, MockEntry { path: path.to_path_buf(), events });
         }
-        self.installed.insert(r, MockEntry { path: path.to_owned(), kind, events });
-        Ok(())
+        answer
     }
 
     fn unwatch(&mut self, r: ResourceId) {
@@ -265,10 +297,10 @@ mod tests {
     use crate::{FsWatcher, OverflowScope, Prober, WatchFailure, WatcherEvent};
     use slotmap::SlotMap;
     use specter_core::{
-        ClassSet, FsEvent, ProbeCorrelation, ProbeRequest, ProfileId, ResourceId, ResourceKind,
+        ClassSet, FsEvent, ProbeCorrelation, ProbeRequest, ProfileId, ResourceId, WatchOutcome,
     };
     use std::os::fd::AsFd;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     fn fresh_resource_ids(n: usize) -> Vec<ResourceId> {
@@ -280,9 +312,10 @@ mod tests {
     fn watch_records_call_and_installs() {
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
 
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::Unknown, ClassSet::EMPTY)
-            .expect("watch ok");
+        let outcome = w.watch(ids[0], &path, ClassSet::EMPTY);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch ok: {outcome:?}");
 
         assert_eq!(w.calls.len(), 1);
         assert!(matches!(
@@ -291,7 +324,6 @@ mod tests {
         ));
         let entry = w.installed.get(ids[0]).expect("installed");
         assert_eq!(entry.path, PathBuf::from("/tmp/a"));
-        assert_eq!(entry.kind, ResourceKind::Unknown);
         assert_eq!(entry.events, ClassSet::EMPTY);
     }
 
@@ -299,17 +331,18 @@ mod tests {
     fn watch_returns_error_when_armed() {
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
         w.fail_next_watch(WatchFailure::Pressure { errno: libc::EMFILE });
 
-        let res = w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::Unknown, ClassSet::EMPTY);
-        assert_eq!(res, Err(WatchFailure::Pressure { errno: libc::EMFILE }));
+        let res = w.watch(ids[0], &path, ClassSet::EMPTY);
+        assert_eq!(res, WatchOutcome::Failed(WatchFailure::Pressure { errno: libc::EMFILE }));
         // The call is still recorded; the error short-circuits installation.
         assert_eq!(w.calls.len(), 1);
         assert!(!w.installed.contains_key(ids[0]));
 
         // One-shot — the next watch succeeds.
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::Unknown, ClassSet::EMPTY)
-            .expect("second watch ok");
+        let second = w.watch(ids[0], &path, ClassSet::EMPTY);
+        assert!(matches!(second, WatchOutcome::Placed(_)), "second watch ok: {second:?}");
         assert!(w.installed.contains_key(ids[0]));
     }
 
@@ -317,8 +350,10 @@ mod tests {
     fn unwatch_clears_installed() {
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
 
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::Unknown, ClassSet::EMPTY).unwrap();
+        let outcome = w.watch(ids[0], &path, ClassSet::EMPTY);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
         assert!(w.installed.contains_key(ids[0]));
 
         w.unwatch(ids[0]);
@@ -446,17 +481,14 @@ mod tests {
     fn registered_events_returns_latest_watch_mask() {
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
 
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::File, ClassSet::CONTENT).unwrap();
+        let first = w.watch(ids[0], &path, ClassSet::CONTENT);
+        assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
         assert_eq!(w.registered_events(ids[0]), Some(ClassSet::CONTENT));
 
-        w.watch(
-            ids[0],
-            &PathBuf::from("/tmp/a"),
-            ResourceKind::File,
-            ClassSet::CONTENT | ClassSet::METADATA,
-        )
-        .unwrap();
+        let second = w.watch(ids[0], &path, ClassSet::CONTENT | ClassSet::METADATA);
+        assert!(matches!(second, WatchOutcome::Kept(_)), "{second:?}");
         assert_eq!(
             w.registered_events(ids[0]),
             Some(ClassSet::CONTENT | ClassSet::METADATA),
@@ -468,8 +500,10 @@ mod tests {
     fn registered_events_returns_none_after_unwatch() {
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
 
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::Dir, ClassSet::STRUCTURE).unwrap();
+        let outcome = w.watch(ids[0], &path, ClassSet::STRUCTURE);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
         w.unwatch(ids[0]);
         assert_eq!(w.registered_events(ids[0]), None);
     }
@@ -478,8 +512,10 @@ mod tests {
     fn registered_events_returns_none_for_never_watched() {
         let ids = fresh_resource_ids(2);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
 
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::Unknown, ClassSet::EMPTY).unwrap();
+        let outcome = w.watch(ids[0], &path, ClassSet::EMPTY);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
         // ids[1] was never watched; registered_events should return None.
         assert_eq!(w.registered_events(ids[1]), None);
     }
@@ -491,15 +527,12 @@ mod tests {
         // the contract for tests that arm `fail_next_watch` to simulate FD-pressure on a re-register.
         let ids = fresh_resource_ids(1);
         let mut w = MockFsWatcher::new();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
 
-        w.watch(ids[0], &PathBuf::from("/tmp/a"), ResourceKind::File, ClassSet::CONTENT).unwrap();
+        let first = w.watch(ids[0], &path, ClassSet::CONTENT);
+        assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
         w.fail_next_watch(WatchFailure::Pressure { errno: libc::EMFILE });
-        let _ = w.watch(
-            ids[0],
-            &PathBuf::from("/tmp/a"),
-            ResourceKind::File,
-            ClassSet::CONTENT | ClassSet::METADATA,
-        );
+        let _ = w.watch(ids[0], &path, ClassSet::CONTENT | ClassSet::METADATA);
         // Helper reads the call log — sees the failed Watch attempt with the widened mask.
         assert_eq!(w.registered_events(ids[0]), Some(ClassSet::CONTENT | ClassSet::METADATA));
     }

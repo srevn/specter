@@ -16,16 +16,18 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 #[test]
 fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
     let tmp = TempDir::new().unwrap();
-    let target = tmp.path().join("main.c");
+    let target: Arc<Path> = Arc::from(tmp.path().join("main.c"));
     let staging = tmp.path().join("main.c.tmp");
     std::fs::write(&target, "v1").unwrap();
 
@@ -38,8 +40,11 @@ fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
     // IN_MOVED_TO` on the directory and a child rename produces `StructureChanged`. The file watch
     // can stay with EMPTY events: the identity floor (`IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT`)
     // covers the terminal event we assert on for the file's old inode.
-    w.watch(r_dir, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).expect("watch dir");
-    w.watch(r_file, &target, ResourceKind::File, ClassSet::EMPTY).expect("watch file");
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let dir_watch = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(dir_watch, WatchOutcome::Placed(_)), "watch dir: {dir_watch:?}");
+    let file_watch = w.watch(r_file, &target, ClassSet::EMPTY);
+    assert!(matches!(file_watch, WatchOutcome::Placed(_)), "watch file: {file_watch:?}");
 
     // Register the watcher's inotify fd with mio; `drain_ready` is non-blocking by trait, so the
     // caller blocks via the reactor.

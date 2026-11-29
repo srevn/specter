@@ -316,6 +316,11 @@ pub(crate) enum WireDiagnostic {
         resource: WireId,
         failure: WireWatchFailure,
     },
+    BoundNotAsRead {
+        at: WireTime,
+        profile: WireId,
+        resource: WireId,
+    },
     PendingPathProbeVanished {
         at: WireTime,
         profile: WireId,
@@ -612,6 +617,11 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                 resource: WireId::from(*resource),
                 failure: WireWatchFailure::from(*failure),
             },
+            Diagnostic::BoundNotAsRead { profile, resource } => Self::BoundNotAsRead {
+                at: at.clone(),
+                profile: WireId::from(*profile),
+                resource: WireId::from(*resource),
+            },
             Diagnostic::PendingPathProbeVanished { profile, prefix } => {
                 Self::PendingPathProbeVanished {
                     at: at.clone(),
@@ -885,6 +895,7 @@ impl WireDiagnostic {
             Self::EventOnUnwatchedResource { .. } => "event_on_unwatched_resource",
             Self::EventNoConsumer { .. } => "event_no_consumer",
             Self::WatchOpRejected { .. } => "watch_op_rejected",
+            Self::BoundNotAsRead { .. } => "bound_not_as_read",
             Self::PendingPathProbeVanished { .. } => "pending_path_probe_vanished",
             Self::PendingPathProbeFailed { .. } => "pending_path_probe_failed",
             Self::PendingPathAwaitingSegment { .. } => "pending_path_awaiting_segment",
@@ -962,6 +973,7 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "event_on_unwatched_resource",
     "event_no_consumer",
     "watch_op_rejected",
+    "bound_not_as_read",
     "pending_path_probe_vanished",
     "pending_path_probe_failed",
     "pending_path_awaiting_segment",
@@ -1164,7 +1176,7 @@ impl From<WatchFailure> for WireWatchFailure {
     fn from(f: WatchFailure) -> Self {
         match f {
             WatchFailure::Pressure { errno } => Self::Pressure { errno },
-            WatchFailure::Resource { errno } => Self::Resource { errno },
+            WatchFailure::Unwatchable { errno } => Self::Resource { errno },
             WatchFailure::Invariant { errno } => Self::Invariant { errno },
         }
     }
@@ -2218,6 +2230,7 @@ mod tests {
                 resource: WireId(44),
                 failure: WireWatchFailure::Pressure { errno: 24 },
             },
+            WireDiagnostic::BoundNotAsRead { at: at(), profile: WireId(45), resource: WireId(46) },
             WireDiagnostic::PendingPathProbeVanished {
                 at: at(),
                 profile: WireId(50),

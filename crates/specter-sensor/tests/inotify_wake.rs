@@ -12,9 +12,11 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -43,7 +45,9 @@ fn poll_then_drain_returns_kernel_events() {
     let mut w = InotifyWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
-    w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).expect("watch dir ok");
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let outcome = w.watch(r, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
     let mut poll = Poll::new().unwrap();
     let raw = w.as_fd().as_raw_fd();

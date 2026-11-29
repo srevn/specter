@@ -36,7 +36,7 @@ pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, Tim
 pub use input::{FsEvent, Input, OverflowScope};
 pub use op::{
     EffectOp, NonEmptyPathSet, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ProofAuthority, ProofObligation, WatchFailure, WatchOp,
+    ProofAuthority, ProofObligation, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
 };
 pub use output::{CancelEffects, ProbeOps, SortedEffects, StepOutput, StepOutputParts};
 pub use pattern::{PatternError, PatternSpec};
@@ -56,8 +56,8 @@ pub use scan_config::{
 };
 pub use snapshot::EntryKind;
 pub use snapshot::tree::{
-    ChildEntry, DirChild, DirMeta, DirSnapshot, LeafEntry, PriorDir, SpliceResult, Stamp,
-    TreeSnapshot, diff_dir_pair, diff_tree, splice, subtree_at_dir,
+    ChildEntry, DirChild, DirMeta, DirSnapshot, EntryStat, LeafEntry, PriorDir, SpliceResult,
+    Stamp, TreeSnapshot, diff_dir_pair, diff_tree, splice, subtree_at_dir,
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintEntry, MintNarration, MintSpec, MintState, Reaction,

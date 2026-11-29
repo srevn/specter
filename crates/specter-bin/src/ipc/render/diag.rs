@@ -67,6 +67,7 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
         | WireDiagnostic::EventOnUnwatchedResource { at, .. }
         | WireDiagnostic::EventNoConsumer { at, .. }
         | WireDiagnostic::WatchOpRejected { at, .. }
+        | WireDiagnostic::BoundNotAsRead { at, .. }
         | WireDiagnostic::PendingPathProbeVanished { at, .. }
         | WireDiagnostic::PendingPathProbeFailed { at, .. }
         | WireDiagnostic::PendingPathAwaitingSegment { at, .. }
@@ -185,6 +186,7 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         W::StaleProbeResponse { .. }
         | W::ConfigDiffUnknownSub { .. }
         | W::PendingPathAwaitingSegment { .. }
+        | W::BoundNotAsRead { .. }
         | W::ConfigDiffRebindFallbackAttach { .. }
         | W::EventClassDropped { .. }
         | W::EventOutsideProofObject { .. }
@@ -277,6 +279,10 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
         WireDiagnostic::WatchOpRejected { resource, failure, .. } => {
             field(out, sty, "resource", resource.0);
             field(out, sty, "failure", failure);
+        }
+        WireDiagnostic::BoundNotAsRead { profile, resource, .. } => {
+            field(out, sty, "profile", profile.0);
+            field(out, sty, "resource", resource.0);
         }
         WireDiagnostic::PendingPathProbeVanished { profile, prefix, .. } => {
             field(out, sty, "profile", profile.0);
@@ -674,6 +680,7 @@ mod tests {
             "watch_op_rejected" => {
                 json!({"diag": tag, "at": at, "resource": id, "failure": pressure})
             }
+            "bound_not_as_read" => json!({"diag": tag, "at": at, "profile": id, "resource": id}),
             "pending_path_probe_vanished" => {
                 json!({"diag": tag, "at": at, "profile": id, "prefix": id})
             }

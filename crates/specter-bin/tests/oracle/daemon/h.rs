@@ -1,7 +1,6 @@
 //! H: a writer that never pauses, and a watched name whose object is replaced.
 
 use super::{Answer, Daemon, Sandbox, Watch, stamped_after};
-use crate::per_watcher;
 use specter_bin::testkit::world::Op;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -100,16 +99,7 @@ fn h10_a_rotated_log_under_one_watch() {
 
 #[test]
 fn h10_a_rotated_log_under_two_watches_of_two_masks() {
-    rotated([Watch::at("w"), Watch::at("w").named("per").per_file()]).pins(per_watcher(
-        "
-        w #1 held {app.log=11}
-        w #2 held {app.log=3 app.log.1=11}
-        per #1 held {app.log=11} per-file[app.log]
-        per #2 held {app.log=3 app.log.1=11} per-file[app.log]
-        per #3 held {app.log=3 app.log.1=11} per-file[app.log.1]
-        end w: idle; fired 2
-        end per: idle; fired 3
-        ",
+    rotated([Watch::at("w"), Watch::at("w").named("per").per_file()]).pins(
         "
         w #1 held {app.log=11}
         w #2 held {app.log=3 app.log.1=11}
@@ -121,7 +111,7 @@ fn h10_a_rotated_log_under_two_watches_of_two_masks() {
         end w: idle; fired 3
         end per: idle; fired 4
         ",
-    ));
+    );
 }
 
 #[test]

@@ -21,9 +21,11 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -66,7 +68,7 @@ fn drain_for(w: &mut InotifyWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)
 #[test]
 fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
@@ -77,15 +79,16 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
     // and assert correctness.
     for cycle in 0..100 {
         let r_old = sm.insert(());
-        w.watch(r_old, &path, ResourceKind::File, ClassSet::CONTENT).expect("initial watch");
+        let initial = w.watch(r_old, &path, ClassSet::CONTENT);
+        assert!(matches!(initial, WatchOutcome::Placed(_)), "initial watch: {initial:?}");
         // Unwatch immediately — pre-rm events queued on r_old's wd are possible if a concurrent write
         // lands here, but with no intervening disk op, the kernel queue is empty by the time we hit
         // the rm.
         w.unwatch(r_old);
 
         let r_new = sm.insert(());
-        w.watch(r_new, &path, ResourceKind::File, ClassSet::CONTENT)
-            .expect("post-unwatch re-watch");
+        let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
+        assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-unwatch re-watch: {rewatch:?}");
 
         // Write to fire an event. Whether the wd is reused or fresh, the watcher's `by_wd[wd]` must
         // map to `r_new` (NOT r_old).
@@ -121,14 +124,15 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     // queued event on the old inode would land on r_new without the `draining_wds` filter. With it,
     // the event is dropped.
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("hot.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("hot.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     let r_old = sm.insert(());
-    w.watch(r_old, &path, ResourceKind::File, ClassSet::CONTENT).expect("initial watch");
+    let initial = w.watch(r_old, &path, ClassSet::CONTENT);
+    assert!(matches!(initial, WatchOutcome::Placed(_)), "initial watch: {initial:?}");
 
     // Queue an event on r_old's wd. Don't drain it.
     std::fs::write(&path, "queued-event").unwrap();
@@ -139,7 +143,8 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
 
     // Reattach a fresh ResourceId on the same path. The kernel may reuse r_old's wd here.
     let r_new = sm.insert(());
-    w.watch(r_new, &path, ResourceKind::File, ClassSet::CONTENT).expect("post-rm re-watch");
+    let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
+    assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-rm re-watch: {rewatch:?}");
 
     // Drain pending events. The pre-rm queued event must NOT surface as `r_new`'s `ContentChanged`.
     // The `IN_IGNORED` for r_old's wd will also be in the queue — the watcher consumes it and clears

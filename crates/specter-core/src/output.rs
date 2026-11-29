@@ -333,7 +333,7 @@ mod tests {
         out.watch_ops.push(WatchOp::Watch {
             resource: r1,
             path: Arc::from(std::path::Path::new("/x")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
         out.watch_ops.push(WatchOp::Unwatch { resource: r2 });
@@ -437,7 +437,7 @@ mod tests {
         later.watch_ops.push(WatchOp::Watch {
             resource: r2,
             path: Arc::from(std::path::Path::new("/x")),
-            kind: ResourceKind::Unknown,
+            asker: None,
             events: ClassSet::EMPTY,
         });
         later.watch_ops.push(WatchOp::Unwatch { resource: r1 });

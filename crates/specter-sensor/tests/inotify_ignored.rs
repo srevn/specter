@@ -29,9 +29,10 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -100,7 +101,7 @@ fn drain_for(w: &mut InotifyWatcher, dur: Duration) {
 #[test]
 fn delete_self_then_in_ignored_clears_per_resource_state() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("vanishing.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("vanishing.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
@@ -108,7 +109,8 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
     let r = sm.insert(());
 
     // EMPTY events suffice: `IN_DELETE_SELF` is in the identity floor.
-    w.watch(r, &path, ResourceKind::File, ClassSet::EMPTY).unwrap();
+    let first = w.watch(r, &path, ClassSet::EMPTY);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
 
     // Delete the file. The kernel queues `IN_DELETE_SELF` then `IN_IGNORED` on the wd in FIFO order.
     std::fs::remove_file(&path).unwrap();
@@ -127,8 +129,11 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
     // anew. A subsequent write must fire `ContentChanged`, proving the cleanup left no stale state
     // behind.
     std::fs::write(&path, "y").unwrap();
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT)
-        .expect("post-spontaneous-reap watch must succeed via fresh-watch path");
+    let rewatch = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(
+        matches!(rewatch, WatchOutcome::Placed(_)),
+        "post-spontaneous-reap watch must succeed via fresh-watch path: {rewatch:?}"
+    );
 
     std::fs::write(&path, "z").unwrap();
     let post = drain_until(
@@ -152,8 +157,8 @@ fn unwatch_then_redrain_clears_draining_flag() {
     // equivalent: after the drain, the same ResourceId can be watched again at a fresh path without
     // conflict.
     let tmp = TempDir::new().unwrap();
-    let p1 = tmp.path().join("a.txt");
-    let p2 = tmp.path().join("b.txt");
+    let p1: Arc<Path> = Arc::from(tmp.path().join("a.txt"));
+    let p2: Arc<Path> = Arc::from(tmp.path().join("b.txt"));
     std::fs::write(&p1, "x").unwrap();
     std::fs::write(&p2, "x").unwrap();
 
@@ -161,7 +166,8 @@ fn unwatch_then_redrain_clears_draining_flag() {
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    w.watch(r, &p1, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &p1, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     w.unwatch(r);
 
     // Allow the drain loop to consume the `IN_IGNORED` for the prior wd. A small deadline is enough;
@@ -171,7 +177,8 @@ fn unwatch_then_redrain_clears_draining_flag() {
     // Fresh watch on a different path. If draining state had leaked, the new wd would land in
     // `draining_wds` (silently dropping its events). This watch + write + drain proves the flag was
     // cleared.
-    w.watch(r, &p2, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let fresh = w.watch(r, &p2, ClassSet::CONTENT);
+    assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
     std::fs::write(&p2, "y").unwrap();
     let out = drain_until(
         &mut w,
@@ -212,9 +219,11 @@ fn a_record_queued_after_a_released_watchs_ignored_is_dropped() {
     let mut w = InotifyWatcher::new().unwrap();
     let mut slots = SlotMap::<ResourceId, ()>::with_key();
     let mut delivered = Vec::new();
+    let dir: Arc<Path> = Arc::from(tmp.path());
     for _ in 0..200 {
         let r = slots.insert(());
-        w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).unwrap();
+        let outcome = w.watch(r, &dir, ClassSet::STRUCTURE);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
         std::thread::sleep(Duration::from_micros(50));
         w.unwatch(r);
         let mut buf = Vec::new();

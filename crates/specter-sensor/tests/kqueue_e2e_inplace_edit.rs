@@ -20,9 +20,11 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -103,7 +105,7 @@ fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<WatcherEvent> {
 #[test]
 fn in_place_edit_fires_content_changed_on_per_file_fd() {
     let tmp = TempDir::new().unwrap();
-    let file_path = tmp.path().join("file.txt");
+    let file_path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&file_path, "v1").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
@@ -113,10 +115,17 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
     // file with CONTENT.
     let r_dir = sm.insert(());
     let r_file = sm.insert(());
-    w.watch(r_dir, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE)
-        .expect("watch dir with STRUCTURE");
-    w.watch(r_file, &file_path, ResourceKind::File, ClassSet::CONTENT)
-        .expect("watch file with CONTENT");
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let dir_watch = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    assert!(
+        matches!(dir_watch, WatchOutcome::Placed(_)),
+        "watch dir with STRUCTURE: {dir_watch:?}"
+    );
+    let file_watch = w.watch(r_file, &file_path, ClassSet::CONTENT);
+    assert!(
+        matches!(file_watch, WatchOutcome::Placed(_)),
+        "watch file with CONTENT: {file_watch:?}"
+    );
 
     // In-place edit. The shell's `>` redirect on macOS opens the existing file with O_TRUNC then
     // writes — same syscall pattern as `echo 'test' > file.txt`. Crucially this does NOT rename or
@@ -152,7 +161,9 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r_dir = sm.insert(());
-    w.watch(r_dir, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).expect("watch dir");
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
 
     // Drain any registration ack noise so the post-edit drain is clean.
     let _ = drain_for(&mut w, Duration::from_millis(100));

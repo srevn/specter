@@ -271,9 +271,9 @@ fn c10_a_create_in_a_directory_the_run_made_structure_only() {
             "
             4 idle
             3004 #1 held {a=1 trig=1} diff c:[trig]
-            4308 idle
-            end: idle; disk {a=1 out/{o1=1 x=1} trig=1}; view {a=1 out/{o1=1} trig=1}; reference \
-            {a=1 out/{o1=1} trig=1}
+            6312 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
+            7616 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }

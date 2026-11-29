@@ -276,7 +276,7 @@ fn h10_a_rotated_log_under_one_watch() {
 fn h10_a_rotated_log_under_two_watches_of_two_masks() {
     rotated([Watch::at("w").settle(500), Watch::at("w").named("per").per_file().settle(500)])
         .run()
-        .pins(per_watcher(
+        .pins(
             "
             4 w idle
             4 per idle
@@ -285,25 +285,9 @@ fn h10_a_rotated_log_under_two_watches_of_two_masks() {
             1804 w idle
             1804 per idle
             4002 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-            4002 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
             4304 w idle
-            4304 per idle
-            end w: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
-            {app.log=3 app.log.1=11}
-            end per: idle; disk {app.log=8 app.log.1=11}; view {app.log=3 app.log.1=11}; reference \
-            {app.log=3 app.log.1=11}
-            ",
-            "
-            4 w idle
-            4 per idle
-            1502 w #1 held {app.log=11} diff m:[app.log]
-            1502 per #1 held {app.log=11} per-file[app.log]
-            1804 w idle
-            1804 per idle
-            4002 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-            4002 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
-            4304 w idle
-            4304 per idle
+            4504 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
+            4806 per idle
             8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
             8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
             9004 w idle
@@ -311,7 +295,7 @@ fn h10_a_rotated_log_under_two_watches_of_two_masks() {
             end w: idle; view = disk; reference = disk
             end per: idle; view = disk; reference = disk
             ",
-        ));
+        );
 }
 
 #[test]

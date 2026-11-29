@@ -10,22 +10,22 @@
 //! probe cadence is an implementation detail; only the resulting registry is the contract.
 
 use specter_core::testkit::{
-    anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program, file_leaf,
-    leaf, proven, uncovered,
+    MockSensor, anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program,
+    file_leaf, leaf, proven, uncovered,
 };
 use specter_core::{
     ActiveBurst, ChildEntry, ClassSet, ContribKey, DetachReason, Diagnostic, DirChild, DirSnapshot,
     EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input,
     MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId,
     ProfileState, ProofAuthority, Resource, ResourceId, ResourceKind, SpawnSpec, StepOutput,
-    SubAttachAnchor, SubId, SubtreeScan, TimerKind, WatchOp,
+    SubAttachAnchor, SubId, SubtreeScan, TimerKind, WatchFailure, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, attach, attach_discovery, attach_discovery_returning,
     attach_request, complete_effect_to_rebasing, descent_advance, discovery_req, drain_due,
     fire_standard_once, is_draining, last_probe_path, minted_subs_of, pid_of, pre_place_dir,
-    respond_anchor_file, seed_to_idle, seed_to_idle_with, watch_op_rejected_input,
+    respond_anchor_file, seed_to_idle, seed_to_idle_with,
 };
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -1239,10 +1239,10 @@ fn a_mint_at_a_slot_a_watch_rejection_vacated_founds_its_profile_kinded() {
     settle_minted_seeds(&mut e, alpha, now);
     let a = e.tree().lookup(Some(data), "a").expect("a slot");
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(watch_op_rejected_input(a), t1);
+    let _ = e.step(MockSensor::refused(a, WatchFailure::Pressure { errno: 24 }), t1);
     assert_eq!(
-        e.tree().get(a).map(Resource::kind_raw),
-        Some(ResourceKind::Unknown),
+        e.tree().get(a).map(Resource::kind),
+        Some(None),
         "premise: the rejection leaves the slot unkinded",
     );
 

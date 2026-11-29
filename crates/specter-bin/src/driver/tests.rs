@@ -26,9 +26,9 @@ use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf};
 use specter_core::{
-    ClassSet, Diagnostic, EffectOp, EntryKind, FsEvent, Input, ProbeOp, ProbeOutcome,
-    ProbeResponse, ProfileId, ResourceId, StateLabel, StepOutput, Sub, SubAttachAnchor, SubId,
-    SubtreeScan, WatchFailure, WatchOp,
+    ClassSet, Diagnostic, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity, Input, ProbeOp,
+    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
+    StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -39,9 +39,9 @@ use specter_sensor::testkit::{MockFsWatcher, MockProber};
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ============================================================
 // Fixtures + rig
@@ -1746,9 +1746,19 @@ fn forward_dispatches_cancel_before_submit_on_effects_tx() {
 // forward: a full effects channel
 // ============================================================
 
+/// What a bind stats of a file the fixtures read as `inode`: no bytes, stamped at the epoch.
+fn read_file(inode: u64) -> EntryStat {
+    EntryStat::File {
+        fs_id: FsIdentity::synthetic(inode, 0),
+        stamp: Stamp::synthetic(0, UNIX_EPOCH),
+    }
+}
+
 /// A watch at a pre-placed `/w`, seeded, then fired by an event: its Profile, the fire's output not
 /// yet forwarded, and the fire's instant, which its gate's deadline follows by four `max_settle`.
+/// The fire's read holds `a` as its verify found it, and so does the bind of `a`'s watch.
 fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
+    rig.driver.reactor.watcher_mut().serve("/w/a", read_file(2));
     let engine = &mut rig.driver.engine;
     let anchor = pre_place_dir(engine, &["w"]);
     let (_, pid, seeded) = attach_seeded(
@@ -1934,6 +1944,42 @@ fn a_refused_anchors_walk_is_never_submitted() {
     let _ = rig.driver.begin_shutdown();
 }
 
+/// A descent asks for its prefix's watch beside its walk there. The sensor finds nothing at the
+/// prefix: the answer is stepped in that forward and rewinds the descent before the walk leaves, so
+/// the walk the prober is handed is the parent's.
+#[test]
+fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let now = Instant::now();
+    let engine = &mut rig.driver.engine;
+    let _ = pre_place_dir(engine, &["w"]);
+    let (_, pid, attach) = attach_returning(
+        engine,
+        "a",
+        SubAttachAnchor::Path(PathBuf::from("/w/a")),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
+    rig.driver.reactor.watcher_mut().answer_next_watch(WatchOutcome::Vanished);
+
+    assert_eq!(rig.driver.forward(attach, now), ControlFlow::Continue(()));
+
+    let walks = rig.prober.take_submitted();
+    assert!(
+        matches!(
+            walks.as_slice(),
+            [ProbeRequest::Descent { target_path, segment, .. }]
+                if target_path.as_ref() == Path::new("/") && segment == "w"
+        ),
+        "one walk, at the parent: {walks:?}",
+    );
+    assert_eq!(label(&rig, pid), StateLabel::Pending);
+    let _ = rig.driver.begin_shutdown();
+}
+
 /// An outer watch's first read widens what an inner watch's anchor and one of its files are watched
 /// for, in one batch; the sensor refuses the anchor's. Its answer parks the inner watch, which lets
 /// its claim on the file go: that narrowing lands after the batch's widening of the same file, so
@@ -1979,7 +2025,9 @@ fn an_answers_release_lands_after_the_op_of_its_batch_it_narrows() {
     );
     let asked: Vec<ResourceId> = first_read.watch_ops.iter().map(WatchOp::resource).collect();
     assert_eq!(asked, [w, f], "the batch widens the inner anchor, then its file");
-    rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
+    let watcher = rig.driver.reactor.watcher_mut();
+    watcher.fail_next_watch(WatchFailure::Pressure { errno: 24 });
+    watcher.serve("/p/w/f", read_file(7));
 
     assert_eq!(rig.driver.forward(first_read, now), ControlFlow::Continue(()));
     assert_eq!(label(&rig, inner), StateLabel::Parked);

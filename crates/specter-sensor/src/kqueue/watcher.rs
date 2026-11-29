@@ -5,34 +5,28 @@
 //! edge-triggered readiness; `drain_ready` is non-blocking and drains the kqueue to empty on every
 //! call (satisfying the edge-triggered contract without caller discipline).
 //!
+//! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a name whose
+//! object is replaced keeps its old descriptor until the slot is bound again, so a bind first asks
+//! whether the name still holds the object the slot's descriptor is on ([`KqueueWatcher::bind`]).
+//!
 //! # Drop semantics
 //!
 //! Default field-order drop:
-//! - `by_resource` drops every [`KqueueEntry`] — the contained [`OwnedFd`] closes and the kernel
-//!   removes its vnode registration on close; the `fflags` and `kind` bookkeeping drops alongside.
+//! - `by_resource` drops every [`KqueueEntry`] — the contained [`File`] closes and the kernel removes
+//!   its vnode registration on close.
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
-//!
-//! # Per-resource entry cache
-//!
-//! Each entry caches `(fd, fflags, kind)`: the watched fd, the post-translation kqueue fflags last
-//! installed via `EV_ADD`, and the fstat-verified inode shape from fresh-watch time. The triple is
-//! stored as a single struct (not three parallel maps keyed by `ResourceId`) so every install path
-//! writes it atomically and every teardown clears it atomically. Mirror of inotify's `InotifyEntry
-//! { wd, mask, kind }`.
-//!
-//! The engine emits `WatchOp::Watch` whenever `Resource.events_union` changes, not only on the 0→1
-//! refcount edge. A re-`watch()` with an unchanged mask skips the syscall entirely; a re-`watch()`
-//! with a widened/narrowed mask re-registers via `EV_ADD` (which overwrites the prior fflags) without
-//! closing or reopening the fd. The cache is invalidated only on `unwatch` (the engine-side `Unwatch`
-//! op, sourced from `sub_watch`'s non-empty → empty edge or `Tree::vacate`'s terminus emission).
 
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
+use crate::{
+    FsWatcher, UNWATCHABLE_KIND, WatchFailure, WatchFailureExt, WatcherEvent, kind_of, unbound,
+};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, ResourceId, ResourceKind};
+use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, ResourceKind, WatchOutcome};
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Maximum events drained per `kevent` syscall. Excess sit in the kernel queue until the next
 /// iteration of the drain-to-empty loop inside `drain_ready`. 64 mirrors notify-rs and is well above
@@ -41,45 +35,23 @@ const EVENT_BATCH: usize = 64;
 
 #[derive(Debug)]
 pub struct KqueueWatcher {
-    /// `ResourceId → (fd, fflags, kind)`. Populated by `watch()` on successful install, cleared by
-    /// `unwatch()`. The fflags cache lets a re-`watch()` skip the syscall when the install mask is
-    /// unchanged; the kind cache is consumed by `normalize::kevent_to_fs_event` for File-vs-Dir
-    /// disambiguation. See [`KqueueEntry`] for the field-level lifecycle.
+    /// `ResourceId → KqueueEntry`: the slot's descriptor and what it is registered for.
     by_resource: SecondaryMap<ResourceId, KqueueEntry>,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
     kq: OwnedFd,
 }
 
-/// Per-resource cached install state — the `(fd, fflags, kind)` triple installed at fresh-watch time.
-///
-/// - `fd` is the watched [`OwnedFd`]. The kernel keys the vnode registration off the fd; closing
-///   the fd auto-removes the registration. Held for the entry's lifetime — kqueue's re-watch never
-///   reopens (the fd is inode-bound, so the cached `kind` cannot become stale relative to the
-///   kernel-side registration).
-/// - `fflags` is the post-translation kqueue mask last passed to `EV_ADD`. A re-`watch()` recomputes
-///   from the user's `events` set and the cached kind; an unchanged mask short-circuits without a
-///   syscall — `EV_ADD` is idempotent in mask, so the kernel would produce the same registration.
-/// - `kind` is the fstat-verified inode shape at fresh-watch time, closing the TOCTOU window between
-///   the engine's `WatchOp::Watch.kind` and the kernel's path-resolution at install time. Invariant
-///   for the entry's lifetime — the fd is inode-bound (open() resolves the path once); an inode swap
-///   at the path surfaces as `NOTE_DELETE` / `NOTE_RENAME` on the original fd, the engine reseeds
-///   via `Unwatch` (which drops the entry; fd close auto-removes the kernel-side registration)
-///   followed by a fresh `Watch` against the new inode. Consumed by
-///   [`crate::kqueue::normalize::kevent_to_fs_event`] to disambiguate `NOTE_WRITE` / `NOTE_LINK` on
-///   Dir vs File, and by `translate::class_set_to_fflags` to compute the per-FD mask.
-///
-/// Stored as a single struct so the triple is atomic: every install path writes all three fields
-/// together, every teardown clears them together. Mirror of inotify's `InotifyEntry { wd, mask, kind
-/// }`.
-///
-/// `OwnedFd` is not `Copy`, so the entry isn't either — callers that need to read `fflags` / `kind`
-/// while preserving the fd hold the entry by reference.
+/// A slot's watch: the descriptor the kernel's vnode registration hangs off (closing it removes the
+/// registration), the fflags last passed to `EV_ADD`, and the object's kind and identity as the stat
+/// that followed its registration saw them. The descriptor is bound to that object, so neither can
+/// go stale while the entry lives.
 #[derive(Debug)]
 struct KqueueEntry {
-    fd: OwnedFd,
+    file: File,
     fflags: u32,
     kind: ResourceKind,
+    id: FsIdentity,
 }
 
 impl KqueueWatcher {
@@ -90,132 +62,55 @@ impl KqueueWatcher {
         Ok(Self { by_resource: SecondaryMap::new(), kq })
     }
 
-    /// Internal `watch` body — dispatches by entry presence. The trait wrapper maps the inner
-    /// `io::Error` set into a typed [`WatchFailure`] at the boundary so `?` propagation stays uniform
-    /// across the open / stat / register chain.
-    ///
-    /// - `by_resource[r]` populated → [`Self::rewatch_inner`] (re-register via `EV_ADD` on the cached
-    ///   fd; no reopen).
-    /// - `by_resource[r]` empty → [`Self::fresh_watch_inner`] (open + fstat verify + register).
-    ///
-    /// The engine-supplied `kind` is structurally irrelevant on rewatch (the cached kind is the
-    /// authoritative value; the fd is inode-bound so the kind cannot become stale relative to the
-    /// kernel-side registration). The split makes this explicit at the call boundary —
-    /// [`Self::rewatch_inner`] does not take `kind` or `path` (it reuses the cached fd).
-    fn watch_inner(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> io::Result<()> {
-        if self.by_resource.contains_key(r) {
-            self.rewatch_inner(r, events)
-        } else {
-            self.fresh_watch_inner(r, path, kind, events)
+    /// Put `r`'s watch on what `path` names. Where the slot holds a descriptor, the name is looked
+    /// at first: on the object the descriptor is on, the watch is kept, and registered again only
+    /// where its fflags moved. Otherwise the name's object is opened and registered, and a descriptor
+    /// the slot held is let go for it. Where a call fails, the slot keeps the watch it held, and a
+    /// new descriptor closes.
+    fn bind(&mut self, r: ResourceId, path: &Path, events: ClassSet) -> io::Result<WatchOutcome> {
+        if let Some(held) = self.by_resource.get_mut(r)
+            && FsIdentity::from_metadata(&std::fs::symlink_metadata(path)?) == held.id
+        {
+            let fflags = translate::class_set_to_fflags(events, held.kind);
+            if fflags != held.fflags {
+                ffi::register_vnode(&self.kq, held.file.as_fd(), r.data().as_ffi(), fflags)?;
+                held.fflags = fflags;
+            }
+            return Ok(EntryStat::from_metadata(&held.file.metadata()?)
+                .map_or(UNWATCHABLE_KIND, WatchOutcome::Kept));
         }
-    }
-
-    /// Re-register `r`'s entry via `EV_ADD` on the cached fd. Engine triggers this when
-    /// `Resource.events_union` changes at non-zero refcount.
-    ///
-    /// The cached fflags short-circuit when the install mask is unchanged. On a changed mask, the
-    /// watcher re-registers via `EV_ADD` (which overwrites the prior fflags) without closing or
-    /// reopening the fd — kqueue's vnode registration is fd-bound, so the cached kind is invariant
-    /// and `path` is unused on this path.
-    ///
-    /// # Precondition
-    ///
-    /// `by_resource[r]` must be populated. The dispatcher [`Self::watch_inner`] enforces this;
-    /// calling this directly with an empty entry panics.
-    fn rewatch_inner(&mut self, r: ResourceId, events: ClassSet) -> io::Result<()> {
-        let prior = self.by_resource.get(r).expect("rewatch_inner invoked without existing entry");
-        let cached_kind = prior.kind;
-        let cached_fflags = prior.fflags;
-        let install_fflags = translate::class_set_to_fflags(events, cached_kind);
-        if install_fflags == cached_fflags {
-            tracing::trace!(
-                ?r,
-                ?events,
-                fflags = format_args!("{cached_fflags:#x}"),
-                "kqueue re-watch noop (mask unchanged)"
-            );
-            return Ok(());
-        }
-        ffi::register_vnode(&self.kq, &prior.fd, r.data().as_ffi(), install_fflags)?;
-        // NLL: `prior`'s immutable borrow ends here — its final use was `&prior.fd` above. Now safe
-        // to mutate.
-        self.by_resource.get_mut(r).expect("entry was just observed via `get`").fflags =
-            install_fflags;
-        tracing::debug!(
-            ?r,
-            ?events,
-            old_fflags = format_args!("{cached_fflags:#x}"),
-            new_fflags = format_args!("{install_fflags:#x}"),
-            "kqueue re-register (mask changed)"
-        );
-        Ok(())
-    }
-
-    /// First-install for `r` on the 0→1 `watch_demand` edge.
-    ///
-    /// Five steps; each failure drops anything earlier (the [`OwnedFd`] auto-closes) so a
-    /// partially-failed `watch` leaves zero state:
-    ///
-    /// 1. Open the path.
-    /// 2. Stat the fd and verify against the engine's expected kind.
-    /// 3. Translate to kqueue fflags.
-    /// 4. Register via `EV_ADD`.
-    /// 5. Insert the entry.
-    ///
-    /// # Precondition
-    ///
-    /// `by_resource[r]` must be empty. The dispatcher [`Self::watch_inner`] enforces this.
-    fn fresh_watch_inner(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> io::Result<()> {
-        let fd = ffi::open_for_watch(path)?;
-        let observed_kind = ffi::stat_kind(&fd)?;
-        if !kind.matches_or_unknown(observed_kind) {
-            tracing::warn!(
-                ?r,
-                ?path,
-                expected = ?kind,
-                observed = ?observed_kind,
-                "kqueue watch kind mismatch — engine expected != fstat",
-            );
-            // ENOTDIR is the canonical "kind disagreement" signal both kqueue and inotify use; the
-            // trait wrapper classifies it as `WatchFailure::Resource` so the engine routes through
-            // the path-fatal recovery channel.
-            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
-        }
-        let install_fflags = translate::class_set_to_fflags(events, observed_kind);
-        ffi::register_vnode(&self.kq, &fd, r.data().as_ffi(), install_fflags)?;
-        // Commit the (fd, fflags, kind) triple atomically. The fd moves into the entry; subsequent
-        // `register_vnode` calls on re-watch reuse `&prior.fd`.
-        self.by_resource.insert(r, KqueueEntry { fd, fflags: install_fflags, kind: observed_kind });
+        let file = File::from(ffi::open_for_watch(path)?);
+        // The open is non-blocking, so a FIFO it reaches does not wait for a writer; closing it here
+        // keeps the daemon no reader of it.
+        let Some(kind) = EntryStat::from_metadata(&file.metadata()?).map(kind_of) else {
+            return Ok(UNWATCHABLE_KIND);
+        };
+        let fflags = translate::class_set_to_fflags(events, kind);
+        ffi::register_vnode(&self.kq, file.as_fd(), r.data().as_ffi(), fflags)?;
+        let Some(stat) = EntryStat::from_metadata(&file.metadata()?) else {
+            return Ok(UNWATCHABLE_KIND);
+        };
         tracing::debug!(
             ?r,
             ?path,
-            kind = ?observed_kind,
+            ?kind,
             ?events,
-            fflags = format_args!("{install_fflags:#x}"),
+            fflags = format_args!("{fflags:#x}"),
             "kqueue watch"
         );
-        Ok(())
+        self.by_resource.insert(r, KqueueEntry { file, fflags, kind, id: stat.fs_id() });
+        Ok(WatchOutcome::Placed(stat))
     }
 }
 
 impl FsWatcher for KqueueWatcher {
-    /// Trait wrapper around `Self::watch_inner`: classifies the inner `io::Error` into a typed
-    /// [`WatchFailure`] at the boundary so the engine demuxes on the variant rather than on raw errno
-    /// values.
-    fn watch(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> Result<(), WatchFailure> {
-        self.watch_inner(r, path, kind, events).map_err(|e| WatchFailure::from_io(&e))
+    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.bind(r, path, events).unwrap_or_else(|e| unbound(&e))
     }
 
     fn unwatch(&mut self, r: ResourceId) {
-        // Drop the entry — `OwnedFd`'s `Drop` closes the fd, and the kernel auto-removes the vnode
-        // registration as the fd closes. The `(fd, fflags, kind)` triple lives in one struct, so a
-        // single `remove(r)` covers all three pieces. Idempotent on stale ids.
+        // Dropping the entry closes its descriptor, and the kernel removes the vnode registration
+        // as it closes. Idempotent on stale ids.
         let removed = self.by_resource.remove(r).is_some();
         tracing::debug!(?r, removed, "kqueue unwatch");
     }

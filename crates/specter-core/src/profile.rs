@@ -2186,8 +2186,8 @@ pub enum TimerKind {
 ///
 /// Two-state machine:
 /// - [`Self::None`] — Profile holds no anchor contribution. Reachable when the Profile is `Pending`
-///   (descent prefix carries the STRUCTURE watch instead), `Purged` (`Input::WatchOpRejected` clamped
-///   the slot), or freshly constructed pre-attach.
+///   (descent prefix carries the STRUCTURE watch instead), `Purged` (a refused watch op vacated the
+///   slot), or freshly constructed pre-attach.
 /// - [`Self::Held`] — Profile contributes `+1` (at its `events` mask) to its anchor's `watch_demand`.
 ///   Set with that contribution by `Engine::install_anchor_claim` when the anchor goes live (an
 ///   immediate attach, a descent's terminus); cleared with it on the matching decrement (anchor
@@ -2400,8 +2400,8 @@ struct TreeContributions {
     /// Cached parent Resource carrying this Profile's `ContribKey::ProfileParent` STRUCTURE
     /// contribution. `None` when the anchor is itself a Tree root (root rename detection then
     /// unavailable). Also the anchor-loss recovery channel — deliberately preserved across
-    /// `discard_anchor_state`; released only by reap / `WatchOpRejected` purge. A stale cache here
-    /// leaks the old parent's `+1`.
+    /// `discard_anchor_state`; released only by reap / a refused watch op's purge. A stale cache
+    /// here leaks the old parent's `+1`.
     watch_root_parent: Option<ResourceId>,
 }
 

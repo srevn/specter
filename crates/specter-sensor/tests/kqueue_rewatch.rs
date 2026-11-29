@@ -1,20 +1,21 @@
-//! Re-registration on mask change — the per-entry `KqueueEntry.fflags` cache +
-//! `EV_ADD`-overwrites-fflags semantics.
+//! A slot asked again: [`KqueueWatcher::watch`] on a resource that already holds a descriptor.
 //!
-//! These tests exercise [`KqueueWatcher::watch`]'s re-watch path: a second `watch()` call on a
-//! resource that already holds an entry. The watcher diffs the cached fflags against the translator's
-//! output for the new `(events, kind)` and re-registers via `EV_ADD` when they differ. macOS /
-//! FreeBSD only.
+//! The watcher looks at the name first. On the object its descriptor is on, it diffs the cached
+//! fflags against the translator's output for the new `(events, kind)` and re-registers via `EV_ADD`
+//! when they differ; on another object it places a new watch, and where nothing is it keeps the
+//! descriptor it held. macOS / FreeBSD only.
 
 #![cfg(any(target_os = "macos", target_os = "freebsd"))]
 
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -99,7 +100,7 @@ fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)>
 #[test]
 fn rewatch_with_widened_mask_delivers_new_classes() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
@@ -108,7 +109,8 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
 
     // First registration: CONTENT only. NOTE_ATTRIB is NOT installed, so chmod must not fire
     // MetadataChanged.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
 
     // Drain any pending registration acks / spurious events.
     let _ = drain_for(&mut w, Duration::from_millis(100));
@@ -125,7 +127,8 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
 
     // Re-register with widened mask. Same path, same resource — the watcher takes the re-watch path,
     // diffs cached fflags vs new, and re-registers via EV_ADD with NOTE_ATTRIB now in the mask.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT | ClassSet::METADATA).unwrap();
+    let widened = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    assert!(matches!(widened, WatchOutcome::Kept(_)), "{widened:?}");
 
     // Now chmod fires MetadataChanged.
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -156,7 +159,9 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     let r = sm.insert(());
 
     // First: STRUCTURE | METADATA on the dir.
-    w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE | ClassSet::METADATA).unwrap();
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let first = w.watch(r, &dir, ClassSet::STRUCTURE | ClassSet::METADATA);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     // Verify METADATA is currently registered: chmod fires.
@@ -174,7 +179,8 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     );
 
     // Narrow to STRUCTURE only. Re-watch path: re-registers without NOTE_ATTRIB.
-    w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).unwrap();
+    let narrowed = w.watch(r, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(narrowed, WatchOutcome::Kept(_)), "{narrowed:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     // chmod again — must NOT fire MetadataChanged anymore.
@@ -202,23 +208,22 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     drop(w);
 }
 
-/// Re-watch with the same mask is a no-op — the watcher's cache catches it and skips the syscall.
-/// Observationally: the fd's behavior is unchanged. We exercise this by checking that a normal write
-/// still fires `ContentChanged` after a same-mask re-watch (i.e., re-watching didn't accidentally
-/// clear the fflags).
+/// Re-watch with the same mask keeps the watch and registers nothing again: a normal write still
+/// fires `ContentChanged` after it (re-watching did not clear the fflags).
 #[test]
 fn rewatch_with_same_mask_preserves_registration() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
-    // Same mask twice: hits the cache-diff `noop` branch.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
+    let again = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(again, WatchOutcome::Kept(_)), "{again:?}");
 
     std::fs::write(&path, "y").unwrap();
     let out = drain_until(
@@ -239,18 +244,20 @@ fn rewatch_with_same_mask_preserves_registration() {
 #[test]
 fn unwatch_then_watch_starts_fresh() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     w.unwatch(r);
     // Fresh watch (FD reopened, cache repopulated). Observable check: a subsequent write fires
     // ContentChanged normally.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let fresh = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
 
     std::fs::write(&path, "y").unwrap();
     let out = drain_until(
@@ -264,4 +271,69 @@ fn unwatch_then_watch_starts_fresh() {
     );
 
     drop(w);
+}
+
+/// A slot asked again after its object was replaced at its name is placed on the new object, and
+/// lets the old descriptor go: a write to the old object under its new name reaches the slot no more,
+/// and one to the new object does.
+#[test]
+fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
+    let tmp = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(tmp.path().join("app.log"));
+    let rotated = tmp.path().join("app.log.1");
+    std::fs::write(&path, "x").unwrap();
+
+    let mut w = KqueueWatcher::new().unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let r = sm.insert(());
+
+    let WatchOutcome::Placed(old) = w.watch(r, &path, ClassSet::CONTENT) else {
+        panic!("a fresh slot is placed");
+    };
+    std::fs::rename(&path, &rotated).unwrap();
+    std::fs::write(&path, "y").unwrap();
+    let again = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(
+        matches!(again, WatchOutcome::Placed(new) if new.fs_id() != old.fs_id()),
+        "placed on the new object: {again:?}",
+    );
+
+    std::fs::write(&rotated, "z").unwrap();
+    let old_object = drain_for(&mut w, Duration::from_millis(300));
+    assert!(old_object.is_empty(), "the old descriptor is let go: {old_object:?}");
+    std::fs::write(&path, "w").unwrap();
+    let new_object = drain_until(
+        &mut w,
+        |(rid, e)| *rid == r && *e == FsEvent::ContentChanged,
+        Duration::from_secs(2),
+    );
+    assert!(
+        new_object.iter().any(|(rid, e)| *rid == r && *e == FsEvent::ContentChanged),
+        "the new object is watched: {new_object:?}",
+    );
+}
+
+/// A slot asked again where nothing is at its name answers so, and keeps its descriptor: the
+/// removal's note, queued on it before the ask, is still drained after it.
+#[test]
+fn a_slot_asked_where_nothing_is_keeps_its_descriptor() {
+    let tmp = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    std::fs::write(&path, "x").unwrap();
+
+    let mut w = KqueueWatcher::new().unwrap();
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let r = sm.insert(());
+
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(w.watch(r, &path, ClassSet::CONTENT), WatchOutcome::Vanished);
+
+    let out =
+        drain_until(&mut w, |(rid, e)| *rid == r && *e == FsEvent::Removed, Duration::from_secs(2));
+    assert!(
+        out.iter().any(|(rid, e)| *rid == r && *e == FsEvent::Removed),
+        "the removal's note is still drained: {out:?}",
+    );
 }

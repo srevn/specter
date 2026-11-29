@@ -15,10 +15,13 @@
 // outside an FFI-only module: a test helper, or a fixture of `testkit::kernel`.
 #![warn(unsafe_code)]
 
-use specter_core::{ClassSet, FsEvent, ProbeRequest, ProfileId, ResourceId, ResourceKind};
+use specter_core::{
+    ClassSet, EntryStat, FsEvent, ProbeRequest, ProfileId, ResourceId, ResourceKind, WatchOutcome,
+};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::Arc;
 
 // Re-exported alongside the trait so the bin can name `WatcherEvent` and its variant payloads
 // (`OverflowScope`, `WatchFailure`) via one crate path. `OverflowScope` lives in `core` because the
@@ -46,8 +49,8 @@ pub trait WatchFailureExt: Sized {
     /// / `open(O_EVTONLY)` / `kevent` / `read(inotify_fd)`). `ENOSPC` is interpreted as inotify
     /// watch-limit (`max_user_watches`) exhaustion and maps to [`WatchFailure::Pressure`]; passing
     /// an `io::Error` from a data-path syscall (where `ENOSPC` means "disk full") would misclassify
-    /// a real I/O fault as watch-pressure. Every backend call site honours this; the precondition
-    /// is the contract for any future caller.
+    /// a real I/O fault as watch-pressure. Absence is the install's to draw first: a call that found
+    /// nothing at the name answers [`WatchOutcome::Vanished`], no failure.
     fn from_io(e: &io::Error) -> Self;
 }
 
@@ -56,9 +59,34 @@ impl WatchFailureExt for WatchFailure {
         let errno = e.raw_os_error().unwrap_or(0);
         match errno {
             libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM => Self::Pressure { errno },
-            libc::ENOENT | libc::EACCES | libc::ELOOP | libc::ENOTDIR => Self::Resource { errno },
+            // A symlink refuses an `O_NOFOLLOW` open with `ELOOP`, and with `EMLINK` on FreeBSD.
+            libc::EACCES | libc::EPERM | libc::ELOOP | libc::EMLINK => Self::Unwatchable { errno },
             _ => Self::Invariant { errno },
         }
+    }
+}
+
+/// What a watch install answers where one of its calls failed with `e`: nothing at the name where
+/// the call found nothing there — no entry, or a component on the way that is no directory — else
+/// what the install met. The slot keeps whatever it held either way.
+pub(crate) fn unbound(e: &io::Error) -> WatchOutcome {
+    match e.raw_os_error() {
+        Some(libc::ENOENT | libc::ENOTDIR) => WatchOutcome::Vanished,
+        _ => WatchOutcome::Failed(WatchFailure::from_io(e)),
+    }
+}
+
+/// What a watch install answers where the name holds what no watch is put on: a symlink, or a special
+/// file — a watch on a FIFO is one of its readers, and one on a device runs its driver's `open`. No
+/// call failed, so the `errno` says what was refused: the operation is not supported.
+pub(crate) const UNWATCHABLE_KIND: WatchOutcome =
+    WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
+
+/// The slot kind of an object a watch is on, which is a regular file or a directory.
+pub(crate) const fn kind_of(stat: EntryStat) -> ResourceKind {
+    match stat {
+        EntryStat::File { .. } => ResourceKind::File,
+        EntryStat::Dir(_) => ResourceKind::Dir,
     }
 }
 
@@ -127,10 +155,10 @@ pub enum WatcherEvent {
 /// main thread and *moved* into the driver's `DriverHub` for the lifetime of the process. Once inside
 /// that owner, every call is on the same thread by construction — there is no internal
 /// synchronization. Blocking is the caller's responsibility: a reactor (mio::Poll, libc::poll, etc.)
-/// registers [`AsFd::as_fd`] in edge-triggered mode and invokes `drain_ready` only when the reactor
-/// reports the fd readable. The trait itself is non-blocking — there is no wake mechanism, no
-/// deadline, no internal block; cross-thread coordination lives in the reactor (e.g. `mio::Waker`),
-/// not on the watcher.
+/// registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready` on a watcher with
+/// nothing queued returns nothing, so a reactor may drain at every wake. The trait itself is
+/// non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
+/// coordination lives in the reactor (e.g. `mio::Waker`), not on the watcher.
 ///
 /// # `AsFd` contract
 ///
@@ -181,25 +209,13 @@ pub enum WatcherEvent {
 /// engine's `Settling` state already debounces by rescheduling on every event, so callers must not
 /// assume per-write delivery — only "at least one event when something changed."
 pub trait FsWatcher: Send + AsFd {
-    /// Install (or re-register) a watch. Returns a typed [`WatchFailure`] on rejection: backends
-    /// classify their kernel errno set (e.g. via [`WatchFailureExt::from_io`]) at the trait boundary,
-    /// and the engine demuxes on the variant rather than on raw errno values. The bin packages a
-    /// non-`Ok` return as `Input::WatchOpRejected { resource, failure }` for the engine, which clamps
-    /// `watch_demand` to zero and waits for the parent's next `StructureChanged` to retry.
-    ///
-    /// `kind` is the engine's authoritative classification of the slot (`File` / `Dir` / `Unknown`).
-    /// The watcher's fresh-watch path uses it as a verification step against the inode the freshly
-    /// opened fd resolved to: a kind disagreement maps to [`WatchFailure::Resource`] (`ENOTDIR` /
-    /// `EISDIR`) so the engine routes through the same path-fatal recovery channel. `Unknown` is a
-    /// wildcard — the watcher accepts whatever inode resolves and caches the observed kind for
-    /// downstream normalization. Re-watch paths reuse the cached kind and ignore this argument.
-    ///
-    /// `events` is the per-Resource event-class union. The watcher diffs it against the cached per-FD
-    /// mask and re-registers iff different; `ClassSet::EMPTY` degrades to identity-floor-only
-    /// delivery.
-    fn watch(
-        &mut self, r: ResourceId, path: &Path, kind: ResourceKind, events: ClassSet,
-    ) -> Result<(), WatchFailure>;
+    /// Put `r`'s watch on what `path` names, registered for `events` — the slot's class union;
+    /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found
+    /// ([`WatchOutcome`]): the slot's watch kept on the name's object, or placed on it, letting go
+    /// of one on an object the name no longer holds, each with the stat taken once the registration
+    /// stood; nothing at the name; or what the install met. On anything but a placed watch the slot
+    /// keeps exactly what it held.
+    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome;
 
     /// Remove a watch. Idempotent on stale ids. The sensor releases its kernel-level registration
     /// (kqueue: closes the watched fd; inotify: `inotify_rm_watch(wd)`) and clears every internal
@@ -441,8 +457,8 @@ pub fn default_config_watcher(path: &Path) -> io::Result<DefaultConfigWatcher> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProbeFailureExt, WatchFailureExt, uninterrupted};
-    use specter_core::{ProbeFailure, WatchFailure};
+    use super::{ProbeFailureExt, WatchFailureExt, unbound, uninterrupted};
+    use specter_core::{ProbeFailure, WatchFailure, WatchOutcome};
     use std::io;
 
     /// An interruption is no answer: the call is made again until it answers, and its answer is the
@@ -481,5 +497,19 @@ mod tests {
             WatchFailure::from_io(&io::Error::from_raw_os_error(libc::ENOMEM)),
             WatchFailure::Pressure { errno: libc::ENOMEM },
         );
+    }
+
+    /// An install that found nothing at its name answers so; one the name refused fails with what
+    /// it met.
+    #[test]
+    fn an_install_draws_absence_before_failure() {
+        let answer = |errno| unbound(&io::Error::from_raw_os_error(errno));
+        for errno in [libc::ENOENT, libc::ENOTDIR] {
+            assert_eq!(answer(errno), WatchOutcome::Vanished, "errno {errno}");
+        }
+        for errno in [libc::EACCES, libc::ELOOP, libc::EMLINK] {
+            let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno });
+            assert_eq!(answer(errno), refused, "errno {errno}");
+        }
     }
 }

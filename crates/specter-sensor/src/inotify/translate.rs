@@ -42,12 +42,8 @@
 //!
 //! ## Unknown kind
 //!
-//! [`ResourceKind::Unknown`] (defensive path; the engine has not yet classified the slot) collapses
-//! to `File` via [`ResourceKind::effective`] — single source of truth shared with the kqueue
-//! translator and the engine's entry filter. STRUCTURE on Unknown therefore registers no extra bits
-//! (Unknown ≡ File-shape; STRUCTURE is dir-only); CONTENT on Unknown registers the file bits. This
-//! branch is effectively dead in v1's flow (the watcher caches the observed kind from `fstat`), but
-//! kept as forward-compatible defence for the descent placeholder edge case.
+//! [`ResourceKind::Unknown`] collapses to `File` ([`ResourceKind::effective`]), as in the kqueue
+//! translator; no bind registers it, since a watch is put on a regular file or a directory alone.
 
 use libc::{
     IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_EXCL_UNLINK, IN_MODIFY,

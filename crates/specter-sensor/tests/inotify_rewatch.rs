@@ -2,11 +2,9 @@
 //! semantics (per `inotify(7)`: "If the pathname referred to by pathname is already being watched,
 //! then the existing watch is updated").
 //!
-//! These tests exercise [`InotifyWatcher::watch`]'s re-watch path: a second `watch()` call on a
-//! resource that already holds an entry. The watcher diffs the cached mask against the translator's
-//! output for the new `(events, kind)` and re-registers via `inotify_add_watch` when they differ;
-//! the unchanged-mask fast path skips the syscall entirely. Mirror of `kqueue_rewatch.rs`. Linux
-//! only.
+//! These tests exercise [`InotifyWatcher::watch`] on a resource that already holds a watch: the add
+//! hands back the slot's own descriptor, the watch is kept, and its mask is the new one. Mirror of
+//! `kqueue_rewatch.rs`. Linux only.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
 // allocation across drain-loop iterations.
@@ -16,10 +14,12 @@
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, ResourceKind};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -98,7 +98,7 @@ fn drain_for(w: &mut InotifyWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)
 #[test]
 fn rewatch_with_widened_mask_delivers_new_classes() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
@@ -107,7 +107,8 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
 
     // First registration: CONTENT only. `IN_ATTRIB` is not installed, so chmod must not fire
     // `MetadataChanged`.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
 
     // Drain any pending registration acks / spurious events.
     let _ = drain_for(&mut w, Duration::from_millis(100));
@@ -126,7 +127,8 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     // diffs cached mask vs new, and re-registers via `inotify_add_watch` with `IN_ATTRIB` now in
     // the mask. The kernel's "replace mask" semantics return the same wd for the same inode, so
     // `wd == prior.wd` and the inode-swap branch does not fire.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT | ClassSet::METADATA).unwrap();
+    let widened = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    assert!(matches!(widened, WatchOutcome::Kept(_)), "{widened:?}");
 
     // Now chmod fires `MetadataChanged`.
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -157,7 +159,9 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     let r = sm.insert(());
 
     // First: STRUCTURE | METADATA on the dir.
-    w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE | ClassSet::METADATA).unwrap();
+    let dir: Arc<Path> = Arc::from(tmp.path());
+    let first = w.watch(r, &dir, ClassSet::STRUCTURE | ClassSet::METADATA);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     // Verify METADATA is currently registered: chmod fires.
@@ -175,7 +179,8 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     );
 
     // Narrow to STRUCTURE only. Re-watch path: re-registers without `IN_ATTRIB`.
-    w.watch(r, tmp.path(), ResourceKind::Dir, ClassSet::STRUCTURE).unwrap();
+    let narrowed = w.watch(r, &dir, ClassSet::STRUCTURE);
+    assert!(matches!(narrowed, WatchOutcome::Kept(_)), "{narrowed:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     // chmod again — must NOT fire MetadataChanged anymore.
@@ -203,23 +208,22 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     drop(w);
 }
 
-/// Re-watch with the same mask is a no-op — the watcher's cache catches it and skips the syscall.
-/// Observationally: the inode's behavior is unchanged. We exercise this by checking that a normal
-/// write still fires `ContentChanged` after a same-mask re-watch (i.e., re-watching didn't
-/// accidentally clear the mask).
+/// Re-watch with the same mask keeps the watch as it was: a normal write still fires `ContentChanged`
+/// after it (re-watching did not clear the mask).
 #[test]
 fn rewatch_with_same_mask_preserves_registration() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
-    // Same mask twice: hits the cache-diff `noop` branch.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
+    let again = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(again, WatchOutcome::Kept(_)), "{again:?}");
 
     std::fs::write(&path, "y").unwrap();
     let out = drain_until(
@@ -235,95 +239,25 @@ fn rewatch_with_same_mask_preserves_registration() {
     drop(w);
 }
 
-/// Slow-path rewatch over a `cached_kind == Unknown` entry must derive the install mask from the
-/// *observed* inode shape, not from the stale Unknown cache. Regression guard.
-///
-/// Setup mirrors the failing lifecycle: fresh-watch a Unix domain socket (`fstat` collapses non-Dir
-/// / non-regular kinds to `Unknown`), unlink + recreate a Dir at the same path *without* an
-/// intervening drain so `by_resource[r]` keeps its Unknown cache, then rewatch with events that force
-/// `compute_install_mask` to differ under `cached_kind = Unknown`. The broken behaviour collapses
-/// `STRUCTURE | METADATA × Unknown` to File-shape (`effective = File` drops STRUCTURE; only
-/// `IN_ATTRIB` is added) and installs that on the Dir — silently dropping `IN_CREATE | IN_DELETE |
-/// IN_MOVED_*`. The fix reopens + fstats first, derives the mask from `observed = Dir`, and installs
-/// `IN_CREATE` etc., so a child file create fires `StructureChanged` on `r`.
-#[test]
-fn rewatch_after_unknown_cache_with_kind_flip_installs_observed_mask() {
-    use std::os::unix::net::UnixListener;
-
-    let tmp = TempDir::new().unwrap();
-    let anchor = tmp.path().join("anchor");
-
-    // Bind a Unix domain socket at `anchor`. The fstat of an `O_PATH` fd over a socket inode returns
-    // `Unknown` (S_IFSOCK is neither S_IFDIR nor S_IFREG), so the watcher caches `kind = Unknown`
-    // on commit.
-    let listener = UnixListener::bind(&anchor).expect("bind unix socket");
-
-    let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
-
-    // Engine kind is also `Unknown` (descent-placeholder default for an unprobed slot);
-    // `ClassSet::EMPTY` keeps the prior mask at identity-floor + defence so the rewatch step is
-    // guaranteed to change the mask.
-    w.watch(r, &anchor, ResourceKind::Unknown, ClassSet::EMPTY)
-        .expect("fresh-watch on socket should succeed under Unknown wildcard");
-
-    // Replace the socket with a directory at the same path. Dropping the listener closes its socket
-    // fd; `remove_file` unlinks the inode (kernel queues IN_DELETE_SELF + IN_IGNORED on the prior
-    // wd); `create_dir` installs a fresh Dir inode at `anchor`.
-    //
-    // No `drain_ready` between these steps and the rewatch below — draining would consume the
-    // IN_IGNORED, the `IN_IGNORED` arm in `drain_ready` would clear `by_resource[r]`, and the next
-    // watch would route through fresh-watch (not rewatch). The bug only bites when rewatch re-enters
-    // with the Unknown cache intact.
-    drop(listener);
-    std::fs::remove_file(&anchor).unwrap();
-    std::fs::create_dir(&anchor).unwrap();
-
-    // Rewatch with `STRUCTURE | METADATA`. Under `cached_kind = Unknown` (broken path), `STRUCTURE`
-    // collapses to no-op (effective File is structure-blind) and `METADATA` adds `IN_ATTRIB` —
-    // install mask differs from the prior, forcing the pre-fix code to reopen and install the
-    // File-shape mask on the Dir. Under the fix, the slow path observes `Dir`, computes the Dir-shape
-    // mask (`IN_CREATE | IN_DELETE | IN_MOVED_* | IN_ATTRIB | IN_ONLYDIR` over the identity floor),
-    // and refreshes the cached kind to Dir.
-    w.watch(r, &anchor, ResourceKind::Unknown, ClassSet::STRUCTURE | ClassSet::METADATA)
-        .expect("rewatch over Unknown→Dir swap should install Dir-shape mask");
-
-    // Child file create — only fires `StructureChanged` on `r` if the install carried `IN_CREATE`
-    // on the Dir wd.
-    std::fs::write(anchor.join("child.txt"), "x").unwrap();
-    let out = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && *e == FsEvent::StructureChanged,
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(rid, e)| *rid == r && *e == FsEvent::StructureChanged),
-        "post Unknown→Dir rewatch, child create should fire StructureChanged \
-         (proves the install mask carried IN_CREATE — i.e., the observed kind \
-         drove `compute_install_mask`, not the stale Unknown cache); got {out:?}"
-    );
-
-    drop(w);
-}
-
 /// `unwatch` clears the per-resource cache so a subsequent fresh `watch` re-installs from scratch.
 /// Cache-lifecycle invariant.
 #[test]
 fn unwatch_then_watch_starts_fresh() {
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let r = sm.insert(());
 
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let first = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     w.unwatch(r);
     // Fresh watch (per-resource cache repopulated). Observable check: a subsequent write fires
     // `ContentChanged` normally.
-    w.watch(r, &path, ResourceKind::File, ClassSet::CONTENT).unwrap();
+    let fresh = w.watch(r, &path, ClassSet::CONTENT);
+    assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
 
     std::fs::write(&path, "y").unwrap();
     let out = drain_until(

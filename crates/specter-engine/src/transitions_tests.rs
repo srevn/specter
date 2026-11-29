@@ -19,7 +19,7 @@
 use crate::Engine;
 use compact_str::CompactString;
 use specter_core::program::SpawnBody;
-use specter_core::testkit::single_exec_program;
+use specter_core::testkit::{MockSensor, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, BurstFinish, BurstIntent,
     CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, DescentWitness,
@@ -1928,7 +1928,7 @@ fn probe_op_for_file_anchor_is_file_kind() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-// ---- on_watch_op_rejected ----
+// ---- refused ----
 
 #[test]
 fn watch_op_rejected_clamps_watch_demand_to_zero() {
@@ -1956,10 +1956,7 @@ fn watch_op_rejected_clamps_watch_demand_to_zero() {
     assert_eq!(e.tree.get(r).unwrap().watch_demand(), 2);
 
     let result = e.step(
-        Input::WatchOpRejected {
-            resource: r,
-            failure: specter_core::WatchFailure::Pressure { errno: 24 },
-        },
+        MockSensor::refused(r, specter_core::WatchFailure::Pressure { errno: 24 }),
         Instant::now(),
     );
 
@@ -1979,10 +1976,7 @@ fn watch_op_rejected_already_unwatched_emits_diagnostic_only() {
     let mut e = Engine::new();
     let r = e.tree.ensure_root("x", ResourceRole::User);
     let result = e.step(
-        Input::WatchOpRejected {
-            resource: r,
-            failure: specter_core::WatchFailure::Pressure { errno: 24 },
-        },
+        MockSensor::refused(r, specter_core::WatchFailure::Pressure { errno: 24 }),
         Instant::now(),
     );
     assert!(result.watch_ops.is_empty());
@@ -2022,10 +2016,7 @@ fn watch_op_rejected_purges_pending_descent_at_rejected_prefix() {
 
     // Inject WatchOpRejected (e.g., EMFILE) for the descent prefix.
     let result = e.step(
-        Input::WatchOpRejected {
-            resource: foo,
-            failure: specter_core::WatchFailure::Pressure { errno: 24 },
-        },
+        MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
         Instant::now(),
     );
 
@@ -2073,10 +2064,7 @@ fn watch_op_rejected_for_anchored_profile_emits_anchor_claim_purged() {
     // WatchOpRejected.
     let (mut e, pid, _sid, r, _now) = engine_with_attached_sub();
     let result = e.step(
-        Input::WatchOpRejected {
-            resource: r,
-            failure: specter_core::WatchFailure::Pressure { errno: 24 },
-        },
+        MockSensor::refused(r, specter_core::WatchFailure::Pressure { errno: 24 }),
         Instant::now(),
     );
     assert!(
@@ -2138,10 +2126,7 @@ fn watch_op_rejected_purges_multiple_descents_at_same_prefix() {
     assert_eq!(e.tree.get(foo).unwrap().watch_demand(), 2);
 
     let result = e.step(
-        Input::WatchOpRejected {
-            resource: foo,
-            failure: specter_core::WatchFailure::Pressure { errno: 24 },
-        },
+        MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
         Instant::now(),
     );
 

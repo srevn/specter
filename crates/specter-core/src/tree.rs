@@ -345,12 +345,12 @@ impl Tree {
     ///   slot entering the cascade. The reap precondition (`has_anchors() == false`) guarantees
     ///   `contributions` is empty here, so the `Unwatch` branch is dormant — the closing op was
     ///   already emitted by the per-key `sub_watch` that drained the slot.
-    /// - The engine's kernel-watch rejection path (`on_watch_op_rejected`) invokes `vacate` directly
-    ///   to atomically tear down every contribution at the rejected slot. The `Unwatch` branch is
-    ///   load-bearing here: it closes the kernel-watch protocol, and the per-claimer cleanup loops
-    ///   that follow run `sub_watch`, which short-circuits on the post-vacate state (absent key)
-    ///   and relies on `vacate` to have emitted the closing op. This is the only standalone-clamp
-    ///   call site; every other reap path flows through `try_reap`'s folded-in vacate.
+    /// - The engine's kernel-watch rejection path (`refused`) invokes `vacate` directly to atomically
+    ///   tear down every contribution at the rejected slot. The `Unwatch` branch is load-bearing
+    ///   here: it closes the kernel-watch protocol, and the per-claimer cleanup loops that follow
+    ///   run `sub_watch`, which short-circuits on the post-vacate state (absent key) and relies on
+    ///   `vacate` to have emitted the closing op. This is the only standalone-clamp call site; every
+    ///   other reap path flows through `try_reap`'s folded-in vacate.
     ///
     /// Emitting the op unconditionally (rather than asserting on preconditions) makes any future
     /// caller correct by construction: misuse degrades to "one extra closing op" — the Sensor's
