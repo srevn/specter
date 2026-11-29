@@ -160,7 +160,7 @@ fn write_decimal_u32(buf: &mut [u8], mut value: u32) -> usize {
 ///
 /// Per `inotify(7)`, the kernel queues `IN_IGNORED` for the wd before freeing the descriptor on the
 /// per-instance `idr`. Callers must drop any pre-existing events queued on `wd` until `IN_IGNORED`
-/// is observed — see the wd-reuse race mitigation in the watcher.
+/// is observed: the descriptor can come back at the counter's wrap.
 ///
 /// `EINVAL` from a stale wd (the inode was already deleted, kernel already reaped) is not an error:
 /// caller treats as "already gone."

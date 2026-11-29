@@ -265,9 +265,8 @@ fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
     std::fs::write(&path, "changed").unwrap();
     w.unwatch(r_file);
 
-    // Late event drain — kernel may still deliver an event whose wd is now in `draining_wds`. Watcher
-    // drops the event silently; the `IN_IGNORED` consumption clears the flag. Test contract is "no
-    // panic / no error".
+    // Late event drain — the kernel may still deliver an event of the released wd, which routes to
+    // no slot and is dropped. Test contract is "no panic / no error".
     let mut poll = poll_for(&w);
     let mut events = Events::with_capacity(8);
     let mut out: Vec<WatcherEvent> = Vec::new();

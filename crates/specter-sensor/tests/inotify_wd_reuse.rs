@@ -1,19 +1,10 @@
-//! wd-reuse race mitigation.
+//! A watch released and another placed on the same inode at once: no record of the released watch
+//! reaches either slot, and the new watch's records reach the new slot.
 //!
-//! When `inotify_rm_watch(wd=N)` is called, the kernel queues `IN_IGNORED` on the per-instance event
-//! queue and frees `N` on the per-instance `idr`. A subsequent `inotify_add_watch` may return the
-//! same `N` *before* userspace observes the queued `IN_IGNORED`. Without protection, pre-rm events
-//! on the old inode would mis-attribute to the freshly attached resource — a silent state-corruption
-//! a `Removed` event on the wrong slot is the symptom of.
-//!
-//! The watcher closes this race via a `draining_wds: BTreeSet<c_int>`: `unwatch` marks the wd as
-//! draining BEFORE `rm_watch`, the drain loop drops events on draining wds, and `IN_IGNORED`
-//! consumption clears the flag. The kernel's FIFO event order makes this correct under healthy
-//! invariants.
-//!
-//! These tests pin the invariant observationally: a rapid `unwatch(r1) → watch(r2, same_path)` cycle
-//! must never deliver an event to `r1` (the unwatched id) and must always attribute fresh events to
-//! `r2` (the live id), even when the kernel reuses the wd.
+//! The kernel hands watch descriptors out cyclically, so the new watch takes a descriptor of its
+//! own, and the released watch's records — queued before its `IN_IGNORED`, or raced past it — route
+//! to no slot. A descriptor handed back once the counter wraps is the draining set's to guard, pinned
+//! beside it in the watcher's own tests.
 
 #![allow(clippy::iter_with_drain)]
 #![cfg(target_os = "linux")]
@@ -74,9 +65,8 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
     let mut w = InotifyWatcher::new().unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
-    // 100 cycles is plenty to exercise wd reuse on Linux's per-instance idr (which prefers low free
-    // indices on reuse). Each cycle: unwatch r_old → watch r_new on the same inode → write → drain
-    // and assert correctness.
+    // Each cycle: unwatch r_old → watch r_new on the same inode → write → drain and assert where
+    // the write's records went.
     for cycle in 0..100 {
         let r_old = sm.insert(());
         let initial = w.watch(r_old, &path, ClassSet::CONTENT);
@@ -90,17 +80,12 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
         let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
         assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-unwatch re-watch: {rewatch:?}");
 
-        // Write to fire an event. Whether the wd is reused or fresh, the watcher's `by_wd[wd]` must
-        // map to `r_new` (NOT r_old).
+        // Write to fire an event: it reaches r_new, never r_old.
         std::fs::write(&path, format!("v{cycle}")).unwrap();
         let evs = drain_for(&mut w, Duration::from_millis(200));
 
         for (rid, event) in &evs {
-            assert_ne!(
-                *rid, r_old,
-                "cycle {cycle}: event {event:?} attributed to unwatched r_old; \
-                 wd-reuse race detected — pre-rm event leaked through `draining_wds`"
-            );
+            assert_ne!(*rid, r_old, "cycle {cycle}: event {event:?} attributed to unwatched r_old");
         }
         assert!(
             evs.iter().any(|(rid, e)| *rid == r_new && *e == FsEvent::ContentChanged),
@@ -108,9 +93,8 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
         );
 
         w.unwatch(r_new);
-        // Brief drain to let any final `IN_IGNORED` settle before the next cycle's `unwatch`. Without
-        // this, `draining_wds` could accumulate. The watcher tolerates accumulation but the test
-        // wants a clean per-cycle baseline.
+        // Brief drain to read the final `IN_IGNORED` before the next cycle: the test wants a clean
+        // per-cycle baseline.
         let _ = drain_for(&mut w, Duration::from_millis(20));
     }
 
@@ -120,9 +104,8 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
 #[test]
 fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     // Tighter race window: queue a write on r_old's wd, then immediately unwatch (pre-rm events are
-    // now in the kernel queue), then watch r_new on the same path. If the kernel reuses the wd, the
-    // queued event on the old inode would land on r_new without the `draining_wds` filter. With it,
-    // the event is dropped.
+    // now in the kernel queue), then watch r_new on the same path. The queued event, on the released
+    // wd, routes to no slot.
     let tmp = TempDir::new().unwrap();
     let path: Arc<Path> = Arc::from(tmp.path().join("hot.txt"));
     std::fs::write(&path, "x").unwrap();
@@ -138,17 +121,16 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     std::fs::write(&path, "queued-event").unwrap();
 
     // Tear down without draining; the event is now stuck in the kernel's per-instance queue,
-    // addressed to r_old's wd. Mark it draining + rm.
+    // addressed to r_old's wd, which the unwatch releases.
     w.unwatch(r_old);
 
-    // Reattach a fresh ResourceId on the same path. The kernel may reuse r_old's wd here.
+    // Reattach a fresh ResourceId on the same path.
     let r_new = sm.insert(());
     let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
     assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-rm re-watch: {rewatch:?}");
 
     // Drain pending events. The pre-rm queued event must NOT surface as `r_new`'s `ContentChanged`.
-    // The `IN_IGNORED` for r_old's wd will also be in the queue — the watcher consumes it and clears
-    // the draining flag.
+    // The `IN_IGNORED` for r_old's wd will also be in the queue, and ends its release.
     let evs = drain_for(&mut w, Duration::from_millis(200));
     assert!(
         evs.iter().all(|(rid, _)| *rid != r_old),
@@ -168,10 +150,7 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
             saw_new = true;
         }
         for (rid, _) in evs {
-            assert_ne!(
-                rid, r_old,
-                "post-rewatch fresh write fired on r_old — wd-reuse mis-attribution"
-            );
+            assert_ne!(rid, r_old, "post-rewatch fresh write fired on r_old");
         }
     }
     assert!(saw_new, "fresh write on r_new must deliver ContentChanged");

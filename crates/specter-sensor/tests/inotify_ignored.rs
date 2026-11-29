@@ -1,24 +1,19 @@
 //! `IN_IGNORED` cleanup — the kernel's per-wd reap signal.
 //!
-//! Two paths reach the cleanup branch in [`InotifyWatcher::drain_ready`]:
+//! Two paths reach a watch's `IN_IGNORED`:
 //!
 //! 1. **Watcher-initiated** — `unwatch(r)` calls `inotify_rm_watch(wd)`, the kernel queues
-//!    `IN_IGNORED` synchronously, and the watcher consumes it on the next drain. The wd is in
-//!    `draining_wds`; the `IN_IGNORED` arm clears the flag (per-resource state was already cleared
-//!    at unwatch time).
+//!    `IN_IGNORED` at once, and the watcher reads it on the next drain: it ends the release (the
+//!    slot let go of the watch at the unwatch).
 //!
 //! 2. **Spontaneous** — the kernel reaps the watch because the watched inode was deleted or the
 //!    filesystem unmounted. The preceding `IN_DELETE_SELF` / `IN_UNMOUNT` already produced
-//!    [`FsEvent::Removed`] / [`FsEvent::Revoked`]; this `IN_IGNORED` cleans the watcher's
-//!    per-resource maps so a future kernel-side wd reuse can't mis-attribute through a stale
-//!    `by_wd[wd]`.
+//!    [`FsEvent::Removed`] / [`FsEvent::Revoked`]; this `IN_IGNORED` takes the watch from its slot.
 //!
 //! These tests pin the spontaneous-reap path observationally: after a file's inode is destroyed and
-//! the watcher drains, a subsequent `watch(r, …)` succeeds — a stale `by_resource[r]` entry would
-//! have routed through the re-watch path with potentially stale state.
+//! the watcher drains, a subsequent `watch(r, …)` places a watch anew.
 //!
-//! Mirror-style coverage of the watcher-initiated path lives in `inotify_wd_reuse.rs`, which
-//! exercises the same draining-flag lifecycle through its end-to-end re-attribution invariant.
+//! The watcher-initiated path is exercised end to end in `inotify_wd_reuse.rs`.
 //!
 //! After either path the kernel can still queue a record for the wd, past its `IN_IGNORED`, when
 //! another task's event on the watched inode races the removal; such a late record is dropped.
@@ -115,8 +110,8 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
     // Delete the file. The kernel queues `IN_DELETE_SELF` then `IN_IGNORED` on the wd in FIFO order.
     std::fs::remove_file(&path).unwrap();
 
-    // Drain the `Removed` event. The drain loop also consumes the `IN_IGNORED` (case 2 in
-    // `drain_ready`), which clears the `by_resource[r]` entry and removes the wd from `by_wd`.
+    // Drain the `Removed` event. The drain also reads the `IN_IGNORED`, which takes the watch from
+    // the slot.
     let out =
         drain_until(&mut w, |(rid, e)| *rid == r && *e == FsEvent::Removed, Duration::from_secs(2));
     assert!(
@@ -124,10 +119,8 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
         "expected Removed before IN_IGNORED cleanup; got {out:?}"
     );
 
-    // Recreate the file at the same path and re-watch the same ResourceId. With the spontaneous-reap
-    // cleanup, this goes through the fresh-watch path (no entry in `by_resource[r]`) and installs
-    // anew. A subsequent write must fire `ContentChanged`, proving the cleanup left no stale state
-    // behind.
+    // Recreate the file at the same path and re-watch the same ResourceId: the slot holds no watch,
+    // so one is placed anew, and a subsequent write fires `ContentChanged`.
     std::fs::write(&path, "y").unwrap();
     let rewatch = w.watch(r, &path, ClassSet::CONTENT);
     assert!(
@@ -151,11 +144,9 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
 
 #[test]
 fn unwatch_then_redrain_clears_draining_flag() {
-    // Watcher-initiated path: `unwatch(r)` marks the wd as draining and calls `rm_watch`. The kernel
-    // queues `IN_IGNORED` synchronously; the next drain consumes it and clears `draining_wds[wd]`.
-    // We can't observe `draining_wds` directly from outside the crate, so we test the behavioral
-    // equivalent: after the drain, the same ResourceId can be watched again at a fresh path without
-    // conflict.
+    // Watcher-initiated path: `unwatch(r)` releases the wd, the kernel queues its `IN_IGNORED` at
+    // once, and the next drain reads it, ending the release. After it, the same ResourceId is watched
+    // again at a fresh path, and its records reach it.
     let tmp = TempDir::new().unwrap();
     let p1: Arc<Path> = Arc::from(tmp.path().join("a.txt"));
     let p2: Arc<Path> = Arc::from(tmp.path().join("b.txt"));
@@ -174,9 +165,8 @@ fn unwatch_then_redrain_clears_draining_flag() {
     // the kernel queues `IN_IGNORED` synchronously at `rm_watch`.
     drain_for(&mut w, Duration::from_millis(100));
 
-    // Fresh watch on a different path. If draining state had leaked, the new wd would land in
-    // `draining_wds` (silently dropping its events). This watch + write + drain proves the flag was
-    // cleared.
+    // Fresh watch on a different path: its records reach the slot, none dropped as the released
+    // watch's.
     let fresh = w.watch(r, &p2, ClassSet::CONTENT);
     assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
     std::fs::write(&p2, "y").unwrap();

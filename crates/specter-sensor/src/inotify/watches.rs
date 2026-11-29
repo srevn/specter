@@ -30,12 +30,13 @@ pub(super) struct Watches {
     /// The slot each live descriptor is the watch of. Descriptors are dense small integers, and a
     /// lookup here costs nothing beside the `read` that brought the record.
     by_wd: BTreeMap<libc::c_int, ResourceId>,
-    /// Descriptors in the "draining" state: `inotify_rm_watch` has been called but the kernel's
-    /// `IN_IGNORED` for that descriptor has not yet been read. Records of a draining descriptor are
-    /// dropped, and its `IN_IGNORED` reaps the flag. This closes a wd-reuse race — a subsequent
-    /// `inotify_add_watch` may return the same descriptor before userspace observes the `IN_IGNORED`,
-    /// and pre-rm records on the old inode would otherwise mis-attribute to the freshly attached
-    /// slot.
+    /// Descriptors released whose `IN_IGNORED` has not been read: their records are dropped, and
+    /// the `IN_IGNORED` ends the release rather than reaping a watch. The kernel hands descriptors
+    /// out cyclically, so a released one comes back only once its counter wraps. Then a new watch
+    /// can hold it while the old watch's records are still queued: without the set, they would be
+    /// read as the new watch's, and the old watch's `IN_IGNORED` would take the new watch from its
+    /// slot. Short of the wrap, a released descriptor maps to no slot, and that alone drops its
+    /// records.
     draining: BTreeSet<libc::c_int>,
     /// The highest descriptor an add has handed back. The kernel queues records only for the
     /// descriptors its adds returned, so a record of an unmapped one at or below it belongs to a
@@ -189,5 +190,20 @@ mod tests {
         watches.place(c, entry(2));
         assert_eq!(watches.place(a, entry(3)), None);
         assert_eq!(watches.take_owed().count(), 0, "withdrawn as a is bound again");
+    }
+
+    /// At the descriptor counter's wrap, a released descriptor can come back to a new watch while
+    /// the old watch's records are still queued: they are dropped, the old watch's `IN_IGNORED` ends
+    /// its release and reaps nothing, and the new watch's records after it reach the new slot.
+    #[test]
+    fn a_wd_handed_back_at_the_wrap_routes_to_its_new_slot_past_the_old_ignored() {
+        let [old, new] = slots();
+        let mut watches = Watches::default();
+        watches.place(old, entry(7));
+        assert_eq!(watches.remove(old), Some(7));
+        watches.place(new, entry(7));
+        assert_eq!(watches.route(7, libc::IN_MODIFY), None, "the old watch's record");
+        assert_eq!(watches.route(7, libc::IN_IGNORED), None);
+        assert_eq!(watches.route(7, libc::IN_MODIFY), Some((new, Kind::File)), "the new watch's");
     }
 }
