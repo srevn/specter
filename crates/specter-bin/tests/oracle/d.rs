@@ -33,7 +33,7 @@ fn a_pending_path_whose_directory_is_made_as_a_file() {
         .run()
         .pins(
             "
-            end: pending, walking; view unset; reference unset
+            end: pending; view unset; reference unset
             ",
         );
 }

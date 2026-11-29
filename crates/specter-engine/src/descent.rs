@@ -440,7 +440,10 @@ impl crate::Engine {
         let next_segment = descent.remaining_components().head().clone();
         let is_terminal = descent.remaining_components().is_terminal();
 
-        let Some(entry_kind) = observed else {
+        // A path cannot run through what is no directory: short of the anchor, such a segment is
+        // one not there yet, and advancing onto it would only rewind at its next walk.
+        let Some(entry_kind) = observed.filter(|&kind| is_terminal || kind == EntryKind::Dir)
+        else {
             // Awaited segment not yet present under a healthy prefix: record the absence observation
             // — the standing half of the appearance witness a later found-response completes — then
             // await the next event. A witnessed descent narrates the park: post-loss recovery flows
@@ -920,10 +923,10 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::testkit::single_exec_program;
     use specter_core::{
-        ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentWitness, Diagnostic, EffectScope,
-        EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
-        ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind, ResourceRole,
-        SubAttachAnchor, SubAttachRequest, SubtreeScan,
+        ActionProgram, AnchorClaim, ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic,
+        EffectScope, EntryKind, FS_ROOT_SEGMENT, Input, ProbeFailure, ProbeOp, ProbeOutcome,
+        ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind,
+        ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1128,6 +1131,58 @@ mod tests {
 
         // Anchor materialized.
         assert!(e.descent_state(pid).is_none());
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// A path cannot run through a file: a segment that is no directory, and not the anchor, is one
+    /// not there yet. The descent waits at its prefix, its absence seen, and goes on down when a
+    /// directory takes the name.
+    #[test]
+    fn a_middle_segment_made_as_a_file_holds_the_descent_at_its_prefix() {
+        let mut e = Engine::new();
+        let foo = e
+            .tree_mut()
+            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
+            .expect("non-empty fixture");
+        e.tree_mut().set_kind(foo, ResourceKind::Dir);
+        let req = SubAttachRequest::for_anchor(
+            "guard".into(),
+            SubAttachAnchor::Path(PathBuf::from("/foo/mid/bar")),
+            cfg(),
+            MAX_SETTLE,
+            SETTLE,
+            empty_program(),
+            EffectScope::SubtreeRoot,
+            NO_EVENTS,
+        );
+        let out = e.step(Input::AttachSub(req), Instant::now());
+        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
+        let pid = e.subs().get(sid).unwrap().profile();
+        let answer = |e: &mut Engine, kind| {
+            let correlation = e.pending_probe_for(pid).expect("the descent walks");
+            e.step(
+                Input::ProbeResponse(ProbeResponse {
+                    owner: pid,
+                    correlation,
+                    outcome: ProbeOutcome::SegmentObserved { kind: Some(kind) },
+                }),
+                Instant::now(),
+            )
+        };
+
+        let _ = answer(&mut e, EntryKind::File);
+        let descent = e.descent_state(pid).expect("still descending");
+        assert_eq!(descent.current_prefix(), foo, "it waits at its prefix");
+        assert_eq!(descent.witness(), DescentWitness::Absent, "the path was seen incomplete");
+        assert!(e.pending_probe_for(pid).is_none(), "and walks again at the prefix's next event");
+
+        let _ = e.step(
+            Input::FsEvent { resource: foo, event: specter_core::FsEvent::StructureChanged },
+            Instant::now(),
+        );
+        let _ = answer(&mut e, EntryKind::Dir);
+        let mid = e.tree().lookup(Some(foo), "mid").expect("the directory the descent entered");
+        assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(mid));
         let _ = e.cancel_all_in_flight_probes();
     }
 
