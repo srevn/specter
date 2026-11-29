@@ -1,15 +1,13 @@
 //! A walk's answer committed to its Profile's view, and the claims of the entries under the walk's
 //! target brought to that view.
 
-use crate::coverage::{CoverageClass, classify};
 use crate::watch::{claim_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, ContribKey, Diagnostic, Diff, DirSnapshot, EntryKind, Profile, ProfileId, ProfileMap,
-    ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree, diff_dir_pair, splice,
-    subtree_at_dir,
+    ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind, Profile,
+    ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree,
+    diff_dir_pair, splice, subtree_at_dir,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Walk `rel_path` component-by-component beneath `anchor`, ensuring each slot. Sets the leaf's
@@ -20,20 +18,15 @@ use std::sync::Arc;
 ///
 /// **Multi-component segments.** `Diff` entries may carry multi-segment rel-paths like
 /// `subdir/file.txt` for recursive Profiles. `ensure_child` is single-component by design (`(parent,
-/// segment)` is the slot identity); this helper walks each segment in lock-step. The Diff's
-/// depth-first lex order over `parent/child` segments ensures parents are processed before their
-/// descendants in Phase 2, so intermediate slots typically exist before their descendants are touched
-/// — but the helper is robust to out-of-order entries (e.g. `renamed.to` segments) because each
-/// component is `ensure_child`d on the way through.
+/// segment)` is the slot identity); this helper ensures each component on the way, so an entry that
+/// comes before its parent's makes its parents' slots first.
 ///
-/// **Kind refresh.** The leaf is unconditionally `set_kind`-ed even on a pre-existing slot. The
-/// same-segment kind-flip case (a `File` becoming a `Dir` under kernel inode reuse) is handled
-/// upstream by `diff_tree`'s `_ =>` arm in `diff_same_name`: both the prior File and the new Dir
-/// are staged with `pair_eligible: false`, Phase 1 reaps the prior slot (generation increment), and
-/// Phase 2's `ensure_child` returns a fresh-generation slot whose kind this call then sets to `Dir`.
-/// A slot another claim keeps across a flip is not reaped, and only this write takes its old kind
-/// away: a file's, once a symlink holds the name. The write is idempotent for the common
-/// (kind-stable) case.
+/// **Kind refresh.** The leaf is unconditionally `set_kind`-ed even on a pre-existing slot. A kind
+/// flip at one segment — a `File` becoming a `Dir` under a reused inode number — diffs as a delete
+/// and a create (`diff_same_name`), so the release reaps the prior slot ([`release_deleted`]) and
+/// this walk takes a fresh-generation one, whose kind it sets to `Dir`. A slot another claim keeps
+/// across a flip is not reaped, and only this write takes its old kind away: a file's, once a symlink
+/// holds the name. The write is idempotent for the common (kind-stable) case.
 ///
 /// `pub(crate)` so every diff-entry-to-Resource resolution agrees with what reconcile produced.
 pub(crate) fn ensure_descendant(
@@ -88,39 +81,35 @@ pub(crate) fn lookup_descendant(
 // reconcile: the releases, the claims, and graft
 // ---------------------------------------------------------------------------
 
-/// Predicate: this Profile wants a [`ContribKey::ProfileDescendant`] watch contribution at `r` for
-/// an entry of `kind`.
-///
-/// Keyed on the proof object ([`CoverageClass`]), not bare coverage — an FD is installed only where
-/// its deliverable events can move what a verdict observes:
-///
-/// - **Interior Dir**: always — the directory FD surfaces member churn, and the proof object folds
-///   those members (the walker recursed into the Dir).
-/// - **Interior regular file**: iff `profile.has_per_file_fds()` is true, so in-place edits surface
-///   as their own events (they move `leaf_hash`).
-/// - **Symlink or special file** ([`specter_core::UnwatchableKind`]): never. Their arrival and
-///   departure are their parent's watch's to report.
-/// - **Boundary Dir**: never. The shape does not descend into it, so the proof object folds only
-///   its identity (`fs_id`) where the parent enumerated it — a kernel FD there could deliver only
-///   proof-irrelevant member churn. The Dir's own identity changes (delete / rename) remain fully
-///   observable at the parent's FD.
-fn wants_descendant_watch(
-    profile: &Profile, r: ResourceId, kind: EntryKind, tree: &Tree, scratch: &mut PathBuf,
-) -> bool {
-    match ResourceKind::try_from(kind) {
-        Err(_) => false,
-        Ok(ResourceKind::File) if !profile.has_per_file_fds() => false,
-        Ok(kind) => matches!(classify(profile, r, kind, tree, scratch), CoverageClass::Interior),
+/// The classes `profile`'s watch on `entry`, which `listing` holds, is asked with, where the entry
+/// holds one: the Profile's mask for a directory the walk listed, and for a regular file where the
+/// mask hears files. A mount point — a directory the walk did not list, on another device than
+/// `listing` — is watched for its departure alone, under a mask that hears one (`structure`): on
+/// Linux its own watch is the one an unmount raises a note on. Nothing else holds a watch: a symlink
+/// or a special file ([`ResourceKind::try_from`]), a directory the walk could not read, or a boundary
+/// on its listing's device, whose coming and going its listing's watch reports.
+fn watched_as(profile: &Profile, listing: &DirSnapshot, entry: &ChildEntry) -> Option<ClassSet> {
+    match entry {
+        ChildEntry::Leaf(leaf) => {
+            let regular = matches!(ResourceKind::try_from(leaf.kind()), Ok(ResourceKind::File));
+            (regular && profile.has_per_file_fds()).then_some(profile.events())
+        }
+        ChildEntry::Dir(DirChild::Covered(_)) => Some(profile.events()),
+        ChildEntry::Dir(DirChild::Uncovered(read)) => {
+            let mount = read.device() != listing.root_meta().fs_id().device();
+            (mount && profile.events().contains(ClassSet::STRUCTURE)).then_some(ClassSet::EMPTY)
+        }
+        ChildEntry::Dir(DirChild::Denied(_)) => None,
     }
 }
 
 /// Give back the [`ContribKey::ProfileDescendant`] contribution `profile_id` holds at each entry
 /// `diff` deleted or renamed away, rel-paths under `base`, and reap each slot nothing holds any more.
 ///
-/// A release reads the slot's contributions, never [`wants_descendant_watch`]: what the Profile holds
-/// there is given back, so no change in what an install would decide — a kind re-stamped by a
-/// co-covering Profile's graft, or a rule that moved — can strand a watch. A slot the Profile made
-/// with no watch has nothing to give back, and is reaped all the same.
+/// A release reads the slot's contributions, never [`watched_as`]: what the Profile holds there is
+/// given back, so no change in what an install would decide — a kind re-stamped by a co-covering
+/// Profile's graft, or a rule that moved — can strand a watch. A slot the Profile made with no watch
+/// has nothing to give back, and is reaped all the same.
 pub(crate) fn release_deleted(
     diff: &Diff, profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
@@ -138,11 +127,12 @@ pub(crate) fn release_deleted(
 }
 
 /// Ensure a slot under `base` for each entry `diff` created or renamed to, set its kind, and claim
-/// its watch for `profile` where [`wants_descendant_watch`] holds. `base` is live (graft's target),
-/// which [`ensure_descendant`]'s walk rests on.
+/// its watch for `profile` where the entry, as `answer` lists it, holds one ([`watched_as`]).
+/// `answer` is the walk's answer at `base`, which is live (graft's target): [`ensure_descendant`]'s
+/// walk rests on it.
 fn claim_created(
-    diff: &Diff, profile: &Profile, profile_id: ProfileId, base: ResourceId, tree: &mut Tree,
-    out: &mut StepOutput, scratch: &mut PathBuf,
+    diff: &Diff, profile: &Profile, profile_id: ProfileId, base: ResourceId, answer: &DirSnapshot,
+    tree: &mut Tree, out: &mut StepOutput,
 ) {
     let key = ContribKey::ProfileDescendant(profile_id);
     // `diff.created` is depth-first pre-order, a parent before its descendants; `renamed.to` follows
@@ -150,21 +140,24 @@ fn claim_created(
     // way, so an entry out of order only makes its parents' slots first.
     let created = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
     for entry in created {
-        let Some(resource) = ensure_descendant(tree, base, entry.segment.as_str(), entry.kind)
-        else {
+        let rel = entry.segment.as_str();
+        let Some(resource) = ensure_descendant(tree, base, rel, entry.kind) else {
             continue;
         };
-        if wants_descendant_watch(profile, resource, entry.kind, tree, scratch) {
-            claim_watch(tree, resource, key, profile.events(), out);
+        if let Some(mask) =
+            answer.entry_at(rel).and_then(|(listing, read)| watched_as(profile, listing, read))
+        {
+            claim_watch(tree, resource, key, mask, out);
         }
     }
 }
 
-/// Ask again for the watch of each slot at or under `base` whose object left its name while
-/// `profile_id`'s view kept the entry: a commit that still shows it claims it again, at the mask it
-/// holds there, and the slot's mark is what asks ([`Tree::claim`]). Identity cannot tell two objects
-/// under one name apart where the file system hands a freed inode number back, so an entry made again
-/// diffs as modified, or not at all, and no claim of it leaves or arrives.
+/// Ask again for the watch of each slot at or under `base` the Tree holds departed — its object left
+/// its name, or an overflow lost word of it — while `profile_id`'s view kept the entry: a commit
+/// that still shows it claims it again, at the mask it holds there, and the slot's mark is what asks
+/// ([`Tree::claim`]). Identity cannot tell two objects under one name apart where the file system
+/// hands a freed inode number back, so an entry made again diffs as modified, or not at all, and no
+/// claim of it leaves or arrives.
 fn claim_departed(profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput) {
     let key = ContribKey::ProfileDescendant(profile_id);
     let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
@@ -179,13 +172,13 @@ fn claim_departed(profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out:
 
 /// Commit `answer`, a walk's answer at `target`, to `profile_id`'s view: splice it in, whatever its
 /// hash ([`splice`]); bring the claims under `target` to the view — the entries it dropped release
-/// theirs ([`release_deleted`]), those it added claim theirs ([`claim_created`]), and those it still
-/// shows whose object left its name ask again ([`claim_departed`]); and install the view
-/// ([`specter_core::Profile::install_dir_current`]). A splice that cannot reach `target` changes
-/// nothing.
+/// theirs ([`release_deleted`]), those it added claim theirs as it lists them ([`claim_created`]),
+/// and those it still shows that the Tree holds departed ask again ([`claim_departed`]); and install
+/// the view ([`specter_core::Profile::install_dir_current`]). A splice that cannot reach `target`
+/// changes nothing.
 pub(crate) fn graft(
-    profile_id: ProfileId, target: ResourceId, answer: Arc<DirSnapshot>, tree: &mut Tree,
-    profiles: &mut ProfileMap, out: &mut StepOutput, scratch: &mut PathBuf,
+    profile_id: ProfileId, target: ResourceId, answer: &Arc<DirSnapshot>, tree: &mut Tree,
+    profiles: &mut ProfileMap, out: &mut StepOutput,
 ) {
     let Some(profile) = profiles.get(profile_id) else {
         return;
@@ -194,11 +187,11 @@ pub(crate) fn graft(
 
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
     let diff = match prior.and_then(|root| subtree_at_dir(root, anchor, target, tree)) {
-        Some(at_target) => diff_dir_pair(&at_target, &answer),
-        None => Diff::all_created(&answer),
+        Some(at_target) => diff_dir_pair(&at_target, answer),
+        None => Diff::all_created(answer),
     };
     // Before any release or claim, so a splice that cannot reach `target` leaves the Tree as it is.
-    let view = match splice(prior, anchor, target, answer, tree) {
+    let view = match splice(prior, anchor, target, Arc::clone(answer), tree) {
         SpliceResult::Spliced(view) => view,
         SpliceResult::CrossedUncovered(cause) => {
             out.diagnostics.push(Diagnostic::SpliceCrossedUncovered {
@@ -214,7 +207,7 @@ pub(crate) fn graft(
     // would be re-typed and the release would then let the new watch go. The departed slots come
     // last, once they are the entries the view still shows.
     release_deleted(&diff, profile_id, target, tree, out);
-    claim_created(&diff, profile, profile_id, target, tree, out, scratch);
+    claim_created(&diff, profile, profile_id, target, answer, tree, out);
     claim_departed(profile_id, target, tree, out);
     if let Some(p) = profiles.get_mut(profile_id) {
         p.install_dir_current(view);
@@ -234,7 +227,6 @@ mod tests {
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -310,20 +302,14 @@ mod tests {
         // Diff::all_created over a fresh response ⇒ every entry is a creation. Subtree-only Profile
         // (has_per_file_fds=false) ⇒ Dir gets Watch, Leaf does not.
         let (mut tree, profiles, root, pid) = anchor(false);
-        let response =
-            dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_uncovered(2))]);
+        let response = dir_snap(
+            100,
+            vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_covered(dir_snap(2, vec![])))],
+        );
         let diff = Diff::all_created(&response);
 
         let mut out = StepOutput::default();
-        claim_created(
-            &diff,
-            profiles.get(pid).unwrap(),
-            pid,
-            root,
-            &mut tree,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        claim_created(&diff, profiles.get(pid).unwrap(), pid, root, &response, &mut tree, &mut out);
         assert_eq!(count_watch(&out), 1, "one Watch for the Dir creation");
         assert!(tree.lookup(Some(root), "a.rs").is_some());
         assert!(tree.lookup(Some(root), "sub").is_some());
@@ -333,20 +319,14 @@ mod tests {
     fn a_per_file_profile_claims_a_leaf_create() {
         // has_per_file_fds=true ⇒ Leaf creates *also* get Watch.
         let (mut tree, profiles, root, pid) = anchor(true);
-        let response =
-            dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_uncovered(2))]);
+        let response = dir_snap(
+            100,
+            vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_covered(dir_snap(2, vec![])))],
+        );
         let diff = Diff::all_created(&response);
 
         let mut out = StepOutput::default();
-        claim_created(
-            &diff,
-            profiles.get(pid).unwrap(),
-            pid,
-            root,
-            &mut tree,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        claim_created(&diff, profiles.get(pid).unwrap(), pid, root, &response, &mut tree, &mut out);
         assert_eq!(count_watch(&out), 2, "Watch for both Dir and Leaf under per-file");
     }
 
@@ -514,9 +494,9 @@ mod tests {
             profiles.get(pid).unwrap(),
             pid,
             root,
+            &dir_snap(100, vec![("foo", dir_covered(dir_snap(2, vec![])))]),
             &mut tree,
             &mut out,
-            &mut PathBuf::new(),
         );
         assert_eq!(count_unwatch(&out), 1);
         assert_eq!(count_watch(&out), 1);
@@ -554,9 +534,9 @@ mod tests {
             profiles.get(pid).unwrap(),
             pid,
             root,
+            &dir_snap(100, vec![("f", leaf(EntryKind::Symlink, 2))]),
             &mut tree,
             &mut out,
-            &mut PathBuf::new(),
         );
         assert_eq!(tree.lookup(Some(root), "f"), Some(f), "the other claim keeps the slot");
         assert_eq!(tree.get(f).and_then(specter_core::Resource::kind), None);
@@ -587,15 +567,7 @@ mod tests {
         assert_eq!(prior, Some(response.dir_hash()));
 
         let mut out = StepOutput::default();
-        graft(
-            pid,
-            root,
-            Arc::clone(&response),
-            &mut tree,
-            &mut profiles,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
         assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
         let current = profiles.get(pid).and_then(Profile::current_dir).expect("the view");
         assert!(Arc::ptr_eq(current, &response), "the answer is the view, its stamps with it");
@@ -608,15 +580,7 @@ mod tests {
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
 
         let mut out = StepOutput::default();
-        graft(
-            pid,
-            root,
-            Arc::clone(&response),
-            &mut tree,
-            &mut profiles,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
         let p = profiles.get(pid).unwrap();
         assert!(p.current().is_some());
         let current = p.current().unwrap();
@@ -634,7 +598,7 @@ mod tests {
         let (mut tree, mut profiles, root, pid) = anchor(true);
         let mut graft_response = |response| {
             let mut out = StepOutput::default();
-            graft(pid, root, response, &mut tree, &mut profiles, &mut out, &mut PathBuf::new());
+            graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
             out
         };
         let first = graft_response(dir_snap(100, vec![("f", leaf(EntryKind::File, 1))]));
@@ -656,6 +620,61 @@ mod tests {
             panic!("one watch given back, one taken: {:?}", second.watch_ops);
         };
         assert_eq!((released, watched), (file, tree.lookup(Some(root), "r").expect("a slot")));
+    }
+
+    // ---------------------------------------------------------------------------
+    // graft — what holds a watch
+    // ---------------------------------------------------------------------------
+
+    /// A commit asks for the watch of what its answer lists: a listed directory at the Profile's
+    /// mask; a mount point — a directory its answer does not list, on another device than the listing
+    /// that holds it — at no class, and only under a mask that hears its departure; a boundary on
+    /// its listing's device at none.
+    #[test]
+    fn graft_watches_a_mount_point_for_its_departure_alone() {
+        let (mut tree, mut profiles, root, structure) = anchor(false);
+        let other = tree.ensure_root("other", ResourceRole::User);
+        tree.set_kind(other, ResourceKind::Dir);
+        let content = profiles.attach(
+            &mut tree,
+            Profile::new(
+                other,
+                ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, ClassSet::CONTENT),
+                SETTLE,
+                None,
+            ),
+        );
+        let answer = || {
+            dir_snap(
+                100,
+                vec![
+                    ("listed", dir_covered(dir_snap(2, vec![]))),
+                    ("mount", ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(3, 1)))),
+                    ("rim", dir_uncovered(4)),
+                ],
+            )
+        };
+
+        let mut out = StepOutput::default();
+        graft(structure, root, &answer(), &mut tree, &mut profiles, &mut out);
+        graft(content, other, &answer(), &mut tree, &mut profiles, &mut out);
+        let watched: Vec<_> = out
+            .watch_ops
+            .iter()
+            .map(|op| match *op {
+                WatchOp::Watch { resource, events, .. } => (resource, events),
+                WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
+            })
+            .collect();
+        let slot = |anchor, name| tree.lookup(Some(anchor), name).expect("a slot the answer lists");
+        assert_eq!(
+            watched,
+            [
+                (slot(root, "listed"), ClassSet::STRUCTURE),
+                (slot(root, "mount"), ClassSet::EMPTY),
+                (slot(other, "listed"), ClassSet::CONTENT),
+            ]
+        );
     }
 
     // ---------------------------------------------------------------------------
@@ -690,7 +709,7 @@ mod tests {
             ],
         );
         let mut seeded = StepOutput::default();
-        graft(pid, root, view, &mut tree, &mut profiles, &mut seeded, &mut PathBuf::new());
+        graft(pid, root, &view, &mut tree, &mut profiles, &mut seeded);
         let slot = |rel| lookup_descendant(&tree, root, rel).expect("a slot the view holds");
         let [target, below, refused, theirs, elsewhere] =
             ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
@@ -703,7 +722,7 @@ mod tests {
         tree.refuse(refused);
 
         let mut out = StepOutput::default();
-        graft(pid, target, listing(), &mut tree, &mut profiles, &mut out, &mut PathBuf::new());
+        graft(pid, target, &listing(), &mut tree, &mut profiles, &mut out);
         let watched: Vec<_> = out
             .watch_ops
             .iter()
@@ -745,15 +764,7 @@ mod tests {
         let response = dir_snap(200, vec![]);
 
         let mut out = StepOutput::default();
-        graft(
-            pid,
-            b_id,
-            Arc::clone(&response),
-            &mut tree,
-            &mut profiles,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        graft(pid, b_id, &response, &mut tree, &mut profiles, &mut out);
 
         let has_diag = out.diagnostics.iter().any(|d| {
             matches!(
@@ -850,15 +861,7 @@ mod tests {
         );
 
         let mut out = StepOutput::default();
-        graft(
-            pid,
-            root,
-            Arc::clone(&response),
-            &mut tree,
-            &mut profiles,
-            &mut out,
-            &mut PathBuf::new(),
-        );
+        graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
 
         // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.lookup(root, "foo")`
         //    should now resolve to a NEW slot with a different id (generation increment).

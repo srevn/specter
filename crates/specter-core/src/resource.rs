@@ -59,10 +59,10 @@ pub enum ContribKey {
     /// Profile is in `Pending` descent with `current_prefix == resource`. Mask is `STRUCTURE`
     /// (descent prefix watch is for next-segment materialisation only).
     ProfileDescent(ProfileId),
-    /// Profile holds a covered-descendant claim at this Resource (`resource != Profile.resource`
-    /// AND `covers(Profile, resource, tree) == true` for a covered Dir, or under
-    /// `Profile.has_per_file_fds` for a covered Leaf). Mask is `Profile.events`. Per-resource fan-out
-    /// is 1-to-N across the snapshot but each (Resource, Profile) pair contributes at most one entry.
+    /// Profile's view lists the entry at this Resource, below its anchor, and the commit that showed
+    /// it asked for its watch. Mask is `Profile.events`, or no class for a mount point, which is
+    /// watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot but each
+    /// (Resource, Profile) pair contributes at most one entry.
     ProfileDescendant(ProfileId),
 }
 

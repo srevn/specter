@@ -607,15 +607,9 @@ impl Engine {
         out: &mut StepOutput,
     ) {
         match snapshot {
-            TreeSnapshot::Dir(arc) => graft(
-                profile_id,
-                target,
-                arc,
-                &mut self.tree,
-                &mut self.profiles,
-                out,
-                &mut self.coverage_scratch,
-            ),
+            TreeSnapshot::Dir(arc) => {
+                graft(profile_id, target, &arc, &mut self.tree, &mut self.profiles, out);
+            }
             TreeSnapshot::File(leaf) => {
                 if let Some(p) = self.profiles.get_mut(profile_id) {
                     p.install_file_current(leaf);

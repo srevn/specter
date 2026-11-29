@@ -634,6 +634,20 @@ impl DirSnapshot {
             }
         }
     }
+
+    /// The entry at `rel`, a path below this listing, and the listing that holds it. `None` where
+    /// `rel` names nothing, or crosses an entry this snapshot holds no listing of.
+    #[must_use]
+    pub fn entry_at(&self, rel: &str) -> Option<(&Self, &ChildEntry)> {
+        let mut segments = rel.split('/').filter(|segment| !segment.is_empty());
+        let mut name = segments.next()?;
+        let mut listing = self;
+        for next in segments {
+            listing = listing.lookup_covered_dir(name)?;
+            name = next;
+        }
+        Some((listing, listing.entries.get(name)?))
+    }
 }
 
 // ---------------------------------------------------------------------------

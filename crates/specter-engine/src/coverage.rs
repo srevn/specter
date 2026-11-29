@@ -4,9 +4,8 @@
 //! `target`, delegating each prefix's in-scope test to [`specter_core::ScanConfig::accepts`] — the
 //! single source of the scope predicate, shared with the walker — then refines the admitted case by
 //! the shape's recursion edge ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`].
-//! The classification gates two things in the engine: whether an `FsEvent` at `R` should drive `P`'s
-//! burst, and whether `R` contributes to `P`'s `watch_demand`. [`covers`] is the boolean projection
-//! (`!= Outside`) the chain queries and external consumers keep.
+//! The classification decides whether an `FsEvent` at `R` drives `P`'s burst. [`covers`] is the
+//! boolean projection (`!= Outside`) the chain queries and external consumers keep.
 //!
 //! [`nearest_covering_ancestor`] is the transitive derivation of [`covers`], and
 //! [`has_active_standard_descendant`] (via [`chain_reaches`]) is the pure query answering, fresh at
@@ -46,13 +45,12 @@ use std::path::PathBuf;
 ///   unconditionally), every covered Leaf (`leaf_hash` folds where the parent enumerated it — a
 ///   leaf's interior *is* its content), and every covered Dir the shape descends into.
 ///
-/// Consumers are exactly two: event routing (`on_fs_event`'s proof-relevance guard) and watch
-/// installation (`reconcile::wants_descendant_watch`). The pre-fire target reads what the snapshot
-/// listed, not this classification. The chain queries ([`nearest_covering_ancestor`] /
-/// [`chain_reaches`]) deliberately stay on boolean [`covers`]: a minted Profile's anchor sits on
-/// the discovery Profile's terminus slot — `Boundary` for the discovery Profile — and minted bursts
-/// gate outer Profiles *through* the discovery Profile by resolving their chain across exactly that
-/// boundary coverage. Lifting the classification into the chain queries would sever the gate.
+/// Neither the pre-fire target nor the watch a commit asks for reads this classification: both read
+/// what the snapshot listed. The chain queries ([`nearest_covering_ancestor`] / [`chain_reaches`])
+/// deliberately stay on boolean [`covers`]: a minted Profile's anchor sits on the discovery Profile's
+/// terminus slot — `Boundary` for the discovery Profile — and minted bursts gate outer Profiles
+/// *through* the discovery Profile by resolving their chain across exactly that boundary coverage.
+/// Lifting the classification into the chain queries would sever the gate.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum CoverageClass {
     Outside,
@@ -61,30 +59,20 @@ pub(crate) enum CoverageClass {
 }
 
 /// True iff `profile` would scan `target` given its `ScanConfig` — the boolean projection of
-/// `classify` (`!= Outside`) at the Tree's current view of the target's kind.
+/// [`classify`] (`!= Outside`).
 ///
 /// The chain queries (`nearest_covering_ancestor` / `chain_reaches`) and cross-crate consumers read
-/// coverage at this granularity. Live observation is the only kind authority available here, so the
-/// unprobed-slot collapse to File-shape ([`Resource::kind_or_file`]) is applied inline.
+/// coverage at this granularity.
 #[must_use]
 pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut PathBuf) -> bool {
-    let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
-    !matches!(classify(profile, target, target_kind, tree, scratch), CoverageClass::Outside)
+    !matches!(classify(profile, target, tree, scratch), CoverageClass::Outside)
 }
 
-/// Classify `target` against `profile`'s proof object **as** `target_kind` — see [`CoverageClass`]
-/// for the vocabulary.
+/// Classify `target` against `profile`'s proof object — see [`CoverageClass`] for the vocabulary.
 ///
-/// The final-prefix kind is a parameter, not a Tree read, because callers hold different kind
-/// authorities and the choice is load-bearing — there is deliberately no tree-reading default, so
-/// every call site states which authority it classifies under:
-///
-/// - **Live observation** ([`Resource::kind_or_file`], unprobed collapsed to File-shape): [`covers`]
-///   and [`covering_profiles`] classify the slot as it is now — the File collapse lands unprobed
-///   slots on `Interior`, deliberately conservative-toward-driving (the probe and the target clamp
-///   sort out what the slot really is).
-/// - **A diff entry's kind**: `reconcile::wants_descendant_watch` classifies an entry a commit
-///   installs a watch for under the kind the diff gives it.
+/// The slot is classified as it is now: its kind, an unprobed slot collapsed to File-shape
+/// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
+/// driving (the probe and the target clamp sort out what the slot really is).
 ///
 /// **Depth-0 (`target == profile.resource`).** Always [`CoverageClass::Interior`]. The anchor is
 /// part of the Profile's scope by construction — `FsEvent`s at the anchor must drive the anchor's
@@ -94,9 +82,9 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 /// **Descendants.** Build the cumulative relative path segment-by-segment from `profile.resource`
 /// to `target`, calling `accepts` at each prefix. Intermediate prefixes are typed
 /// [`ResourceKind::Dir`] (the Tree invariant: a non-Dir parent can't have children); the final prefix
-/// tests as `target_kind`. A failure at any prefix short-circuits to [`CoverageClass::Outside`]; an
-/// admitted `target_kind == Dir` target then forks `Interior` / `Boundary` on the recursion edge at
-/// its own depth ([`classify_chain`]).
+/// tests as the slot's kind. A failure at any prefix short-circuits to [`CoverageClass::Outside`];
+/// an admitted directory then forks `Interior` / `Boundary` on the recursion edge at its own depth
+/// ([`classify_chain`]).
 ///
 /// Per-prefix evaluation through the same predicate the walker consumes is what makes
 /// pattern/exclude/depth/hidden semantics co-evolve across the two callers. Drift is structurally
@@ -110,14 +98,14 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 /// stale (its `ResourceId` no longer names a live slot).
 #[must_use]
 pub(crate) fn classify(
-    profile: &Profile, target: ResourceId, target_kind: ResourceKind, tree: &Tree,
-    scratch: &mut PathBuf,
+    profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut PathBuf,
 ) -> CoverageClass {
     let anchor = profile.resource();
 
     if target == anchor {
         return CoverageClass::Interior;
     }
+    let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
 
     // Walk target → ancestor chain to anchor, collecting segments in target-to-root order — the order
     // [`classify_chain`] consumes. Inline cap of 8 covers typical source-tree depths from a workspace
@@ -184,8 +172,9 @@ fn classify_chain(
     //
     // The edge is read with `same_device` pinned true: the engine's `Tree` slots carry no device,
     // so a mount root inside a subtree watch classifies `Interior` here while the walker lists it
-    // `Uncovered`. It holds a watch, and each change at the mount's root opens a burst whose walk
-    // is rooted at the directory listing the mount and finds nothing that changed.
+    // `Uncovered`. Its own watch registers no class for this Profile, but where another claim on
+    // the slot registers some, a change at the mount's root wakes this Profile too, and its walk —
+    // rooted at the directory listing the mount — finds nothing that changed.
     let target_depth = u32::try_from(total).unwrap_or(u32::MAX);
     if !matches!(target_kind, ResourceKind::Dir) || config.descends_into(target_depth, true) {
         CoverageClass::Interior
@@ -789,17 +778,17 @@ mod tests {
 
         let mut scratch = PathBuf::new();
         assert_eq!(
-            classify(&profile, dir, ResourceKind::Dir, &tree, &mut scratch),
+            classify(&profile, dir, &tree, &mut scratch),
             CoverageClass::Boundary,
             "covered depth-1 Dir under recursive=false is not descended into",
         );
         assert_eq!(
-            classify(&profile, file, ResourceKind::File, &tree, &mut scratch),
+            classify(&profile, file, &tree, &mut scratch),
             CoverageClass::Interior,
             "a covered Leaf at the same depth is Interior — leaf_hash is in the proof object",
         );
         assert_eq!(
-            classify(&profile, deep, ResourceKind::Dir, &tree, &mut scratch),
+            classify(&profile, deep, &tree, &mut scratch),
             CoverageClass::Outside,
             "the boundary's interior is Outside, not Boundary",
         );
@@ -820,17 +809,17 @@ mod tests {
 
         let mut scratch = PathBuf::new();
         assert_eq!(
-            classify(&profile, d1, ResourceKind::Dir, &tree, &mut scratch),
+            classify(&profile, d1, &tree, &mut scratch),
             CoverageClass::Interior,
             "depth 1 < max_depth: the shape descends into it",
         );
         assert_eq!(
-            classify(&profile, d2, ResourceKind::Dir, &tree, &mut scratch),
+            classify(&profile, d2, &tree, &mut scratch),
             CoverageClass::Boundary,
             "the max_depth rim Dir is admitted but not descended into",
         );
         assert_eq!(
-            classify(&profile, f2, ResourceKind::File, &tree, &mut scratch),
+            classify(&profile, f2, &tree, &mut scratch),
             CoverageClass::Interior,
             "a File on the rim depth is Interior",
         );
@@ -843,17 +832,11 @@ mod tests {
         let mut tree = Tree::new();
         let (root, profile) =
             anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
-        assert_eq!(
-            classify(&profile, root, ResourceKind::Dir, &tree, &mut PathBuf::new()),
-            CoverageClass::Interior,
-        );
+        assert_eq!(classify(&profile, root, &tree, &mut PathBuf::new()), CoverageClass::Interior);
         let f = tree.ensure_root("log.txt", ResourceRole::User);
         mark(&mut tree, f, ResourceKind::File);
         let fp = profile_at(f, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert_eq!(
-            classify(&fp, f, ResourceKind::File, &tree, &mut PathBuf::new()),
-            CoverageClass::Interior,
-        );
+        assert_eq!(classify(&fp, f, &tree, &mut PathBuf::new()), CoverageClass::Interior);
     }
 
     #[test]
@@ -943,20 +926,14 @@ mod tests {
         let mid = child(&mut tree, root, "app1", ResourceKind::Dir);
         let dir_terminus = child(&mut tree, mid, "log", ResourceKind::Dir);
         let mut scratch = PathBuf::new();
-        assert_eq!(
-            classify(&profile, mid, ResourceKind::Dir, &tree, &mut scratch),
-            CoverageClass::Interior,
-        );
-        assert_eq!(
-            classify(&profile, dir_terminus, ResourceKind::Dir, &tree, &mut scratch),
-            CoverageClass::Boundary,
-        );
+        assert_eq!(classify(&profile, mid, &tree, &mut scratch), CoverageClass::Interior);
+        assert_eq!(classify(&profile, dir_terminus, &tree, &mut scratch), CoverageClass::Boundary);
 
         let (root2, glob_profile) = anchor_chain(&mut tree, "srv2", "/srv2/*/*.log");
         let mid2 = child(&mut tree, root2, "app", ResourceKind::Dir);
         let file_terminus = child(&mut tree, mid2, "x.log", ResourceKind::File);
         assert_eq!(
-            classify(&glob_profile, file_terminus, ResourceKind::File, &tree, &mut scratch),
+            classify(&glob_profile, file_terminus, &tree, &mut scratch),
             CoverageClass::Interior,
         );
     }

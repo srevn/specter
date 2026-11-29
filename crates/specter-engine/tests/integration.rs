@@ -9,12 +9,12 @@
 //! - **P4 lifecycle**: full `Idle ↔ Active(Burst)` flows driven through `Engine::attach_sub` and
 //!   `Engine::step` against a `MockSensor`-style harness (assertions read from `StepOutput`).
 
-use specter_core::testkit::{dir_snap, proven};
+use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
-    BurstIntent, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input, ProbeCorrelation,
-    ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity, ProfileMap,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubtreeScan,
-    Tree, WatchOp,
+    BurstIntent, ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input,
+    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity,
+    ProfileMap, ProfileState, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
+    SubtreeScan, Tree, WatchOp,
 };
 use specter_engine::testkit::{
     anchor_dir, assert_seed_verifying, attach_returning, complete_effect_to_rebasing,
@@ -395,7 +395,8 @@ fn seed_burst_descendants_watched_via_first_probe() {
     );
     let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
 
-    let snap = dir_snap(&[("foo.rs", EntryKind::File, 1), ("bar", EntryKind::Dir, 2)]);
+    let snap =
+        dir_snap_nested(&[("foo.rs", leaf(EntryKind::File, 1)), ("bar", covered_at(2, &[]))]);
     let resp_out = e.step(
         Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(snap) }),
         t0 + SETTLE + Duration::from_millis(1),
@@ -483,9 +484,10 @@ fn step_output_is_sorted() {
         "cold-arm Seed: probe emitted at burst construction",
     );
     let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
-    let leaves: Vec<(String, EntryKind, u64)> =
-        (0..5).map(|i| (format!("dir-{i}"), EntryKind::Dir, 100 + i)).collect();
-    let snap = dir_snap(&leaves.iter().map(|(s, k, i)| (s.as_str(), *k, *i)).collect::<Vec<_>>());
+    let dirs: Vec<(String, ChildEntry)> =
+        (0..5).map(|i| (format!("dir-{i}"), covered_at(100 + i, &[]))).collect();
+    let snap =
+        dir_snap_nested(&dirs.iter().map(|(s, d)| (s.as_str(), d.clone())).collect::<Vec<_>>());
     let out = e.step(
         Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(snap) }),
         t0 + SETTLE + Duration::from_millis(1),
@@ -498,6 +500,7 @@ fn step_output_is_sorted() {
             WatchOp::Unwatch { resource } => *resource,
         })
         .collect();
+    assert_eq!(resources.len(), 5, "a watch for each listed directory: {resources:?}");
     let mut sorted = resources.clone();
     sorted.sort();
     assert_eq!(resources, sorted, "watch_ops sorted by ResourceId");

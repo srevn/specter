@@ -477,6 +477,34 @@ fn lookup_covered_dir_returns_none_for_leaf_entry() {
 }
 
 // ---------------------------------------------------------------------------
+// DirSnapshot::entry_at
+// ---------------------------------------------------------------------------
+
+/// The entry at a path below a listing comes with the listing that holds it, through the listings
+/// the snapshot holds and through nothing else.
+#[test]
+fn entry_at_walks_the_listings_to_its_entry() {
+    let mut below = BTreeMap::new();
+    below.insert(name("f"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 1)));
+    let inner = make_dir(meta(2, 200, 1), 0, below);
+    let mut entries = BTreeMap::new();
+    entries.insert(name("d"), dir(200, 1, Some(Arc::clone(&inner))));
+    entries.insert(name("f"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 8, 1)));
+    entries.insert(name("u"), dir(300, 1, None));
+    let root = make_dir(meta(1, 100, 1), 0, entries);
+
+    let (listing, entry) = root.entry_at("d/f").expect("f, below d");
+    assert!(std::ptr::eq(listing, Arc::as_ptr(&inner)));
+    assert_eq!(entry.fs_id(), FsIdentity::synthetic(7, 1));
+    let (listing, _) = root.entry_at("d").expect("d itself");
+    assert!(std::ptr::eq(listing, Arc::as_ptr(&root)));
+    assert!(root.entry_at("d/missing").is_none());
+    assert!(root.entry_at("u/f").is_none(), "through a directory the snapshot does not list");
+    assert!(root.entry_at("d/f/g").is_none(), "through a leaf");
+    assert!(root.entry_at("").is_none());
+}
+
+// ---------------------------------------------------------------------------
 // DirChild::fs_id projection
 // ---------------------------------------------------------------------------
 

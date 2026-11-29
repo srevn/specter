@@ -1908,7 +1908,10 @@ fn seed_burst_descendants_watched_via_first_probe() {
     // First-probe response with one File and one Dir descendant. Only the Dir gets a Watch op; the
     // File materializes without an FD contribution. The graft (and thus the descendant Watch ops)
     // runs on the first response even though its verdict is Retry.
-    let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("subdir", EntryKind::Dir, 2)]);
+    let snap = specter_core::testkit::dir_snap_nested(&[
+        ("a.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
+        ("subdir", specter_core::testkit::covered_at(2, &[])),
+    ]);
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -3108,8 +3111,8 @@ fn per_stable_file_fires_on_a_file_renamed_into_place() {
 
 #[test]
 fn per_stable_file_skips_dir_entries() {
-    // Mixed Diff: 1 created File, 1 created Dir, 1 modified Dir. PerStableFile must fire ONE Effect
-    // (the File), not three.
+    // Mixed Diff: a created File beside a created Dir and a Dir the baseline already lists.
+    // PerStableFile must fire ONE Effect (the File).
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
@@ -3130,7 +3133,8 @@ fn per_stable_file_skips_dir_entries() {
 
     // Seed completes against a snapshot already containing one Dir (`subdir`). After Seed, `subdir`
     // is in the baseline and won't re-appear as `created` later.
-    complete_seed_burst_with(&mut e, pid, dir_tree_snap(vec![("subdir", EntryKind::Dir, 10)]));
+    let subdir = || ("subdir", specter_core::testkit::covered_at(10, &[]));
+    complete_seed_burst_with(&mut e, pid, specter_core::testkit::dir_snap_nested(&[subdir()]));
 
     // FsEvent → Standard burst.
     let t1 = now + Duration::from_millis(10);
@@ -3141,13 +3145,12 @@ fn per_stable_file_skips_dir_entries() {
     }
     let std_corr = e.pending_probe_for(pid).expect("Verifying probe in flight");
 
-    // Mixed snapshot: subdir (modified — different mtime), newdir (new Dir), main.rs (new File).
-    // Diff = created=[newdir, main.rs], modified=[subdir]. Only main.rs should fire.
-    let mixed_snap = dir_tree_snap(vec![
-        ("main.rs", EntryKind::File, 1),
-        ("newdir", EntryKind::Dir, 11),
-        // subdir has different mtime ⇒ counted as Modified.
-        ("subdir", EntryKind::Dir, 10),
+    // Mixed snapshot: subdir (in the baseline), newdir (new Dir), main.rs (new File). Diff =
+    // created=[main.rs, newdir]; a Dir never diffs as modified. Only main.rs should fire.
+    let mixed_snap = specter_core::testkit::dir_snap_nested(&[
+        ("main.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
+        ("newdir", specter_core::testkit::covered_at(11, &[])),
+        subdir(),
     ]);
     // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
     // dispatch fires the per-file Effects.

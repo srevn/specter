@@ -8,7 +8,7 @@
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
 //! than dispatch handlers in isolation.
 
-use specter_core::testkit::{dir_snap, proven};
+use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven};
 use specter_core::{
     AnchorClaim, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta, DirSnapshot,
     EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
@@ -990,7 +990,7 @@ fn setup_with_surviving_child(
     // Seed with a Dir child — its slot will outlive the Profile reap (the dir's `watch_demand`
     // survives until the Profile's release walks `release_deleted`, which graft does not reach on
     // Vanished — the failure helper releases via `release_descendant_claim` instead).
-    let snap = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(e, pid, &snap, t0);
 
     let child =
@@ -1184,9 +1184,9 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
 
     // Drive both to Idle via a Seed burst so the surviving-child invariant holds.
-    let snap_p = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_p, &snap_p, t0_p);
-    let snap_q = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
 
     // Kick off a Standard burst on P.
@@ -1419,7 +1419,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // The single Authoritative verify response folds to `Stable`. No covered descendant is in an
     // Active Standard burst, so emit_effects fires one Effect for the SubtreeRoot Sub →
     // transition_to_awaiting.
-    let subdir_snap = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let subdir_snap = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let v = verify(&mut e, pid, &subdir_snap, t2);
     let effect =
         v.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
@@ -1515,9 +1515,9 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 
     // Drive both to Idle with a shared seeded Dir descendant. Each Profile's create_child contributed
     // +1 to subdir.watch_demand().
-    let snap_p = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_p, &snap_p, t0_p);
-    let snap_q = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
 
     let subdir = e.tree().lookup(Some(root), "subdir").expect("subdir seeded");
@@ -1607,9 +1607,9 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         .map(|(pid, _)| pid)
         .expect("Q profile minted");
 
-    let snap_p = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_p, &snap_p, t0_p);
-    let snap_q = dir_snap(&[("subdir", EntryKind::Dir, 99)]);
+    let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
 
     let subdir = e.tree().lookup(Some(root), "subdir").expect("subdir seeded");

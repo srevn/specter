@@ -1612,7 +1612,7 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
         MAX_SETTLE,
         now,
     );
-    let outer_base = dir_snap(&[("apps", EntryKind::Dir, 1)]);
+    let outer_base = dir_snap_nested(&[("apps", covered_at(1, &[]))]);
     let seed_done = seed_to_idle(&mut e, outer_pid, &outer_base, now);
     let (tpl_sid, disc_pid) = attach_discovery(&mut e, "disc", "/srv/apps/*/log", seed_done);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
@@ -1652,7 +1652,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
         MAX_SETTLE,
         now,
     );
-    let outer_base = dir_snap(&[("apps", EntryKind::Dir, 1)]);
+    let outer_base = dir_snap_nested(&[("apps", covered_at(1, &[]))]);
     let seed_done = seed_to_idle(&mut e, outer_pid, &outer_base, now);
     let (tpl_sid, disc_pid) = attach_discovery(&mut e, "disc", "/srv/apps/*/log", seed_done);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);

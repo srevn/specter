@@ -331,46 +331,21 @@ mod tests {
     )]
 
     use crate::Engine;
-    use compact_str::CompactString;
-    use specter_core::testkit::{MockSensor, single_exec_program};
+    use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, single_exec_program};
     use specter_core::{
-        ActionProgram, AnchorClaim, ArgPart, ArgTemplate, ChildEntry, ClassSet, DirChild, DirMeta,
-        DirSnapshot, EffectScope, EntryKind, FsEvent, FsIdentity, Input, LeafEntry, ProbeOutcome,
-        ProbeResponse, ProfileId, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
-        StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
+        ActionProgram, AnchorClaim, ArgPart, ArgTemplate, ClassSet, DirSnapshot, EffectScope,
+        FsEvent, Input, ProbeOutcome, ProbeResponse, ProfileId, ProofAuthority, ResourceId,
+        ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubId,
+        SubtreeScan, WatchOp,
     };
-    use std::collections::BTreeMap;
     use std::sync::Arc;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     const SETTLE: Duration = Duration::from_millis(100);
     const MAX_SETTLE: Duration = Duration::from_secs(6);
 
     fn empty_program() -> Arc<ActionProgram> {
         single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])])
-    }
-
-    fn dir_snap(children: Vec<(&str, EntryKind, u64)>) -> Arc<DirSnapshot> {
-        let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-        for (name, kind, inode) in children {
-            let child = match kind {
-                EntryKind::Dir => {
-                    ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, 0)))
-                }
-                _ => ChildEntry::Leaf(LeafEntry::synthetic(
-                    kind,
-                    0,
-                    UNIX_EPOCH,
-                    FsIdentity::synthetic(inode, 0),
-                )),
-            };
-            map.insert(CompactString::new(name), child);
-        }
-        Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            0,
-            map,
-        ))
     }
 
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
@@ -436,7 +411,7 @@ mod tests {
 
         // Drive the cold-arm Seed through its quiescence proof so `current` and `baseline` pin to
         // the empty-dir observation.
-        drive_fresh_seed_to_idle(&mut e, pid, dir_snap(vec![]), t0);
+        drive_fresh_seed_to_idle(&mut e, pid, dir_snap_nested(&[]), t0);
 
         (e, sid, pid, anchor, parent)
     }
@@ -653,7 +628,12 @@ mod tests {
         let sid =
             specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
         let pid = e.subs().get(sid).unwrap().profile();
-        drive_fresh_seed_to_idle(&mut e, pid, dir_snap(vec![("nested", EntryKind::Dir, 1)]), t0);
+        drive_fresh_seed_to_idle(
+            &mut e,
+            pid,
+            dir_snap_nested(&[("nested", covered_at(1, &[]))]),
+            t0,
+        );
 
         // Confirm the child slot is materialised + watched.
         let nested_id = e.tree().lookup(Some(anchor), "nested").expect("child slot");
@@ -711,7 +691,7 @@ mod tests {
         let pid = e.subs().get(sid).unwrap().profile();
 
         // Seed-Ok response materialises descendant /a/b as a Dir.
-        drive_fresh_seed_to_idle(&mut e, pid, dir_snap(vec![("b", EntryKind::Dir, 7)]), t0);
+        drive_fresh_seed_to_idle(&mut e, pid, dir_snap_nested(&[("b", covered_at(7, &[]))]), t0);
         let b_id = e.tree().lookup(Some(anchor), "b").expect("b materialised");
         assert_eq!(
             e.tree().get(b_id).unwrap().watch_demand(),

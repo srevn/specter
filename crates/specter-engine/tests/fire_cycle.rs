@@ -15,7 +15,9 @@
 //!   suppression skips Awaiting too.
 
 use compact_str::CompactString;
-use specter_core::testkit::{covered, dir_snap, dir_snap_nested, empty_program, proven};
+use specter_core::testkit::{
+    covered, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
+};
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, Departure, Diagnostic,
     DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
@@ -233,7 +235,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
         e.tree_mut().ensure_child(r, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap_with_child = dir_snap(&[("child", EntryKind::Dir, 7)]);
+    let snap_with_child = dir_snap_nested(&[("child", covered_at(7, &[]))]);
     let (_sid, pid, seed_done) = attach_and_complete_seed_with(
         &mut e,
         subtree_request_with_content("test", r),
@@ -298,7 +300,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         e.tree_mut().ensure_child(r, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap = dir_snap(&[("child", EntryKind::Dir, 7)]);
+    let snap = dir_snap_nested(&[("child", covered_at(7, &[]))]);
     let (_sid, pid, seed_done) =
         attach_and_complete_seed_with(&mut e, subtree_request_with_content("test", r), &snap, now);
 
@@ -1120,7 +1122,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         e.tree_mut().ensure_child(r, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap_initial = dir_snap(&[("child", EntryKind::Dir, 7)]);
+    let snap_initial = dir_snap_nested(&[("child", covered_at(7, &[]))]);
     let (_sid, pid, seed_done) = attach_and_complete_seed_with(
         &mut e,
         subtree_request_with_content("test", r),
@@ -1146,8 +1148,10 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // The rebase read carries the post-edit snapshot (the user's edit changed the directory; the
     // post-command tree is now quiescent at that state). The rebase settles on it and the post-rebase
     // baseline reflects the new state.
-    let snap_after_edit =
-        dir_snap(&[("child", EntryKind::Dir, 7), ("user_edit.txt", EntryKind::File, 99)]);
+    let snap_after_edit = dir_snap_nested(&[
+        ("child", covered_at(7, &[])),
+        ("user_edit.txt", leaf(EntryKind::File, 99)),
+    ]);
     let r = rebase_post_fire_to_idle(
         &mut e,
         pid,

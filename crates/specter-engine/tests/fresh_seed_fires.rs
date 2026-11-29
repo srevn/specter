@@ -11,7 +11,7 @@
 //! drift-fires.
 
 use compact_str::CompactString;
-use specter_core::testkit::{dir_snap, proven};
+use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, DirMeta, DirSnapshot,
     EntryKind, FsEvent, FsIdentity, Input, LeafEntry, PreFireBurst, PreFirePhase, ProbeCorrelation,
@@ -445,7 +445,7 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
 
     let now = Instant::now();
     // The parent's view of /src carries `foo` so the engine covers it as a descendant Profile.
-    let parent_snap = dir_snap(&[("foo", EntryKind::Dir, 7)]);
+    let parent_snap = dir_snap_nested(&[("foo", covered_at(7, &[]))]);
     let child_snap = dir_snap(&[]);
 
     // Parent: recursive @ /src, DEFAULT_EVENTS. Covers /src/foo.
