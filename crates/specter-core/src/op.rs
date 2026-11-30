@@ -116,12 +116,12 @@ pub enum ProbeRequest {
         /// Engine-monotonic correlation token — pairs request with response.
         correlation: ProbeCorrelation,
         /// Filesystem path of the directory to walk — the **recursion root** and graft point. The
-        /// deepest start that still covers every dirty path (for a Standard burst, the deepest
-        /// directory the Profile's snapshot lists on the way to the dirty-LCA; for Seed and Rebase,
-        /// the anchor), at-or-under `anchor_path`. `Arc::clone` of `tree.path_of(target)` shipped
-        /// on the wire — the walker has no `Tree` and never needs the engine's `ResourceId`. An empty
-        /// path is the lone failure mode (the engine's stale-id sentinel); the walker treats empty
-        /// as `Vanished`.
+        /// deepest start that still covers every chain the walk reads (the deepest directory the
+        /// Profile's snapshot lists on the way to their common ancestor; for a read of the whole
+        /// subtree, the anchor), at-or-under `anchor_path`. `Arc::clone` of `tree.path_of(target)`
+        /// shipped on the wire — the walker has no `Tree` and never needs the engine's `ResourceId`.
+        /// An empty path is the lone failure mode (the engine's stale-id sentinel); the walker treats
+        /// empty as `Vanished`.
         target_path: Arc<Path>,
         /// The Profile anchor: the basis every dirent's scope is measured from
         /// (`child_path.strip_prefix(anchor_path)`), as the engine's `covers` measures it. Measured

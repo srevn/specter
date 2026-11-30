@@ -37,9 +37,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const SETTLE: Duration = Duration::from_millis(100);
 const MAX_SETTLE: Duration = Duration::from_secs(6);
-/// Production-realistic `EffectScope::SubtreeRoot` events mask — CONTENT in the mask sets
-/// `events_witness_quiescence == true`, so a single Authoritative sample closes the verdict floor's
-/// hash-equality channel.
+/// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
+/// so a closing read reads the chains of what its burst was told and owes.
 const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 
 /// Single-file directory snapshot with an explicit `size`, so a post-rebase read can carry a
@@ -62,10 +61,9 @@ fn sized_file_snap(
     Arc::new(DirSnapshot::new(DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)), 0, map))
 }
 
-/// Subtree-root attach request returning a recursive Sub with `/bin/true`. Uses [`DEFAULT_EVENTS`]
-/// so a single Authoritative sample closes the verdict floor's hash-equality channel — the canonical
-/// shape every test in this file relies on. Tests that need a different mask construct their own
-/// request inline.
+/// Subtree-root attach request returning a recursive Sub with `/bin/true`, on [`DEFAULT_EVENTS`] —
+/// the canonical shape every test in this file relies on. Tests that need a different mask construct
+/// their own request inline.
 fn subtree_request(name: &str, r: ResourceId) -> SubAttachRequest {
     SubAttachRequest::for_anchor(
         name.into(),
@@ -1178,8 +1176,8 @@ fn fire_cycle_standard_b1_suppresses_post_rebase_phantom_for_non_idempotent_comm
     let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read = post_effect (non-idempotent — the command rewrote the tree, which is now
-    // quiescent at the post-Effect state). The rebase settles Stable: dispatch_rebase_ok grafts and
-    // rebases baseline := post_effect.
+    // quiescent at the post-Effect state). The rebase reads it whole: dispatch_rebase_read rebases
+    // baseline := post_effect.
     let _ =
         rebase_post_fire_to_idle(&mut e, pid, &post_effect, seed_done + Duration::from_millis(30));
     assert!(

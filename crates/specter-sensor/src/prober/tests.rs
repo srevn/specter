@@ -978,10 +978,10 @@ fn dir_hash_recursive_is_deterministic_across_two_probes_on_stable_fs() {
 // `ProbeRequest::Subtree` carries the Profile anchor distinct from the recursion-root `target_path`.
 // The walker measures every dirent's `rel` (hence its depth) as `strip_prefix(anchor_path)`, so
 // `exclude` / `pattern` / `max_depth` / `recursive` resolve against the same origin the engine's
-// `covers` uses even when a Standard burst roots the walk at a dirty-LCA below the anchor. These
-// pins drive `target` strictly below `anchor`, where measuring `rel` from the walk root instead of
-// the anchor would diverge from `covers`: a false `Authoritative` for path-shaped filters (`exclude`
-// / `pattern`), over-inclusion for depth-shaped ones (`max_depth` / `recursive`).
+// `covers` uses even when a burst roots the walk at its chains' common ancestor below the anchor.
+// These pins drive `target` strictly below `anchor`, where measuring `rel` from the walk root instead
+// of the anchor would diverge from `covers`: a false `Authoritative` for path-shaped filters
+// (`exclude` / `pattern`), over-inclusion for depth-shaped ones (`max_depth` / `recursive`).
 
 /// `<tmp>/sub/secret/a` under a recursive `exclude=["secret/**"]` config, plus the obligation chain
 /// through the nested leaf. The recursion root is `<tmp>/sub`; the *true* anchor is `<tmp>`. Shared
@@ -1528,10 +1528,10 @@ fn match_chain_mtime_skip_compounds_on_chain_dirs() {
 #[test]
 fn match_chain_depth_stays_anchor_relative_when_rooted_below_anchor() {
     // `/srv/*/data/*/log` (terminus depth 4), anchor = <tmp>, recursion root = <tmp>/app1/data — a
-    // dirty-LCA two levels down. The terminus leaf box1/log sits at anchor-relative depth 4; a
-    // walk-root-relative measurement would test it at depth 2 against the `data` literal and drop
-    // it. Its presence pins that positional indexing keeps the anchor basis under dirty-LCA-scoped
-    // Standard probes.
+    // chains' common ancestor two levels down. The terminus leaf box1/log sits at anchor-relative
+    // depth 4; a walk-root-relative measurement would test it at depth 2 against the `data` literal
+    // and drop it. Its presence pins that positional indexing keeps the anchor basis under walks
+    // rooted below the anchor.
     let tmp = TempDir::new().unwrap();
     let target = tmp.path().join("app1/data");
     std::fs::create_dir_all(target.join("box1")).unwrap();

@@ -1574,8 +1574,8 @@ impl Profile {
 
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — the `&self` mirror
     /// of [`Self::pre_fire_burst_mut`]. A read of the state's structural shape, never a transition;
-    /// the engine's pre-fire dispatch reads (the [`PreFirePhase::Verifying`] target, the Seed
-    /// first-fire witness `dirty`) route through this instead of re-matching `state()` inline.
+    /// the engine's pre-fire dispatch reads (the [`PreFirePhase::Verifying`] target, the window a
+    /// Seed's first fire reads) route through this instead of re-matching `state()` inline.
     #[must_use]
     pub const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.state {

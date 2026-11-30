@@ -333,7 +333,7 @@ impl Engine {
     /// The prefix of `discovery` was seen absent before it went live: every template on it holds a
     /// certified set — the empty one — so a miss in a branch that stood is an appearance, and what
     /// was delivered with the prefix runs. The pass could not read this off the Seed: a cold Seed
-    /// an event interrupts holds a `dirty` too.
+    /// an event interrupts has its window opened too.
     ///
     /// The tail every anchor goes live through calls this for any appearance it witnessed
     /// ([`Self::seed_at_anchor`]); on a firing Profile it closes nothing, as [`Self::templates_at`]

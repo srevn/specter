@@ -55,7 +55,7 @@ impl Engine {
     /// Gates `arm_rebase_loop_ceiling` (from `Awaiting`), `reach_rebase_loop_ceiling` (from
     /// `Awaiting` / `Settling` / `Rebasing` — via `handle_rebase_ceiling` and
     /// `handle_gate_deadline`'s non-zombie arm), `transition_to_settling` (entered from `Rebasing`
-    /// by `dispatch_rebase_ok`, a rebase that did not settle), `transition_to_rebasing` (entered
+    /// by `dispatch_rebase_unread`, a rebase that could not read), `transition_to_rebasing` (entered
     /// from `Awaiting` via `on_effect_complete::LastReached` natural or `handle_gate_deadline`'s
     /// non-zombie skip forced, or from `Settling` via `handle_post_fire_settle_expired` /
     /// `handle_rebase_ceiling`'s drive-now arm), and `absorb_event_into_fire_tail`. Callers further
@@ -680,7 +680,8 @@ impl Engine {
     /// Latch the rebase-loop terminal — writes `post.ceiling = CeilingState::Reached`, the post-fire
     /// twin of [`Self::reach_deadline`]; the single-source [`CeilingState::Armed`] /
     /// [`CeilingState::NotStarted`] → [`CeilingState::Reached`] writer. Once latched, the rebase in
-    /// flight answers `forced` (`dispatch_rebase_ok`): it is the loop's last, read or not.
+    /// flight answers `forced` (`dispatch_rebase_read`, `dispatch_rebase_unread`): it is the loop's
+    /// last, read or not.
     ///
     /// One write covers both the natural ceiling-expiry path (the timer reference, already consumed
     /// by `pop_expired`, is dropped at the same write) and the gate-deadline-recovery path (no
@@ -798,7 +799,7 @@ impl Engine {
     /// (`Awaiting → Rebasing`), so this is the *only* post-fire `Settling` entry — the wait half of
     /// the bounded `Rebasing ⇄ Settling` loop, not a debounce of the fire's own events.
     ///
-    /// **Two callers.** `dispatch_rebase_ok` (the walker's refusal) and the post-fire
+    /// **Two callers.** `dispatch_rebase_unread` (the walker's refusal) and the post-fire
     /// [`specter_core::ProbeFailure::Transient`] arm in `dispatch_rebase_failed`. Both run with the
     /// rebase slot already disarmed at the top of `on_profile_probe_response`. The loop ceiling was
     /// armed once at the `Awaiting → Rebasing` entry ([`Self::arm_rebase_loop_ceiling`]); no re-arm
@@ -809,7 +810,7 @@ impl Engine {
     /// arming is not this helper's job — it is single-purpose.
     ///
     /// **Prior phase carries no probe slot.** `Rebasing`'s slot was disarmed by `take_owner_probe`
-    /// at the `on_profile_probe_response` entry, before `dispatch_rebase_ok` ran, so the phase
+    /// at the `on_profile_probe_response` entry, before `dispatch_rebase_unread` ran, so the phase
     /// overwrite below drops an *empty* `ProbeSlot` — no linearity tripwire. The `debug_assert!`
     /// pins the sole accepted prior phase.
     ///
@@ -1032,7 +1033,7 @@ impl Engine {
     /// `transition_to_awaiting`'s fire move.
     ///
     /// **Caller.** The verdict-terminal router (`finish_verdict_terminal`, `Restart` disposition)
-    /// only — reached from `dispatch_rebase_ok` where a rebase settles (natural or at its ceiling),
+    /// only — reached from `dispatch_rebase_read` where a rebase settles (natural or at its ceiling),
     /// after `rebase_baseline`, and only once the router has established the residual is non-empty
     /// and the burst is [`BurstFinish::ReturnToIdle`]. Origin-agnostic — a Seed-origin residual
     /// restarts too; `into_pre_fire_residual` sets `intent: Standard` because a restarted debounce

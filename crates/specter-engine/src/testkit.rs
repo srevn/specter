@@ -206,10 +206,9 @@ pub fn attach_seeded(
 
 /// Attach a subtree-root Sub with `events: STRUCTURE`, returning `(SubId, ProfileId)`.
 ///
-/// The resulting Profile fails [`specter_core::Profile::events_witness_quiescence`]: settle-window
-/// silence is **not** a sufficient quiescence witness on a `STRUCTURE`-only mask, since in-place
-/// writes fire `CONTENT` events that this mask drops at the per-Profile class filter. Fire-bearing
-/// bursts on this Profile owe the verdict floor's hash-equality channel.
+/// The resulting Profile fails [`specter_core::Profile::events_witness_quiescence`]: in-place writes
+/// raise `CONTENT` events that this mask drops at the per-Profile class filter, so no watch speaks
+/// for a leaf, and every closing read reads the whole subtree.
 ///
 /// Fixture defaults: `MAX_SETTLE`, the default (unbounded) [`SubtreeScan`], name `"build"`. A test
 /// needing a bounded scan or a different `max_settle` reaches for [`attach`] directly. The helper

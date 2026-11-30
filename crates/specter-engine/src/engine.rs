@@ -431,11 +431,11 @@ impl Engine {
     ///    template on the Profile closes its enumeration ([`Self::prefix_appeared`]), and the
     ///    appearance is the trigger, noted as what it is at the anchor — a directory's listing moved,
     ///    a file changed — so the Seed opens `Batching`-first and a firing Sub's stable verdict owes
-    ///    the first fire. The trigger's only job is landing in the Seed's `dirty`, where
-    ///    `seed_owes_first_fire` finds the witness — every Seed probe targets the anchor regardless.
-    ///    The settle window debounces only what the anchor's own watch delivers — a file's writes,
-    ///    a directory's direct entries; below a directory nothing is watched until the verdict's
-    ///    graft installs it.
+    ///    the first fire. The trigger's only job is opening the Seed's window, which
+    ///    `seed_owes_first_fire` reads — every Seed reads the anchor whole regardless. The settle
+    ///    window debounces only what the anchor's own watch delivers — a file's writes, a directory's
+    ///    direct entries; below a directory nothing is watched until the first read's commit binds
+    ///    it.
     ///
     /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
     /// — around this call.
@@ -460,12 +460,12 @@ impl Engine {
     }
 
     /// The path of an anchor slot — a live Profile's, or the terminus a mint is about to anchor:
-    /// the event path an observed appearance carries into a Seed's trigger or an existing burst's
-    /// `dirty`, a minted Sub's name, and the line a reaped one leaves. The slot is held — by the
+    /// the event path an observed appearance carries into a Seed's trigger or what an existing burst
+    /// is told, a minted Sub's name, and the line a reaped one leaves. The slot is held — by the
     /// Profile's back-reference, or by the pass that just resolved the terminus — so the path
     /// resolves; a miss is a state-machine breach, loud in debug, and degrades to the empty path in
-    /// release rather than dropping the appearance (an empty path in `dirty` still counts as
-    /// activity).
+    /// release rather than dropping the appearance (a trigger at the empty path still opens the
+    /// window).
     pub(crate) fn anchor_path(&self, anchor: ResourceId) -> Arc<Path> {
         self.tree.path_of(anchor).unwrap_or_else(|| {
             debug_assert!(false, "a held anchor slot resolves a path (resource = {anchor:?})");

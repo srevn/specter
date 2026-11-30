@@ -64,11 +64,11 @@ fn burst_and_respond(
 /// for that entry alone); the convergence loop then answers whatever probe the burst surfaces (cold
 /// walk, verify, re-sample, rebase) with a byte-identical kind-appropriate sample (File anchors
 /// `AnchorOk`, Dir anchors an empty subtree), completes any fired effect, and advances the clock a
-/// settle window when the burst waits on a timer. The EMPTY mask `discovery_req` mints under folds
-/// `HashChannel` verdicts, so each certification needs two equal samples. An enumeration mint's cold
-/// Seed pins on its single sample without a clock advance; an appearance mint opens triggered
-/// (Batching-first, no probe in flight at mint time), so the loop drains its settle window, then
-/// fires and rebases. Returns the instant the Profile rests at Idle.
+/// settle window when the burst waits on a timer. Under the EMPTY mask `discovery_req` mints under,
+/// a read is sorted against what no event announced, so a burst concludes on two equal reads. An
+/// enumeration mint's cold Seed pins on its single sample without a clock advance; an appearance
+/// mint opens triggered (Batching-first, no probe in flight at mint time), so the loop drains its
+/// settle window, then fires and rebases. Returns the instant the Profile rests at Idle.
 fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: Instant) -> Instant {
     let pid = pid_of(e, mid);
     // A descent whose prefix departed has rewound: every segment above the terminus is a directory.

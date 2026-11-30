@@ -61,7 +61,7 @@ pub enum BurstHelper {
     /// phase, emit probe).
     TransitionToRebasing,
     /// `Engine::transition_to_settling` — the wait before a rebase that could not read reads again.
-    /// Reached only from the `Rebasing → Settling` loop-back (`dispatch_rebase_ok`,
+    /// Reached only from the `Rebasing → Settling` loop-back (`dispatch_rebase_unread`,
     /// `dispatch_rebase_failed`). The natural rebase entry is probe-first (`Awaiting → Rebasing`),
     /// so there is no `Awaiting → Settling` advance.
     TransitionToSettling,
@@ -202,8 +202,7 @@ pub enum Diagnostic {
     ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
     /// `FsEvent` arrived for a covered descendant whose class (a departure's by the slot's kind) is
     /// not in the covering Profile's `events_union`. The user opted out of this class via
-    /// `Sub.events`, so the engine drops the event before it can drive a burst (the class filter
-    /// sits before dirty-set bumps).
+    /// `Sub.events`, so the engine drops the event before it can drive a burst.
     ///
     /// Distinct from [`Self::EventNoConsumer`] (no covering Profile at all): there *is* a covering
     /// Profile, but the class filter rejects. Distinct from the prior v1 `MetadataChangedIgnored`:
@@ -365,12 +364,12 @@ pub enum Diagnostic {
     /// view and converges on the next probe. No cause is reachable through legitimate state; each
     /// signals an upstream target / Tree lifecycle regression.
     SpliceCrossedUncovered { profile: ProfileId, target: ResourceId, cause: SpliceFailureCause },
-    /// `FsEvent` arrived while the Profile was in [`crate::PostFirePhase::Awaiting`] or
-    /// [`crate::PostFirePhase::Rebasing`] — the post-fire tail of a burst. The engine absorbs the
-    /// event: no fresh burst, no settle re-arm, no `dirty` extension. The Rebasing probe captures
-    /// the disk state (including whatever triggered this event) into the new baseline, so the change
-    /// is folded into the fire-cycle's terminal rebase rather than driving a second burst against
-    /// an in-flight one. Informational; the event is not lost, merely deferred.
+    /// `FsEvent` arrived while the Profile's burst was past its fire, in any [`crate::PostFirePhase`]
+    /// — the post-fire tail of a burst. The engine absorbs the event into the fire-tail residual:
+    /// no fresh burst, and in `Settling` the next read waits a `settle` past it. The rebase's whole
+    /// read captures the disk state (including whatever triggered this event) into the new baseline,
+    /// so the change is folded into the fire-cycle's terminal rebase rather than driving a second
+    /// burst against an in-flight one. Informational; the event is not lost, merely deferred.
     EventAbsorbedByFireTail { profile: ProfileId, resource: ResourceId, event: FsEvent },
     /// `AwaitGateDeadline` timer elapsed before all outstanding `EffectComplete`s arrived on a live
     /// (non-Reap) burst — the actuator likely has a hung child or a slow command. The engine

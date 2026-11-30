@@ -55,8 +55,7 @@ impl Engine {
     ///    - Anchor events bypass the filter unconditionally — lifecycle signal continuity trumps
     ///      user opt-out.
     ///    - A descendant's event whose classes — a departure's by [`departure_class`] — the Profile's
-    ///      `events` hold none of drops with `EventClassDropped` BEFORE driving the burst: the class
-    ///      filter sits before dirty-set bumps.
+    ///      `events` hold none of drops with `EventClassDropped` BEFORE driving the burst.
     ///    - A mask-admitted change at a slot the Profile holds as a boundary — a directory its shape
     ///      lists but does not descend into — cannot move its proof object, and drops with
     ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
@@ -129,8 +128,8 @@ impl Engine {
 
             // Anchor events bypass the class filter unconditionally (lifecycle: anchor disappearance
             // recovery, anchor reappearance detection, etc.). Descendant events whose classes the
-            // Profile's `events` hold none of drop here, before `drive_burst` notes into the pre-fire
-            // or post-fire burst's `dirty`.
+            // Profile's `events` hold none of drop here, before `drive_burst` tells the pre-fire or
+            // post-fire burst.
             if !is_anchor && !profile_events.intersects(classes) {
                 out.diagnostics.push(Diagnostic::EventClassDropped {
                     resource,
@@ -865,23 +864,23 @@ impl Engine {
     /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
     /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
     /// takes its route ([`Self::on_watch_response`]). Every Profile in scope is reseeded, so its
-    /// post-probe Seed-Ok (`dispatch_pre_fire_ok`) re-establishes baseline against disk reality and
-    /// runs drift detection. Active-mode drift (`baseline.hash() != current.hash()`) fires once for
-    /// every SubtreeRoot Sub on the Profile that has fired, then rebases.
+    /// post-probe Seed-Ok (`dispatch_pre_fire_read`) re-establishes baseline against disk reality
+    /// and runs drift detection. Active-mode drift (`baseline.hash() != current.hash()`) fires once
+    /// for every SubtreeRoot Sub on the Profile that has fired, then rebases.
     ///
     /// # Per-Profile dispatch
     ///
     /// Each in-scope Profile is reseeded according to its current state:
     ///
     /// - **`Idle`** — direct [`Engine::start_seed_burst`]. The Profile's `current` is preserved as
-    ///   the seed probe's `baseline_subtree` for mtime-skip; the response (`dispatch_pre_fire_ok`)
+    ///   the seed probe's `baseline_subtree` for mtime-skip; the response (`dispatch_pre_fire_read`)
     ///   rebases or fires-on-drift.
     /// - **`Active(_)`** — abandon the in-flight burst via [`Engine::finish_burst_to_idle`] (which
     ///   cancels any pending probe and runs the Draining-sweep reconfirm cascade), then start a fresh
-    ///   seed burst. The Standard burst's accumulated `dirty` provenance is discarded — the seed
-    ///   re-baselines against the post-overflow tree, which strictly dominates whatever the Standard
-    ///   burst was tracking. `reap_pending` Profiles reaped inside `finish_burst_to_idle` skip the
-    ///   seed (no Profile to seed).
+    ///   seed burst. What the Standard burst was told and owes is discarded — the seed re-baselines
+    ///   against the post-overflow tree, which strictly dominates whatever the Standard burst was
+    ///   tracking. `reap_pending` Profiles reaped inside `finish_burst_to_idle` skip the seed (no
+    ///   Profile to seed).
     /// - **`Pending(_)`** — the anchor doesn't yet exist and the Profile holds no baseline to
     ///   drift-test, so there is nothing to re-Seed; instead the descent re-probes via
     ///   [`Engine::on_descent_event`]. A disarmed descent (awaiting an `IN_CREATE` for the next path
@@ -2230,9 +2229,9 @@ impl Engine {
         // dropped from the phase reference in the same move that latches the terminal.
         self.reach_rebase_loop_ceiling(profile_id);
 
-        // As `handle_burst_deadline`: drive the final sample now iff no probe is in flight
-        // (`Settling` — the `Batching` analogue). In `Rebasing` the in-flight response is the loop's
-        // last (`dispatch_rebase_ok`).
+        // As `handle_burst_deadline`: drive the final read now iff no probe is in flight (`Settling`
+        // — the `Batching` analogue). In `Rebasing` the in-flight response is the loop's last
+        // (`dispatch_rebase_read`, `dispatch_rebase_unread`).
         let needs_rebase = self
             .profiles
             .get(profile_id)

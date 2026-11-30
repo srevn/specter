@@ -645,7 +645,7 @@ mod tests {
         let _ = sid;
     }
 
-    /// Anchor-loss mid-burst with a dirty descendant: a refusal at the anchor cleanly reaps the
+    /// Anchor-loss mid-burst with a descendant named: a refusal at the anchor cleanly reaps the
     /// descendant slot with the kernel-watch protocol balanced — exactly one `Unwatch(b)` closes
     /// the descendant's watch, the slot reaps, and the Profile reverts to anchor-loss state.
     ///
@@ -653,8 +653,7 @@ mod tests {
     /// 1. Profile P at `/a` (Dir), STRUCTURE-only, with materialised descendant `/a/b` (Dir) —
     ///    `b.watch_demand == 1`.
     /// 2. `FsEvent` at `/a` ⇒ `start_standard_burst` ⇒ `Active(PreFire(Batching))`.
-    /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `note` tracks `b`'s path in the burst's `dirty`
-    ///    provenance.
+    /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `note` names `b`'s path in the burst.
     /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `finalize_anchor_lost(P)` ⇒
     ///    `discard_anchor_state(P)` ⇒ `release_descendant_claim(P)` walks the snapshot ⇒
     ///    `release_watch(b)`: the last contribution drains (emits `WatchOp::Unwatch { resource: b
@@ -698,8 +697,8 @@ mod tests {
             Instant::now(),
         );
 
-        // FsEvent at the descendant mid-Batching: `note` tracks `b` in the burst's `dirty`, the
-        // obligation basis; assert it concretely.
+        // FsEvent at the descendant mid-Batching: `note` names `b` in the burst, which its next read
+        // reads; assert it concretely.
         e.step(
             Input::FsEvent { resource: b_id, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),

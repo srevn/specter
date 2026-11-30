@@ -564,9 +564,8 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let a_cfg = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let unbounded = SubtreeScan::builder().build();
 
-    // A: events-reliable (DEFAULT_EVENTS) so its single Authoritative verify folds to Stable
-    // directly. max_depth=1 keeps A off P's covering set anyway, so the descendant `foo` event never
-    // reaches A.
+    // A: DEFAULT_EVENTS, so a read that shows nothing new folds to Stable directly. max_depth=1 keeps
+    // A off P's covering set anyway, so the descendant `foo` event never reaches A.
     let out_a = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "a".into(),
@@ -608,8 +607,8 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // — exactly the state the later immediate-reap detach requires.
     let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), a_seed_done);
 
-    // P @ /src/mid/foo (recursive). DEFAULT_EVENTS so its single Authoritative verify fires directly
-    // and the post-fire rebase loop closes in one sample (events-reliable witness).
+    // P @ /src/mid/foo (recursive), on DEFAULT_EVENTS: a read that shows nothing new fires directly,
+    // and the rebase concludes on its one fully read answer.
     let out_pp = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "p".into(),
@@ -643,10 +642,9 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // A stabilises while P gates it through the chain P → B → A → A enters Draining. A's single
-    // Authoritative verify response folds to `Stable` directly (DEFAULT_EVENTS makes A
-    // events-reliable); P still being mid-burst routes A through `transition_to_draining` instead
-    // of firing.
+    // A stabilises while P gates it through the chain P → B → A → A enters Draining. A's single read,
+    // showing nothing new, folds to `Stable` directly; P still being mid-burst routes A through
+    // `transition_to_draining` instead of firing.
     assert!(
         e.profiles().get(pid_p).unwrap().state().in_active_standard_burst(),
         "P gates A (via the intermediate B) before A stabilises",
