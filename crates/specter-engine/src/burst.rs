@@ -1266,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn start_seed_burst_cold_arm_verifying_and_emits_probe() {
+    fn start_seed_burst_cold_reads_at_birth_and_emits_probe() {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         let now = Instant::now();

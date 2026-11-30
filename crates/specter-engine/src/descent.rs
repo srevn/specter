@@ -2312,24 +2312,16 @@ mod tests {
             "foo carries STRUCTURE from watch_root_parent",
         );
 
-        // The materialized Seed burst is Batching-first; expire its settle timer so a verify probe
-        // is in flight, then close it with Vanished (no Effect — fresh Seed).
-        let t_settle = t_mat + SETTLE;
-        while let Some(entry) = e.pop_expired(t_settle) {
-            e.step(
-                Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-                t_settle,
-            );
-        }
-        let seed_corr =
-            e.pending_probe_for(pid).expect("Seed verify probe in flight after settle expiry");
+        // The materialized Seed's read, in flight from its birth, closes with Vanished (no Effect —
+        // fresh Seed).
+        let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
                 correlation: seed_corr,
                 outcome: ProbeOutcome::Vanished,
             }),
-            t_settle,
+            t_mat + SETTLE,
         );
         // dispatch_pre_fire_vanished routes through finalize_anchor_lost_and_descend: anchor
         // contribution released, baseline/current cleared, and the same step re-enters pending

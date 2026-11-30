@@ -1459,17 +1459,8 @@ mod tests {
         let sid_a =
             specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
         let pid = e.subs().get(sid_a).unwrap().profile();
-        // Batching-first Seed: expire the settle timer (settle = 50ms) so the verify probe is in
-        // flight before the revival below.
-        let t_settle = now + Duration::from_millis(50);
-        while let Some(entry) = e.pop_expired(t_settle) {
-            e.step(
-                Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-                t_settle,
-            );
-        }
-        let seed_corr =
-            e.pending_probe_for(pid).expect("Seed verify probe in flight after settle expiry");
+        // The Seed's read, in flight from its birth, is answered after the revival below.
+        let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
 
         let _ = e.step(Input::DetachSub(sid_a), Instant::now());
         let attach_out =

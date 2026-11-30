@@ -6782,9 +6782,8 @@ mod props {
                 fresh_engine_with_sub();
             let pid = e.subs.get(sid).unwrap().profile();
 
-            // attach_sub starts a Batching-first Seed burst — no probe until its settle expires, so
-            // outstanding = 0.
-            let mut outstanding: u32 = 0;
+            // attach_sub's Seed reads at its birth: its probe is outstanding before any action.
+            let mut outstanding = u32::from(last.probe.is_some());
 
             for action in actions {
                 let was_probe = matches!(action, Action::Probe | Action::ProbeVanished | Action::ProbeFailed(_));
