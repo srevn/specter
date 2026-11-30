@@ -704,7 +704,7 @@ fn a_watched_file_made_again_in_two_drains_per_file() {
 
 /// `d` removed at 1000 and made again at `again`, then a file made in it at 5000, under a per-file
 /// watch that hears arrivals. An empty directory made again under its freed number answers at the
-/// view's own hash.
+/// view's own hash: no first-seen entry reopens the window there.
 fn directory_made_again(again: u64) -> Scenario {
     on(Watch::at("w").per_file().events(DEFAULT))
         .with(Op::mkdir("w/d"))
@@ -714,17 +714,34 @@ fn directory_made_again(again: u64) -> Scenario {
         .until(9000)
 }
 
+/// Where the file system the world roots at hands the freed number back (ext4), the look's commit
+/// shows nothing at `d` and the burst rests a walk sooner than where `d` is first seen.
 #[test]
 fn a_watched_directory_made_again_at_once_per_file() {
-    directory_made_again(1000).run().pins(
-        "
-        4 idle
-        2004 idle
-        6004 #1 held {d/{x=1}} per-file[d/x]
-        6306 idle
-        end: idle; view = disk; reference = disk
-        ",
-    );
+    let rest = if hands_a_freed_number_back() { "2002 idle" } else { "2004 idle" };
+    let pin = [
+        "4 idle",
+        rest,
+        "6004 #1 held {d/{x=1}} per-file[d/x]",
+        "6306 idle",
+        "end: idle; view = disk; reference = disk",
+    ];
+    directory_made_again(1000).run().pins(&pin.join("\n"));
+}
+
+/// Whether the file system the world roots at hands a freed inode number back to a directory made
+/// again at once in the same parent, as [`directory_made_again`] does it.
+fn hands_a_freed_number_back() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let parent = tempfile::tempdir().expect("a scratch directory beside the world's root");
+    let d = parent.path().join("d");
+    let made = || {
+        std::fs::create_dir(&d).expect("made");
+        let number = std::fs::metadata(&d).expect("read").ino();
+        std::fs::remove_dir(&d).expect("removed");
+        number
+    };
+    made() == made()
 }
 
 #[test]
