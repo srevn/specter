@@ -426,6 +426,12 @@ pub(crate) enum WireDiagnostic {
         first_unread: WirePath,
         intent: WireBurstIntent,
     },
+    QuiescenceUnreadable {
+        at: WireTime,
+        profile: WireId,
+        unread: WirePath,
+        intent: WireBurstIntent,
+    },
     QuiescenceCeilingForcedDespiteChange {
         at: WireTime,
         profile: WireId,
@@ -753,6 +759,14 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                     intent: WireBurstIntent::from(*intent),
                 }
             }
+            Diagnostic::QuiescenceUnreadable { profile, unread, intent } => {
+                Self::QuiescenceUnreadable {
+                    at: at.clone(),
+                    profile: WireId::from(*profile),
+                    unread: WirePath::from(unread),
+                    intent: WireBurstIntent::from(*intent),
+                }
+            }
             Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent } => {
                 Self::QuiescenceCeilingForcedDespiteChange {
                     at: at.clone(),
@@ -930,6 +944,7 @@ impl WireDiagnostic {
             Self::AwaitGateDeadlineForceRebasing { .. } => "await_gate_deadline_force_rebasing",
             Self::AwaitGateDeadlineReap { .. } => "await_gate_deadline_reap",
             Self::QuiescenceCeilingUnreadable { .. } => "quiescence_ceiling_unreadable",
+            Self::QuiescenceUnreadable { .. } => "quiescence_unreadable",
             Self::QuiescenceCeilingForcedDespiteChange { .. } => {
                 "quiescence_ceiling_forced_despite_change"
             }
@@ -1009,6 +1024,7 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "await_gate_deadline_force_rebasing",
     "await_gate_deadline_reap",
     "quiescence_ceiling_unreadable",
+    "quiescence_unreadable",
     "quiescence_ceiling_forced_despite_change",
     "rebase_ceiling_forced",
     "rebase_ceiling_unreadable",
@@ -1689,8 +1705,8 @@ impl std::fmt::Display for WireDetachReason {
 pub(crate) enum WireBurstHelper {
     StartSeedBurst,
     StartStandardBurst,
-    EventDrivesBatching,
-    RetryDrivesBatching,
+    Note,
+    TransitionToBatching,
     TransitionToVerifying,
     TransitionToDraining,
     TransitionToAwaiting,
@@ -1705,8 +1721,8 @@ impl From<BurstHelper> for WireBurstHelper {
         match h {
             BurstHelper::StartSeedBurst => Self::StartSeedBurst,
             BurstHelper::StartStandardBurst => Self::StartStandardBurst,
-            BurstHelper::EventDrivesBatching => Self::EventDrivesBatching,
-            BurstHelper::RetryDrivesBatching => Self::RetryDrivesBatching,
+            BurstHelper::Note => Self::Note,
+            BurstHelper::TransitionToBatching => Self::TransitionToBatching,
             BurstHelper::TransitionToVerifying => Self::TransitionToVerifying,
             BurstHelper::TransitionToDraining => Self::TransitionToDraining,
             BurstHelper::TransitionToAwaiting => Self::TransitionToAwaiting,
@@ -1723,8 +1739,8 @@ impl WireBurstHelper {
     const ALL: [Self; 11] = [
         Self::StartSeedBurst,
         Self::StartStandardBurst,
-        Self::EventDrivesBatching,
-        Self::RetryDrivesBatching,
+        Self::Note,
+        Self::TransitionToBatching,
         Self::TransitionToVerifying,
         Self::TransitionToDraining,
         Self::TransitionToAwaiting,
@@ -1738,8 +1754,8 @@ impl WireBurstHelper {
         match self {
             Self::StartSeedBurst => "start_seed_burst",
             Self::StartStandardBurst => "start_standard_burst",
-            Self::EventDrivesBatching => "event_drives_batching",
-            Self::RetryDrivesBatching => "retry_drives_batching",
+            Self::Note => "note",
+            Self::TransitionToBatching => "transition_to_batching",
             Self::TransitionToVerifying => "transition_to_verifying",
             Self::TransitionToDraining => "transition_to_draining",
             Self::TransitionToAwaiting => "transition_to_awaiting",
@@ -1758,8 +1774,8 @@ const _: () = {
         match v {
             WireBurstHelper::StartSeedBurst => WireBurstHelper::ALL[0],
             WireBurstHelper::StartStandardBurst => WireBurstHelper::ALL[1],
-            WireBurstHelper::EventDrivesBatching => WireBurstHelper::ALL[2],
-            WireBurstHelper::RetryDrivesBatching => WireBurstHelper::ALL[3],
+            WireBurstHelper::Note => WireBurstHelper::ALL[2],
+            WireBurstHelper::TransitionToBatching => WireBurstHelper::ALL[3],
             WireBurstHelper::TransitionToVerifying => WireBurstHelper::ALL[4],
             WireBurstHelper::TransitionToDraining => WireBurstHelper::ALL[5],
             WireBurstHelper::TransitionToAwaiting => WireBurstHelper::ALL[6],
@@ -2448,6 +2464,12 @@ mod tests {
                 profile: WireId(120),
                 first_unread: WirePath::from(Path::new("/tmp/x/y")),
                 intent: WireBurstIntent::Standard,
+            },
+            WireDiagnostic::QuiescenceUnreadable {
+                at: at(),
+                profile: WireId(121),
+                unread: WirePath::from(Path::new("/tmp/x/z")),
+                intent: WireBurstIntent::Seed,
             },
             WireDiagnostic::QuiescenceCeilingForcedDespiteChange {
                 at: at(),

@@ -87,11 +87,10 @@ fn no_obligation() -> ProofObligation {
     chains_from(set)
 }
 
-/// Default arg pack for `probe_subtree` calls: `captured_with = 0`, no baseline, no obligation,
-/// `forced = false`. Use the explicit form when the test wants to exercise mtime-skip / the
-/// obligation / forced.
+/// Default arg pack for `probe_subtree` calls: `captured_with = 0`, no baseline, no obligation. Use
+/// the explicit form when the test wants to exercise mtime-skip / the obligation.
 fn psub(path: &std::path::Path, cfg: &ScanConfig) -> ProbeOutcome {
-    probe_subtree(path, path, cfg, 0, None, &no_obligation(), false)
+    probe_subtree(path, path, cfg, 0, None, &no_obligation())
 }
 
 /// Recursively collect every entry's relative path (segment from the anchor) from a
@@ -470,11 +469,11 @@ fn probe_subtree_max_depth_emits_uncovered_at_boundary() {
 fn probe_then_reprobe_with_baseline(
     target: &std::path::Path, cfg: &ScanConfig,
 ) -> (Arc<DirSnapshot>, ProbeOutcome) {
-    let first = probe_subtree(target, target, cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(target, target, cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = first else {
         panic!("first probe failed");
     };
-    let second = probe_subtree(target, target, cfg, 0, Some(&arc), &no_obligation(), false);
+    let second = probe_subtree(target, target, cfg, 0, Some(&arc), &no_obligation());
     (arc, second)
 }
 
@@ -498,7 +497,7 @@ fn mtime_skip_does_not_match_when_mtime_differs() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
@@ -508,8 +507,7 @@ fn mtime_skip_does_not_match_when_mtime_differs() {
         baseline.captured_with(),
         baseline.entries().clone(),
     ));
-    let result =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
         panic!("re-probe failed");
     };
@@ -521,7 +519,7 @@ fn mtime_skip_does_not_match_when_inode_differs() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
@@ -536,8 +534,7 @@ fn mtime_skip_does_not_match_when_inode_differs() {
         baseline.captured_with(),
         baseline.entries().clone(),
     ));
-    let result =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
         panic!("re-probe failed");
     };
@@ -549,7 +546,7 @@ fn mtime_skip_does_not_match_when_device_differs() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
@@ -564,8 +561,7 @@ fn mtime_skip_does_not_match_when_device_differs() {
         baseline.captured_with(),
         baseline.entries().clone(),
     ));
-    let result =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
         panic!("re-probe failed");
     };
@@ -580,14 +576,13 @@ fn mtime_skip_recursive_propagates_via_subtree_baseline() {
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
     let prior_sub_arc =
         Arc::clone(baseline.lookup_covered_dir("sub").expect("sub subtree present"));
-    let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation(), false);
+    let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
         panic!("re-probe failed");
     };
@@ -605,22 +600,15 @@ fn chains_with_path_in_set_refuses_skip() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
     // Chains = {target_path} — refuse the skip even though mtime matches.
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(tmp.path()));
-    let second = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &chains_from(obligation),
-        false,
-    );
+    let second =
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("re-probe failed");
     };
@@ -636,22 +624,15 @@ fn chains_with_descendant_in_set_refuses_skip_at_target() {
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
     // Chains = {tmp/sub/file.c}: descendant; root must enumerate so we can recurse into `sub`.
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(tmp.path().join("sub").join("file.c")));
-    let second = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &chains_from(obligation),
-        false,
-    );
+    let second =
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("re-probe failed");
     };
@@ -663,22 +644,15 @@ fn chains_with_unrelated_path_does_not_affect_skip() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
     // Path outside target's subtree — skip applies normally.
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(Path::new("/totally/unrelated/path")));
-    let second = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &chains_from(obligation),
-        false,
-    );
+    let second =
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("re-probe failed");
     };
@@ -695,22 +669,15 @@ fn chains_propagate_through_recursion_to_descendant() {
     std::fs::create_dir(tmp.path().join("dir_c")).unwrap();
     std::fs::write(tmp.path().join("dir_c/x.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
         panic!("first probe failed");
     };
     let prior_dir_c_arc = Arc::clone(baseline.lookup_covered_dir("dir_c").unwrap());
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(tmp.path().join("dir_a").join("dir_b")));
-    let second = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &chains_from(obligation),
-        false,
-    );
+    let second =
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
         panic!("re-probe failed");
     };
@@ -718,75 +685,6 @@ fn chains_propagate_through_recursion_to_descendant() {
     // baseline Arc.
     let new_dir_c_arc = Arc::clone(top.lookup_covered_dir("dir_c").unwrap());
     assert!(Arc::ptr_eq(&prior_dir_c_arc, &new_dir_c_arc));
-}
-
-// ---------------------------------------------------------------- walk: forced
-
-#[test]
-fn forced_true_bypasses_mtime_skip_at_root() {
-    let tmp = TempDir::new().unwrap();
-    std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
-    let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
-        panic!("first probe failed");
-    };
-    let second = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &no_obligation(),
-        true, // forced
-    );
-    let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
-        panic!("re-probe failed");
-    };
-    assert!(!Arc::ptr_eq(&baseline, &arc2), "forced=true must bypass mtime-skip at the root");
-}
-
-#[test]
-fn forced_true_bypasses_mtime_skip_in_recursion() {
-    let tmp = TempDir::new().unwrap();
-    std::fs::create_dir(tmp.path().join("sub")).unwrap();
-    std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
-    let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
-        panic!("first probe failed");
-    };
-    let prior_sub_arc = Arc::clone(baseline.lookup_covered_dir("sub").unwrap());
-    let second = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &no_obligation(),
-        true, // forced
-    );
-    let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
-        panic!("re-probe failed");
-    };
-    let new_sub_arc = Arc::clone(top.lookup_covered_dir("sub").unwrap());
-    assert!(
-        !Arc::ptr_eq(&prior_sub_arc, &new_sub_arc),
-        "forced=true must thread through recursion"
-    );
-}
-
-#[test]
-fn forced_false_default_path_unaffected() {
-    // Control: forced=false + mtime match + empty obligation chains → skip.
-    let tmp = TempDir::new().unwrap();
-    std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
-    let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let (baseline, second) = probe_then_reprobe_with_baseline(tmp.path(), &cfg);
-    let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
-        panic!("re-probe failed");
-    };
-    assert!(Arc::ptr_eq(&baseline, &arc2));
 }
 
 // ---------------------------------------------------------------- walk: leaf-hash cache transfer
@@ -824,7 +722,7 @@ fn cache_transfer_matches_baseline_hash_on_identity_match() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"hello").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: real, .. } = first else {
         panic!("first probe failed");
     };
@@ -834,8 +732,7 @@ fn cache_transfer_matches_baseline_hash_on_identity_match() {
     };
 
     let baseline = baseline_at_unix_epoch(&real, None);
-    let result =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!("re-probe failed");
     };
@@ -855,7 +752,7 @@ fn cache_transfer_skipped_when_leaf_identity_changes() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"hello").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: real, .. } = first else {
         panic!("first probe failed");
     };
@@ -877,8 +774,7 @@ fn cache_transfer_skipped_when_leaf_identity_changes() {
     let mismatch_hash = mismatch.leaf_hash();
     let baseline = baseline_at_unix_epoch(&real, Some(mismatch));
 
-    let result =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!("re-probe failed");
     };
@@ -902,7 +798,7 @@ fn cache_transfer_threads_through_recursion() {
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::write(tmp.path().join("sub/file.c"), b"hello").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: real, .. } = first else {
         panic!("first probe failed");
     };
@@ -928,8 +824,7 @@ fn cache_transfer_threads_through_recursion() {
         root_entries,
     ));
 
-    let result =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = result else {
         panic!("re-probe failed");
     };
@@ -950,7 +845,7 @@ fn dir_snapshot_root_meta_carries_lstat_triple() {
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
     let raw = std::fs::symlink_metadata(tmp.path()).unwrap();
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!("expected Ok(Dir)");
     };
@@ -964,7 +859,7 @@ fn dir_snapshot_captured_with_carries_request_value() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, STAMP, None, &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, STAMP, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!();
     };
@@ -978,7 +873,7 @@ fn dir_snapshot_uncovered_branches_have_subtree_none() {
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::create_dir(tmp.path().join("sub/inner")).unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!();
     };
@@ -1004,7 +899,7 @@ fn dir_snapshot_pattern_filtered_files_absent() {
             .max_depth(NonZeroU32::new(1))
             .build(),
     );
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!();
     };
@@ -1021,7 +916,7 @@ fn dir_snapshot_excluded_paths_absent() {
     let cfg = ScanConfig::from(
         SubtreeScan::builder().exclude(GlobPattern::compile("target/**").unwrap()).build(),
     );
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!();
     };
@@ -1051,7 +946,7 @@ fn entries_are_lex_sorted_by_btreemap() {
     std::fs::write(tmp.path().join("alpha"), b"x").unwrap();
     std::fs::write(tmp.path().join("mu"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!();
     };
@@ -1067,8 +962,8 @@ fn dir_hash_recursive_is_deterministic_across_two_probes_on_stable_fs() {
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let r1 = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
-    let r2 = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let r1 = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
+    let r2 = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: a1, .. } = r1 else {
         panic!();
     };
@@ -1112,7 +1007,7 @@ fn anchor_relative_glob_keeps_deep_nested_match() {
     // observed. Chain-through + `Authoritative` proves the on-chain leaf was observed, not filtered.
     let tmp = TempDir::new().unwrap();
     let (target, cfg, obligation) = nested_secret_fixture(&tmp);
-    let outcome = probe_subtree(&target, tmp.path(), &cfg, 0, None, &obligation, false);
+    let outcome = probe_subtree(&target, tmp.path(), &cfg, 0, None, &obligation);
     let ProbeOutcome::SubtreeProven { snapshot, authority } = outcome else {
         panic!("expected SubtreeProven, got {outcome:?}");
     };
@@ -1145,7 +1040,7 @@ fn depth_is_anchor_relative_when_rooted_below_anchor() {
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("file"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let outcome = probe_subtree(&target, tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let outcome = probe_subtree(&target, tmp.path(), &cfg, 0, None, &no_obligation());
     let segs = segments(&outcome);
     assert!(
         segs.is_empty(),
@@ -1172,7 +1067,7 @@ fn on_chain_filter_drop_trips_debug_assert() {
     let tmp = TempDir::new().unwrap();
     let (target, cfg, obligation) = nested_secret_fixture(&tmp);
     // Called directly, not through the pool, whose `catch_unwind` would turn the panic into `Failed`.
-    let _ = probe_subtree(&target, &target, &cfg, 0, None, &obligation, false);
+    let _ = probe_subtree(&target, &target, &cfg, 0, None, &obligation);
 }
 
 #[cfg(not(debug_assertions))]
@@ -1180,7 +1075,7 @@ fn on_chain_filter_drop_trips_debug_assert() {
 fn on_chain_filter_drop_stops_the_walk_in_release() {
     let tmp = TempDir::new().unwrap();
     let (target, cfg, obligation) = nested_secret_fixture(&tmp);
-    let outcome = probe_subtree(&target, &target, &cfg, 0, None, &obligation, false);
+    let outcome = probe_subtree(&target, &target, &cfg, 0, None, &obligation);
     assert!(
         matches!(outcome, ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })),
         "a walker fault answers as a worker panic does; got {outcome:?}",
@@ -1209,7 +1104,7 @@ fn on_chain_kinded_drop_omits_and_stays_authoritative() {
     );
     let mut chain = BTreeSet::new();
     chain.insert(Arc::from(tmp.path().join("build")));
-    let outcome = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chains_from(chain), false);
+    let outcome = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chains_from(chain));
 
     let ProbeOutcome::SubtreeProven { snapshot, authority } = outcome else {
         panic!("expected SubtreeProven, got {outcome:?}");
@@ -1260,7 +1155,7 @@ fn non_utf8_filename_omitted_under_whole_subtree_stays_authoritative() {
 
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
     let outcome =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &ProofObligation::WholeSubtree, false);
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &ProofObligation::WholeSubtree);
     let ProbeOutcome::SubtreeProven { snapshot, authority } = outcome else {
         panic!("expected SubtreeProven, got {outcome:?}");
     };
@@ -1345,7 +1240,7 @@ fn a_directory_never_read_is_denied_and_named_wherever_it_lies() {
 
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
     let leaf = on_chain.join("inside.c");
-    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chain(&leaf), false);
+    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chain(&leaf));
     let (snapshot, authority) = proven(walk);
 
     assert_eq!(
@@ -1356,29 +1251,6 @@ fn a_directory_never_read_is_denied_and_named_wherever_it_lies() {
     assert!(matches!(snapshot.entries().get("off"), Some(ChildEntry::Dir(DirChild::Denied(_)))));
     assert!(snapshot.entries().contains_key("ok.c"), "its siblings are listed");
     assert_eq!(named(&authority), [off_chain.as_path(), on_chain.as_path()]);
-}
-
-/// A forced walk reads every directory, but one it owed no read — no chain through it, its `lstat`
-/// unmoved — stands on its earlier listing when it cannot be read, unnamed.
-#[test]
-fn a_forced_walk_stands_on_an_unmoved_listing_it_cannot_read() {
-    let tmp = TempDir::new().unwrap();
-    let a = tmp.path().join("a");
-    std::fs::create_dir(&a).unwrap();
-    std::fs::write(a.join("x.c"), b"x").unwrap();
-    let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let (baseline, _) = proven(psub(tmp.path(), &cfg));
-    let _locked = Mode::set(&a, 0o000);
-
-    let walk =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation(), true);
-    let (snapshot, authority) = proven(walk);
-
-    assert!(Arc::ptr_eq(
-        baseline.lookup_covered_dir("a").unwrap(),
-        snapshot.lookup_covered_dir("a").expect("the earlier listing stands"),
-    ));
-    assert_eq!(authority, ProofAuthority::Authoritative);
 }
 
 /// A listed directory turned `r--` can be listed, but its children refuse their `lstat`, so its level
@@ -1394,15 +1266,8 @@ fn a_listed_directory_its_children_refuse_stands_and_is_named() {
     let (baseline, _) = proven(psub(tmp.path(), &cfg));
     let _list_only = Mode::set(&r, 0o444);
 
-    let walk = probe_subtree(
-        tmp.path(),
-        tmp.path(),
-        &cfg,
-        0,
-        Some(&baseline),
-        &chain(&r.join("f")),
-        false,
-    );
+    let walk =
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&r.join("f")));
     let (snapshot, authority) = proven(walk);
 
     assert!(Arc::ptr_eq(
@@ -1437,8 +1302,7 @@ fn a_moved_listing_it_cannot_read_stands_and_is_named() {
 
     // The chain names a sibling: the root is read, and `d` lies off every chain.
     let sibling = tmp.path().join("other.c");
-    let walk =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&sibling), false);
+    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&sibling));
     let (snapshot, authority) = proven(walk);
 
     assert!(Arc::ptr_eq(
@@ -1467,7 +1331,6 @@ fn a_directory_its_listing_records_denied_stays_denied_unnamed() {
         0,
         Some(&baseline),
         &ProofObligation::WholeSubtree,
-        false,
     );
     let (snapshot, authority) = proven(walk);
 
@@ -1493,7 +1356,7 @@ fn a_directory_replaced_by_one_it_cannot_read_is_denied_and_named() {
     let new_id = FsIdentity::from_metadata(&std::fs::symlink_metadata(&d).unwrap());
     let _locked = Mode::set(&d, 0o000);
 
-    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&d), false);
+    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&d));
     let (snapshot, authority) = proven(walk);
 
     assert_ne!(old_id, new_id);
@@ -1536,7 +1399,7 @@ fn certify_absent_chain_leaf_is_authoritative_not_undischarged() {
     // The obligation references a leaf that does not exist on disk.
     let mut chain = BTreeSet::new();
     chain.insert(Arc::from(tmp.path().join("deleted.c")));
-    let outcome = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chains_from(chain), false);
+    let outcome = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chains_from(chain));
     let ProbeOutcome::SubtreeProven { snapshot, authority } = outcome else {
         panic!("expected SubtreeProven, got {outcome:?}");
     };
@@ -1617,7 +1480,7 @@ fn match_chain_off_chain_filter_drops_stay_authoritative() {
     let cfg = chain_cfg("/srv/app*/log");
     let mut chain = BTreeSet::new();
     chain.insert(Arc::from(tmp.path().join("app1/log")));
-    let outcome = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chains_from(chain), false);
+    let outcome = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &chains_from(chain));
     let ProbeOutcome::SubtreeProven { authority, .. } = outcome else {
         panic!("expected SubtreeProven, got {outcome:?}");
     };
@@ -1647,7 +1510,7 @@ fn match_chain_mtime_skip_compounds_on_chain_dirs() {
     let mut chain = BTreeSet::new();
     chain.insert(Arc::from(tmp.path().join("absent")));
     let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(chain), false);
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(chain));
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
         panic!("re-probe failed");
     };
@@ -1675,7 +1538,7 @@ fn match_chain_depth_stays_anchor_relative_when_rooted_below_anchor() {
     std::fs::write(target.join("box1/log"), b"x").unwrap();
     std::fs::write(target.join("box1/current"), b"x").unwrap();
     let cfg = chain_cfg("/srv/*/data/*/log");
-    let outcome = probe_subtree(&target, tmp.path(), &cfg, 0, None, &no_obligation(), false);
+    let outcome = probe_subtree(&target, tmp.path(), &cfg, 0, None, &no_obligation());
     let segs = segments(&outcome);
     assert_eq!(
         segs,
@@ -2252,7 +2115,6 @@ fn deep_tree_walks_on_worker_without_stack_overflow() {
         captured_with: 0,
         baseline_subtree: None,
         obligation: ProofObligation::WholeSubtree,
-        forced: false,
     });
 
     let recv_result = out_rx.recv_timeout(Duration::from_secs(20));

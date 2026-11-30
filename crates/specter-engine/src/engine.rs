@@ -921,7 +921,7 @@ pub(crate) enum AttachSite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specter_core::testkit::MockSensor;
+    use specter_core::testkit::{MockSensor, dir_snap, proven};
     use specter_core::{
         ClassSet, DedupKey, EffectCompletion, EffectOutcome, FsEvent, Input, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, ResourceId, StepOutput, SubId, SubRegistryDiff,
@@ -1424,6 +1424,7 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(
             e.next_deadline(),
             Some(t + Duration::from_millis(200)),
@@ -1546,9 +1547,9 @@ mod tests {
         let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
         let pid = e.subs().get(sid).expect("Sub alive").profile();
 
-        // Install a Dir snapshot on Profile.current so the descendant release has a snapshot to take.
-        // Mirrors what `dispatch_quiescence_ok` would write at probe completion. One child leaf gives
-        // `release_descendant_claim` a non-trivial diff to apply.
+        // Install a Dir snapshot on Profile.current so the descendant release has a snapshot to take,
+        // as a walk's commit would. One child leaf gives `release_descendant_claim` a non-trivial
+        // diff to apply.
         let child_id =
             e.tree.ensure_child(anchor, "child", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(child_id, ResourceKind::File);

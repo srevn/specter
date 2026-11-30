@@ -57,7 +57,6 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_transient_with_none() {
             captured_with: 0,
             baseline_subtree: None,
             obligation: ProofObligation::WholeSubtree,
-            forced: false,
         });
         let response = rx.recv_timeout(Duration::from_secs(10));
         // The descriptors go back before the next walk, and before `TempDir` needs one to remove

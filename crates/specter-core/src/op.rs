@@ -95,8 +95,7 @@ pub enum ProbeRequest {
     /// File-anchor verify / Seed / Rebase. The walker runs a single `lstat` and returns
     /// `ProbeOutcome::AnchorOk(LeafEntry)` (or `Vanished` on absent / kind-mismatch / `Failed { errno
     /// }` on I/O). No baseline (a leaf has no descendants to skip), no `obligation` (a single `lstat`
-    /// is definitionally authoritative — no subtree to discharge a proof over), no `forced`
-    /// (mtime-skip is not a concept for `lstat`).
+    /// is definitionally authoritative — no subtree to discharge a proof over).
     AnchorFile {
         /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
         /// by the Sensor's expectation-map insertion.
@@ -145,13 +144,6 @@ pub enum ProbeRequest {
         baseline_subtree: Option<Arc<DirSnapshot>>,
         /// What the walk must read afresh.
         obligation: ProofObligation,
-        /// `true` ⇒ walker bypasses mtime-skip at every directory regardless of `baseline_subtree`
-        /// and `obligation`. Engine sets this when `PreFireBurst.forced` is true (max-settle deadline
-        /// elapsed; force-fire).
-        ///
-        /// Defensive: mtime-skip is correct under normal semantics, but a forced probe wants the
-        /// freshest possible snapshot regardless of cost.
-        forced: bool,
     },
     /// Pending-descent structural query: does `segment` exist under the prefix at `target_path`,
     /// and as what kind? The walker answers with one `lstat(target_path/segment)` —
@@ -410,11 +402,10 @@ impl WatchFailure {
     }
 }
 
-// `ProbeRequest::Subtree` carries baseline_subtree / obligation / forced etc., so `Probe` dwarfs
-// `Cancel`. Boxing it would add an allocation per probe (every burst emits one `Probe`; `Cancel` is
-// sparse) for no gain: a `ProbeOp` lives in a `StepOutput::probe_ops` BTreeMap node, heap-allocated
-// on insert regardless of variant width — the size never rides an inline slot. Accept the delta
-// explicitly.
+// `ProbeRequest::Subtree` carries baseline_subtree / obligation etc., so `Probe` dwarfs `Cancel`.
+// Boxing it would add an allocation per probe (every burst emits one `Probe`; `Cancel` is sparse)
+// for no gain: a `ProbeOp` lives in a `StepOutput::probe_ops` BTreeMap node, heap-allocated on insert
+// regardless of variant width — the size never rides an inline slot. Accept the delta explicitly.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ProbeOp {

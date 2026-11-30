@@ -43,12 +43,10 @@ pub enum BurstHelper {
     StartSeedBurst,
     /// `Engine::start_standard_burst` — Idle → `Active(PreFire(Standard))`.
     StartStandardBurst,
-    /// `Engine::event_drives_batching` — pre-fire FsEvent absorb.
-    EventDrivesBatching,
-    /// `Engine::retry_drives_batching` — a [`crate::QuiescenceVerdict::Retry`] verify response
-    /// (channel disagreement or transient non-observation with the ceiling not yet fired) re-arms
-    /// Batching for the next sample.
-    RetryDrivesBatching,
+    /// `Engine::note` — what an event or a finding said, in a pre-fire burst.
+    Note,
+    /// `Engine::transition_to_batching` — the burst rests until its next read.
+    TransitionToBatching,
     /// `Engine::transition_to_verifying` — Batching/Draining → Verifying.
     TransitionToVerifying,
     /// `Engine::transition_to_draining` — Verifying → Draining.
@@ -63,9 +61,9 @@ pub enum BurstHelper {
     /// probe).
     TransitionToRebasing,
     /// `Engine::transition_to_settling` — post-fire HashChannel re-sample spacing. Reached only from
-    /// the `Rebasing → Settling` retry loop-back (`dispatch_rebase_ok::Retry`); the post-fire mirror
-    /// of pre-fire's `retry_drives_batching`. The natural rebase entry is probe-first (`Awaiting →
-    /// Rebasing`), so there is no `Awaiting → Settling` advance.
+    /// the `Rebasing → Settling` retry loop-back (`dispatch_rebase_ok`, a rebase that did not
+    /// settle). The natural rebase entry is probe-first (`Awaiting → Rebasing`), so there is no
+    /// `Awaiting → Settling` advance.
     TransitionToSettling,
     /// `Engine::absorb_event_into_fire_tail` — post-fire FsEvent absorb.
     AbsorbEventIntoFireTail,
@@ -193,12 +191,14 @@ pub enum Diagnostic {
     /// gone narrates nothing: the burst reads the listing that held it. The variant preserves the
     /// intent for log readability.
     ProbeVanished { profile: ProfileId, intent: BurstIntent },
-    /// Probe returned [`crate::op::ProbeOutcome::Failed`]. The engine forks on the typed
-    /// [`ProbeFailure`]: `Denied` at the anchor tears the anchor watch down (like `Vanished`);
-    /// `Denied` at a root below it and `Transient` (FD pressure) retry the window and finish only
-    /// when the deadline forces — so the diagnostic can recur across a burst's retry windows, each
-    /// one an honest signal bounded by the ceiling. The variant preserves the routing target +
-    /// intent; operator-visible errno reads off `failure.errno()` at the IPC seam.
+    /// Probe returned [`crate::op::ProbeOutcome::Failed`] where it says something of the Profile:
+    /// at its anchor, or for want of a resource. The engine forks on the typed [`ProbeFailure`]:
+    /// `Denied` at the anchor tears the anchor watch down (like `Vanished`); `Transient` (FD
+    /// pressure) retries a `settle` on and finishes only once the deadline is reached — so the
+    /// diagnostic can recur across a burst's retries, each one an honest signal bounded by the
+    /// deadline. A pre-fire walk denied its root below the anchor is an unread directory
+    /// ([`Self::QuiescenceUnreadable`]). The variant preserves the routing target + intent;
+    /// operator-visible errno reads off `failure.errno()` at the IPC seam.
     ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
     /// `FsEvent` arrived for a covered descendant whose class (a departure's by the slot's kind) is
     /// not in the covering Profile's `events_union`. The user opted out of this class via
@@ -397,34 +397,30 @@ pub enum Diagnostic {
     /// held. `intent` tells a Seed that could not establish a baseline from a Standard that could
     /// not reconfirm; the consequence is one.
     QuiescenceCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
-    /// The pre-fire `BurstDeadline` ceiling fired AND the hash channel observed concrete disagreement
-    /// (`prior != response`) at the last sample: the tree was visibly still moving when the deadline
-    /// expired. The engine fires/pins against the freshest observation anyway (a bounded terminal,
-    /// not a wedge), exactly as on the quiet forced path — the distinction is operator-visible only.
+    /// A pre-fire walk could not read `unread`, a directory it had cause to read: named at the first
+    /// answer that meets it, once a burst, and again where it joins anew after a read that read all
+    /// it was sent for. The burst reads again a `settle` later, to its deadline, where
+    /// [`Self::QuiescenceCeilingUnreadable`] names what it still could not read.
+    QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path>, intent: BurstIntent },
+    /// The pre-fire deadline cut short a window a read had reopened — it found a change no event
+    /// announced — and the burst concluded on its freshest answer anyway (a bounded terminal, not a
+    /// wedge). The distinction is operator-visible only: a run the deadline forced on a window an
+    /// event held open is silent, `forced` riding `Effect.forced`.
     ///
-    /// The pre-fire counterpart of [`Self::RebaseCeilingForced`]. Unlike post-fire's loud baseline,
-    /// pre-fire's quiet forced-ceiling path is silent (`forced` already propagates onto
-    /// `Effect.forced`, visible downstream), so only the strong-signal arm earns a diagnostic.
+    /// The pre-fire counterpart of [`Self::RebaseCeilingForced`]. Reachable only where the burst
+    /// owed a proof its events could not witness ([`crate::Profile::events_witness_quiescence`]
+    /// `false`); a conclusion that fires nothing — a no-drift recovery's `SilentPin`, a burst an
+    /// `absorb` window folds ([`Self::QuiescenceAbsorbed`]) — narrates it too, so this is a
+    /// "concluded despite change" signal, independent of whether an Effect fired.
     ///
-    /// Reachable only when the per-Profile hash channel was engaged — the burst owed quiescence proof
-    /// (Standard / triggered Seed / post-recovery Seed) AND
-    /// [`crate::Profile::events_witness_quiescence`] was `false` (events-incomplete mask). "Engaged,"
-    /// not "fired": a no-drift post-recovery Seed engages the channel yet seals via `SilentPin`,
-    /// and a burst caught by an `absorb` window engages it yet commits silently
-    /// ([`Self::QuiescenceAbsorbed`]) — so this is a "committed despite change" signal, independent
-    /// of whether an Effect fired. For events-reliable Profiles and cold-Seed bursts the channel is
-    /// bypassed and this variant is unreachable by the verdict fold (`hash_channel_disagreed` is
-    /// always `false`).
-    ///
-    /// When the disagreement is the tail of a *persistent* event-silent retry streak, the dispatch
-    /// upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak witnesses a mask blindspot,
-    /// not a slow writer caught by the deadline.
+    /// Where at least `CHANGE_OUTSIDE_MASK_RETRY_FLOOR` reads since the last event found such a
+    /// change, the dispatch upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak
+    /// witnesses a mask blindspot, not a slow writer caught by the deadline.
     QuiescenceCeilingForcedDespiteChange { profile: ProfileId, intent: BurstIntent },
     /// The post-fire rebase loop reached its `RebaseCeiling` and the engine pinned the freshest
     /// observation as the new baseline anyway (a bounded terminal, not a wedge), then finished the
-    /// burst. `observed_change` is the verdict's `hash_channel_disagreed` bit — whether the hash
-    /// channel observed concrete disagreement (`prior != response`) at the last `WholeSubtree`
-    /// sample:
+    /// burst. `observed_change` is whether the hash channel observed concrete disagreement (`prior
+    /// != response`) at the last `WholeSubtree` sample:
     ///
     /// - `true` — the channel was active AND disagreed: the post-command tree was visibly still
     ///   moving when the ceiling expired (the strong signal).
@@ -438,28 +434,28 @@ pub enum Diagnostic {
     /// [`Self::ChangeOutsideEventMask`] upgrade (a `true` bit at the tail of a persistent
     /// event-silent retry streak), because no `Effect` carries `forced` downstream to record that
     /// the rebase was a ceiling fallback. This is the principled asymmetry with the pre-fire
-    /// counterpart [`Self::QuiescenceCeilingForcedDespiteChange`], which emits *only* on disagreement
-    /// and stays silent on the quiet path (there `forced` already rides `Effect.forced`). `intent`
-    /// distinguishes a Standard post-fire rebase from a Seed-drift one, exactly as on
-    /// [`Self::ProbeVanished`] / [`Self::ProbeFailed`].
+    /// counterpart [`Self::QuiescenceCeilingForcedDespiteChange`], which emits *only* where a read's
+    /// surprise held the window open and stays silent otherwise (there `forced` already rides
+    /// `Effect.forced`). `intent` distinguishes a Standard post-fire rebase from a Seed-drift one,
+    /// exactly as on [`Self::ProbeVanished`] / [`Self::ProbeFailed`].
     RebaseCeilingForced { profile: ProfileId, intent: BurstIntent, observed_change: bool },
     /// The post-fire twin of [`Self::QuiescenceCeilingUnreadable`]: the rebase ceiling fired and
     /// the walk of the post-command tree still could not read a directory it had cause to,
     /// `first_unread` the first. The baseline is never rebased blind: it stays as it was, and the
     /// next burst re-proves the final window.
     RebaseCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
-    /// Both forced-ceiling terminals' mask-blindspot refinement: the hash channel observed concrete
-    /// disagreement (`prior != response`) at the final sample — as on
-    /// [`Self::QuiescenceCeilingForcedDespiteChange`] / [`Self::RebaseCeilingForced`] — at the tail
-    /// of `retries` consecutive *motion-observing* Retry windows during which **not one mask-admitted
-    /// event arrived** (any in-mask event resets the burst's streak counter; a transient walker
-    /// refusal or probe failure observed nothing and holds the counter rather than inflating it).
-    /// Settle windows the events stream swore were quiet kept hashing differently, so the proof
-    /// object is moving via change classes outside the Profile's subscribed `events` mask; the streak
-    /// is the witness. The canonical shape: `events = STRUCTURE` over files written in place (mmap
-    /// writers, touch storms) — mtime folds into `leaf_hash`, so every sample differs while STRUCTURE
-    /// stays silent. The remedy is config-side: widen `events` to the classes that actually move
-    /// the tree.
+    /// Both forced-ceiling terminals' mask-blindspot refinement — of
+    /// [`Self::QuiescenceCeilingForcedDespiteChange`] / [`Self::RebaseCeilingForced`] — where
+    /// `retries` consecutive reads found the tree moved with **not one mask-admitted event** between
+    /// them: pre-fire, the commits that reopened the window by a surprise since the burst's last
+    /// event, the forced one among them; post-fire, the rebase samples looped back because their
+    /// hash moved, before a forced one that moved too. Any in-mask event resets the count; a
+    /// transient walker refusal or probe failure observed nothing and holds it. Settle windows the
+    /// events stream swore were quiet kept hashing differently, so the proof object is moving via
+    /// change classes outside the Profile's subscribed `events` mask; the streak is the witness.
+    /// The canonical shape: `events = STRUCTURE` over files written in place (mmap writers, touch
+    /// storms) — mtime folds into `leaf_hash`, so every sample differs while STRUCTURE stays silent.
+    /// The remedy is config-side: widen `events` to the classes that actually move the tree.
     ///
     /// Emitted **instead of** the generic ceiling diagnostic, at both terminals (the pre-fire
     /// `BurstDeadline` and the post-fire `RebaseCeiling` — `intent` plus the engine's dispatch site

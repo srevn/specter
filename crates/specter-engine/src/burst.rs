@@ -1,99 +1,12 @@
-//! Burst lifecycle helpers.
-//!
-//! These helpers are the single source of **category (a): variant/phase transitions** — a phase body,
-//! a Burst construction, or a return-to-Idle. Centralizing the timer scheduling, refcount edges,
-//! and phase-variant rewrites here prevents drift between the transition-row handlers and the
-//! post-`EffectComplete` re-probe path.
-//!
-//! They are **not** the only writers of `PreFireBurst` / `PostFireBurst` — by construction, not
-//! drift. Two other categories own their own single source:
-//!
-//! - **(b) Single-field load-bearing-invariant edges**: a typed edge-method on the field's owner in
-//!   `specter-core` (the method *is* the floor — total fn, no public setter).
-//!   `note_effect_completion` is the surviving member; a phase helper here would only enforce it at
-//!   a distance. The rebase-loop ceiling lifecycle (the `ceiling: CeilingState` sum) lives in cat-a:
-//!   its `Armed` / `Reached` writes are each co-located with a distinct post-fire phase decision
-//!   (`arm_rebase_loop_ceiling` at the rebase loop's start, `force_pending_post_fire` at
-//!   ceiling-expiry / gate-deadline recovery), not a single-field invariant maintained at a distance.
-//!   The `Draining → Verifying` reconfirm is a fresh query, not a maintained count.
-//! - **(c) The sanctioned cross-crate emission reader**: [`Engine::emit_owner_probe`] (in `probe`)
-//!   reads the pre-fire Standard burst's `dirty` to project its captured paths to the `Chains`
-//!   obligation. A pure `&self` state→wire projection, not a writer and not a drain — `dirty`
-//!   persists across re-batching. Its `pub` burst accessors are load-bearing and deliberately *not*
-//!   sealed (Rust visibility is intra-crate; the choke reaches them from another crate).
-//!
-//! `ActiveBurst` splits into [`PreFireBurst`] / [`specter_core::PostFireBurst`]; helpers below own
-//! a typed view of one or the other. Two typed state-machine moves cross the split: the fire
-//! transition (`Verifying → Awaiting`) at [`PreFireBurst::into_post_fire`], and its inverse — the
-//! post-rebase residual restart (`Rebasing → Batching`) at
-//! [`specter_core::PostFireBurst::into_pre_fire_residual`].
-//!
-//! - `start_seed_burst` / `start_standard_burst` — Idle → `Active(PreFire(_))`.
-//! - `event_drives_batching` (FsEvent during pre-fire) / `retry_drives_batching`
-//!   (`QuiescenceVerdict::Retry`) / `transition_to_verifying` (settle-timer expiry, burst-deadline,
-//!   Draining → Verifying reconfirm) / `transition_to_draining` — pre-fire phase swaps (mutate
-//!   `PreFireBurst`).
-//! - `reschedule_batching` (settle-timer re-point, phase class unchanged) / `force_pending` (`forced`
-//!   flag on burst-deadline) — timer-expiry single-field `PreFireBurst` mutators; the caller keeps
-//!   the timer math and the phase-routing decision.
-//! - `transition_to_awaiting` — `Active(PreFire(_))` → `Active(PostFire(_))`, the sole site that
-//!   crosses the fire boundary (via `PreFireBurst::into_post_fire`).
-//! - `arm_rebase_loop_ceiling` (writes `post.ceiling = CeilingState::Armed(t)` at the `Awaiting →
-//!   Rebasing` natural entry) / `force_pending_post_fire` (writes `post.ceiling =
-//!   CeilingState::Reached` on ceiling expiry or gate-deadline recovery) — post-fire single-field
-//!   mutators on the `CeilingState` sum, the symmetric mirror of pre-fire's `force_pending`. Each
-//!   has exactly one production write site, both in this module; the grep `self\.ceiling = ` lands
-//!   exactly the two writers plus the burst-fresh default in `PostFireBurst::new`.
-//! - `transition_to_settling` (Rebasing → Settling, the `Retry` loop-back) / `transition_to_rebasing`
-//!   (Awaiting → Rebasing natural + gate-deadline-recovery, or Settling → Rebasing settle-expiry /
-//!   ceiling) — post-fire phase swaps (mutate `PostFireBurst`), the symmetric mirror of pre-fire's
-//!   `retry_drives_batching` / `transition_to_verifying`.
-//! - `reschedule_settling` (settle-timer re-point on absorbed events, phase class unchanged) —
-//!   single-field `PostFireBurst.phase` mutator, the symmetric mirror of pre-fire's
-//!   `reschedule_batching`.
-//! - `absorb_event_into_fire_tail` — FsEvent during post-fire (notes into
-//!   `PostFireBurst.final_window_residual` and stamps `last_event_time`, the symmetric mirror of
-//!   pre-fire's `event_drives_batching` write).
-//! - `restart_burst_from_fire_tail_residual` — `Active(PostFire)` → `Active(PreFire(Batching))` typed
-//!   move at rebase-ok when a `ReturnToIdle` burst carries a non-empty residual (origin-agnostic —
-//!   Seed-origin restarts too). No refcount edges: the typed move preserves the watched anchor,
-//!   neither installing nor releasing a contribution.
-//! - `finish_burst_to_idle` — Active → Idle; then sweeps the Draining Profiles and reconfirms each
-//!   whose fresh covered-descendant query has gone false. Discriminates `PreFire` / `PostFire` at
-//!   the take.
-//!
-//! The two batching helpers exist as a deliberate split rather than one helper with a runtime flag:
-//! each caller has **static knowledge** of whether a probe is in flight (only `event_drives_batching`
-//! may need to emit `ProbeOp::Cancel`). Encoding that knowledge as helper identity makes a stray
-//! Cancel on the just-responded path structurally impossible.
-//!
-//! Probe emission flows through two structural primitives:
-//!
-//! - [`pre_fire_target`] — returns the live `ResourceId` the next pre-fire probe walks (and the
-//!   response grafts at). Centralizes the `(anchor_kind, epistemics)` rule (File anchor → anchor;
-//!   failing [`Profile::event_chains_prove_quiescence`] — Seed or events-incomplete Standard →
-//!   anchor; events-complete Standard → the deepest directory on the way to the component-LCA of
-//!   `dirty`'s captured paths that `current` lists). Post-fire rebases target the anchor
-//!   unconditionally and bypass this helper. `transition_to_verifying` resolves the target through
-//!   it and constructs [`PreFirePhase::Verifying`] with the target on the variant payload for the
-//!   choke to read back.
-//! - [`Engine::emit_owner_probe`] (in `probe`) — the single emission choke. Each burst-launch helper
-//!   is `mint → arm → emit_owner_probe(owner)`, with every post-gate state resolution loud
-//!   (`unreachable!()` on the gate-proven-impossible miss) and the arm guarded at its re-acquire
-//!   edge (`ProbeSlot::arm`) and destroy edge (`Drop` tripwire); the choke resolves the owner's state
-//!   once, reads the correlation back off the armed slot, kind-dispatches, and materializes the
-//!   per-carrier proof obligation as a pure `&self` read (the pre-fire Standard burst's `dirty`
-//!   captured paths as `Chains`; `WholeSubtree` for Seed and the post-fire Rebase — no accumulator
-//!   drain, the fire-tail residual reset is owned by `transition_to_rebasing`). Unclassified anchors
-//!   take the Subtree arm — the walker returns `Vanished` on kind mismatch and the engine recovers
-//!   via descent.
+//! The writers of a burst's phase and variant, and the rule a pre-fire walk's root is chosen by.
 
 use crate::Engine;
 use smallvec::SmallVec;
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, Diagnostic, DirSnapshot,
-    PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileId,
-    ProfileState, ReapTrigger, ResourceId, ResourceKind, Run, StepOutput, TimerId, TimerKind, Tree,
+    ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, Deadline, Diagnostic,
+    DirSnapshot, Noted, Opened, PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot,
+    Profile, ProfileId, ProfileState, ReapTrigger, ResourceId, ResourceKind, Run, StepOutput,
+    TimerId, TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -106,20 +19,18 @@ impl Engine {
     /// is a benign post-detach race and returns `false` silently — the diagnostic is reserved for
     /// genuine state-machine routing breaches.
     ///
-    /// **Why a single gate rather than ad-hoc match-and-return.** Every pre-fire helper opens by
-    /// reading the Profile's state; the prior shape used a `let ... else { return; }` projection
-    /// that silently dropped misrouted calls. Routing the precondition through this gate keeps the
-    /// silent-return semantics on stale ids (the engine already handles slot reaping at the dispatch
-    /// level) while surfacing routing breaches as a typed diagnostic — operators see the helper
-    /// name + observed state and can map straight back to the caller.
+    /// **Why a single gate rather than ad-hoc match-and-return.** A `let ... else { return; }`
+    /// projection would silently drop a misrouted call. Routing the precondition through this gate
+    /// keeps the silent-return semantics on stale ids (the engine already handles slot reaping at
+    /// the dispatch level) while surfacing routing breaches as a typed diagnostic — operators see
+    /// the helper name + observed state and can map straight back to the caller.
     ///
     /// **Pairs with [`Self::require_active_post_fire`] / [`Self::require_idle`]** — these three cover
-    /// every helper with a typed entry precondition. `finish_burst_to_idle` is intentionally
+    /// every phase writer with a typed entry precondition. `finish_burst_to_idle` is intentionally
     /// idempotent (handles Idle / Pending as silent no-op) and bypasses the gate, as do the
-    /// timer-expiry single-field mutators [`Self::reschedule_batching`] / [`Self::force_pending`]:
-    /// their callers are reached only through `is_timer_referenced`, so the non-pre-fire arm is
-    /// structurally unreachable and a routing diagnostic there would be spurious — they silently
-    /// no-op instead.
+    /// single-field writers [`Self::reach_deadline`], [`Self::walked`] and [`Self::unwalked`]: their
+    /// callers — a referenced timer's expiry, a probe response the gate routed — already proved the
+    /// state, so a routing diagnostic there would be spurious; they silently no-op instead.
     fn require_active_pre_fire(
         &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
     ) -> bool {
@@ -140,16 +51,17 @@ impl Engine {
     /// Precondition gate for the Active(PostFire(_)) burst helpers. Mirrors
     /// [`Self::require_active_pre_fire`] on the post-fire side of the type split.
     ///
-    /// Gates `arm_rebase_loop_ceiling` (from `Awaiting`), `force_pending_post_fire` (from `Awaiting`
-    /// / `Settling` / `Rebasing` — via `handle_rebase_ceiling` and `handle_gate_deadline`'s
-    /// non-zombie arm), `transition_to_settling` (entered from `Rebasing` via
-    /// `dispatch_rebase_ok::Retry`), `transition_to_rebasing` (entered from `Awaiting` via
-    /// `on_effect_complete::LastReached` natural or `handle_gate_deadline`'s non-zombie skip forced,
-    /// or from `Settling` via `handle_post_fire_settle_expired` / `handle_rebase_ceiling`'s drive-now
-    /// arm), and `absorb_event_into_fire_tail`. Callers further narrow to a specific `PostFirePhase`
-    /// before invoking, but the gate stops at the variant level — narrower phase-level preconditions
-    /// would duplicate the caller-side check without surfacing additional routing breaches (a
-    /// phase-level mismatch within PostFire is caught by the helper's inner phase match instead).
+    /// Gates `arm_rebase_loop_ceiling` (from `Awaiting`), `reach_rebase_loop_ceiling` (from
+    /// `Awaiting` / `Settling` / `Rebasing` — via `handle_rebase_ceiling` and
+    /// `handle_gate_deadline`'s non-zombie arm), `transition_to_settling` (entered from `Rebasing`
+    /// by `dispatch_rebase_ok`, a rebase that did not settle), `transition_to_rebasing` (entered
+    /// from `Awaiting` via `on_effect_complete::LastReached` natural or `handle_gate_deadline`'s
+    /// non-zombie skip forced, or from `Settling` via `handle_post_fire_settle_expired` /
+    /// `handle_rebase_ceiling`'s drive-now arm), and `absorb_event_into_fire_tail`. Callers further
+    /// narrow to a specific `PostFirePhase` before invoking, but the gate stops at the variant level
+    /// — narrower phase-level preconditions would duplicate the caller-side check without surfacing
+    /// additional routing breaches (a phase-level mismatch within PostFire is caught by the helper's
+    /// inner phase match instead).
     fn require_active_post_fire(
         &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
     ) -> bool {
@@ -193,51 +105,37 @@ impl Engine {
     }
 
     /// Start a Seed burst. The `trigger` discriminator is **load-bearing for phase choice**: the
-    /// cold-attach path (`trigger = None`) emits a probe immediately (`Verifying`-at-construction);
-    /// the triggered path (`trigger = Some(_)`) opens in `Batching` exactly like
+    /// cold path (`trigger = None`) reads at once (`Verifying`-at-construction); the triggered path
+    /// (`trigger = Some(_)`) opens in `Batching`, its window opened by the trigger, exactly like
     /// [`Self::start_standard_burst`]. The emission choke stamps `ProofObligation::WholeSubtree`
     /// for both arms (no trusted prior; the whole subtree is unproven until freshly read).
     ///
     /// **`trigger` is the cold/triggered discriminator.** A Seed burst is the engine's
     /// baseline-establishment surface — every Profile that reaches a settled `baseline` does so
-    /// through one. `None` and `Some` pick out two disjoint origin classes the engine distinguishes
-    /// structurally:
+    /// through one. `None` and `Some` pick out two disjoint origin classes:
     ///
     /// - **`None` ⇔ cold** (no witnessed kernel activity). The Seed was decided by the engine — a
     ///   fresh attach, an *unwitnessed* descent terminus, or an overflow re-seed — with no kernel
-    ///   signal vouching for a change. There is no triggering event to record into `dirty`, so
-    ///   `dirty.is_empty()` holds at first verify, and `seed_owes_first_fire` projects to `false` ⇒
-    ///   the first `Authoritative` response pins the baseline silently. There is no event activity
-    ///   to debounce against either, so opening a `Batching` phase would amortise nothing — the cold
-    ///   path arms `Verifying` at burst construction and emits the cold walk immediately.
-    ///   `last_event_time = None` is the first-class construction state: no event drove this burst,
-    ///   no settle deadline to source.
-    /// - **`Some(path)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed: a
-    ///   driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the post-recovery
+    ///   signal vouching for a change. Nothing but the drained standing obligation joins `dirty`,
+    ///   so on a fresh Profile `seed_owes_first_fire` projects to `false` ⇒ the first `Authoritative`
+    ///   response pins the baseline silently. Nothing asked the burst for quiet, so its window is
+    ///   closed, and a `settle` spent before its read would amortise nothing: the cold path reads
+    ///   at once.
+    /// - **`Some(chain)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed:
+    ///   a driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the post-recovery
     ///   isolated change reached via the `Abandon` ceiling terminal), or an anchor went live under
     ///   an observed appearance of its own — a discovery mint classified as one, or a descent whose
     ///   witnessed-activity latch was set (`seed_at_anchor` threads the anchor as the trigger). The
-    ///   trigger threads into `dirty` so `seed_owes_first_fire` sees the activity witness it owes a
-    ///   fire on. The burst opens in `Batching { settle_timer }` exactly like `start_standard_burst`,
-    ///   so further `FsEvent`s debounce identically; `last_event_time = Some(now)` seeds the settle
-    ///   deadline.
+    ///   trigger joins `dirty` so `seed_owes_first_fire` sees the activity witness it owes a fire
+    ///   on, and opens the window, which later notes move as they do a Standard burst's.
     ///
-    /// **`burst_deadline` armed in both arms.** The pre-fire bound holds across the two paths: a
-    /// triggered Seed's settle / verify loop, or a cold Seed whose walk runs > `max_settle` (slow
-    /// disk, NFS). On the cold path, a `BurstDeadline` expiry routes through `force_pending` (set
-    /// `forced = true`) so the late `Authoritative` response dispatches as a forced fire — the same
-    /// bounded-fallback path the triggered Seed reaches. No new ceiling primitive.
+    /// **The deadline arms in both arms**: it bounds a triggered Seed's window and a cold walk that
+    /// runs past `max_settle` (slow disk, NFS) alike — reached while that walk is in flight, its
+    /// answer is the burst's last.
     ///
-    /// **Intercept correctness (cold path).** An `FsEvent` arriving during the cold walk's round-trip
-    /// routes through `drive_burst → event_drives_batching`, which Cancels the in-flight verify slot
-    /// (the late walker response then fails `profile_probe_gate` and drops as `StaleProbeResponse`),
-    /// schedules a fresh `settle_timer`, writes `last_event_time = Some(now)`, notes the event into
-    /// `dirty`, and re-enters `Batching`. No new code path: `Verifying → Batching` is already
-    /// supported; the only novelty is that the *initial* phase was `Verifying` without a prior
-    /// `Batching`. One walk is wasted on intercept — sub-ms on quiet trees (the common cold-attach
-    /// case), bounded by the response-vs-event race window. The savings on the no-intercept path
-    /// (cold attach over a quiet subtree drops from 2·settle to 0·settle, 2 walks to 1) make this
-    /// the right trade.
+    /// **An event during the cold walk** is noted ([`Self::note`]): the walk is kept, and its answer
+    /// meets the window the event opened, so the burst rests until that window closes and reads
+    /// again.
     ///
     /// **Two named constructors, deliberately not one `intent` param.** The call site always knows
     /// whether it wants a Seed (no trusted prior — anchor + `WholeSubtree` always) or a Standard
@@ -294,13 +192,7 @@ impl Engine {
         // redundant Cold-Seed stays `SilentPin` (non-firing), leaving the window unconsumed for the
         // first genuinely fireable burst.
         let fold_latched = p.absorb_window_live(now);
-
-        // `burst_deadline` arms unconditionally — the worst-case bound on both the triggered
-        // settle/verify loop and the cold walk (slow disk, NFS). On expiry, `force_pending` sets
-        // the burst's `forced = true`, and any in-flight cold-walk response then dispatches as a
-        // forced fire through the same path the triggered Seed reaches.
-        let burst_deadline =
-            self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
+        let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // The cold path's emission lives *after* state install (the emission choke reads the
         // correlation back off the armed slot); this flag captures the path choice before the match
@@ -319,41 +211,28 @@ impl Engine {
             .get_mut(profile_id)
             .map_or_else(PathSet::new, Profile::take_standing_obligation);
 
-        let (phase, last_event_time) = match trigger {
+        let (phase, opened) = match trigger {
             None => {
-                // Cold attach / reseed. Mint a correlation, construct-arm the `Verifying` slot inside
-                // the phase variant. I5 holds by representability: no prior phase means no slot could
-                // hold a competing correlation, and the loud `ProbeSlot::arm` re-acquire assert is
-                // unreachable on a fresh variant. No event drove this burst — `dirty` holds only
-                // the drained standing obligation (empty on a genuinely cold attach, routing the
-                // Authoritative response to `SilentPin`; non-empty when a parked residue makes the
-                // reseed fire-owing). `last_event_time = None` — no settle deadline to source.
+                // Cold attach / reseed: the `Verifying` slot is construct-armed inside the phase
+                // variant. I5 holds by representability: no prior phase means no slot could hold a
+                // competing correlation. Every Seed walks its anchor — the `pre_fire_target` rule
+                // reduces to it on Seed intent — and the choke materialises `WholeSubtree` off it.
                 debug_assert!(
                     self.pending_probe_for(profile_id).is_none(),
                     "I5: cold-Seed start with a probe already in flight \
                      for profile {profile_id:?}"
                 );
                 let correlation = self.mint_probe_correlation();
-                (
-                    // Cold-Seed cold-walk: the anchor is the probe target (every Seed probe targets
-                    // the anchor — the `pre_fire_target` rule reduces to `p.resource()` on Seed
-                    // intent — and the emission choke materialises `WholeSubtree` off the same
-                    // anchor).
-                    PreFirePhase::Verifying {
-                        slot: ProbeSlot::armed(correlation),
-                        target: resource,
-                    },
-                    None,
-                )
+                let slot = ProbeSlot::armed(correlation);
+                (PreFirePhase::Verifying { slot, target: resource, sent: now }, None)
             }
             Some(trigger) => {
-                // Triggered re-Seed. Batching-first: the triggering `FsEvent` instant seeds the
-                // settle deadline; `dirty` notes the event as the activity witness for
-                // `seed_owes_first_fire`. Shape mirrors `start_standard_burst` exactly.
-                let settle_timer =
-                    self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
+                // Triggered re-Seed: Batching-first, its window opened by the trigger at `now`, and
+                // `dirty` noting it as the activity witness for `seed_owes_first_fire`. Shape mirrors
+                // `start_standard_burst` exactly.
+                let timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
                 dirty.insert(trigger);
-                (PreFirePhase::Batching { settle_timer }, Some(now))
+                (PreFirePhase::Batching { timer }, Some(Opened { at: now, by: Unsettled::Event }))
             }
         };
 
@@ -361,15 +240,12 @@ impl Engine {
             profile_id,
             ProfileState::Active(
                 ActiveBurst::PreFire(PreFireBurst::new(
-                    burst_deadline,
-                    // Cold-walk: `phase = Verifying { slot, target: anchor }` — built above.
-                    // Triggered: `phase = Batching { .. }` — no probe in flight, no target carried;
-                    // the next `transition_to_verifying` constructs the Verifying variant with the
-                    // freshly computed target.
+                    deadline,
                     phase,
                     BurstIntent::Seed,
                     dirty,
-                    last_event_time,
+                    opened,
+                    now,
                     fold_latched,
                 )),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
@@ -381,17 +257,17 @@ impl Engine {
         // Cold-path emission AFTER state install. The choke (`emit_owner_probe →
         // probe_emission_request`) resolves the owner's state, reads the correlation back off the
         // armed `Verifying` slot, materialises `ProofObligation::WholeSubtree`, and ships the wire.
-        // Triggered Seeds do NOT emit here — the settle expiry's `transition_to_verifying` is their
-        // emission edge.
+        // Triggered Seeds do NOT emit here — their window's close is their read.
         if emit_cold_walk {
             self.emit_owner_probe(profile_id, out);
         }
     }
 
-    /// Start a Standard burst: schedule settle + `burst_deadline`. No Probe — that fires on
-    /// `settle_timer` expiry via `transition_to_verifying`. No ancestor bookkeeping: the `Draining
-    /// → Verifying` reconfirm is a fresh query ([`crate::coverage::has_active_standard_descendant`])
-    /// over the live tree, so a burst start contributes nothing to maintain.
+    /// Start a Standard burst: its window opened at `now` by what `chain` names, a timer armed at
+    /// its close, and its deadline. No Probe — that is taken when the window closes. No ancestor
+    /// bookkeeping: the `Draining → Verifying` reconfirm is a fresh query
+    /// ([`crate::coverage::has_active_standard_descendant`]) over the live tree, so a burst start
+    /// contributes nothing to maintain.
     ///
     /// `chain` is the chain a walk reads afresh for what opened the burst
     /// ([`specter_core::Noted::chain`]). It seeds `dirty`, whose captured paths — when the events
@@ -419,9 +295,8 @@ impl Engine {
         // window freezes the fold latch, so its eventual fire folds into the baseline instead.
         let fold_latched = p.absorb_window_live(now);
 
-        let settle_timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
-        let burst_deadline =
-            self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
+        let timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
+        let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Every pre-fire burst birth begins from the drained standing obligation: paths a prior
         // non-consuming terminal parked rightly re-enter the proof here — the dirty-LCA widens over
@@ -438,18 +313,14 @@ impl Engine {
             profile_id,
             ProfileState::Active(
                 ActiveBurst::PreFire(PreFireBurst::new(
-                    burst_deadline,
-                    // Standard bursts are Batching-first; no probe is in flight at construction so
-                    // the variant carries no target. `transition_to_verifying` constructs the
-                    // Verifying variant with the freshly computed target on settle expiry /
-                    // force-fire.
-                    PreFirePhase::Batching { settle_timer },
+                    deadline,
+                    // Standard bursts are Batching-first; no probe is in flight at construction, so
+                    // the variant carries no target. The window's close takes the read.
+                    PreFirePhase::Batching { timer },
                     BurstIntent::Standard,
                     dirty,
-                    // The burst-start FsEvent IS the first event; seed the settle-deadline source
-                    // of truth with `now`. Subsequent events update this in `event_drives_batching`
-                    // without re-inserting a fresh heap entry.
-                    Some(now),
+                    Some(Opened { at: now, by: Unsettled::Event }),
+                    now,
                     fold_latched,
                 )),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
@@ -459,238 +330,141 @@ impl Engine {
         );
     }
 
-    /// Caller: `drive_burst` Active branch — an `FsEvent` arrived during a burst. Cancels any
-    /// in-flight verify (iff the prior phase was `Verifying`), notes `chain` into `dirty` (the
-    /// captured-path basis for the next verify's probe scope and its `ProofObligation::Chains`),
-    /// updates `last_event_time`, arms a fresh settle timer **only when re-entering Batching from
-    /// Verifying or Draining**, and writes `phase = Batching { settle_timer }`. `intent`, `forced`,
-    /// `burst_deadline`, and `last_certified_hash` (the carrier preserves the prior sample — a
-    /// net-zero change across an event is still a valid hash-channel pair for the next Verifying
-    /// response, active iff `!events_witness_quiescence`) are preserved. Carrying the sample across
-    /// the event is frame-safe: a carrier-active burst fails
-    /// [`Profile::event_chains_prove_quiescence`], so its probes are anchor-rooted — the new event
-    /// may move the dirty-LCA, but never the frame the channel's samples hash.
-    ///
-    /// Why this is one of two batching mutators rather than a single helper with a flag: the caller
-    /// has static knowledge that the engine has not just received a probe response. If the prior
-    /// phase was `Verifying`, a verify is in flight and we must Cancel it. If the prior phase was
-    /// `Batching` or `Draining`, no probe is in flight. Encoding that as a runtime flag is a category
-    /// error — the caller always knows the right answer.
-    ///
-    /// **Settle-timer reuse.** In steady-state Batching the live settle timer's heap entry is
-    /// preserved; the per-event update is just `last_event_time = Some(now)`. The on-expiry handler
-    /// (`Engine::on_settle_expired`) reschedules a fresh entry at `last_event_time + settle` if
-    /// events arrived since, otherwise transitions to Verifying. So the heap takes at most one push
-    /// per `last_event_time + settle` boundary — roughly `ceil(burst_duration / settle)` settle-timer
-    /// entries per burst, not one per `FsEvent`.
-    ///
-    /// Re-entries from `Verifying` or `Draining` have no live settle timer to reuse and therefore
-    /// schedule a fresh entry. `Batching` re-entries skip the schedule.
-    pub(crate) fn event_drives_batching(
-        &mut self, profile_id: ProfileId, chain: &Arc<Path>, now: Instant, out: &mut StepOutput,
+    /// `noted` was said in a pre-fire burst — by an event, a bind's finding, or a walk that found
+    /// its root gone. Its chain joins `dirty` ([`Noted::chain`]), and the window opens at `now`, by
+    /// an event, which breaks the surprise streak: the kernel spoke. A walk in flight is kept, and
+    /// its answer meets the window open. A burst in `Batching` keeps its timer, which re-arms at
+    /// its pop where the window's close moved; one in `Draining` rests again
+    /// ([`Self::transition_to_batching`]).
+    pub(crate) fn note(
+        &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::EventDrivesBatching, out) {
+        if !self.require_active_pre_fire(profile_id, BurstHelper::Note, out) {
             return;
         }
-        // Re-borrow for captures + the phase projection used to decide whether a fresh settle timer
-        // is needed below. The precondition gate already emitted a diagnostic on any state mismatch
-        // (e.g., a PostFire that should have routed through `absorb_event_into_fire_tail`); the inner
-        // projection is the borrow-checker discipline for reading `pre.phase`.
-        let (Some(p), Some(settle)) =
-            (self.profiles.get(profile_id), self.settle_floor(profile_id))
+        let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
         else {
             return;
         };
-        let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
-            return;
-        };
-
-        // Read phase before mutating self via `cancel_owner_probe`. The Cancel emission doesn't touch
-        // `burst.phase`, but it does take `&mut self` and so invalidates the borrow on `burst`.
-        // Decide here whether the existing Batching settle timer (if any) carries over, or whether
-        // we mint a fresh one for a Verifying/Draining re-entry. The decision is structural: a live
-        // Batching has its own timer slot; Verifying/Draining have none.
-        let needs_fresh_timer =
-            matches!(pre.phase, PreFirePhase::Verifying { .. } | PreFirePhase::Draining);
-
-        // Idempotent: disarms the `Verifying` slot and emits Cancel iff a probe was in flight. For
-        // Batching / Draining entries no slot is armed and the helper is a no-op. On the Verifying
-        // path this leaves a transient `Verifying { slot: empty, target }` until the phase is
-        // rewritten to `Batching` below — a single-step, unobserved, fully representable window;
-        // the consume is the disarm here, not the later phase rewrite.
-        self.cancel_owner_probe(profile_id, out);
-
-        let new_settle_timer = if needs_fresh_timer {
-            Some(self.timers.schedule(now + settle, profile_id, TimerKind::Settle))
-        } else {
-            None
-        };
-
-        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
-            pre.last_event_time = Some(now);
-            // A delivered in-mask event explains any sample-to-sample motion, so the mask-blindspot
-            // streak breaks here — only event-*silent* retry windows count.
-            pre.retry_streak = 0;
-            pre.dirty.insert(Arc::clone(chain));
-            if let Some(timer_id) = new_settle_timer {
-                pre.phase = PreFirePhase::Batching { settle_timer: timer_id };
-            }
-            // else: phase already Batching, settle_timer unchanged. The existing timer fires at its
-            // scheduled deadline; the expiry handler reads `last_event_time` and reschedules if
-            // events have arrived since.
+        pre.dirty.insert(noted.chain());
+        pre.opened = Some(Opened { at: now, by: Unsettled::Event });
+        pre.surprised = 0;
+        if matches!(pre.phase, PreFirePhase::Draining) {
+            self.transition_to_batching(profile_id, out);
         }
     }
 
-    /// Two callers, both a pre-fire verify that responded non-terminally with the burst-deadline
-    /// ceiling not yet fired, so the engine retries through a fresh settle window:
+    /// The burst holds no walk: it rests until its next read, on a `Settle` timer armed at its
+    /// window's close, its pace allowing ([`PreFireBurst::close_at`]). The one writer of `Batching`
+    /// after a burst's birth, so a resting burst's timer is always armed at an instant the burst
+    /// holds; one armed at an instant already past pops in the tick that armed it or the next, and
+    /// nothing here reads the clock.
     ///
-    /// - [`Engine::dispatch_quiescence_ok`]'s [`specter_core::QuiescenceVerdict::Retry`] arm — the
-    ///   hash channel observed `prior != Some(response)` (`observed_motion: true`), or the walker
-    ///   refused on some chain with a transient non-observation (`EACCES`, a chmod-000 chain —
-    ///   `observed_motion: false`).
-    /// - the pre-fire [`specter_core::ProbeFailure::Transient`] arm in `dispatch_pre_fire_failed` —
-    ///   the probe failed entirely (FD pressure), the epistemic twin of the `Undischarged` Retry:
-    ///   it observed nothing, so it re-batches identically (static `observed_motion = false`).
-    ///
-    /// `observed_motion` gates the streak: only windows that *observed* sample-to-sample motion count
-    /// toward the mask-blindspot witness ([`PreFireBurst::retry_streak`]) — a refusal or a failed
-    /// probe says nothing about the tree, so it holds the streak rather than inflating it (an EMFILE
-    /// stretch must not masquerade as motion outside the mask).
-    ///
-    /// Either way the verify slot was already disarmed at the top of `on_profile_probe_response`;
-    /// no Cancel needed. Arms a fresh settle timer and writes `phase = Batching { settle_timer }`.
-    ///
-    /// **`dirty` preserved; no re-commit.** The next verify re-targets and re-obligates per the
-    /// emission predicate ([`Profile::event_chains_prove_quiescence`]) — an events-complete Standard
-    /// burst the component-LCA of the preserved `dirty` captured paths + `ProofObligation::Chains`
-    /// over those paths (the walker must freshly re-observe the dirty chains, refusing mtime-skip);
-    /// a Seed or events-incomplete Standard burst the anchor + `ProofObligation::WholeSubtree` (every
-    /// frame re-read, no skip). This path commits nothing: an answer that read all it was sent for
-    /// was committed when it arrived, and an unread region never becomes `Profile.current` (the dedup
-    /// / Seed baseline). The next verify either certifies authoritatively (fire-or-pin) or remains
-    /// undischarged (re-enter this helper) until the `BurstDeadline` surfaces the terminal.
-    ///
-    /// **Reachability.** This helper runs *only* on the non-terminal retry arms above; an `FsEvent`
-    /// arriving during the verify routes through `event_drives_batching`, which Cancels and disarms
-    /// the verify slot first. The `forced` (terminal) cases bypass this helper — `Stable(Forced)`
-    /// fires through, `Abandon` and a forced `Transient` surface the operator-visible terminal
-    /// (`QuiescenceCeilingUnreadable` / `ProbeFailed`) and finish.
-    ///
-    /// **`last_event_time` pinned to `Some(now)`.** The verify just responded, so `now` is the
-    /// timestamp of the latest observation that drove a transition on this burst. Pinning here
-    /// removes the `Instant` monotonicity dependency from the on-expiry reschedule check: the
-    /// freshly-scheduled settle timer fires at `now + settle`, and the expiry handler sees
-    /// `expiry_now − now ≥ settle` (true by construction of the scheduled deadline) and transitions
-    /// cleanly — independent of any clock skew between this call and the prior `last_event_time`.
-    pub(crate) fn retry_drives_batching(
-        &mut self, profile_id: ProfileId, observed_motion: bool, now: Instant, out: &mut StepOutput,
-    ) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::RetryDrivesBatching, out) {
+    /// Callers: an answer that read and does not conclude, one that could not read, a root found
+    /// gone, a `Settle` timer whose instant moved later, a note in `Draining`, and the release of a
+    /// draining burst. No walk is in flight at any of them: a `Verifying` slot reaching the phase
+    /// overwrite armed would orphan its correlation.
+    pub(crate) fn transition_to_batching(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+        if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToBatching, out) {
             return;
         }
+        debug_assert!(
+            self.pending_probe_for(profile_id).is_none(),
+            "transition_to_batching with a probe in flight (profile = {profile_id:?})",
+        );
         let Some(settle) = self.settle_floor(profile_id) else {
             return;
         };
-        let settle_timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
-
+        let Some(at) = self
+            .profiles
+            .get(profile_id)
+            .and_then(Profile::pre_fire_burst)
+            .map(|pre| pre.close_at(settle))
+        else {
+            return;
+        };
+        let timer = self.timers.schedule(at, profile_id, TimerKind::Settle);
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
-            pre.phase = PreFirePhase::Batching { settle_timer };
-            pre.last_event_time = Some(now);
-            // One more settle window that was event-silent yet *observed motion* (hash-channel
-            // disagreement) — the streak the forced-ceiling terminal reads for the mask-blindspot
-            // upgrade (`Diagnostic::ChangeOutsideEventMask`). A refusal or failed probe observed
-            // nothing and holds the streak.
-            if observed_motion {
-                pre.retry_streak = pre.retry_streak.saturating_add(1);
+            pre.phase = PreFirePhase::Batching { timer };
+        }
+    }
+
+    /// The walk in flight read: its answer is the view, or its root is gone. The window reopens at
+    /// `now` where the commit asked, by `reopened` — a surprise counts toward the streak — and
+    /// `unread` clears, so a directory that closes again is named again.
+    pub(crate) fn walked(
+        &mut self, profile_id: ProfileId, reopened: Option<Unsettled>, now: Instant,
+    ) {
+        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
+            pre.unread = PathSet::new();
+            if let Some(by) = reopened {
+                pre.opened = Some(Opened { at: now, by });
+                if matches!(by, Unsettled::Surprise) {
+                    pre.surprised = pre.surprised.saturating_add(1);
+                }
             }
         }
     }
 
-    /// `Batching → Batching` settle-timer re-point. The single-source `PreFireBurst.phase` mutator
-    /// for the settle-expiry reschedule: when an `FsEvent` arrives after the live settle timer was
-    /// scheduled but before it fires, `on_settle_expired` schedules a fresh `Settle` timer at
-    /// `last_event_time + settle` and routes the resulting `TimerId` here. The phase *class* is
-    /// unchanged — only the timer correlation moves.
-    ///
-    /// **Not `retry_drives_batching` minus the pin.** That helper re-enters Batching from `Verifying`
-    /// and pins `last_event_time = now` (the verify just responded). This path is *already*
-    /// `Batching` and must **not** touch `last_event_time`: pinning it would push the very deadline
-    /// the caller's just-made quiet-window decision is rescheduling toward, defeating the check that
-    /// chose to reschedule.
-    ///
-    /// **Timer math stays with the caller.** `on_settle_expired` owns the `now − last_event_time <
-    /// settle` quiet-window decision and the `TimerHeap::schedule` call; this helper owns only the
-    /// phase write, keeping it a pure single-field mutator symmetric with [`Self::force_pending`].
-    ///
-    /// **Gate-free by design.** Like [`Self::finish_burst_to_idle`] this helper carries no
-    /// `require_active_pre_fire` precondition: its sole caller has already validated
-    /// `Active(PreFire(Batching))` via `is_timer_referenced` plus its own defensive phase check, so
-    /// the non-pre-fire arm is structurally unreachable and a routing diagnostic there would be
-    /// spurious. The `debug_assert!` is the loud dev/CI backstop that the contract held.
-    pub(crate) fn reschedule_batching(&mut self, profile_id: ProfileId, settle_timer: TimerId) {
+    /// The walk in flight could not read what it was sent for: each directory of `unread` that the
+    /// burst's own did not hold joins it, and is named ([`Diagnostic::QuiescenceUnreadable`]); and
+    /// the next read waits a `settle`. A read that could not be taken asks for a read, not for quiet:
+    /// the window stays as it was.
+    pub(crate) fn unwalked<'a>(
+        &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
+        now: Instant, out: &mut StepOutput,
+    ) {
+        let Some(settle) = self.settle_floor(profile_id) else {
+            return;
+        };
+        let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
+        else {
+            return;
+        };
+        for directory in unread {
+            if pre.unread.insert(Arc::clone(directory)) {
+                out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
+                    profile: profile_id,
+                    unread: Arc::clone(directory),
+                    intent: pre.intent,
+                });
+            }
+        }
+        pre.next_read = now + settle;
+    }
+
+    /// The burst's deadline is reached: its next answer that read is its last. Field write only —
+    /// the caller decides whether to read now.
+    pub(crate) fn reach_deadline(&mut self, profile_id: ProfileId) {
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
-            debug_assert!(
-                matches!(pre.phase, PreFirePhase::Batching { .. }),
-                "reschedule_batching off a non-Batching phase (profile = {profile_id:?})",
-            );
-            pre.phase = PreFirePhase::Batching { settle_timer };
+            pre.deadline = Deadline::Reached;
         }
     }
 
-    /// Set `PreFireBurst.forced` on `BurstDeadline` expiry. The single-source mutator for the
-    /// force-fire flag: once the max-settle deadline elapses, the next probe emission must bypass
-    /// the walker's coarse-mtime skip and deliver freshest data — `forced` lives on the
-    /// `PreFireBurst` and `emit_owner_probe` reads it back off the armed `Verifying` slot at emit
-    /// time.
+    /// Phase: `Batching` (or `Draining`) → `Verifying`, the walk sent at `now`. Mints a fresh
+    /// correlation; emits `ProbeOp::Probe`.
     ///
-    /// **Field write only — the phase decision stays with the caller.** `handle_burst_deadline`
-    /// re-reads the phase after this call to decide whether to drive a verify *now* (`Batching |
-    /// Draining` — no probe in flight, so emit) or wait (`Verifying` — a probe is already in flight
-    /// and will dispatch with `forced` observed). That classification is a routing query, not a
-    /// `PreFireBurst` mutation, so it is not this helper's concern; keeping the helper a pure
-    /// single-field writer mirrors [`Self::reschedule_batching`].
-    ///
-    /// **Gate-free by design.** Same rationale as [`Self::reschedule_batching`]: the caller is
-    /// reached only through `is_timer_referenced`, which returns false for `BurstDeadline` in
-    /// `Awaiting` / `Rebasing`, so only pre-fire phases arrive. The non-pre-fire arm silently no-ops
-    /// (preserving the prior inline `else { return; }`) rather than emitting a spurious routing
-    /// diagnostic.
-    pub(crate) fn force_pending(&mut self, profile_id: ProfileId) {
-        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
-            pre.forced = true;
-        }
-    }
-
-    /// Phase: `Batching` (or `Draining`) → `Verifying`. Mints a fresh correlation; emits
-    /// `ProbeOp::Probe`.
-    ///
-    /// **Settle-timer lifecycle on entry.** The `Batching → Verifying` arm runs only after
-    /// `on_settle_expired` has decided to transition (rather than reschedule), and the expired timer
-    /// entry has already been removed from the heap by `pop_expired` upstream — the phase-variant
-    /// overwrite below drops the engine's reference, not a heap entry. The `BurstDeadline` arm
-    /// (force-fire path) leaves the live settle_timer in the heap when overwriting `burst.phase`;
-    /// that stale entry lazy-drops on its original deadline. The `Draining → Verifying` reconfirm
-    /// arm has no settle_timer to orphan (Draining never armed one).
+    /// **The resting timer.** The `Batching → Verifying` arm runs once its timer popped at the
+    /// window's close, consumed by `pop_expired` upstream. The deadline's arm — from `Batching` or
+    /// `Draining` — leaves any resting timer in the heap, where it lazy-drops.
     ///
     /// **Target.** Resolved via [`pre_fire_target`] — File anchors target the anchor unconditionally;
     /// bursts failing [`Profile::event_chains_prove_quiescence`] (Seed, or events-incomplete
     /// Standard) target the anchor regardless of phase; events-complete Standard bursts target the
     /// deepest directory on the way to the component-LCA of `dirty`'s captured paths that `current`
-    /// lists. The same rule covers the Draining → Verifying reconfirm: `dirty` is preserved across
-    /// the burst's pre-fire lifetime (only inserted into), so the component-LCA on the reconfirm
-    /// matches the one at the original Verifying entry; the descent reads the listing the verdict
-    /// committed in between.
+    /// lists. `dirty` only grows, so the component-LCA of a later read covers every earlier one;
+    /// the descent reads the listing the last commit left.
     ///
-    /// **Emission.** This helper writes the `Verifying` variant — armed slot and target shipped as
-    /// one struct-variant payload — then calls [`Engine::emit_owner_probe`], the single choke that
-    /// reads the correlation back off the slot, materializes the proof obligation off the persisting
-    /// burst keyed on the same predicate as the target (`ProofObligation::Chains` from `dirty`'s
-    /// captured paths when the chains prove quiescence, `WholeSubtree` otherwise — read immutably,
-    /// **not** drained: the burst outlives this probe across re-batching), and reads `forced` (so
-    /// the walker bypasses mtime-skip on a force-fire). New events arriving during `Verifying` are
-    /// noted into `dirty` (via `event_drives_batching`) and reshape the obligation on the next
-    /// emission.
-    pub(crate) fn transition_to_verifying(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    /// **Emission.** This helper writes the `Verifying` variant — armed slot, target and `sent`
+    /// shipped as one struct-variant payload — then calls [`Engine::emit_owner_probe`], the single
+    /// choke that reads the correlation back off the slot and materializes the proof obligation off
+    /// the persisting burst, keyed on the same predicate as the target (`ProofObligation::Chains`
+    /// from `dirty`'s captured paths when the chains prove quiescence, `WholeSubtree` otherwise —
+    /// read immutably, **not** drained: the burst outlives this probe). What is noted during
+    /// `Verifying` joins `dirty` ([`Self::note`]) and reshapes the obligation of the next read.
+    pub(crate) fn transition_to_verifying(
+        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+    ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToVerifying, out) {
             return;
         }
@@ -736,20 +510,18 @@ impl Engine {
                  Active(PreFire) after require_active_pre_fire proved it"
             );
         };
-        // One write: the armed slot and target ship as a single variant payload, so a half-written
-        // `Verifying` is unconstructable. The choke later materializes the proof obligation (`Chains`
-        // from `dirty`'s captured paths when `event_chains_prove_quiescence` holds, `WholeSubtree`
-        // otherwise — the predicate that just resolved the target) and `forced` off this armed slot
-        // — the transition threads neither, and `dirty` is read there immutably, never drained.
-        pre.phase = PreFirePhase::Verifying { slot: ProbeSlot::armed(correlation), target };
+        // One write: the armed slot, target and send instant ship as a single variant payload, so a
+        // half-written `Verifying` is unconstructable.
+        pre.phase =
+            PreFirePhase::Verifying { slot: ProbeSlot::armed(correlation), target, sent: now };
 
         self.emit_owner_probe(profile_id, out);
     }
 
-    /// Phase: `Verifying` → `Draining`. Phase swap only — the exit body (`Draining` → `Verifying`
-    /// reconfirm) is driven by the `finish_burst_to_idle` Draining sweep, when this Profile's fresh
+    /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
+    /// the burst ([`Self::transition_to_batching`]) once this Profile's fresh
     /// `has_active_standard_descendant` query has gone false (no covered descendant remains in an
-    /// Active Standard burst).
+    /// Active Standard burst), and its timer, already due, takes the reconfirm read.
     ///
     /// `Draining` is a unit variant: the stable snapshot lives on `Profile.current`, where the
     /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
@@ -758,7 +530,7 @@ impl Engine {
     /// The sole caller (`gated_fire`, on the deferred fire branch) is reached only from the Verifying
     /// probe response (slot disarmed before dispatch), so the prior phase is always `Verifying`.
     /// The unit `Draining` has no `ProbeSlot::Drop` tripwire like its slot-bearing peers; the
-    /// `debug_assert!` is the symmetric backstop ([`Self::reschedule_batching`]'s analogue).
+    /// `debug_assert!` is the symmetric backstop.
     pub(crate) fn transition_to_draining(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToDraining, out) {
             return;
@@ -785,11 +557,10 @@ impl Engine {
     /// meant to cap normal command runs, only to keep the engine from wedging if the actuator never
     /// reports back. Operator-tunable knobs are out of scope for v1.
     ///
-    /// **`burst_deadline` hand-off.** The pre-fire `BurstDeadline` timer (scheduled at burst start)
-    /// stays in the heap but is no longer structurally relevant — `is_timer_referenced` filters it
-    /// out of the post-fire phases, so a late expiry is dropped silently by `pop_expired`. We do
-    /// not cancel it eagerly: lazy invalidation is the cheaper path and `BurstDeadline` carries no
-    /// payload that would leak.
+    /// **The deadline's hand-off.** An armed pre-fire `BurstDeadline` timer stays in the heap, held
+    /// by no post-fire field — `is_timer_referenced` filters it out of the post-fire phases, so a
+    /// late expiry is dropped silently by `pop_expired`. We do not cancel it eagerly: lazy
+    /// invalidation is the cheaper path and `BurstDeadline` carries no payload that would leak.
     ///
     /// **Scheduling order vs the fire move.** The gate timer is scheduled after the entry gate and
     /// a live-id `max_settle` read but before the `map_state` fire move — so a stale id early-returns
@@ -856,7 +627,7 @@ impl Engine {
     /// `PostFireBurst.ceiling = CeilingState::Armed(timer)` inline — the sole
     /// [`CeilingState::NotStarted`] → [`CeilingState::Armed`] edge; the [`CeilingState::Armed`] /
     /// [`CeilingState::NotStarted`] → [`CeilingState::Reached`] writes live on
-    /// [`Self::force_pending_post_fire`]. The grep `self\.ceiling = ` lands exactly two production
+    /// [`Self::reach_rebase_loop_ceiling`]. The grep `self\.ceiling = ` lands exactly two production
     /// writers plus the burst-fresh default in `PostFireBurst::new`.
     ///
     /// **Sole caller.** [`Engine::on_effect_complete`]'s `LastReached + ReturnToIdle` arm (the
@@ -867,15 +638,15 @@ impl Engine {
     /// `handle_gate_deadline`'s non-zombie arm does NOT call this helper — gate-deadline-recovery
     /// has already waited 4× max_settle and the [`CeilingState::Reached`] latch guarantees the next
     /// response commits unconditionally, so no loop bound is needed. It calls
-    /// [`Self::force_pending_post_fire`] + [`Self::transition_to_rebasing`] directly (skip ceiling +
-    /// Settling), the symmetric mirror of pre-fire's `handle_burst_deadline → force_pending → drive
-    /// Verifying now`.
+    /// [`Self::reach_rebase_loop_ceiling`] + [`Self::transition_to_rebasing`] directly (skip
+    /// ceiling + Settling), as pre-fire's `handle_burst_deadline` reaches the deadline and reads at
+    /// once.
     ///
     /// **Gate-free by design.** The call site has verified `Active(PostFire(Awaiting))` before
-    /// reaching the helper; the `if let` is the stale-id tolerance, mirroring
-    /// [`Self::force_pending`]'s shape on the pre-fire side. The `debug_assert!` pins the arm-once
-    /// contract: an [`CeilingState::Armed`] / [`CeilingState::Reached`] find here is a future caller
-    /// misroute (the sole caller runs once per loop, at the natural entry), not a runtime race.
+    /// reaching the helper; the `if let` is the stale-id tolerance, as on [`Self::reach_deadline`].
+    /// The `debug_assert!` pins the arm-once contract: an [`CeilingState::Armed`] /
+    /// [`CeilingState::Reached`] find here is a future caller misroute (the sole caller runs once
+    /// per loop, at the natural entry), not a runtime race.
     pub(crate) fn arm_rebase_loop_ceiling(&mut self, profile_id: ProfileId, now: Instant) {
         let Some(max_settle) = self.profiles.get(profile_id).map(Profile::max_settle) else {
             return;
@@ -893,24 +664,15 @@ impl Engine {
         }
     }
 
-    /// Latch the rebase-loop terminal — writes `post.ceiling = CeilingState::Reached`. The post-fire
-    /// mirror of [`Self::force_pending`] on the pre-fire side; the single-source
-    /// [`CeilingState::Armed`] / [`CeilingState::NotStarted`] → [`CeilingState::Reached`] writer.
+    /// Latch the rebase-loop terminal — writes `post.ceiling = CeilingState::Reached`, the post-fire
+    /// twin of [`Self::reach_deadline`]; the single-source [`CeilingState::Armed`] /
+    /// [`CeilingState::NotStarted`] → [`CeilingState::Reached`] writer. Once latched, the rebase in
+    /// flight answers `forced` (`dispatch_rebase_ok`): it is the loop's last, read or not.
     ///
-    /// Once latched, the next probe emission bypasses the walker's coarse-mtime skip (the ceiling
-    /// projects to the walker's obligation), the in-flight response folds through
-    /// [`specter_core::quiescence_verdict`] with `forced = true`, and `dispatch_rebase_ok` reads
-    /// `Stable(StableReason::Forced { hash_channel_disagreed })` (commit + diagnose if the channel
-    /// disagreed; commit silent otherwise) or [`specter_core::QuiescenceVerdict::Abandon`] (abandon +
-    /// diagnose) off the verdict.
-    ///
-    /// **One write, was two.** The prior two-field shape (`forced = true; rebase_ceiling = None`)
-    /// carried an algorithmic invariant — `(rebase_ceiling = Some, forced = true)` was unreachable
-    /// — that the [`CeilingState`] sum makes structurally unrepresentable. The single write collapses
-    /// both the natural ceiling-expiry path (the prior timer reference, already consumed by
-    /// `pop_expired`, is dropped at the same write) and the gate-deadline-recovery path (no in-heap
-    /// ceiling timer was ever armed — the [`CeilingState::NotStarted`] → [`CeilingState::Reached`]
-    /// direct edge).
+    /// One write covers both the natural ceiling-expiry path (the timer reference, already consumed
+    /// by `pop_expired`, is dropped at the same write) and the gate-deadline-recovery path (no
+    /// in-heap ceiling timer was ever armed — the [`CeilingState::NotStarted`] →
+    /// [`CeilingState::Reached`] direct edge).
     ///
     /// **Field write only — the phase decision stays with the caller.**
     /// [`Engine::handle_rebase_ceiling`] re-reads the phase after this call to decide whether to
@@ -919,11 +681,11 @@ impl Engine {
     /// [`Engine::handle_gate_deadline`]'s non-zombie arm always drives `transition_to_rebasing` after
     /// this call (the Settling path is skipped — we already waited 4× max_settle).
     ///
-    /// **Gate-free by design.** Same rationale as [`Self::force_pending`]: the callers are reached
+    /// **Gate-free by design.** Same rationale as [`Self::reach_deadline`]: the callers are reached
     /// only through `is_timer_referenced`, which returns false for `RebaseCeiling` in non-`PostFire`
     /// phases (and the gate-deadline-recovery caller has its own `Active(PostFire(Awaiting))`
     /// precondition), so only post-fire phases arrive. The non-post-fire arm silently no-ops.
-    pub(crate) fn force_pending_post_fire(&mut self, profile_id: ProfileId) {
+    pub(crate) fn reach_rebase_loop_ceiling(&mut self, profile_id: ProfileId) {
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
             post.ceiling = CeilingState::Reached;
@@ -942,7 +704,7 @@ impl Engine {
     ///   still proves quiescence over N≥2 samples.
     /// - `Awaiting → Rebasing`, **gate-deadline / forced** — [`Engine::handle_gate_deadline`]'s
     ///   non-zombie arm. The actuator hung 4× max_settle; the caller latched
-    ///   [`CeilingState::Reached`] via [`Self::force_pending_post_fire`] first, so this response
+    ///   [`CeilingState::Reached`] via [`Self::reach_rebase_loop_ceiling`] first, so this response
     ///   commits in one walk (no loop bound needed).
     /// - `Settling → Rebasing`, **settle-expiry** — [`Engine::handle_post_fire_settle_expired`],
     ///   the next sample of the HashChannel spacing loop (ceiling still `Armed`).
@@ -1020,24 +782,24 @@ impl Engine {
         self.emit_owner_probe(profile_id, out);
     }
 
-    /// `Rebasing → Settling`. Post-fire mirror of pre-fire's `retry_drives_batching`: a
-    /// `QuiescenceVerdict::Retry` rebase response (HashChannel disagreement or transient walker
-    /// refusal, the ceiling not yet fired) loops the burst back through a settle-sized spacing window
-    /// before the next `WholeSubtree` sample. The natural rebase entry is probe-first (`Awaiting →
-    /// Rebasing`), so this is the *only* post-fire `Settling` entry — the spacing half of the bounded
-    /// `Rebasing ⇄ Settling` loop, not a debounce of the fire's own events.
+    /// `Rebasing → Settling`: a rebase response that did not settle (HashChannel disagreement or
+    /// first sample, or a walk that could not read, the ceiling not yet reached) loops the burst
+    /// back through a settle-sized spacing window before the next `WholeSubtree` sample. The natural
+    /// rebase entry is probe-first (`Awaiting → Rebasing`), so this is the *only* post-fire
+    /// `Settling` entry — the spacing half of the bounded `Rebasing ⇄ Settling` loop, not a debounce
+    /// of the fire's own events.
     ///
-    /// **Two callers.** `dispatch_rebase_ok::Retry` (hash-channel disagreement, `observed_motion:
-    /// true`; walker refusal, `false`) and the post-fire [`specter_core::ProbeFailure::Transient`]
-    /// arm in `dispatch_rebase_failed` (the probe failed entirely under FD pressure — the epistemic
-    /// twin of the Undischarged Retry, it loops back identically with static `observed_motion =
-    /// false`). Both run with the rebase slot already disarmed at the top of
+    /// **Two callers.** `dispatch_rebase_ok` (hash-channel disagreement, `observed_motion: true`; a
+    /// first sample or a walker refusal, `false`) and the post-fire
+    /// [`specter_core::ProbeFailure::Transient`] arm in `dispatch_rebase_failed` (the probe failed
+    /// entirely under FD pressure — it observed nothing, and loops back identically with static
+    /// `observed_motion = false`). Both run with the rebase slot already disarmed at the top of
     /// `on_profile_probe_response`. The loop ceiling was armed once at the `Awaiting → Rebasing`
     /// entry ([`Self::arm_rebase_loop_ceiling`]); no re-arm here.
     ///
-    /// `observed_motion` gates the streak exactly as on the pre-fire mirror: only windows that
-    /// observed sample-to-sample motion count toward [`specter_core::PostFireBurst::retry_streak`]
-    /// — a refusal or a failed probe says nothing about the post-command tree and holds the streak.
+    /// `observed_motion` gates the streak: only windows that observed sample-to-sample motion count
+    /// toward [`specter_core::PostFireBurst::retry_streak`] — a refusal or a failed probe says
+    /// nothing about the post-command tree and holds the streak.
     ///
     /// Writes `phase = Settling { settle_timer }`, pins `last_event_time = Some(now)` (the
     /// unfavorable-response instant), and arms a fresh [`TimerKind::PostFireSettle`] timer. Ceiling
@@ -1048,9 +810,8 @@ impl Engine {
     /// overwrite below drops an *empty* `ProbeSlot` — no linearity tripwire. The `debug_assert!`
     /// pins the sole accepted prior phase.
     ///
-    /// **`last_event_time` pinned to `Some(now)`.** Same rationale as pre-fire's
-    /// `retry_drives_batching` pin: removes the `Instant` monotonicity dependency from
-    /// [`Engine::handle_post_fire_settle_expired`]'s reschedule check. The freshly-scheduled
+    /// **`last_event_time` pinned to `Some(now)`.** It removes the `Instant` monotonicity dependency
+    /// from [`Engine::handle_post_fire_settle_expired`]'s reschedule check. The freshly-scheduled
     /// `settle_timer` fires at `now + settle`, and the expiry handler sees `expiry_now − now ≥
     /// settle` (true by construction) and transitions cleanly — independent of any clock skew between
     /// this call and any prior `last_event_time`.
@@ -1086,7 +847,7 @@ impl Engine {
     }
 
     /// `Settling → Settling` settle-timer re-point. The single-source `PostFireBurst.phase` mutator
-    /// for the settle-expiry reschedule, the post-fire mirror of [`Self::reschedule_batching`].
+    /// for the settle-expiry reschedule.
     ///
     /// When an `FsEvent` was absorbed by [`Self::absorb_event_into_fire_tail`] after the live
     /// `settle_timer` was scheduled but before it fires, `handle_post_fire_settle_expired` schedules
@@ -1094,21 +855,20 @@ impl Engine {
     /// `TimerId` here. The phase *class* is unchanged — only the timer correlation moves.
     ///
     /// **Not `transition_to_settling` minus the schedule.** That helper enters Settling from
-    /// `Rebasing` (the `Retry` loop-back) and pins `last_event_time = now`. This path is *already*
-    /// `Settling` and must **not** touch `last_event_time`: pinning it would push the very deadline
-    /// the caller's just-made quiet-window decision is rescheduling toward, defeating the check that
-    /// chose to reschedule.
+    /// `Rebasing` (the loop-back of a rebase that did not settle) and pins `last_event_time = now`.
+    /// This path is *already* `Settling` and must **not** touch `last_event_time`: pinning it would
+    /// push the very deadline the caller's just-made quiet-window decision is rescheduling toward,
+    /// defeating the check that chose to reschedule.
     ///
     /// **Timer math stays with the caller.** `handle_post_fire_settle_expired` owns the `now −
     /// last_event_time < settle` quiet-window decision and the `TimerHeap::schedule` call; this
-    /// helper owns only the phase write, keeping it a pure single-field mutator symmetric with
-    /// [`Self::reschedule_batching`].
+    /// helper owns only the phase write, a pure single-field mutator.
     ///
-    /// **Gate-free by design.** Like [`Self::reschedule_batching`] this helper carries no
-    /// `require_active_post_fire` precondition: its sole caller has already validated
-    /// `Active(PostFire(Settling))` via `is_timer_referenced` plus its own defensive phase check,
-    /// so the non-post-fire arm is structurally unreachable and a routing diagnostic there would be
-    /// spurious. The `debug_assert!` is the loud dev/CI backstop that the contract held.
+    /// **Gate-free by design.** This helper carries no `require_active_post_fire` precondition: its
+    /// sole caller has already validated `Active(PostFire(Settling))` via `is_timer_referenced` plus
+    /// its own defensive phase check, so the non-post-fire arm is structurally unreachable and a
+    /// routing diagnostic there would be spurious. The `debug_assert!` is the loud dev/CI backstop
+    /// that the contract held.
     pub(crate) fn reschedule_settling(&mut self, profile_id: ProfileId, settle_timer: TimerId) {
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
@@ -1131,17 +891,15 @@ impl Engine {
     ///
     /// **Draining-exit driver.** After the focal Profile is Idle, sweep *every* currently-`Draining`
     /// Profile and re-evaluate the pure query [`crate::coverage::has_active_standard_descendant`];
-    /// drive each whose query is now false through `transition_to_verifying` in the same step. The
-    /// reconfirm condition can only flip false at *some* descendant's burst finish, so re-checking
-    /// all Draining Profiles at every finish is sufficient — and, unlike walking the finishing
-    /// Profile's covering chain, it cannot strand a Draining ancestor that a mid-burst topology move
-    /// took off that chain. The exit is then bounded-latency (it waits for the gating descendant's
-    /// own guaranteed, deadline-bounded finish), never a permanent strand. The reconfirm verify's
-    /// verdict folds through [`specter_core::quiescence_verdict`] against the fresh response,
-    /// independent of the splice-mutated `Profile.current` — the verdict floor reads
-    /// `(ProofAuthority, forced)`, not the per-Profile current snapshot. Same-step ordering means
-    /// the `StepOutput` reflects the cascade: child's burst end → parent reconfirm Probe in one
-    /// `step` call.
+    /// rest each whose query is now false ([`Self::transition_to_batching`]): its window has closed,
+    /// so its timer is due, and the reconfirm read is taken where it pops, in this tick or the next
+    /// — this helper reads no clock. The reconfirm condition can only flip false at *some*
+    /// descendant's burst finish, so re-checking all Draining Profiles at every finish is sufficient
+    /// — and, unlike walking the finishing Profile's covering chain, it cannot strand a Draining
+    /// ancestor that a mid-burst topology move took off that chain. The exit is then bounded-latency
+    /// (it waits for the gating descendant's own guaranteed, deadline-bounded finish), never a
+    /// permanent strand. The reconfirm read's answer is folded on its own, so the verdict does not
+    /// depend on the splice-mutated `Profile.current`.
     ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
     /// (the last Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after
@@ -1209,11 +967,8 @@ impl Engine {
         // currently-Draining Profile. The focal Profile is already Idle (above), so it is correctly
         // excluded from its own predicate. Pass 1 is pure reads (`&Tree` + `&ProfileMap`, all shared
         // — borrow-clean against the inner `&self.profiles` re-borrow); Draining is a rare, tiny
-        // phase (typically 0–1 Profiles). Pass 2 takes `&mut self` for the unchanged downstream
-        // reconfirm: `transition_to_verifying` mints a fresh correlation and emits Probe; the
-        // response routes via the burst's preserved `intent` (Seed or Standard) through
-        // `dispatch_quiescence_ok`, comparing against the Profile's `current` (set when it entered
-        // Draining).
+        // phase (typically 0–1 Profiles). Pass 2 takes `&mut self` to rest each released burst; its
+        // due timer takes the reconfirm read.
         let reconfirm: SmallVec<[ProfileId; 4]> = self
             .profiles
             .iter()
@@ -1229,7 +984,7 @@ impl Engine {
             })
             .collect();
         for ancestor in reconfirm {
-            self.transition_to_verifying(ancestor, out);
+            self.transition_to_batching(ancestor, out);
         }
 
         // Honour the burst-finish directive captured from the prior state. `Reap` is set by
@@ -1246,23 +1001,18 @@ impl Engine {
     /// Rebasing | Settling`) must not start a fresh burst: the command the burst just fired writes
     /// to the watched tree, and every such write would otherwise drive its own burst (the
     /// self-trigger loop). The event is deferred into `PostFireBurst.final_window_residual` (the
-    /// restart seed) and the absorb timestamp is recorded on `PostFireBurst.last_event_time` — the
-    /// symmetric mirror of pre-fire's `event_drives_batching` write to the same-named field.
+    /// restart seed) and the absorb timestamp is recorded on `PostFireBurst.last_event_time`.
     ///
     /// The rebase loop's soundness does **not** depend on the residual set: the rebase probe walks
-    /// `WholeSubtree`, so every absorbed event is re-observed by the next sample and folded into
-    /// the quiescence verdict whether or not it is recorded here — the loop exits `Authoritative`
-    /// only once a full read certifies on an event-quiet (`forced = false`) path. The residual
-    /// survives only as the final-window restart seed (reset at every `Rebasing` entry by
-    /// `transition_to_rebasing`); it is the POSIX content-edit hole's closure for the *restart*
-    /// decision, not the walk.
+    /// `WholeSubtree`, so every absorbed event is re-observed by the next sample whether or not it
+    /// is recorded here. The residual survives only as the final-window restart seed (reset at every
+    /// `Rebasing` entry by `transition_to_rebasing`); it is the POSIX content-edit hole's closure
+    /// for the *restart* decision, not the walk.
     ///
     /// **`last_event_time` is the settle-debounce deadline source of truth.** The post-fire
     /// `Settling` window's quiet-check reckons from this field: `handle_post_fire_settle_expired`
     /// reads it on expiry to decide reschedule (events arrived since the timer was scheduled) vs
-    /// transition to `Rebasing` (quiet for ≥ settle). The same write contract pre-fire's
-    /// `event_drives_batching` follows on the Batching side — the two halves of the mirror are now
-    /// structurally symmetric.
+    /// transition to `Rebasing` (quiet for ≥ settle).
     ///
     /// What it absorbs is an entry named while the command runs — by an event, or by a bind that
     /// found it not as read; its caller narrates which.
@@ -1277,7 +1027,7 @@ impl Engine {
             post.final_window_residual.insert(Arc::clone(chain));
             post.last_event_time = Some(now);
             // An absorbed in-mask event explains the rebase loop's sample motion — the mask-blindspot
-            // streak breaks, mirroring `event_drives_batching`'s pre-fire reset.
+            // streak breaks, as a note breaks the pre-fire one.
             post.retry_streak = 0;
         }
     }
@@ -1289,11 +1039,11 @@ impl Engine {
     /// `transition_to_awaiting`'s fire move.
     ///
     /// **Caller.** The verdict-terminal router (`finish_verdict_terminal`, `Restart` disposition)
-    /// only — reached from `dispatch_rebase_ok`'s `Stable(_)` arm (natural or ceiling-forced), after
-    /// `rebase_baseline`, and only once the router has established the residual is non-empty and
-    /// the burst is [`BurstFinish::ReturnToIdle`]. Origin-agnostic — a Seed-origin residual restarts
-    /// too; `into_pre_fire_residual` sets `intent: Standard` because a restarted debounce burst *is*
-    /// Standard by definition.
+    /// only — reached from `dispatch_rebase_ok` where a rebase settles (natural or at its ceiling),
+    /// after `rebase_baseline`, and only once the router has established the residual is non-empty
+    /// and the burst is [`BurstFinish::ReturnToIdle`]. Origin-agnostic — a Seed-origin residual
+    /// restarts too; `into_pre_fire_residual` sets `intent: Standard` because a restarted debounce
+    /// burst *is* Standard by definition.
     ///
     /// **No refcount edges.** The typed `PostFire → PreFire` move preserves the watched anchor: it
     /// neither installs nor releases a contribution, so the restarted burst keeps the original
@@ -1349,11 +1099,10 @@ impl Engine {
             .get_mut(profile_id)
             .map_or_else(PathSet::new, Profile::take_standing_obligation);
 
-        // The two engine timers a fresh Standard burst arms (`start_standard_burst`): the settle
-        // debounce and the burst-deadline force-fire ceiling.
-        let settle_timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
-        let burst_deadline =
-            self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
+        // The two engine timers a fresh Standard burst arms (`start_standard_burst`): its window's
+        // close and its deadline.
+        let timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
+        let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Typed restart move PostFire → PreFire — the inverse of `transition_to_awaiting`'s fire
         // move. `into_pre_fire_residual` consumes the post-fire burst by value, so the transform
@@ -1367,8 +1116,8 @@ impl Engine {
                 ProfileState::Active(
                     ActiveBurst::PreFire(post.into_pre_fire_residual(
                         parked,
-                        burst_deadline,
-                        settle_timer,
+                        deadline,
+                        timer,
                         now,
                         fold_latched,
                     )),
@@ -1424,9 +1173,8 @@ fn listed_ancestor(
 /// Pre-fire probe target for the next emission — the live engine slot the probe walks and the
 /// response grafts at.
 ///
-/// Centralizes the `(anchor_kind, epistemics)` rule. The three production scenarios (settle-expired
-/// Standard burst, force-fire under [`PreFirePhase::Batching`] or [`PreFirePhase::Draining`], the
-/// Draining-sweep reconfirm) all resolve here:
+/// Centralizes the `(anchor_kind, epistemics)` rule. Every read a pre-fire burst takes — at its
+/// window's close, at its deadline, and the reconfirm out of `Draining` — resolves here:
 ///
 /// - File anchor (`Profile.kind == Some(File)`) → the anchor itself. kqueue per-file FDs surface
 ///   events at the file directly, and the walker's [`specter_core::ProbeRequest::AnchorFile`] arm
@@ -1435,7 +1183,7 @@ fn listed_ancestor(
 ///   One rule covers two emission-equivalent epistemic states: a Seed burst has no trusted prior to
 ///   scope a narrower walk against, and an events-incomplete Standard burst's stream cannot witness
 ///   in-place writes — a dirty-LCA frame would leave out-of-LCA regions out of frame for the
-///   hash-channel samples the verdict floor compares. The emission choke keys the `WholeSubtree`
+///   hash-channel samples the window is judged by. The emission choke keys the `WholeSubtree`
 ///   obligation on the same predicate, so target and obligation cannot diverge.
 /// - Events-complete Standard (Dir anchor) → the deepest directory on the way to the component-LCA
 ///   of `dirty`'s captured paths that the Profile's `current` lists as read ([`listed_ancestor`]).
@@ -1451,11 +1199,11 @@ fn listed_ancestor(
 /// a Standard burst opens only over a settled baseline, which a listing stands behind; at the anchor
 /// the walk has no prior to skip against, so it reads every chain.
 ///
-/// **Draining-reconfirm coverage.** The Draining → Verifying reconfirm folds into the Standard case
+/// **Draining-reconfirm coverage.** The reconfirm out of `Draining` folds into the Standard case
 /// because `dirty` is preserved across the burst's whole pre-fire lifetime (only inserted into), so
-/// the component-LCA on the reconfirm equals the one at the initial Verifying entry. The descent
-/// reads the listing the verdict just committed, so a directory that left it moves the target up;
-/// the captured-path basis never moves.
+/// the component-LCA on the reconfirm covers the one at the read that concluded. The descent reads
+/// the listing that read committed, so a directory that left it moves the target up; the
+/// captured-path basis never moves.
 pub(crate) fn pre_fire_target(p: &Profile, pre: &PreFireBurst, tree: &Tree) -> ResourceId {
     let anchor = p.resource();
     if matches!(p.kind(), Some(ResourceKind::File)) || !p.event_chains_prove_quiescence(pre.intent)
@@ -1503,10 +1251,10 @@ mod tests {
     use crate::Engine;
     use specter_core::testkit::{covered, denied, dir_snap, dir_snap_nested, empty_program};
     use specter_core::{
-        ActiveBurst, BurstIntent, ClassSet, DirSnapshot, EffectScope, EntryKind, Input,
-        PreFirePhase, ProbeOp, ProbeRequest, ProbeSlot, Profile, ProfileIdentity, ProfileState,
-        ProofObligation, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub, SubParams,
-        SubtreeScan, TimerKind,
+        ActiveBurst, BurstIntent, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind, Input,
+        Noted, Opened, PreFirePhase, ProbeOp, ProbeRequest, ProbeSlot, Profile, ProfileIdentity,
+        ProfileState, ProofObligation, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
+        SubParams, SubtreeScan, TimerKind, Unsettled,
     };
     use std::time::{Duration, Instant};
 
@@ -1573,8 +1321,8 @@ mod tests {
         let mut out = StepOutput::default();
         e.start_seed_burst(pid, None, Instant::now(), &mut out);
 
-        // Cold-arm contract: Verifying at construction, ProbeSlot armed. Empty dirty (no driving
-        // event), None last_event_time (no settle deadline to source on the cold path).
+        // Cold-arm contract: Verifying at construction, ProbeSlot armed. Empty dirty, and no window:
+        // nothing asked the burst for quiet.
         let p = e.profiles.get(pid).unwrap();
         let burst = match p.state() {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
@@ -1582,9 +1330,8 @@ mod tests {
         };
         assert_eq!(burst.intent, BurstIntent::Seed);
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
-        assert!(!burst.forced);
         assert!(burst.dirty.is_empty(), "cold-Seed dirty starts empty");
-        assert!(burst.last_event_time.is_none(), "cold-Seed has no driving event");
+        assert_eq!(burst.opened, None, "nothing asked a cold Seed for quiet");
 
         // The deadline alone: the cold path, Verifying at construction, arms no settle timer.
         assert_eq!(take_timers(&mut e), [TimerKind::BurstDeadline]);
@@ -1612,7 +1359,7 @@ mod tests {
 
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
-        // No probe yet (settle_timer fires first).
+        // No probe yet: the window's close takes the read.
         assert!(out.probe_ops().is_empty());
     }
 
@@ -1625,7 +1372,7 @@ mod tests {
         e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, &mut out);
+        e.transition_to_verifying(pid, Instant::now(), &mut out);
 
         match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => {
@@ -1655,7 +1402,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
-        e.transition_to_verifying(pid, &mut out);
+        e.transition_to_verifying(pid, Instant::now(), &mut out);
 
         let projected = e.pending_probe_for(pid).expect("a verify probe is in flight");
 
@@ -1675,85 +1422,31 @@ mod tests {
         let _ = e.cancel_all_in_flight_probes();
     }
 
+    /// A walk that could not read rests a `settle` from its answer, though its window closed earlier:
+    /// no read follows it at once.
     #[test]
-    fn event_during_verifying_emits_cancel_and_resets_batching() {
-        // FsEvent during Verifying: Cancel emitted; phase becomes Batching with a fresh settle_timer;
-        // intent preserved. Cold-arm Seed lands directly in Verifying (probe armed at construction)
-        // — no need to drive Batching → Verifying first.
-        let (mut e, pid) = engine_with_profile();
-        let mut out = StepOutput::default();
-        e.start_seed_burst(pid, None, Instant::now(), &mut out); // cold Seed → Verifying
-        let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-
-        e.event_drives_batching(pid, &rp, Instant::now(), &mut out);
-
-        // One Cancel emitted for the in-flight probe.
-        let cancel_count =
-            out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Cancel { .. })).count();
-        assert_eq!(cancel_count, 1);
-
-        let p = e.profiles.get(pid).unwrap();
-        let burst = match p.state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
-            _ => panic!("expected Active"),
-        };
-        assert!(matches!(burst.phase, PreFirePhase::Batching { .. }));
-        assert_eq!(burst.intent, BurstIntent::Seed, "intent preserved across Verifying → Batching");
-    }
-
-    #[test]
-    fn event_during_batching_does_not_emit_cancel() {
-        // Already in Batching: a fresh FsEvent reschedules without Cancel.
+    fn an_unread_walk_rests_a_settle_though_its_window_closed() {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
-        let mut out = StepOutput::default();
-
-        e.event_drives_batching(pid, &rp, Instant::now(), &mut out);
-
-        let cancels =
-            out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Cancel { .. })).count();
-        assert_eq!(cancels, 0);
-
-        // Still Batching; intent preserved.
-        let p = e.profiles.get(pid).unwrap();
-        let burst = match p.state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
-            _ => panic!("expected Active"),
-        };
-        assert!(matches!(burst.phase, PreFirePhase::Batching { .. }));
-        assert_eq!(burst.intent, BurstIntent::Standard);
-    }
-
-    #[test]
-    fn unstable_response_does_not_emit_cancel() {
-        // Standard burst → Batching → Verifying → simulated unstable response → Batching. The
-        // transition emits NO Cancel — the helper structurally refuses to emit one because the verify
-        // just responded.
-        let (mut e, pid) = engine_with_profile();
-        let mut out = StepOutput::default();
-        let resource = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, resource);
-        let now = Instant::now();
-        e.start_standard_burst(pid, &rp, now, &mut out);
-        e.transition_to_verifying(pid, &mut out);
-        let mut out = StepOutput::default();
-        // Production reaches `retry_drives_batching` only from `on_profile_probe_response`, which
-        // has already disarmed the Verifying slot via `take_owner_probe`. Mirror that consume.
+        let (rp, t0) = (rpath(&e, r), Instant::now());
+        e.start_standard_burst(pid, &rp, t0, &mut out);
+        let sent = t0 + SETTLE;
+        e.transition_to_verifying(pid, sent, &mut out);
+        // The response path disarms the slot before it takes the answer.
         let _ = e.take_owner_probe(pid);
+        let _ = take_timers(&mut e);
 
-        e.retry_drives_batching(pid, true, now, &mut out);
+        let answered = sent + SETTLE;
+        e.unwalked(pid, [&rp], answered, &mut out);
+        e.transition_to_batching(pid, &mut out);
 
-        assert!(out.probe_ops().is_empty());
-        let phase = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => &pre.phase,
-            _ => panic!("expected Active(PreFire)"),
-        };
-        assert!(matches!(phase, PreFirePhase::Batching { .. }));
+        assert_eq!(
+            e.timers.peek_top().map(|timer| (timer.kind, timer.deadline)),
+            Some((TimerKind::Settle, answered + SETTLE)),
+            "the rest waits a settle from the answer, not the window's close at {:?}",
+            t0 + SETTLE,
+        );
     }
 
     /// C2 backstop: `finish_burst_to_idle` debug-asserts the owner's `ProbeSlot` is already disarmed
@@ -1770,7 +1463,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
-        e.transition_to_verifying(pid, &mut out);
+        e.transition_to_verifying(pid, Instant::now(), &mut out);
         // Genuinely armed: NO `take_owner_probe` pre-consume. This is the whole point — the slot
         // reaches finish_burst_to_idle armed.
         assert!(
@@ -1795,7 +1488,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
-        e.transition_to_verifying(pid, &mut out);
+        e.transition_to_verifying(pid, Instant::now(), &mut out);
         // Mirror the real response path: the Verifying slot is disarmed via `take_owner_probe` before
         // burst-end.
         let _ = e.take_owner_probe(pid);
@@ -1811,11 +1504,9 @@ mod tests {
 
     #[test]
     fn event_storm_during_batching_does_not_amplify_settle() {
-        // Settle-reuse contract: a storm of FsEvents during Batching does NOT re-insert a fresh
-        // settle timer per event; only `last_event_time` updates. The on-expiry handler reschedules
-        // at `last_event_time + settle` if events arrived since, otherwise transitions. The semantic
-        // invariant — settle deadline pinned at `last_event + settle` — holds without per-event heap
-        // pushes.
+        // A storm of notes during Batching inserts no timer: each moves the window alone, and the
+        // timer's pop re-arms where the window's close moved, otherwise reads. The heap's inserts
+        // are bounded by reads, not by events.
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
@@ -1823,27 +1514,26 @@ mod tests {
         let t0 = Instant::now();
         e.start_standard_burst(pid, &rp, t0, &mut out);
 
-        // Fire ten FsEvents at 50 ms intervals during the Standard burst.
+        // Ten notes at 50 ms intervals during the Standard burst.
         let mut last_event = t0;
         for k in 1..=10 {
             last_event = t0 + Duration::from_millis(50 * k);
             let mut out = StepOutput::default();
-            e.event_drives_batching(pid, &rp, last_event, &mut out);
+            e.note(pid, &Noted::Listing(Arc::clone(&rp)), last_event, &mut out);
         }
 
-        // ── Invariant 1: last_event_time is the source of truth. The most recent event imprints on
-        // the field; intermediate events overwrite without trace.
+        // ── Invariant 1: the window opened at the latest note.
         let burst = match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
             _ => panic!("expected Active"),
         };
         assert_eq!(
-            burst.last_event_time,
-            Some(last_event),
-            "last_event_time pinned to most recent FsEvent",
+            burst.opened,
+            Some(Opened { at: last_event, by: Unsettled::Event }),
+            "the window opened at the most recent note",
         );
         let initial_settle_timer = match burst.phase {
-            PreFirePhase::Batching { settle_timer } => settle_timer,
+            PreFirePhase::Batching { timer } => timer,
             _ => panic!("expected Batching"),
         };
 
@@ -1856,10 +1546,8 @@ mod tests {
             "exactly one settle timer per burst (no per-event reinsert)",
         );
 
-        // ── Invariant 3: on the initial timer's expiry while events are recent (last_event > initial
-        // deadline in this contrived unit-test timeline; saturating_duration_since clamps to 0 and
-        // the recency check fires), `on_settle_expired` reschedules a fresh timer at `last_event +
-        // settle`. The phase stays Batching with the new id.
+        // ── Invariant 3: the initial timer pops before the window's close moved to `last_event +
+        // settle`: `on_settle_expired` re-arms a fresh timer there, and the phase stays Batching.
         let expiry_now = t0 + SETTLE; // initial timer's deadline
         let _ = e.step(
             Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: initial_settle_timer },
@@ -1871,26 +1559,25 @@ mod tests {
             _ => panic!("expected Active(PreFire) after reschedule"),
         };
         let rescheduled_timer = match phase {
-            PreFirePhase::Batching { settle_timer } => *settle_timer,
+            PreFirePhase::Batching { timer } => *timer,
             PreFirePhase::Verifying { .. } | PreFirePhase::Draining => {
                 panic!("expected Batching after reschedule, got {phase:?}")
             }
         };
         assert_ne!(
             rescheduled_timer, initial_settle_timer,
-            "reschedule mints a fresh TimerId; the initial id is no longer referenced",
+            "the re-arm mints a fresh TimerId; the initial id is no longer referenced",
         );
 
-        // ── Invariant 4: the rescheduled deadline equals `last_event + settle` — the settle deadline
-        // tracks the most recent event regardless of which timer carries it.
+        // ── Invariant 4: the re-armed timer is at the window's close, `last_event + settle`.
         assert_eq!(
             e.next_deadline(),
             Some(last_event + SETTLE),
-            "rescheduled deadline pinned at last_event + settle",
+            "the re-armed timer is at last_event + settle",
         );
 
-        // ── Invariant 5: when the rescheduled timer expires and no further events have come in,
-        // on_settle_expired transitions to Verifying — the cycle completes.
+        // ── Invariant 5: when the re-armed timer expires and no further notes have come in, the
+        // window has closed and on_settle_expired reads.
         let final_expiry = last_event + SETTLE;
         let _ = e.step(
             Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: rescheduled_timer },
@@ -1902,8 +1589,7 @@ mod tests {
         };
         assert!(
             matches!(final_phase, PreFirePhase::Verifying { .. }),
-            "after quiet ≥ settle, on_settle_expired transitions to Verifying; \
-             got {final_phase:?}",
+            "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
         );
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -1937,22 +1623,19 @@ mod tests {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         e.start_seed_burst(pid, None, Instant::now(), &mut out);
-        let burst_deadline_initial = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
+        let deadline = |e: &Engine| match e.profiles.get(pid).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.deadline,
             _ => panic!("expected Active(PreFire)"),
         };
+        let armed = deadline(&e);
+        assert!(matches!(armed, Deadline::Armed(_)), "a burst arms its deadline at its birth");
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
 
-        e.event_drives_batching(pid, &rp, Instant::now(), &mut out);
-        let burst_deadline_after = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
-            _ => panic!("expected Active(PreFire)"),
-        };
-        assert_eq!(
-            burst_deadline_initial, burst_deadline_after,
-            "burst_deadline does not reschedule across Verifying → Batching",
-        );
+        e.note(pid, &Noted::Listing(rp), Instant::now(), &mut out);
+        let _ = e.take_owner_probe(pid);
+        e.transition_to_batching(pid, &mut out);
+        assert_eq!(armed, deadline(&e), "no note and no rest arms the deadline again");
     }
 
     #[test]
@@ -1973,8 +1656,7 @@ mod tests {
             _ => panic!(),
         };
         assert!(matches!(burst.phase, PreFirePhase::Draining));
-        // Intent and forced preserved.
-        assert_eq!(burst.intent, BurstIntent::Seed);
+        assert_eq!(burst.intent, BurstIntent::Seed, "intent preserved");
     }
 
     // ---------------------------------------------------------------------------
@@ -1993,7 +1675,7 @@ mod tests {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, &mut out);
+        e.transition_to_verifying(pid, Instant::now(), &mut out);
 
         assert!(out.probe_ops().is_empty(), "helper bails before any probe-side side effects");
         let saw = out.diagnostics.iter().any(|d| {
@@ -2058,7 +1740,7 @@ mod tests {
         e.profiles.detach(&mut e.tree, pid);
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, &mut out);
+        e.transition_to_verifying(pid, Instant::now(), &mut out);
 
         assert!(
             out.diagnostics.is_empty(),
@@ -2161,12 +1843,18 @@ mod tests {
     /// Build a `PreFireBurst` shell for direct `pre_fire_target` calls. `dirty` is the only field
     /// the helper reads (besides `intent`); the rest are stub values the helper never inspects.
     fn pre_fire_burst_for_test(intent: BurstIntent, dirty: PathSet) -> PreFireBurst {
+        let born = Instant::now();
         PreFireBurst::new(
             TimerId::default(),
-            PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: ResourceId::default() },
+            PreFirePhase::Verifying {
+                slot: ProbeSlot::empty(),
+                target: ResourceId::default(),
+                sent: born,
+            },
             intent,
             dirty,
             None,
+            born,
             false,
         )
     }
@@ -2474,11 +2162,11 @@ mod tests {
         // `Profile.current` with a Dir snapshot at the parent.
         let (mut e, pid, _parent, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
-        let fp = rpath(&e, file_anchor);
-        e.start_standard_burst(pid, &fp, Instant::now(), &mut start_out);
+        let (fp, now) = (rpath(&e, file_anchor), Instant::now());
+        e.start_standard_burst(pid, &fp, now, &mut start_out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, &mut probe_out);
+        e.transition_to_verifying(pid, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2511,11 +2199,11 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, &ap, now, &mut out);
-        e.event_drives_batching(pid, &rp, now, &mut out);
-        e.event_drives_batching(pid, &bp, now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&rp)), now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, &mut probe_out);
+        e.transition_to_verifying(pid, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2550,10 +2238,10 @@ mod tests {
         // resolving to the anchor.
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, &ap, now, &mut out);
-        e.event_drives_batching(pid, &bp, now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, &mut probe_out);
+        e.transition_to_verifying(pid, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2601,7 +2289,7 @@ mod tests {
         e.start_standard_burst(pid, &ap, now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, &mut probe_out);
+        e.transition_to_verifying(pid, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2671,10 +2359,10 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, &ap, now, &mut out);
-        e.event_drives_batching(pid, &bp, now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, &mut probe_out);
+        e.transition_to_verifying(pid, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2716,10 +2404,10 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, &ap, now, &mut out);
-        e.event_drives_batching(pid, &bp, now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, &mut probe_out);
+        e.transition_to_verifying(pid, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()

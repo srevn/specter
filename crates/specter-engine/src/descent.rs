@@ -11,7 +11,7 @@
 //! - Probe target ≠ `Profile.resource` during descent (probes go to the deepest existing prefix,
 //!   not the anchor).
 //! - There's no Effect to fire — the Profile has no baseline yet.
-//! - The settle timer (carried inside `PreFirePhase::Batching`) and `burst_deadline` are stability
+//! - The window's timer (carried inside `PreFirePhase::Batching`) and the deadline are stability
 //!   concerns; descent is event-driven (a `structure` change at the prefix triggers a fresh probe
 //!   with no settle wait).
 //! - I5 stays intact: at most one outstanding probe per Profile. `Pending` and `Active` are mutually

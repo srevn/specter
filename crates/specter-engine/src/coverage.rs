@@ -399,7 +399,7 @@ mod tests {
         SubtreeScan, SubtreeScanBuilder,
     };
     use std::num::NonZeroU32;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const MAX_SETTLE: Duration = Duration::from_secs(6);
     /// Coverage is orthogonal to the events filter; tests use an empty mask to keep `Profile::new`'s
@@ -1148,10 +1148,11 @@ mod tests {
         p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(PreFireBurst::new(
                 TimerId::from(1),
-                PreFirePhase::Batching { settle_timer: TimerId::from(2) },
+                PreFirePhase::Batching { timer: TimerId::from(2) },
                 intent,
                 PathSet::new(),
                 None,
+                Instant::now(),
                 false,
             )),
             BurstFinish::ReturnToIdle,

@@ -252,13 +252,15 @@ fn a10_an_append_inside_the_verifying_walk() {
         );
 }
 
+/// The walk sent at 2000 reads `b` and is kept: its answer is the first sample, and the read a
+/// `settle` after `b` agrees with it.
 #[test]
 fn a10_a_create_inside_the_verifying_walk_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
         "
         4 idle
-        4005 #1 held {a=1 b=1} diff c:[a,b]
-        5309 idle
+        3004 #1 held {a=1 b=1} diff c:[a,b]
+        4308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -322,24 +324,31 @@ fn deadline() -> Scenario {
         .at(3999, Op::append("w/log.txt", 1))
 }
 
+/// A14, A15: the walk the deadline falls inside is the burst's last, and met its window closed.
 #[test]
 fn a14_the_deadline_inside_a_walk() {
     deadline().run().pins(
         "
         4 idle
-        5001 #1 forced held {log.txt=8} diff m:[log.txt]
+        5001 #1 held {log.txt=8} diff m:[log.txt]
         5303 idle
         end: idle; view = disk; reference = disk
         ",
     );
 }
 
+/// A14: no append cancels a walk, so each burst's deadline bounds it, and the run after the last
+/// append is unforced.
 #[test]
 fn a14_the_deadline_inside_a_walk_then_an_append_every_400_ms() {
     deadline().every(5001, 11_801, 400, &Op::append("w/log.txt", 1)).run().pins(
         "
         4 idle
-        12803 #1 forced held {log.txt=26} diff m:[log.txt]
+        5001 #1 forced held {log.txt=9} view {log.txt=8} diff m:[log.txt]
+        5303 idle
+        9403 #2 forced held {log.txt=20} diff m:[log.txt]
+        9705 idle
+        12803 #3 held {log.txt=26} diff m:[log.txt]
         13105 idle
         end: idle; view = disk; reference = disk
         ",

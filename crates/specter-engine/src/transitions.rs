@@ -3,15 +3,6 @@
 //! Each `on_*` method handles one [`specter_core::Input`] variant for one Profile. Logic that fits
 //! in one row of the transition table stays inline; logic shared across rows (e.g., emit Effects on
 //! Standard stable verdict) is factored into private helpers within this module.
-//!
-//! `on_probe_response` routes every response by *state*: the gated correlation lives on a
-//! state-resident [`specter_core::ProbeSlot`], and the gate ([`Engine::profile_probe_gate`]) reads
-//! that correlation *and* the routing class in one resolution (pre-disarm); the slot is then disarmed
-//! once on dispatch. The Verifying choke and the post-fire Rebase arm share one certifier,
-//! `certify_probe_response`: lower the outcome, verify kind agreement, and fold the single quiescence
-//! verdict via [`specter_core::quiescence_verdict`]. `dispatch_burst_outcome` then fans the certified
-//! result out per [`specter_core::BurstIntent`]; the Rebase arm maps it to the rebase-loop
-//! consequence.
 
 use crate::Engine;
 use crate::coverage::CoverageClass;
@@ -24,27 +15,30 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
-    DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff, Effect,
-    EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Noted,
+    Deadline, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff,
+    Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Noted,
     OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId,
     ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId,
     ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId,
-    TimerKind, Tree, TreeSnapshot, diff_leaf, quiescence_verdict,
+    TimerKind, Tree, TreeSnapshot, Unsettled, diff_leaf, quiescence_verdict,
 };
 use std::cell::LazyCell;
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Consecutive-Retry floor at which a forced-ceiling hash-channel disagreement upgrades from the
-/// generic despite-change diagnostic to [`Diagnostic::ChangeOutsideEventMask`]. Below the floor the
-/// disagreement keeps its generic story — one or two near-deadline disagreements are consistent with
-/// a slow writer the ceiling happened to catch mid-flight. At the floor, repeated settle windows
-/// that were each event-silent (any in-mask event zeroes the burst's `retry_streak`) yet each hashed
-/// differently witness motion the `events` mask structurally cannot see. Three is the smallest streak
-/// a single write straddling two adjacent samples cannot produce, and small enough to be reachable
-/// within a typical `settle : max_settle` ratio before the ceiling fires.
+/// Consecutive-surprise floor at which a forced conclusion upgrades from the generic despite-change
+/// diagnostic to [`Diagnostic::ChangeOutsideEventMask`]. Pre-fire it is held against the commits
+/// that reopened the window by a surprise since the burst's last event, the forced one among them;
+/// post-fire against the rebase samples looped back because their hash moved, before a forced one
+/// that moved too. Below the floor the change keeps its generic story — one or two near-deadline
+/// surprises are consistent with a slow writer the deadline happened to catch mid-flight. At the
+/// floor, repeated settle windows that were each event-silent (any in-mask event zeroes the count)
+/// yet each found the tree moved witness motion the `events` mask structurally cannot see. Three is
+/// the smallest count a single write straddling two adjacent samples cannot produce, and small enough
+/// to be reachable within a typical `settle : max_settle` ratio before the deadline.
 pub(crate) const CHANGE_OUTSIDE_MASK_RETRY_FLOOR: u32 = 3;
 
 impl Engine {
@@ -326,11 +320,11 @@ impl Engine {
         // accept; an illegal pairing (the `Err` arm) is a walker-contract violation routed to the
         // route-appropriate recovery, unrepresentable past the parse.
         match route {
-            ProfileProbeRoute::Verifying { intent, forced, target } => {
+            ProfileProbeRoute::Verifying { intent, target, sent } => {
                 match ProofOutcome::try_from(response.outcome) {
                     Ok(proof) => {
                         self.dispatch_burst_outcome(
-                            profile_id, intent, forced, target, proof, now, out,
+                            profile_id, intent, target, sent, proof, now, out,
                         );
                     }
                     Err(WalkerContractViolation) => {
@@ -341,15 +335,18 @@ impl Engine {
 
             ProfileProbeRoute::Rebasing { forced, target } => {
                 match ProofOutcome::try_from(response.outcome) {
-                    // Same certifier as the Verifying choke — the post-fire rebase response folds
-                    // through `quiescence_verdict` over the post-command tree. The verdict drives
-                    // the rebase-loop consequence table; `Vanished` / `Failed` route to the
-                    // rebase-specific cleanup; `Degraded` (kind mismatch) was already handled inside
-                    // the certifier.
+                    // Same certifier as the Verifying choke; the rebase loop then reads the
+                    // certificate, its ceiling and how its commit reopened the window itself.
+                    // `Vanished` / `Failed` route to the rebase-specific cleanup; `Degraded` was
+                    // already resolved inside the certifier.
                     Ok(proof) => {
-                        match self.certify_probe_response(profile_id, target, proof, forced, out) {
-                            CertifiedResponse::Proceed { verdict } => {
-                                self.dispatch_rebase_ok(profile_id, verdict, now, out);
+                        match self
+                            .certify_probe_response(profile_id, target, proof, forced, now, out)
+                        {
+                            CertifiedResponse::Proceed { authority, reopened } => {
+                                self.dispatch_rebase_ok(
+                                    profile_id, authority, reopened, forced, now, out,
+                                );
                             }
                             CertifiedResponse::Vanished => {
                                 self.dispatch_rebase_vanished(profile_id, out);
@@ -398,32 +395,30 @@ impl Engine {
         self.finish_burst_to_idle(profile_id, out);
     }
 
-    /// Certify a Verifying / Rebasing probe response — the one verdict-construction site of both
-    /// routes, which part again at their consequences and at their `Vanished` / `Failed` cleanups.
+    /// Certify a Verifying / Rebasing probe response — the part both routes share, before they part
+    /// at their consequences and at their `Vanished` / `Failed` cleanups.
     ///
     /// - **Lowering.** `AnchorOk` is `(File, Authoritative)`: one `lstat` has nothing to skip, so
     ///   the engine injects the certificate the wire omits. `SubtreeProven` is `(Dir, authority)`.
-    /// - **Kind agreement**, before the fold. A response of another kind than the Profile's is no
-    ///   observation of its anchor: [`Diagnostic::AnchorKindMismatch`], the burst torn down through
-    ///   the anchor-loss route, `Degraded`. The walker collapses every Dir↔File swap to `Vanished`,
-    ///   so this is a contract floor.
-    /// - **The ceiling cell.** A forced `Undischarged` on a [`Denial::Bound`] shape goes on over
-    ///   what was read: [`Engine::narrate_denied`] names each directory it went on without, and the
-    ///   certificate lowers to `Authoritative`. A [`Denial::Hole`] shape's folds to `Abandon`.
-    /// - **Witness.** The hash channel engages iff the burst owes a proof and the events cannot
-    ///   witness one; its carrier ([`specter_core::Profile::advance_certified_sample`]) advances
-    ///   only on an `Authoritative` sample, since an unread one's hash would stand for a region the
-    ///   walk did not read.
-    /// - **Commit.** An answer that read all it was sent for is the view from its arrival, whatever
-    ///   its verdict ([`Engine::commit`] at `target`, the walk's root), so the watch set follows
-    ///   the tree at the pace of reads; one the walker could not fully read changes nothing.
-    /// - **Fold.** [`quiescence_verdict`]. `forced` is read off the burst when the response arrives
-    ///   ([`Engine::profile_probe_gate`]), so a walk in flight when the ceiling expired folds as
-    ///   forced.
+    /// - **Kind agreement**, before anything is done with the answer. A response of another kind
+    ///   than the Profile's is no observation of its anchor: [`Diagnostic::AnchorKindMismatch`],
+    ///   the burst torn down through the anchor-loss route, `Degraded`. The walker collapses every
+    ///   Dir↔File swap to `Vanished`, so this is a contract floor.
+    /// - **The ceiling cell.** An `Undischarged` answer on a [`Denial::Bound`] shape once the bound
+    ///   is `reached` goes on over what was read: [`Engine::narrate_denied`] names each directory
+    ///   it went on without, and the certificate lowers to `Authoritative`. A [`Denial::Hole`]
+    ///   shape's stays unread.
+    /// - **Commit.** An answer that read all it was sent for is the view from its arrival, before
+    ///   it is judged ([`Engine::commit`] at `target`, the walk's root), so the watch set follows
+    ///   the tree at the pace of reads; one the walker could not fully read changes nothing, and
+    ///   reopens nothing.
+    /// - **Witness.** How the commit reopens the burst's window: by the hash channel, which engages
+    ///   iff the burst owes a proof and the events cannot witness one, and whose carrier
+    ///   ([`specter_core::Profile::advance_certified_sample`]) samples committed answers alone.
     #[must_use]
     fn certify_probe_response(
-        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, forced: bool,
-        out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, reached: bool,
+        now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
         let (snap, authority) = match proof {
             ProofOutcome::AnchorOk(leaf) => {
@@ -472,48 +467,47 @@ impl Engine {
         // At its ceiling a bounded proof goes on over what was read, naming what it went on without
         // before the pass that follows.
         let authority = match (authority, ctx.denial) {
-            (ProofAuthority::Undischarged { denied }, Denial::Bound) if forced => {
+            (ProofAuthority::Undischarged { denied }, Denial::Bound) if reached => {
                 self.narrate_denied(profile_id, &denied, out);
                 ProofAuthority::Authoritative
             }
             (authority, _) => authority,
         };
 
-        // The emission-time twin of this test is `Profile::event_chains_prove_quiescence`: where
-        // the events cannot witness, every sample is an anchor-rooted whole-subtree read, so an
-        // engaged channel compares two full fresh reads of the proof object by shared source.
-        let response_hash = snap.hash();
-        let needs_hash_channel = ctx.owes_proof && !ctx.events_witness;
+        // A read that could not be taken asks for a read, not for quiet.
+        if let ProofAuthority::Undischarged { .. } = authority {
+            return CertifiedResponse::Proceed { authority, reopened: None };
+        }
 
-        let prior = if needs_hash_channel && matches!(authority, ProofAuthority::Authoritative) {
-            self.profiles
-                .get_mut(profile_id)
-                .expect(
-                    "certify_probe_response: fold_context proved Profile presence; \
-                     the kind-mismatch path returned before reaching here",
-                )
-                .advance_certified_sample(response_hash)
-        } else {
-            None
-        };
-        let witness = if needs_hash_channel {
-            QuiescenceWitness::HashChannel { prior, response: response_hash }
-        } else {
-            QuiescenceWitness::EventsReliable
-        };
-
-        // A walk's root is resolved against the view its answer meets — no answer commits while it
-        // is in flight (I5) — so the splice reaches it, and a miss leaves the view as it stood.
-        if matches!(authority, ProofAuthority::Authoritative)
-            && self.commit(profile_id, target, snap, out).is_none()
-        {
+        // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
+        // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
+        // nothing, so nothing is concluded over it: the burst parks what it was told, for the next
+        // to re-prove.
+        let response = snap.hash();
+        if self.commit(profile_id, target, snap, out).is_none() {
             debug_assert!(
                 false,
                 "certify_probe_response: the view could not take an answer at its walk's root \
                  (profile = {profile_id:?}, target = {target:?})",
             );
+            self.finish_verdict_terminal(profile_id, EvidenceDisposition::ParkResidue, now, out);
+            return CertifiedResponse::Degraded;
         }
-        CertifiedResponse::Proceed { verdict: quiescence_verdict(authority, forced, witness) }
+
+        // The emission-time twin of this test is `Profile::event_chains_prove_quiescence`: where
+        // the events cannot witness, every sample is an anchor-rooted whole-subtree read, so an
+        // engaged channel compares two full fresh reads of the proof object by shared source.
+        let witness = if ctx.owes_proof && !ctx.events_witness {
+            let prior = self
+                .profiles
+                .get_mut(profile_id)
+                .expect("certify_probe_response: the commit found the Profile")
+                .advance_certified_sample(response);
+            QuiescenceWitness::HashChannel { prior, response }
+        } else {
+            QuiescenceWitness::EventsReliable
+        };
+        CertifiedResponse::Proceed { authority, reopened: witness.reopened() }
     }
 
     /// One immutable Profile resolution into the [`FoldContext`] the verdict fold consumes. `None`
@@ -582,34 +576,30 @@ impl Engine {
     }
 
     /// The single Verifying-phase choke: certify the response through
-    /// [`Self::certify_probe_response`], then fan the result out per [`BurstIntent`]. The certifier
-    /// owns the lower→kind-check→commit→fold spine (shared with the Rebase arm); this routine owns
-    /// only the pre-fire consequence. `target` is where the walk was rooted, read off its `Verifying`
-    /// phase by the gate.
+    /// [`Self::certify_probe_response`], then hand it to the pre-fire consequence of what it is.
+    /// The certifier owns the lower→kind-check→commit spine (shared with the Rebase arm); this
+    /// routine owns only the pre-fire consequence. `target` is where the walk was rooted and `sent`
+    /// when, both read off its `Verifying` phase by the gate.
     ///
-    /// `Proceed` ⇒ the verdict feeds the single intent-agnostic [`Self::dispatch_quiescence_ok`]
-    /// router (`intent` only selects the consequence split, not a forked path — the certified-sample
-    /// machinery is intent-agnostic). `Vanished` / `Failed` ⇒ the shared pre-fire helper, threaded
-    /// the burst's `intent` for the diagnostic (the route split lives at the callers, not in the
-    /// certifier: a vanished root's cleanup is route-specific, and the Rebase arm maps the same two
-    /// variants to its own helpers). `Degraded` ⇒ nothing — the certifier already resolved the
-    /// terminal: its kind-mismatch producer emitted the diagnostic and tore the burst down; its
-    /// absent-Profile producer found nothing to tear down.
+    /// `Proceed` ⇒ [`Self::dispatch_pre_fire_ok`], one router for both intents (`intent` only selects
+    /// the consequence split and labels the diagnostics). `Vanished` / `Failed` ⇒ their pre-fire
+    /// cleanups, which part a root below the anchor from the anchor itself (the Rebase arm maps the
+    /// same two variants to its own). `Degraded` ⇒ nothing: the certifier already resolved the
+    /// terminal.
     fn dispatch_burst_outcome(
-        &mut self, profile_id: ProfileId, intent: BurstIntent, forced: bool, target: ResourceId,
+        &mut self, profile_id: ProfileId, intent: BurstIntent, target: ResourceId, sent: Instant,
         proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
-        match self.certify_probe_response(profile_id, target, proof, forced, out) {
-            CertifiedResponse::Proceed { verdict } => {
-                self.dispatch_quiescence_ok(profile_id, verdict, intent, now, out);
+        let reached = self.deadline_reached(profile_id);
+        match self.certify_probe_response(profile_id, target, proof, reached, now, out) {
+            CertifiedResponse::Proceed { authority, reopened } => {
+                self.dispatch_pre_fire_ok(profile_id, &authority, reopened, sent, intent, now, out);
             }
             CertifiedResponse::Vanished => {
                 self.dispatch_pre_fire_vanished(profile_id, target, intent, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_pre_fire_failed(
-                    profile_id, target, intent, failure, forced, now, out,
-                );
+                self.dispatch_pre_fire_failed(profile_id, target, sent, intent, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
@@ -642,21 +632,20 @@ impl Engine {
 
     /// Dispatch a [`specter_core::Input::TimerExpired`].
     ///
-    /// `kind` tells us which transition this timer drives — settle expiry (Batching → Verifying,
-    /// with possible reschedule), burst-deadline expiry (force-fire), gate-deadline expiry
-    /// (actuator-hang recovery), or the post-fire rebase loop's spacing / ceiling. The `id` epoch
-    /// survives the validation re-check that [`is_timer_referenced`] performs against the live burst
-    /// slot for that `kind`; `pop_expired` already ran the same check before `step` was called, so
-    /// the production path runs it twice (cheap), and any direct `step(Input::TimerExpired)` from a
-    /// test or fuzzer falls through the same gate.
+    /// `kind` tells us which transition this timer drives — a resting pre-fire burst's next read,
+    /// burst-deadline expiry, gate-deadline expiry (actuator-hang recovery), or the post-fire rebase
+    /// loop's spacing / ceiling. The `id` epoch survives the validation re-check that
+    /// [`is_timer_referenced`] performs against the live burst slot for that `kind`; `pop_expired`
+    /// already ran the same check before `step` was called, so the production path runs it twice
+    /// (cheap), and any direct `step(Input::TimerExpired)` from a test or fuzzer falls through the
+    /// same gate.
     ///
-    /// `now` flows through to every handler that schedules a follow-up:
-    /// [`Engine::on_settle_expired`]'s reschedule, [`Engine::handle_post_fire_settle_expired`]'s
-    /// reschedule fork (the post-fire symmetric mirror of pre-fire's),
+    /// `now` flows through to every handler that reads or schedules a follow-up:
+    /// [`Engine::on_settle_expired`] and [`Engine::handle_burst_deadline`] (the read they send),
+    /// [`Engine::handle_post_fire_settle_expired`]'s reschedule fork,
     /// [`Engine::handle_gate_deadline`] (drives `Awaiting → Rebasing` skip), and
-    /// [`Engine::handle_rebase_ceiling`] (sets `forced` and drives `Settling → Rebasing` now if no
-    /// probe is in flight). `BurstDeadline` is the only arm that ignores `now` —
-    /// `handle_burst_deadline` sets `forced` and re-points the phase, scheduling nothing.
+    /// [`Engine::handle_rebase_ceiling`] (latches the ceiling and drives `Settling → Rebasing` now
+    /// if no probe is in flight).
     pub(crate) fn on_timer_expired(
         &mut self, profile: ProfileId, kind: TimerKind, id: TimerId, now: Instant,
         out: &mut StepOutput,
@@ -667,75 +656,37 @@ impl Engine {
         }
         match kind {
             TimerKind::Settle => self.on_settle_expired(profile, now, out),
-            TimerKind::BurstDeadline => self.handle_burst_deadline(profile, out),
+            TimerKind::BurstDeadline => self.handle_burst_deadline(profile, now, out),
             TimerKind::AwaitGateDeadline => self.handle_gate_deadline(profile, out),
             TimerKind::PostFireSettle => self.handle_post_fire_settle_expired(profile, now, out),
             TimerKind::RebaseCeiling => self.handle_rebase_ceiling(profile, out),
         }
     }
 
-    /// Settle-timer expiry. Either reschedule (events arrived since the timer was scheduled) or
-    /// transition to Verifying (quiet for ≥ settle).
-    ///
-    /// Reschedule path: `now − last_event_time < settle`. Schedules a fresh `TimerKind::Settle` at
-    /// `last_event_time + settle`; the `PreFireBurst.phase` re-point routes through
-    /// [`Engine::reschedule_batching`] (the single-source mutator) while the quiet-window decision
-    /// and timer math stay here. The old (just-expired) id is no longer referenced and lazily drops
-    /// on a subsequent `pop_expired`. The phase stays Batching.
-    ///
-    /// Transition path: `now − last_event_time ≥ settle`. Forwards to
-    /// [`Engine::transition_to_verifying`].
-    ///
-    /// **Structurally unreachable: `last_event_time = None` on a Batching expiry.** Every constructor
-    /// that lands a burst in `Batching` pins `Some(now)`: `start_standard_burst`'s burst-start
-    /// `FsEvent`; `start_seed_burst`'s triggered arm (`Some(trigger)` ⇒ Batching-first with
-    /// `Some(now)`); the `event_drives_batching` re-entry from a Verifying/Draining cancel. The
-    /// cold-Seed arm constructs `Verifying` directly with `None` and never schedules a `Settle`
-    /// timer. The match's `None` arm is therefore unreachable in production; it carries
-    /// `debug_assert!(false)` + the safe transition default to surface a future writer that opens
-    /// the unreachable shape, the same convention `owes_proof_from` uses.
+    /// A resting burst's timer popped. Where its next read has moved later — a note moved the window
+    /// since the timer was armed — it rests again ([`Engine::transition_to_batching`]); otherwise
+    /// its window has closed, its pace allowing, and it reads ([`Engine::transition_to_verifying`]).
     ///
     /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Profile.state ==
-    /// Active(PreFire(_))` and `pre.phase == PreFirePhase::Batching { settle_timer == popped_id }`.
-    /// The defensive early returns below cover direct `step(Input::TimerExpired)` calls that bypass
+    /// Active(PreFire(_))` and `pre.phase == PreFirePhase::Batching { timer == popped_id }`. The
+    /// defensive early returns below cover direct `step(Input::TimerExpired)` calls that bypass
     /// `pop_expired`.
     pub(crate) fn on_settle_expired(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        let (Some(p), Some(settle)) =
-            (self.profiles.get(profile_id), self.settle_floor(profile_id))
-        else {
+        let (Some(pre), Some(settle)) = (
+            self.profiles.get(profile_id).and_then(Profile::pre_fire_burst),
+            self.settle_floor(profile_id),
+        ) else {
             return;
         };
-        let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
-            return;
-        };
-        // is_timer_referenced upstream guarantees Batching, but the direct-step path may bypass it;
-        // gate the read defensively.
         if !matches!(pre.phase, PreFirePhase::Batching { .. }) {
             return;
         }
-
-        // saturating_duration_since handles `now < last` (test mockclock rewind / non-monotonic
-        // clocks): returns Duration::ZERO, which satisfies `< settle` and triggers a reschedule.
-        // Safe under any clock skew the harness can produce.
-        match pre.last_event_time {
-            Some(last) if now.saturating_duration_since(last) < settle => {
-                let new_deadline = last + settle;
-                let new_timer = self.timers.schedule(new_deadline, profile_id, TimerKind::Settle);
-                self.reschedule_batching(profile_id, new_timer);
-            }
-            Some(_) => self.transition_to_verifying(profile_id, out),
-            None => {
-                debug_assert!(
-                    false,
-                    "on_settle_expired: last_event_time = None on Batching expiry \
-                     for Profile {profile_id:?} — every Batching constructor pins \
-                     Some(now); reaching here means a future writer opened the \
-                     unreachable arm",
-                );
-                self.transition_to_verifying(profile_id, out);
-            }
+        if now < pre.close_at(settle) {
+            self.transition_to_batching(profile_id, out);
+        } else {
+            self.transition_to_verifying(profile_id, now, out);
         }
     }
 
@@ -815,7 +766,7 @@ impl Engine {
                         // Awaiting and the WholeSubtree rebase re-observes them regardless, so go
                         // probe-first (the Cold-Seed invariant). Arm the loop ceiling at its start
                         // (the sole natural arming site), then drive the rebase now. NOT
-                        // force_pending_post_fire — that is the gate-deadline forced variant; the
+                        // reach_rebase_loop_ceiling — that is the gate-deadline forced variant; the
                         // natural path folds the verdict normally, so a HashChannel Profile still
                         // proves quiescence over N>=2 samples.
                         self.arm_rebase_loop_ceiling(profile_id, now);
@@ -1102,10 +1053,9 @@ impl Engine {
 
     /// Note what `noted` says for `profile_id`'s next read, as what the Profile is doing takes it:
     /// at rest a burst opens on it — Seed if no baseline yet, Standard if one is established;
-    /// pre-fire `Active` folds it through `event_drives_batching` (notes into `dirty`, emits a Cancel
-    /// iff a probe was in flight, arms a fresh settle timer); post-fire `Active` (`Awaiting`,
-    /// `Rebasing` or `Settling`) defers it via `absorb_event_into_fire_tail`. Each caller narrates
-    /// its own cause, by where the entry went.
+    /// pre-fire `Active` notes it ([`Self::note`]: into `dirty`, its window opened, a walk in flight
+    /// kept); post-fire `Active` (`Awaiting`, `Rebasing` or `Settling`) defers it via
+    /// `absorb_event_into_fire_tail`. Each caller narrates its own cause, by where the entry went.
     ///
     /// A burst holds what it was told as one set of paths, each the chain a walk reads afresh for
     /// it ([`Noted::chain`]): a departure enters as the listing that held the entry. Pre-fire,
@@ -1147,16 +1097,15 @@ impl Engine {
                 }
                 Driven::Opened
             }
-            // The post-fire absorb arm is *the* typed-disjoint path from the pre-fire
-            // `event_drives_batching` arm: noting into `dirty` belongs to `PostFireBurst` alone,
-            // and the helper owns the mutation in `burst.rs` so `transitions.rs` never reaches for
-            // burst internals.
+            // The post-fire absorb arm is *the* typed-disjoint path from the pre-fire note: the
+            // residual belongs to `PostFireBurst` alone, and the helper owns the mutation in
+            // `burst.rs` so `transitions.rs` never reaches for burst internals.
             ProfileState::Active(ActiveBurst::PostFire(_), _) => {
                 self.absorb_event_into_fire_tail(profile_id, &chain, now, out);
                 Driven::Folded
             }
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
-                self.event_drives_batching(profile_id, &chain, now, out);
+                self.note(profile_id, noted, now, out);
                 Driven::Joined
             }
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
@@ -1477,8 +1426,8 @@ impl Engine {
 
     /// Route the verdict's [`Consequence`], over the view the concluding answer was committed to —
     /// the drift read needs it. The shared [`QuiescenceVerdict::Stable`] consequence for **both**
-    /// intents — the certified-sample machinery is intent-agnostic, so there is no Seed special case
-    /// to fork at this layer.
+    /// intents, so there is no Seed special case to fork at this layer. A fire is marked forced where
+    /// the deadline cut its window short ([`StableReason::Forced`]).
     ///
     /// The three non-firing arms — [`Consequence::SilentPin`], [`Consequence::AbsorbFold`], and
     /// [`Consequence::Reconcile`] — share the silent-seal terminus
@@ -1488,21 +1437,21 @@ impl Engine {
     /// the seal may reap the Profile. The three firing consequences cross the single gate in
     /// [`Engine::gated_fire`].
     fn fire_or_seal(
-        &mut self, profile_id: ProfileId, forced: bool, intent: BurstIntent, now: Instant,
+        &mut self, profile_id: ProfileId, reason: StableReason, intent: BurstIntent, now: Instant,
         out: &mut StepOutput,
     ) {
+        let forced = matches!(reason, StableReason::Forced(_));
         match self.classify_consequence(profile_id, intent) {
             Consequence::StandardFire => {
-                self.gated_fire(profile_id, EmitMode::Standard { forced }, forced, false, now, out);
+                self.gated_fire(profile_id, EmitMode::Standard { forced }, false, now, out);
             }
             Consequence::FreshSeedFire => {
-                self.gated_fire(profile_id, EmitMode::Standard { forced }, forced, true, now, out);
+                self.gated_fire(profile_id, EmitMode::Standard { forced }, true, now, out);
             }
             Consequence::RecoveryFire(drifted) => {
                 self.gated_fire(
                     profile_id,
                     EmitMode::SeedDrift { drifted: &drifted },
-                    forced,
                     false,
                     now,
                     out,
@@ -1548,15 +1497,13 @@ impl Engine {
         self.finish_burst_to_idle(profile_id, out);
     }
 
-    /// The single Draining-gate site. Fire iff `forced` (the `max_settle` ceiling expired — out of
-    /// time, fire regardless of a churning covered descendant) **or** no covered strict-descendant
-    /// Profile is in an Active Standard burst; otherwise defer via [`Engine::transition_to_draining`]
-    /// (don't fire an ancestor's "tree settled" command while a nested watched subtree churns — the
+    /// The single Draining-gate site. Fire iff the burst's deadline is reached (out of time, fire
+    /// regardless of a churning covered descendant) **or** no covered strict-descendant Profile is
+    /// in an Active Standard burst; otherwise defer via [`Engine::transition_to_draining`] (don't
+    /// fire an ancestor's "tree settled" command while a nested watched subtree churns — the
     /// `finish_burst_to_idle` sweep reconfirms once the descendant settles). The descendant query
-    /// is evaluated fresh here, never cached; `forced` short-circuits it, so a deadline-fire neither
-    /// pays for nor consults the gate. `forced` is the
-    /// [`QuiescenceVerdict::Stable`]([`StableReason::Forced`]) ceiling case (the bounded
-    /// `BurstDeadline` / `RebaseCeiling` expired) — a hard ceiling fires through, never defers.
+    /// is evaluated fresh here, never cached; a reached deadline short-circuits it, so a fire past
+    /// the deadline neither pays for nor consults the gate.
     ///
     /// On the fire branch, post-gate and exactly once: the fresh-Seed per-file-skip narration
     /// (`fresh_seed`), then — for the recovery consequence (`EmitMode::SeedDrift`) — the
@@ -1564,19 +1511,17 @@ impl Engine {
     /// after the emit). The defer emits neither; both re-derive at the reconfirm terminal, so each
     /// surfaces exactly once.
     ///
-    /// **Two `forced`-flavoured signals, two jobs.** The bare `forced` parameter is *only* the
-    /// Draining-gate bypass read here. The mode's own bit ([`EmitMode::Standard`]'s `forced`,
-    /// projected by `effect_forced`) is what later lands on [`specter_core::Effect::forced`]. For a
-    /// `Standard` fire the two coincide (the caller passes the same bit to both), so the split is
-    /// inert; it is load-bearing only for [`EmitMode::SeedDrift`], which carries no inner bit (a
-    /// recovery drift fire is never a time-pressured force-fire on its `Effect`) yet can still arrive
-    /// here `forced = true` — a recovery that hit the bounded ceiling bypasses the gate without
-    /// marking its `Effect`.
+    /// **Two readers of "the deadline was reached", kept apart.** This gate reads the burst's
+    /// [`specter_core::Deadline`]: past it, a burst fires past a running descendant. The Effect reads
+    /// the verdict ([`EmitMode::Standard`]'s `forced`, from [`StableReason::Forced`]): it is marked
+    /// forced only where the deadline cut its window short, so an answer that met its window closed
+    /// at the deadline passes the gate unforced. [`EmitMode::SeedDrift`] carries no bit — a recovery
+    /// drift fire is never a time-pressured force-fire on its `Effect`.
     fn gated_fire(
-        &mut self, profile_id: ProfileId, mode: EmitMode<'_>, forced: bool, fresh_seed: bool,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, mode: EmitMode<'_>, fresh_seed: bool, now: Instant,
+        out: &mut StepOutput,
     ) {
-        if forced
+        if self.deadline_reached(profile_id)
             || !crate::coverage::has_active_standard_descendant(
                 &self.tree,
                 &self.profiles,
@@ -1596,56 +1541,65 @@ impl Engine {
         }
     }
 
-    /// (Seed | Standard, Ok) — the pre-fire verdict's consequence, one router for both intents:
-    /// `intent` selects the [`Consequence`] split and labels the diagnostics.
+    /// (pre-fire, Ok) — take a walk's answer into the burst, its certificate `authority`: where it
+    /// read all it was sent for, [`Engine::walked`], its commit having reopened the window by
+    /// `reopened`; where it could not, [`Engine::unwalked`]. Then fold the certificate over the
+    /// burst's deadline and the window the walk, `sent` then, met ([`quiescence_verdict`]), and act
+    /// on the verdict — one router for both intents, `intent` selecting the [`Consequence`] split
+    /// and labelling the diagnostics:
     ///
     /// - [`QuiescenceVerdict::Stable`] — [`Engine::fire_or_seal`] fires or seals over the view the
-    ///   answer was committed to. A forced one crosses the Draining gate, and its `forced` rides
-    ///   the Effect, so only a `hash_channel_disagreed` bit is narrated:
+    ///   answer was committed to. A run the deadline forced rides `forced` on its Effect, so only a
+    ///   window a surprise held open is narrated:
     ///   [`Diagnostic::QuiescenceCeilingForcedDespiteChange`], or
-    ///   [`Diagnostic::ChangeOutsideEventMask`] when it tails a `retry_streak` at-or-above
-    ///   [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`].
-    /// - [`QuiescenceVerdict::Retry`] — another settle window ([`Engine::retry_drives_batching`]),
-    ///   counted toward the mask-blindspot streak iff `observed_motion`.
+    ///   [`Diagnostic::ChangeOutsideEventMask`] where at least [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`]
+    ///   commits since the last event reopened it by a surprise.
+    /// - [`QuiescenceVerdict::Retry`] — the burst rests until its window closes, its pace allowing
+    ///   ([`Engine::transition_to_batching`]).
     /// - [`QuiescenceVerdict::Abandon`] — [`Diagnostic::QuiescenceCeilingUnreadable`] names the
     ///   directory, and the burst finishes: its walk read nothing into the view. Its evidence parks
     ///   rather than re-batching against a region that stays unreadable, and the next burst re-proves
     ///   it.
-    fn dispatch_quiescence_ok(
-        &mut self, profile_id: ProfileId, verdict: QuiescenceVerdict, intent: BurstIntent,
-        now: Instant, out: &mut StepOutput,
+    fn dispatch_pre_fire_ok(
+        &mut self, profile_id: ProfileId, authority: &ProofAuthority, reopened: Option<Unsettled>,
+        sent: Instant, intent: BurstIntent, now: Instant, out: &mut StepOutput,
     ) {
+        match authority {
+            ProofAuthority::Authoritative => self.walked(profile_id, reopened, now),
+            ProofAuthority::Undischarged { denied } => {
+                self.unwalked(profile_id, denied.iter(), now, out);
+            }
+        }
+        let (Some(pre), Some(settle)) = (
+            self.profiles.get(profile_id).and_then(Profile::pre_fire_burst),
+            self.settle_floor(profile_id),
+        ) else {
+            return;
+        };
+        let (verdict, surprised) =
+            (quiescence_verdict(authority, &pre.deadline, pre.window(sent, settle)), pre.surprised);
         match verdict {
-            QuiescenceVerdict::Stable(StableReason::Natural) => {
-                self.fire_or_seal(profile_id, false, intent, now, out);
-            }
-            QuiescenceVerdict::Stable(StableReason::Forced { hash_channel_disagreed }) => {
-                // N event-silent windows that each hashed differently are motion outside the `events`
-                // mask, not a slow writer the deadline caught.
-                if hash_channel_disagreed {
-                    let retries = self
-                        .profiles
-                        .get(profile_id)
-                        .and_then(Profile::pre_fire_burst)
-                        .map_or(0, |pre| pre.retry_streak);
-                    if retries >= CHANGE_OUTSIDE_MASK_RETRY_FLOOR {
-                        out.diagnostics.push(Diagnostic::ChangeOutsideEventMask {
+            QuiescenceVerdict::Stable(reason) => {
+                // Windows the events stream swore were quiet, kept open by reads that each found
+                // the tree moved, are motion outside the `events` mask, not a slow writer the
+                // deadline caught.
+                if reason == StableReason::Forced(Unsettled::Surprise) {
+                    out.diagnostics.push(if surprised >= CHANGE_OUTSIDE_MASK_RETRY_FLOOR {
+                        Diagnostic::ChangeOutsideEventMask {
                             profile: profile_id,
                             intent,
-                            retries,
-                        });
+                            retries: surprised,
+                        }
                     } else {
-                        out.diagnostics.push(Diagnostic::QuiescenceCeilingForcedDespiteChange {
+                        Diagnostic::QuiescenceCeilingForcedDespiteChange {
                             profile: profile_id,
                             intent,
-                        });
-                    }
+                        }
+                    });
                 }
-                self.fire_or_seal(profile_id, true, intent, now, out);
+                self.fire_or_seal(profile_id, reason, intent, now, out);
             }
-            QuiescenceVerdict::Retry { observed_motion } => {
-                self.retry_drives_batching(profile_id, observed_motion, now, out);
-            }
+            QuiescenceVerdict::Retry => self.transition_to_batching(profile_id, out),
             QuiescenceVerdict::Abandon { first_unread } => {
                 out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {
                     profile: profile_id,
@@ -1781,11 +1735,12 @@ impl Engine {
     ///
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
-    /// the walk read, noted as one is ([`Self::drive_burst`]) and narrated by nothing: the next walk
-    /// reads the listing that held the root, one level up, and a root that goes on vanishing climbs
-    /// to the anchor in at most its depth. No claim is released. The Profile's claim on the root
-    /// holds its slot, so its path resolves; where it does not, the walk degrades to the anchor's
-    /// loss, whose descent ends.
+    /// the walk read ([`Self::walked`]), noted as one is ([`Self::note`]) and narrated by nothing:
+    /// the next walk reads the listing that held the root, one level up — at once where the deadline
+    /// is reached, a `settle` on otherwise — and a root that goes on vanishing climbs to the anchor
+    /// in at most its depth. No claim is released. The Profile's claim on the root holds its slot,
+    /// so its path resolves; where it does not, the walk degrades to the anchor's loss, whose descent
+    /// ends.
     fn dispatch_pre_fire_vanished(
         &mut self, profile_id: ProfileId, target: ResourceId, intent: BurstIntent, now: Instant,
         out: &mut StepOutput,
@@ -1795,7 +1750,13 @@ impl Engine {
         };
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.drive_burst(profile_id, &Noted::Gone(root), now, out);
+                self.walked(profile_id, None, now);
+                self.note(profile_id, &Noted::Gone(root), now, out);
+                if self.deadline_reached(profile_id) {
+                    self.transition_to_verifying(profile_id, now, out);
+                } else {
+                    self.transition_to_batching(profile_id, out);
+                }
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
@@ -1810,129 +1771,92 @@ impl Engine {
     ///
     /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
     ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
-    ///   question: [`Self::finalize_anchor_lost_and_park`], not the descend wrapper, since an anchor
-    ///   that still exists would probe and fail in a tight loop. The park's recovery
-    ///   ([`Self::start_pending_recovery`]) is the parent's (or a co-claimed anchor slot's) next
-    ///   event, an overflow, or a re-attach.
-    /// - [`ProbeFailure::Denied`] at a root below the anchor, and [`ProbeFailure::Transient`] — a
-    ///   directory the walk may not read, or want of a resource: the walk observed nothing and says
-    ///   nothing of the anchor, and tearing the anchor down would discard a healthy baseline. It
-    ///   takes an unread walk's consequence instead: another window while the `BurstDeadline` holds
-    ///   ([`Self::retry_drives_batching`]), then its evidence parks for the next burst; the anchor
-    ///   watch and the baseline stay, and no claim is released.
+    ///   question: [`Diagnostic::ProbeFailed`], then [`Self::finalize_anchor_lost_and_park`], not
+    ///   the descend wrapper, since an anchor that still exists would probe and fail in a tight loop.
+    ///   The park's recovery ([`Self::start_pending_recovery`]) is the parent's (or a co-claimed
+    ///   anchor slot's) next event, an overflow, or a re-attach.
+    /// - [`ProbeFailure::Denied`] at a root below the anchor — a directory the walk had cause to
+    ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
+    ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_ok`]). It says nothing
+    ///   of the anchor, and tearing the anchor down would discard a healthy baseline.
+    /// - [`ProbeFailure::Transient`] — want of a resource: the walk observed nothing.
+    ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
+    ///   the deadline, and silence would hide it — and the walk is one that did not read
+    ///   ([`Self::unwalked`]): the burst reads again a `settle` on, and parks its evidence once the
+    ///   deadline is reached.
     ///
-    /// [`Diagnostic::ProbeFailed`] is emitted on every window, retry included: pressure, or a
-    /// directory the daemon may not read, is its own health signal, bounded by the ceiling, and
-    /// silence would hide it.
+    /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
-        &mut self, profile_id: ProfileId, target: ResourceId, intent: BurstIntent,
-        failure: ProbeFailure, forced: bool, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, sent: Instant, intent: BurstIntent,
+        failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
         let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
         };
-        out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, intent, failure });
-        match failure {
-            ProbeFailure::Denied { .. } if target == anchor => {
+        match (failure, self.tree.path_of(target)) {
+            (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
+                let authority = ProofAuthority::certify(BTreeSet::from([root]));
+                self.dispatch_pre_fire_ok(profile_id, &authority, None, sent, intent, now, out);
+            }
+            (ProbeFailure::Denied { .. }, _) => {
+                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
+                out.diagnostics.push(Diagnostic::ProbeFailed {
+                    profile: profile_id,
+                    intent,
+                    failure,
+                });
                 self.finalize_anchor_lost_and_park(profile_id, out);
             }
-            ProbeFailure::Denied { .. } | ProbeFailure::Transient { .. } if forced => {
-                self.finish_verdict_terminal(
-                    profile_id,
-                    EvidenceDisposition::ParkResidue,
-                    now,
-                    out,
-                );
-            }
-            // A failed probe observed nothing — `observed_motion = false` holds the mask-blindspot
-            // streak (FD pressure must not masquerade as motion).
-            ProbeFailure::Denied { .. } | ProbeFailure::Transient { .. } => {
-                self.retry_drives_batching(profile_id, false, now, out);
-            }
-        }
-    }
-
-    /// (Rebase, Ok) — the post-fire verdict's consequence. The verdict is a pure projection of the
-    /// response, so acting on it is sound although the fire just moved `current` and `baseline`.
-    ///
-    /// - [`QuiescenceVerdict::Stable`] — rebase `baseline := current`, the post-command tree the
-    ///   answer was committed to, natural or forced alike. A forced one is always narrated, because
-    ///   no Effect records it: [`Diagnostic::RebaseCeilingForced`] with `observed_change =
-    ///   hash_channel_disagreed`, or [`Diagnostic::ChangeOutsideEventMask`] when a disagreement tails
-    ///   a `retry_streak` at-or-above [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`]. Then a
-    ///   [`BurstFinish::ReturnToIdle`] burst with a final-window residual restarts from it, so a
-    ///   change in that window is not lost, whatever the burst's origin; any other finishes.
-    /// - [`QuiescenceVerdict::Retry`] — the next sample, a settle window later
-    ///   ([`Engine::transition_to_settling`]), counted toward the mask-blindspot streak iff
-    ///   `observed_motion`.
-    /// - [`QuiescenceVerdict::Abandon`] — [`Diagnostic::RebaseCeilingUnreadable`], and the baseline
-    ///   is never rebased blind: it stays, and the residual parks rather than restarting into the
-    ///   region the walk could not read. A recovery's baseline is safe to keep: the recovery fire
-    ///   already sealed its witness into a snapshot, so the next event routes Standard.
-    fn dispatch_rebase_ok(
-        &mut self, profile_id: ProfileId, verdict: QuiescenceVerdict, now: Instant,
-        out: &mut StepOutput,
-    ) {
-        match verdict {
-            QuiescenceVerdict::Stable(reason) => {
-                if let Some(p) = self.profiles.get_mut(profile_id) {
-                    p.rebase_baseline();
-                }
-                if let StableReason::Forced { hash_channel_disagreed } = reason {
-                    // Narrated before the exit, so the stream names the ceiling ahead of any restart
-                    // it produces.
-                    let intent = self.rebase_burst_intent(profile_id);
-                    if hash_channel_disagreed {
-                        let retries = self
-                            .profiles
-                            .get(profile_id)
-                            .and_then(Profile::post_fire_burst)
-                            .map_or(0, |post| post.retry_streak);
-                        if retries >= CHANGE_OUTSIDE_MASK_RETRY_FLOOR {
-                            out.diagnostics.push(Diagnostic::ChangeOutsideEventMask {
-                                profile: profile_id,
-                                intent,
-                                retries,
-                            });
-                        } else {
-                            out.diagnostics.push(Diagnostic::RebaseCeilingForced {
-                                profile: profile_id,
-                                intent,
-                                observed_change: true,
-                            });
-                        }
-                    } else {
-                        out.diagnostics.push(Diagnostic::RebaseCeilingForced {
-                            profile: profile_id,
-                            intent,
-                            observed_change: false,
-                        });
-                    }
-                }
-                // The ceiling bounds the rebase loop, not the restart: a restarted burst is
-                // settle-debounced and deadline-bounded, so it cannot livelock.
-                self.finish_verdict_terminal(profile_id, EvidenceDisposition::Restart, now, out);
-            }
-
-            QuiescenceVerdict::Retry { observed_motion } => {
-                // A zombie burst has no consumer for the baseline the loop would certify.
-                if self.burst_is_zombie(profile_id) {
+            (ProbeFailure::Transient { .. }, _) => {
+                out.diagnostics.push(Diagnostic::ProbeFailed {
+                    profile: profile_id,
+                    intent,
+                    failure,
+                });
+                self.unwalked(profile_id, [], now, out);
+                if self.deadline_reached(profile_id) {
                     self.finish_verdict_terminal(
                         profile_id,
-                        EvidenceDisposition::Discard,
+                        EvidenceDisposition::ParkResidue,
                         now,
                         out,
                     );
                 } else {
-                    self.transition_to_settling(profile_id, observed_motion, now, out);
+                    self.transition_to_batching(profile_id, out);
                 }
             }
+        }
+    }
 
-            QuiescenceVerdict::Abandon { first_unread } => {
+    /// (Rebase, Ok) — the post-fire consequence of a rebase's certificate, read against its ceiling
+    /// (`forced`, [`specter_core::CeilingState::Reached`]) and how its commit reopened the window,
+    /// `reopened`: the rebase loop's own match, apart from the pre-fire fold.
+    ///
+    /// - **Settled** — the walk read all it was sent for, and either its commit reopened nothing
+    ///   ([`QuiescenceWitness::reopened`]) or the ceiling is reached: rebase `baseline := current`,
+    ///   the post-command tree the answer was committed to. A forced one is always narrated, because
+    ///   no Effect records it: [`Diagnostic::RebaseCeilingForced`], `observed_change` whether its
+    ///   sample's hash moved, or [`Diagnostic::ChangeOutsideEventMask`] when that move tails a
+    ///   `retry_streak` at-or-above [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`]. Then a
+    ///   [`BurstFinish::ReturnToIdle`] burst with a final-window residual restarts from it, so a
+    ///   change in that window is not lost, whatever the burst's origin; any other finishes.
+    /// - **Unread at the ceiling** — [`Diagnostic::RebaseCeilingUnreadable`], and the baseline is
+    ///   never rebased blind: it stays, and the residual parks rather than restarting into the region
+    ///   the walk could not read. A recovery's baseline is safe to keep: the recovery fire already
+    ///   sealed its witness into a snapshot, so the next event routes Standard.
+    /// - **Otherwise** — the next sample, a settle window later ([`Engine::transition_to_settling`]),
+    ///   counted toward the mask-blindspot streak iff its hash moved; a zombie burst, which has no
+    ///   consumer for the baseline the loop would certify, finishes instead.
+    fn dispatch_rebase_ok(
+        &mut self, profile_id: ProfileId, authority: ProofAuthority, reopened: Option<Unsettled>,
+        forced: bool, now: Instant, out: &mut StepOutput,
+    ) {
+        match (authority, reopened) {
+            (ProofAuthority::Undischarged { denied }, _) if forced => {
                 let intent = self.rebase_burst_intent(profile_id);
                 out.diagnostics.push(Diagnostic::RebaseCeilingUnreadable {
                     profile: profile_id,
-                    first_unread,
+                    first_unread: Arc::clone(denied.first()),
                     intent,
                 });
                 self.finish_verdict_terminal(
@@ -1941,6 +1865,47 @@ impl Engine {
                     now,
                     out,
                 );
+            }
+            (ProofAuthority::Authoritative, reopened) if forced || reopened.is_none() => {
+                if let Some(p) = self.profiles.get_mut(profile_id) {
+                    p.rebase_baseline();
+                }
+                // Narrated before the exit, so the stream names the ceiling ahead of any restart it
+                // produces.
+                if forced {
+                    let intent = self.rebase_burst_intent(profile_id);
+                    let moved = reopened == Some(Unsettled::Surprise);
+                    let retries = self
+                        .profiles
+                        .get(profile_id)
+                        .and_then(Profile::post_fire_burst)
+                        .map_or(0, |post| post.retry_streak);
+                    out.diagnostics.push(if moved && retries >= CHANGE_OUTSIDE_MASK_RETRY_FLOOR {
+                        Diagnostic::ChangeOutsideEventMask { profile: profile_id, intent, retries }
+                    } else {
+                        Diagnostic::RebaseCeilingForced {
+                            profile: profile_id,
+                            intent,
+                            observed_change: moved,
+                        }
+                    });
+                }
+                // The ceiling bounds the rebase loop, not the restart: a restarted burst is
+                // settle-debounced and deadline-bounded, so it cannot livelock.
+                self.finish_verdict_terminal(profile_id, EvidenceDisposition::Restart, now, out);
+            }
+            (_, reopened) => {
+                if self.burst_is_zombie(profile_id) {
+                    self.finish_verdict_terminal(
+                        profile_id,
+                        EvidenceDisposition::Discard,
+                        now,
+                        out,
+                    );
+                } else {
+                    let moved = reopened == Some(Unsettled::Surprise);
+                    self.transition_to_settling(profile_id, moved, now, out);
+                }
             }
         }
     }
@@ -2026,6 +1991,15 @@ impl Engine {
         self.profiles
             .get(profile_id)
             .is_some_and(|p| matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })))
+    }
+
+    /// True iff the Profile's pre-fire burst has reached its deadline ([`Deadline::Reached`]): its
+    /// next answer that read is its last, and the outer gate lets it fire past a running descendant.
+    fn deadline_reached(&self, profile_id: ProfileId) -> bool {
+        self.profiles
+            .get(profile_id)
+            .and_then(Profile::pre_fire_burst)
+            .is_some_and(|pre| pre.deadline == Deadline::Reached)
     }
 
     /// The verdict-terminal router: every *verdict / probe-failure dispatch arm* that concludes a
@@ -2115,21 +2089,16 @@ impl Engine {
         }
     }
 
-    /// `burst_deadline` row — sets `forced := true` and either transitions the phase
-    /// (Batching/Draining → Verifying) or, if a probe is already in flight (Verifying), waits for
-    /// the response.
+    /// `BurstDeadline` row — the deadline is reached ([`Engine::reach_deadline`]), so the burst's
+    /// next answer that read is its last: from `Batching` or `Draining` it reads at once; in
+    /// `Verifying` the walk in flight is that answer — no event cancels it, so the bound holds
+    /// whatever arrives.
     ///
-    /// The `forced` write is delegated to [`Engine::force_pending`] (the single-source
-    /// `PreFireBurst.forced` mutator); the phase-classification — whether to drive a verify now —
-    /// stays here as a routing query, not a mutation. The caller is reached only through
-    /// `is_timer_referenced`, which returns false for `BurstDeadline` in `Awaiting` / `Rebasing`,
-    /// so only pre-fire phases arrive and the structurally-unreachable non-pre-fire re-read folds
-    /// to "no verify" — a silent no-op preserving the prior inline `else { return; }`.
-    fn handle_burst_deadline(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        // "burst-deadline elapsed ⇒ forced fire on next emission" is the first action; the phase
-        // then decides whether that emission is driven now (Batching/Draining — no probe in flight)
-        // or by the in-flight verify's response (Verifying), which dispatches with `forced` observed.
-        self.force_pending(profile_id);
+    /// The caller is reached only through `is_timer_referenced`, which returns false for
+    /// `BurstDeadline` in `Awaiting` / `Rebasing`, so only pre-fire phases arrive and the
+    /// structurally-unreachable non-pre-fire re-read folds to "no read" — a silent no-op.
+    fn handle_burst_deadline(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
+        self.reach_deadline(profile_id);
         let needs_verify = self
             .profiles
             .get(profile_id)
@@ -2142,21 +2111,19 @@ impl Engine {
             })
             .unwrap_or(false);
         if needs_verify {
-            self.transition_to_verifying(profile_id, out);
+            self.transition_to_verifying(profile_id, now, out);
         }
     }
 
     /// `gate_deadline` row — actuator-hang recovery. Force-transitions the burst from `Awaiting` to
     /// `Rebasing`: the actuator has already hung for 4× max_settle, so the bounded wait is spent.
-    /// Raises `forced` via [`Engine::force_pending_post_fire`] (the symmetric mirror of pre-fire's
-    /// `handle_burst_deadline → force_pending`), then drives [`Engine::transition_to_rebasing`] for
-    /// the final walk.
+    /// Latches the ceiling via [`Engine::reach_rebase_loop_ceiling`], as pre-fire's
+    /// `handle_burst_deadline` reaches its deadline, then drives [`Engine::transition_to_rebasing`]
+    /// for the final walk.
     ///
-    /// The next probe response folds through `quiescence_verdict (authority, forced=true)`: an
-    /// `Authoritative` certifies and commits on the first walk (the
-    /// [`QuiescenceVerdict::Stable`]([`StableReason::Forced`]) arm), an `Undischarged` folds to
-    /// [`QuiescenceVerdict::Abandon`] and surfaces `RebaseCeilingUnreadable` before finishing. No
-    /// ceiling timer is armed — the loop has no second sample to bound against.
+    /// The next rebase response answers `forced` ([`Engine::dispatch_rebase_ok`]): one that read
+    /// rebases on the first walk, one that could not surfaces `RebaseCeilingUnreadable` and parks.
+    /// No ceiling timer is armed — the loop has no second sample to bound against.
     ///
     /// Late `EffectComplete` arrivals (after this transition) land in
     /// [`Diagnostic::EffectCompleteOutsideAwaiting`].
@@ -2185,15 +2152,15 @@ impl Engine {
 
         // Engine→actuator effect-cancel emission — the single abandonment site, structural dual of
         // `cancel_owner_probe` for probes. Emitted *before* the phase change so the actuator sees
-        // the cancel ahead of the forced rebase response: its `Stable(Forced)` terminal restarts a
-        // fresh burst from a non-empty final-window residual
-        // (`restart_burst_from_fire_tail_residual`) and re-submits effects for the same profile in
-        // a later step. The actuator's `handle_cancel` SIGTERMs in-flight children for this profile
-        // and drops queued work; the wait threads still drive natural reap, and the engine routes
-        // the late `EffectComplete` to `EffectCompleteOutsideAwaiting` (zombie case routes to
-        // `EffectCompleteForUnknownSub`). Same emission shape for both zombie and force-rebasing —
-        // the OS resources held by hung children must be released regardless of whether the Profile
-        // has a consumer for the rebased baseline.
+        // the cancel ahead of the forced rebase response: its terminal restarts a fresh burst from
+        // a non-empty final-window residual (`restart_burst_from_fire_tail_residual`) and re-submits
+        // effects for the same profile in a later step. The actuator's `handle_cancel` SIGTERMs
+        // in-flight children for this profile and drops queued work; the wait threads still drive
+        // natural reap, and the engine routes the late `EffectComplete` to
+        // `EffectCompleteOutsideAwaiting` (zombie case routes to `EffectCompleteForUnknownSub`).
+        // Same emission shape for both zombie and force-rebasing — the OS resources held by hung
+        // children must be released regardless of whether the Profile has a consumer for the rebased
+        // baseline.
         out.push_cancel_effect(profile_id);
 
         out.diagnostics.push(if zombie {
@@ -2204,18 +2171,17 @@ impl Engine {
         if zombie {
             self.finish_burst_to_idle(profile_id, out);
         } else {
-            // Symmetric mirror of pre-fire's `handle_burst_deadline → force_pending → drive Verifying
-            // now`. Shares the `Awaiting → Rebasing` edge with the natural completion path
-            // (`on_effect_complete`) but takes it *forced*: no follow-up timer is scheduled — the
-            // `forced` bit drives the next probe response to a commit terminal in one walk.
-            self.force_pending_post_fire(profile_id);
+            // As pre-fire's `handle_burst_deadline` reaches the deadline and reads at once. Shares
+            // the `Awaiting → Rebasing` edge with the natural completion path (`on_effect_complete`)
+            // but takes it *forced*: no follow-up timer is scheduled — the latched ceiling makes
+            // the next rebase response the loop's last, in one walk.
+            self.reach_rebase_loop_ceiling(profile_id);
             self.transition_to_rebasing(profile_id, out);
         }
     }
 
     /// `PostFireSettle` row — the HashChannel re-sample spacing expiry (the only surviving post-fire
-    /// `Settling` window; the natural rebase entry is probe-first, `Awaiting → Rebasing`). The
-    /// symmetric mirror of [`Engine::on_settle_expired`] on the pre-fire side, including the
+    /// `Settling` window; the natural rebase entry is probe-first, `Awaiting → Rebasing`), with its
     /// reschedule fork.
     ///
     /// **Reschedule path**: `now − last_event_time < settle`. `absorb_event_into_fire_tail` updated
@@ -2277,9 +2243,9 @@ impl Engine {
         }
     }
 
-    /// `RebaseCeiling` row — the rebase loop's bound, the forced-mirror of
+    /// `RebaseCeiling` row — the rebase loop's bound, the post-fire twin of
     /// [`Engine::handle_burst_deadline`]. Latches [`specter_core::CeilingState::Reached`] via
-    /// [`Engine::force_pending_post_fire`] (the single-source [`specter_core::CeilingState::Armed`]
+    /// [`Engine::reach_rebase_loop_ceiling`] (the single-source [`specter_core::CeilingState::Armed`]
     /// → `Reached` writer), then mirrors `handle_burst_deadline`'s phase routing exactly: in
     /// `Settling` no probe is in flight (the `Batching` analogue — the HashChannel re-sample spacing
     /// window, now the only post-fire `Settling`), so drive the final sample *now* via
@@ -2289,15 +2255,14 @@ impl Engine {
     /// burst leaves `Awaiting` in that same step) and folds to the no-op default, as does a vanished
     /// Profile.
     fn handle_rebase_ceiling(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        // Single-source latch: `post.ceiling = CeilingState::Reached`, collapsing the prior two-field
-        // `forced = true; rebase_ceiling = None` lockstep into one write. `is_timer_referenced` only
+        // Single-source latch: `post.ceiling = CeilingState::Reached`. `is_timer_referenced` only
         // routes `RebaseCeiling` here while `Armed`, so the live timer entry we just popped is
         // dropped from the phase reference in the same move that latches the terminal.
-        self.force_pending_post_fire(profile_id);
+        self.reach_rebase_loop_ceiling(profile_id);
 
-        // Mirror `handle_burst_deadline`: drive the final sample now iff no probe is in flight
-        // (`Settling` — the `Batching` analogue). In `Rebasing` the in-flight response applies the
-        // terminal via `dispatch_rebase_ok`'s `Stable(StableReason::Forced)` / `Abandon` arms.
+        // As `handle_burst_deadline`: drive the final sample now iff no probe is in flight
+        // (`Settling` — the `Batching` analogue). In `Rebasing` the in-flight response is the loop's
+        // last (`dispatch_rebase_ok`).
         let needs_rebase = self
             .profiles
             .get(profile_id)
@@ -2721,33 +2686,33 @@ fn stable_file_targets<'a>(
 /// / `SubtreeProven` / `Vanished` / `Failed`; the structural `SegmentObserved` shape is parsed out
 /// at the demux seam, so it is unrepresentable here), then performs the operation common to the
 /// Verifying choke and the post-fire Rebase arm — lower the outcome, guard kind agreement, commit
-/// an answer that read all it was sent for, fold the quiescence verdict (events-reliable witness
-/// for CONTENT-subscribed bursts, or the `last_certified_hash` channel otherwise) — and yields this
-/// 4-variant result. The callers own the consequence: Verifying fans `Proceed` out per
-/// [`BurstIntent`]; Rebase maps the verdict to the rebase-loop table. One verdict-construction site
-/// at the floor, two routes preserved.
+/// an answer that read all it was sent for, take its hash witness — and yields this result. The
+/// callers own the consequence: Verifying moves the burst and folds the certificate; Rebase matches
+/// it against its ceiling.
 ///
-/// - `Proceed`: lowered, kind-agreed, committed where it read all it was sent for, verdict folded —
-///   the caller acts on the verdict.
+/// - `Proceed`: lowered and kind-agreed, its answer committed where `authority` is `Authoritative`;
+///   `reopened` is how that commit reopens the burst's window, and `None` for an answer the walker
+///   could not fully read, which is committed nowhere.
 /// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
-///   to its own per-route cleanup (the certifier is route-agnostic — folding a non-snapshot is
-///   meaningless).
-/// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Two producers,
-///   both contract-violation degrades: a kind mismatch (the certifier emitted
+///   to its own per-route cleanup.
+/// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Three
+///   producers, each a contract-violation degrade: a kind mismatch (the certifier emitted
 ///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through
-///   [`Engine::finalize_anchor_lost`]), or an absent Profile at the floor (a gate breach — nothing
-///   to tear down).
+///   [`Engine::finalize_anchor_lost`]); a commit that could not reach the walk's root (the burst
+///   parked what it was told and finished); or an absent Profile at the floor (a gate breach —
+///   nothing to tear down).
 ///
 /// **Reachability.** Every `Degraded` producer is a contract-violation degrade, and all are
 /// unreachable on a correct sensor: the payload-shape violation (a proof route receiving
 /// `SegmentObserved`) is rejected before the certifier by the typed demux decode; the absent Profile
 /// cannot occur because the gate dispatches only on `Active(Verifying | Rebasing)`; the kind mismatch
 /// cannot occur because the walker collapses every on-disk Dir↔File swap to `Vanished` rather than
-/// returning a kind-divergent snapshot. The channel exists to degrade these violations gracefully,
-/// not to handle a reachable fault.
+/// returning a kind-divergent snapshot; and a walk's root is resolved against the view its answer
+/// meets, through directories the Profile's own claims hold. The channel exists to degrade these
+/// violations gracefully, not to handle a reachable fault.
 #[derive(Debug)]
 enum CertifiedResponse {
-    Proceed { verdict: QuiescenceVerdict },
+    Proceed { authority: ProofAuthority, reopened: Option<Unsettled> },
     Vanished,
     Failed(ProbeFailure),
     Degraded,
@@ -2757,14 +2722,14 @@ enum CertifiedResponse {
 /// `final_window_residual` — at a verdict terminal. Threaded into [`Engine::finish_verdict_terminal`]
 /// by the dispatch arms; the disposition is the arm's static knowledge of *why* the proof concluded:
 ///
-/// - `Restart` — a `Stable(_)` rebase terminal. The evidence's question was answered (the walk
-///   certified and committed), but a non-empty final-window residual witnessed the genuine
-///   final-round-trip race: restart a debounced Standard burst from it
+/// - `Restart` — a rebase that settled. The evidence's question was answered (the walk certified
+///   and committed), but a non-empty final-window residual witnessed the genuine final-round-trip
+///   race: restart a debounced Standard burst from it
 ///   ([`Engine::restart_burst_from_fire_tail_residual`]) on a `ReturnToIdle` burst, else finish.
-/// - `ParkResidue` — a non-consuming bounded terminal (`Abandon`, a ceiling-forced transient probe
-///   failure). The proof never read the evidence's region, so it parks into
-///   [`specter_core::Profile::park_burst_evidence`]'s standing obligation for the next burst to drain
-///   and re-prove; then finish.
+/// - `ParkResidue` — a terminal that read nothing into the view (`Abandon`, a want of a resource at
+///   the bound, a commit that could not reach its walk's root). The proof never read the evidence's
+///   region, so it parks into [`specter_core::Profile::park_burst_evidence`]'s standing obligation
+///   for the next burst to drain and re-prove; then finish.
 /// - `Discard` — the evidence has no future consumer (the zombie short-circuits): finish raw.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum EvidenceDisposition {

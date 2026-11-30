@@ -86,6 +86,7 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
         | WireDiagnostic::AwaitGateDeadlineForceRebasing { at, .. }
         | WireDiagnostic::AwaitGateDeadlineReap { at, .. }
         | WireDiagnostic::QuiescenceCeilingUnreadable { at, .. }
+        | WireDiagnostic::QuiescenceUnreadable { at, .. }
         | WireDiagnostic::QuiescenceCeilingForcedDespiteChange { at, .. }
         | WireDiagnostic::RebaseCeilingForced { at, .. }
         | WireDiagnostic::RebaseCeilingUnreadable { at, .. }
@@ -173,6 +174,7 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::AwaitGateDeadlineForceRebasing { .. }
         | W::AwaitGateDeadlineReap { .. }
         | W::QuiescenceCeilingUnreadable { .. }
+        | W::QuiescenceUnreadable { .. }
         | W::QuiescenceCeilingForcedDespiteChange { .. }
         | W::RebaseCeilingForced { .. }
         | W::RebaseCeilingUnreadable { .. }
@@ -373,6 +375,11 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
         | WireDiagnostic::RebaseCeilingUnreadable { profile, first_unread, intent, .. } => {
             field(out, sty, "profile", profile.0);
             field(out, sty, "first_unread", first_unread);
+            field(out, sty, "intent", intent);
+        }
+        WireDiagnostic::QuiescenceUnreadable { profile, unread, intent, .. } => {
+            field(out, sty, "profile", profile.0);
+            field(out, sty, "unread", unread);
             field(out, sty, "intent", intent);
         }
         WireDiagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent, .. } => {
@@ -750,6 +757,10 @@ mod tests {
             "quiescence_ceiling_unreadable" | "rebase_ceiling_unreadable" => json!({
                 "diag": tag, "at": at, "profile": id,
                 "first_unread": "/x", "intent": "standard",
+            }),
+            "quiescence_unreadable" => json!({
+                "diag": tag, "at": at, "profile": id,
+                "unread": "/x", "intent": "standard",
             }),
             "quiescence_ceiling_forced_despite_change" => {
                 json!({"diag": tag, "at": at, "profile": id, "intent": "standard"})

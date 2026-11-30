@@ -12,12 +12,12 @@
 use crate::Engine;
 use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed};
 use specter_core::{
-    ActiveBurst, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec, PostFireBurst,
-    PostFirePhase, PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome,
-    ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec,
-    StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan,
-    TimerId,
+    ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
+    EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
+    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp,
+    ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole,
+    SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams,
+    SubtreeScan, TimerId, TimerKind,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -61,6 +61,14 @@ pub fn drain_due(e: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// Answer `pid`'s walk in flight with `outcome`, at `at`.
+pub fn answer_walk(
+    e: &mut Engine, pid: ProfileId, outcome: ProbeOutcome, at: Instant,
+) -> StepOutput {
+    let correlation = e.pending_probe_for(pid).expect("a walk in flight");
+    e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+}
+
 /// `SubId` → its `ProfileId` via the public registry.
 #[must_use]
 pub fn pid_of(e: &Engine, sid: SubId) -> ProfileId {
@@ -84,13 +92,25 @@ pub fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
 pub fn batching_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst {
-                phase: PreFirePhase::Batching { settle_timer },
-                ..
-            }),
+            ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Batching { timer }, .. }),
             _,
-        ) => *settle_timer,
+        ) => *timer,
         other => panic!("expected {pid:?} in Active(PreFire(Batching)), got {other:?}"),
+    }
+}
+
+/// Read `pid`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it fires
+/// the burst's bound deterministically.
+#[must_use]
+pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
+    match e.profiles().get(pid).unwrap().state() {
+        ProfileState::Active(
+            ActiveBurst::PreFire(PreFireBurst { deadline: Deadline::Armed(timer), .. }),
+            _,
+        ) => *timer,
+        other => {
+            panic!("expected {pid:?} in Active(PreFire) with its deadline armed, got {other:?}")
+        }
     }
 }
 
@@ -118,6 +138,15 @@ pub fn reconfirm_probed(out: &StepOutput, pid: ProfileId) -> bool {
         matches!(op, ProbeOp::Probe { request }
             if request.owner() == pid)
     })
+}
+
+/// Step `pid`'s resting timer at `at`, returning the step.
+///
+/// A Draining burst a descendant's finish released rests on a timer already due, and its pop takes
+/// the reconfirm read. Stepped by its own id, so a sibling Profile's timers stay put.
+pub fn step_reconfirm(e: &mut Engine, pid: ProfileId, at: Instant) -> StepOutput {
+    let timer = batching_settle_id(e, pid);
+    e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: timer }, at)
 }
 
 /// `pid`'s burst is in the `Draining` phase.
@@ -221,26 +250,24 @@ pub fn attach_structure_only(
     (sid, pid)
 }
 
-/// Drive a Standard burst from `start_event` through the verdict floor's retry loop to a fire.
+/// Drive a Standard burst from `start_event` through its retry loop to a fire.
 ///
 /// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now` — the
 /// canonical opening event for the events-incomplete `STRUCTURE`-only target the helper is named
 /// after; it also opens a burst on any wider mask that contains `STRUCTURE` (the anchor's
 /// class-filter bypass is sufficient for narrower masks the helper might be reused against). Then
-/// runs one `Batching → settle expiry → Verifying → response` cycle per element of `responses`,
+/// runs one `Batching → window's close → Verifying → response` cycle per element of `responses`,
 /// returning the first cycle's [`StepOutput`] that carries effects.
 ///
-/// Each cycle advances time by `SETTLE * 2` — well past the freshly-armed settle timer's
-/// `last_event_time + SETTLE` expiry without bumping into the burst-deadline ceiling at `now +
-/// MAX_SETTLE`.
+/// Each cycle advances time by `SETTLE * 2` — well past the freshly-armed timer's expiry at the
+/// window's close, without reaching the deadline at `now + MAX_SETTLE`.
 ///
-/// Under the Pass-1 verdict floor (`Authoritative ⇒ fire`), `responses.len() == 1` is the canonical
-/// shape: the first sample's Authoritative fold fires unconditionally. Under the post-Layer-C verdict
-/// floor for an events-incomplete fire-bearing burst, two consecutive samples must agree on the
-/// response hash for `Stable`, so the canonical shape is the three-sample slow-writer pattern `[s1,
-/// s2, s2]` — `read1`, then `read2 ≠ read1` re-loops, then `read3 = read2` fires. The helper is
-/// invariant on which side of the refactor it runs against: the loop reads only the StepOutput's
-/// effects, and both verdict shapes converge through it.
+/// For an events-reliable burst `responses.len() == 1` is the canonical shape: its first answer meets
+/// its window closed. For an events-incomplete fire-bearing burst two consecutive samples must agree
+/// on the response hash before the window may close, so the canonical shape is the three-sample
+/// slow-writer pattern `[s1, s2, s2]` — `read1` reopens the window, `read2 ≠ read1` reopens it by a
+/// surprise, then `read3 = read2` fires. The loop reads only the StepOutput's effects, so both shapes
+/// converge through it.
 ///
 /// Panics if `responses` is empty or the loop exhausts the slice without firing — the test author
 /// chose the sample sequence, so a non-fire is a test setup bug.
@@ -369,12 +396,12 @@ pub struct Verify {
 /// `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window past
 /// `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE` ceiling.
 ///
-/// The response folds through [`specter_core::quiescence_verdict`]. For an events-reliable Profile
-/// or a non-fire-bearing burst (cold Seed → `SilentPin`) the single Authoritative sample reaches
-/// `Stable` and the dispatch fires or pins inline. For an events-incomplete fire-bearing burst the
-/// first sample (carrier `prior = None`) folds to [`specter_core::QuiescenceVerdict::Retry`] and
-/// the helper returns the re-Batch step; the caller drains the freshly-armed settle timer and calls
-/// [`verify`] again for the second sample.
+/// The response is folded by [`specter_core::quiescence_verdict`]. For an events-reliable Profile
+/// or a non-fire-bearing burst (cold Seed → `SilentPin`) the single Authoritative sample meets its
+/// window closed and the dispatch fires or pins inline. For an events-incomplete fire-bearing burst
+/// the first sample (carrier `prior = None`) reopens the window, folds to
+/// [`specter_core::QuiescenceVerdict::Retry`], and the helper returns the re-Batch step; the caller
+/// drains the freshly-armed timer and calls [`verify`] again for the second sample.
 #[must_use]
 pub fn verify_with(
     e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
@@ -404,12 +431,11 @@ pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: In
 /// `pid` is already in `Active(PostFire(Rebasing))` with the rebase probe in flight —
 /// `EffectComplete` drove `Awaiting → Rebasing` directly (probe-first), so there is no settle window
 /// before the first sample. Answers the in-flight rebase probe with `proven(snap)`; the response
-/// folds through `quiescence_verdict` to `Stable(StableReason::Natural)` → commit + finish (or
-/// restart on a non-empty residual).
+/// settles → commit + finish (or restart on a non-empty residual).
 ///
 /// Returns the finish step output and its instant. **Carve-out:** a test that injects a custom absorb
-/// in the final window or exercises the [`specter_core::QuiescenceVerdict::Retry`] loop-back (which
-/// re-enters `Settling`) composes the finer primitives inline.
+/// in the final window or exercises the loop-back (which re-enters `Settling`) composes the finer
+/// primitives inline.
 #[derive(Debug)]
 pub struct RebasePostFire {
     pub finish: StepOutput,

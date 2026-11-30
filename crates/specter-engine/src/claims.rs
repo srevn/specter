@@ -660,8 +660,8 @@ mod tests {
     /// 1. Profile P at `/a` (Dir), STRUCTURE-only, with materialised descendant `/a/b` (Dir) —
     ///    `b.watch_demand == 1`.
     /// 2. `FsEvent` at `/a` ⇒ `start_standard_burst` ⇒ `Active(PreFire(Batching))`.
-    /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `event_drives_batching` tracks `b`'s path in the burst's
-    ///    `dirty` provenance.
+    /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `note` tracks `b`'s path in the burst's `dirty`
+    ///    provenance.
     /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `finalize_anchor_lost(P)` ⇒
     ///    `discard_anchor_state(P)` ⇒ `release_descendant_claim(P)` walks the snapshot ⇒
     ///    `release_watch(b)`: the last contribution drains (emits `WatchOp::Unwatch { resource: b
@@ -705,9 +705,8 @@ mod tests {
             Instant::now(),
         );
 
-        // FsEvent at the descendant mid-Batching: `event_drives_batching` tracks `b` in the burst's
-        // dirty / force-walk accumulator. This is the per-event state the deleted global suppress
-        // filter used to poison for a co-resident Profile; assert it concretely.
+        // FsEvent at the descendant mid-Batching: `note` tracks `b` in the burst's `dirty`, the
+        // obligation basis; assert it concretely.
         e.step(
             Input::FsEvent { resource: b_id, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
@@ -727,7 +726,7 @@ mod tests {
             let b_path = e.tree().path_of(b_id).expect("b path resolves");
             assert!(
                 pre.dirty.iter().any(|path| *path == b_path),
-                "event_drives_batching tracked b's path in dirty (the obligation basis)",
+                "note tracked b's path in dirty (the obligation basis)",
             );
         }
 

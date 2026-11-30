@@ -10,16 +10,16 @@
 //!   listing, and `Vanished` at the walk's root. A child's own `ENOENT` leaves the level whole.
 //! - **Want of a resource**: it says nothing of the tree, so the walk stops with `Failed(Transient)`.
 //! - **Denied**, anything else: the level cannot be read whole, so it is denied as one, and what
-//!   stands in for it is decided by [`WalkContext::stand_in`] — its earlier listing, matched by name
-//!   and identity, or [`DirChild::Denied`], an identity with no content. A root with no earlier
-//!   listing is one the walk cannot answer for: `Failed(Denied)`.
+//!   stands in for it is decided by [`stand_in`] — its earlier listing, matched by name and identity,
+//!   or [`DirChild::Denied`], an identity with no content. A root with no earlier listing is one
+//!   the walk cannot answer for: `Failed(Denied)`.
 //!
 //! The certificate names every directory the walk had cause to read and could not. A subtree watch's
 //! lever over a directory it may not read is `exclude`, whose gate runs before the `lstat`.
 //!
-//! An unforced walk does not read a directory it owes no read — no obligation runs through it and
-//! its `lstat` has not moved since its earlier listing — and stands on that listing, at every depth.
-//! Symlinks are never followed.
+//! A walk does not read a directory it owes no read — no obligation runs through it and its `lstat`
+//! has not moved since its earlier listing — and stands on that listing, at every depth. Symlinks
+//! are never followed.
 
 use crate::prober::PROBER_FAULT;
 use crate::{ProbeFailureExt, uninterrupted};
@@ -86,7 +86,6 @@ struct WalkContext<'a> {
     /// never share a `dir_hash`.
     captured_with: u64,
     obligation: &'a ProofObligation,
-    forced: bool,
     /// The walk root's device, which a subtree watch does not leave.
     root_dev: u64,
 }
@@ -114,37 +113,11 @@ impl WalkContext<'_> {
             || self.chain_through(path)
     }
 
-    /// The earlier listing an unforced walk stands on without reading the directory.
+    /// The earlier listing the walk stands on without reading the directory.
     fn mtime_skip<'p>(
         &self, path: &Path, root_meta: DirMeta, prior: PriorDir<'p>,
     ) -> Option<&'p Arc<DirSnapshot>> {
-        if self.forced {
-            return None;
-        }
         prior.listing().filter(|listing| !self.owes_read(path, root_meta, listing))
-    }
-
-    /// What stands in for the directory at `path`, which the walk could not read whole, and whether
-    /// `denied` names it. Forcing a walk makes it read a directory, but gives it no cause to name
-    /// one it owed no read.
-    fn stand_in(
-        &self, path: &Path, root_meta: DirMeta, prior: PriorDir<'_>, errno: i32,
-        denied: &mut BTreeSet<Arc<Path>>,
-    ) -> Reached<Arc<DirSnapshot>> {
-        match prior {
-            PriorDir::Listed(listing) => {
-                if self.owes_read(path, root_meta, listing) {
-                    denied.insert(Arc::from(path));
-                }
-                Reached::Listed(Arc::clone(listing))
-            }
-            // The earlier snapshot already holds it denied.
-            PriorDir::Denied => Reached::Denied { errno },
-            PriorDir::Unseen => {
-                denied.insert(Arc::from(path));
-                Reached::Denied { errno }
-            }
-        }
     }
 
     /// What a failed read says of the level it was reading — the one place a walk classifies an
@@ -192,7 +165,7 @@ pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
 /// `baseline`, the Profile's earlier listing of it.
 pub(super) fn probe_subtree(
     target_path: &Path, anchor_path: &Path, config: &ScanConfig, captured_with: u64,
-    baseline: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation, forced: bool,
+    baseline: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
 ) -> ProbeOutcome {
     let root_meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
         Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
@@ -205,7 +178,6 @@ pub(super) fn probe_subtree(
         config,
         captured_with,
         obligation,
-        forced,
         root_dev: root_meta.fs_id().device(),
     };
     let prior = PriorDir::root(baseline, root_meta.fs_id());
@@ -264,8 +236,28 @@ fn read_dir(
             Reached::Listed(Arc::new(DirSnapshot::new(stamp, ctx.captured_with, entries)))
         }
         Reached::Gone => Reached::Gone,
-        Reached::Denied { errno } => ctx.stand_in(path, stamp, prior, errno, denied),
+        Reached::Denied { errno } => stand_in(path, prior, errno, denied),
     })
+}
+
+/// What stands in for the directory at `path`, which the walk had cause to read and could not read
+/// whole: its earlier listing, or [`DirChild::Denied`]. `denied` names it, unless the earlier
+/// snapshot already holds it denied.
+fn stand_in(
+    path: &Path, prior: PriorDir<'_>, errno: i32, denied: &mut BTreeSet<Arc<Path>>,
+) -> Reached<Arc<DirSnapshot>> {
+    match prior {
+        PriorDir::Listed(listing) => {
+            denied.insert(Arc::from(path));
+            Reached::Listed(Arc::clone(listing))
+        }
+        // The earlier snapshot already holds it denied.
+        PriorDir::Denied => Reached::Denied { errno },
+        PriorDir::Unseen => {
+            denied.insert(Arc::from(path));
+            Reached::Denied { errno }
+        }
+    }
 }
 
 /// What the listing of a level holds for `sub`, a directory it names, `level` being what the earlier
@@ -394,14 +386,7 @@ mod tests {
         root: &'a Path, config: &'a ScanConfig, obligation: &'a ProofObligation,
     ) -> WalkContext<'a> {
         let root_dev = std::fs::symlink_metadata(root).expect("the root").dev();
-        WalkContext {
-            anchor_path: root,
-            config,
-            captured_with: 0,
-            obligation,
-            forced: false,
-            root_dev,
-        }
+        WalkContext { anchor_path: root, config, captured_with: 0, obligation, root_dev }
     }
 
     /// The level's `lstat` of a directory predates its listing by the walks of the siblings before
@@ -445,7 +430,7 @@ mod tests {
         let config = ScanConfig::from(SubtreeScan::builder().build());
         let obligation = ProofObligation::WholeSubtree;
         let ProbeOutcome::SubtreeProven { snapshot: earlier, .. } =
-            probe_subtree(tmp.path(), tmp.path(), &config, 0, None, &obligation, false)
+            probe_subtree(tmp.path(), tmp.path(), &config, 0, None, &obligation)
         else {
             panic!("the first walk reads");
         };
@@ -492,7 +477,6 @@ mod tests {
             config: &config,
             captured_with: 0,
             obligation: &obligation,
-            forced: false,
             root_dev: 0,
         };
         let read = |path: &Path| read_level(&ctx, path, PriorDir::Unseen);
@@ -521,7 +505,6 @@ mod tests {
             config: &chain_cfg,
             captured_with: 0,
             obligation: &obligation,
-            forced: false,
             root_dev: 1,
         };
         assert!(chain.should_recurse(1, 2), "MatchChain is device-blind above the terminus");

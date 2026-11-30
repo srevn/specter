@@ -133,14 +133,15 @@ fn f10_a_forced_fire_the_writer_going_on_structure_only() {
     );
 }
 
-/// `f15` lands at 5002, after the forced walk's read at 5001.
+/// `f15` lands at 5002, after the forced walk's read at 5001: the walk is kept and is the burst's
+/// last, so `f15` is the rebase's to fold.
 #[test]
 fn f11_an_entry_made_just_after_the_forced_walks_read() {
     forced(DEFAULT, 14).at(5002, Op::write("w/f15", 1)).run().pins(
         "
         4 idle
-        6004 #1 forced held {f01..f15=1} diff c:[f01..f15]
-        6306 idle
+        5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+        5304 idle
         end: idle; view = disk; reference = disk
         ",
     );

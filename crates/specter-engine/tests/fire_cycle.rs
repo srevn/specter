@@ -19,12 +19,12 @@ use specter_core::testkit::{
     covered, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
 };
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, Departure, Diagnostic,
-    DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
-    FsIdentity, Input, LeafEntry, OverflowScope, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
-    SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot,
+    ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
+    Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
+    FsEvent, FsIdentity, Input, LeafEntry, Opened, OverflowScope, PostFireBurst, PostFirePhase,
+    PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId,
+    ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput,
+    SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -365,9 +365,9 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
             ActiveBurst::PreFire(PreFireBurst {
                 phase: PreFirePhase::Batching { .. },
                 intent: BurstIntent::Standard,
-                forced: false,
+                deadline: Deadline::Armed(_),
                 dirty,
-                last_event_time,
+                opened,
                 ..
             }),
             BurstFinish::ReturnToIdle,
@@ -382,9 +382,9 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
                 "the lone residual resource is the component-LCA basis",
             );
             assert_eq!(
-                *last_event_time,
-                Some(t_restart),
-                "settle window reckons from the rebase-response instant",
+                *opened,
+                Some(Opened { at: t_restart, by: Unsettled::Event }),
+                "its window opens at the rebase-response instant",
             );
         }
         other => panic!("expected a restarted Batching burst, got {other:?}"),

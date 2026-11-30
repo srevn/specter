@@ -1,18 +1,18 @@
 //! The engine-obligation × walker-skip seam, end-to-end on a real filesystem.
 //!
 //! For an events-incomplete Standard burst the engine emits anchor-rooted
-//! `ProofObligation::WholeSubtree` probes (`Profile::event_chains_prove_quiescence` fails), and the
-//! verdict floor proves quiescence through the N=2 hash channel: two consecutive Authoritative
-//! samples must agree. That proof is sound only if the walker delivers *full fresh reads* under
-//! `WholeSubtree` — every frame refuses the mtime-skip against the stale baseline (`Retry` never
-//! commits, so both samples carry the same pre-burst baseline). An in-place rewrite of an existing
-//! file bumps no parent-dir mtime, so any frame cloned from the baseline would hide it; under
-//! `Chains` the off-chain `data/` frame is exactly such a clone, and two samples would agree on a
-//! tree that changed.
+//! `ProofObligation::WholeSubtree` probes (`Profile::event_chains_prove_quiescence` fails), and
+//! quiescence is proven through the N=2 hash channel: a sample whose hash moved from the last reopens
+//! the burst's window, so two consecutive Authoritative samples must agree. That proof is sound only
+//! if the walker delivers *full fresh reads* under `WholeSubtree` — every frame refuses the
+//! mtime-skip against the baseline, the sample the last answer committed. An in-place rewrite of an
+//! existing file bumps no parent-dir mtime, so any frame cloned from the baseline would hide it;
+//! under `Chains` the off-chain `data/` frame is exactly such a clone, and two samples would agree
+//! on a tree that changed.
 //!
-//! Real `WorkerProber`, real `quiescence_verdict`: the off-chain in-place write landing between two
-//! fixed-shape samples makes them disagree (fold = `Retry { observed_motion: true }` — no false
-//! `Stable`), and once the writer stops, two agreeing samples fold `Stable(Natural)`.
+//! Real `WorkerProber`, real `QuiescenceWitness::reopened`: the off-chain in-place write landing
+//! between two fixed-shape samples makes them disagree (a surprise reopens the window — no false
+//! quiet), and once the writer stops, two agreeing samples reopen nothing.
 
 #![cfg(unix)]
 
@@ -20,8 +20,7 @@ use crossbeam::channel::{Sender, unbounded};
 use slotmap::SlotMap;
 use specter_core::{
     Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId, ProofAuthority,
-    ProofObligation, QuiescenceVerdict, QuiescenceWitness, ScanConfig, StableReason, SubtreeScan,
-    TreeSnapshot, quiescence_verdict,
+    ProofObligation, QuiescenceWitness, ScanConfig, SubtreeScan, TreeSnapshot, Unsettled,
 };
 use specter_sensor::{ProbeResponse, Prober, ProberResponseSender, SendError, WorkerProber};
 use std::num::NonZeroUsize;
@@ -72,9 +71,8 @@ fn whole_subtree_samples_witness_offchain_inplace_write() {
     let target: Arc<Path> = Arc::from(root.to_path_buf());
 
     // The shape the engine emits for both the Seed walk and every events-incomplete Standard sample:
-    // anchor-rooted, WholeSubtree-obligated, unforced. Only the baseline varies — the Seed walk has
-    // none; the burst samples carry the stale pre-burst baseline (Retry never commits, so it stays
-    // stale across the whole loop).
+    // anchor-rooted, WholeSubtree-obligated. Only the baseline varies — the Seed walk has none; each
+    // burst sample carries the one the answer before it committed.
     let whole =
         |corr: u64, baseline: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
             owner: p,
@@ -85,7 +83,6 @@ fn whole_subtree_samples_witness_offchain_inplace_write() {
             captured_with: 0,
             baseline_subtree: baseline,
             obligation: ProofObligation::WholeSubtree,
-            forced: false,
         };
 
     // Seed baseline over the resting tree.
@@ -101,16 +98,10 @@ fn whole_subtree_samples_witness_offchain_inplace_write() {
     let (s1, a1) = recv_snapshot(&rx);
     assert_eq!(a1, ProofAuthority::Authoritative);
     let h1 = TreeSnapshot::Dir(Arc::clone(&s1)).hash();
-    assert!(
-        matches!(
-            quiescence_verdict(
-                ProofAuthority::Authoritative,
-                false,
-                QuiescenceWitness::HashChannel { prior: None, response: h1 },
-            ),
-            QuiescenceVerdict::Retry { observed_motion: false },
-        ),
-        "the first sample primes the channel without certifying",
+    assert_eq!(
+        QuiescenceWitness::HashChannel { prior: None, response: h1 }.reopened(),
+        Some(Unsettled::Event),
+        "the first sample primes the channel: its window reopens, by no surprise",
     );
 
     // The mmap-style writer the events-incomplete mask cannot see lands BETWEEN the samples: an
@@ -120,41 +111,29 @@ fn whole_subtree_samples_witness_offchain_inplace_write() {
     // mtime-granularity window.
     std::fs::write(root.join("data/blob.bin"), b"BBBBBBBB").unwrap();
 
-    // Sample 2: the full fresh read sees the write — the samples disagree, and the channel refuses
-    // to certify (`observed_motion: true` counts toward the mask-blindspot streak).
-    prober.submit(whole(3, Some(Arc::clone(&s0))));
+    // Sample 2: the full fresh read sees the write — the samples disagree, and the window reopens
+    // by a surprise (one more toward the mask-blindspot streak).
+    prober.submit(whole(3, Some(Arc::clone(&s1))));
     let (s2, a2) = recv_snapshot(&rx);
     assert_eq!(a2, ProofAuthority::Authoritative);
     let h2 = TreeSnapshot::Dir(Arc::clone(&s2)).hash();
     assert_ne!(h1, h2, "WholeSubtree samples must observe the off-chain in-place write");
-    assert!(
-        matches!(
-            quiescence_verdict(
-                ProofAuthority::Authoritative,
-                false,
-                QuiescenceWitness::HashChannel { prior: Some(h1), response: h2 },
-            ),
-            QuiescenceVerdict::Retry { observed_motion: true },
-        ),
-        "the channel folds Retry on the disagreement — no false Stable",
+    assert_eq!(
+        QuiescenceWitness::HashChannel { prior: Some(h1), response: h2 }.reopened(),
+        Some(Unsettled::Surprise),
+        "the disagreement reopens the window — no false quiet",
     );
 
-    // Writer stopped: the next sample agrees with the last, and the channel certifies.
-    prober.submit(whole(4, Some(Arc::clone(&s0))));
+    // Writer stopped: the next sample agrees with the last, and reopens nothing.
+    prober.submit(whole(4, Some(Arc::clone(&s2))));
     let (s3, a3) = recv_snapshot(&rx);
     assert_eq!(a3, ProofAuthority::Authoritative);
     let h3 = TreeSnapshot::Dir(s3).hash();
     assert_eq!(h2, h3, "a quiet tree yields agreeing samples");
-    assert!(
-        matches!(
-            quiescence_verdict(
-                ProofAuthority::Authoritative,
-                false,
-                QuiescenceWitness::HashChannel { prior: Some(h2), response: h3 },
-            ),
-            QuiescenceVerdict::Stable(StableReason::Natural),
-        ),
-        "two agreeing full fresh reads certify quiescence",
+    assert_eq!(
+        QuiescenceWitness::HashChannel { prior: Some(h2), response: h3 }.reopened(),
+        None,
+        "two agreeing full fresh reads leave the window to close",
     );
 
     let _ = prober.shutdown();

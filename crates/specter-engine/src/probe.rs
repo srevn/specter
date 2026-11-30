@@ -51,6 +51,7 @@ use specter_core::{
     ResourceKind, StepOutput, subtree_at_dir,
 };
 use std::sync::Arc;
+use std::time::Instant;
 
 /// State-derived routing class for a probe response — what the dispatcher needs that the response
 /// wire does not supply.
@@ -64,18 +65,17 @@ use std::sync::Arc;
 /// so a route captured first stays valid through dispatch.
 ///
 /// A proof route carries `target`, the walk's root and where its answer is committed: the `Verifying`
-/// phase's, or the anchor a rebase always walks. `Verifying` also carries `(intent, forced)`, read
-/// off the burst for the per-intent fan-out; `Rebasing` carries `forced` projected from
-/// [`specter_core::CeilingState::Reached`], so the post-fire dispatch folds the same input the
-/// pre-fire one does. `Descent` needs no payload — the owner the handler already holds is the whole
-/// routing decision.
+/// phase's, or the anchor a rebase always walks. `Verifying` also carries the burst's `intent`, for
+/// the per-intent fan-out, and `sent`, the window its answer is judged against; `Rebasing` carries
+/// `forced`, projected from [`specter_core::CeilingState::Reached`]. `Descent` needs no payload —
+/// the owner the handler already holds is the whole routing decision.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProfileProbeRoute {
     /// Pending-path descent (Profile `Pending`). The handler routes on the owner it already holds;
     /// the outcome variant selects advance / rewind / fail.
     Descent,
     /// Profile pre-fire stability probe.
-    Verifying { intent: BurstIntent, forced: bool, target: ResourceId },
+    Verifying { intent: BurstIntent, target: ResourceId, sent: Instant },
     /// Profile post-fire rebase probe.
     Rebasing { forced: bool, target: ResourceId },
 }
@@ -261,11 +261,13 @@ impl Engine {
         let route = match p.state() {
             ProfileState::Pending(_) => Some(ProfileProbeRoute::Descent),
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-                PreFirePhase::Verifying { target, .. } => Some(ProfileProbeRoute::Verifying {
-                    intent: pre.intent,
-                    forced: pre.forced,
-                    target: *target,
-                }),
+                PreFirePhase::Verifying { target, sent, .. } => {
+                    Some(ProfileProbeRoute::Verifying {
+                        intent: pre.intent,
+                        target: *target,
+                        sent: *sent,
+                    })
+                }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
@@ -332,10 +334,10 @@ impl Engine {
     /// Consume the owner's in-flight probe and emit [`ProbeOp::Cancel`] iff one was in flight. The
     /// disarm *is* the consume, atomic with the Cancel emission within this one `&mut self` window.
     ///
-    /// Sole "consume + emit Cancel" choke point used at every cancel site — `event_drives_batching`,
-    /// `finalize_anchor_lost`, `refused`'s descent purge, and `reap_profile`. Idempotent when no
-    /// probe is in flight. Inlining at each site loses the named contract that "you must Cancel
-    /// if-and-only-if a probe was outstanding".
+    /// Sole "consume + emit Cancel" choke point used at every cancel site — `finalize_anchor_lost`,
+    /// `refused`'s descent purge, and `reap_profile`. Idempotent when no probe is in flight. Inlining
+    /// at each site loses the named contract that "you must Cancel if-and-only-if a probe was
+    /// outstanding".
     pub(crate) fn cancel_owner_probe(&mut self, owner: ProfileId, out: &mut StepOutput) {
         if self.take_owner_probe(owner).is_some() {
             out.push_probe_op(ProbeOp::Cancel { owner });
@@ -419,7 +421,7 @@ impl Engine {
     ///
     /// 1. **Classify + read back.** Match the owner's state; read the correlation *off the armed
     ///    slot* (`?` ⇒ an empty slot returns `None` and nothing is emitted — the structural
-    ///    armed-iff-emitted property), and resolve `(target, forced)` from the same match.
+    ///    armed-iff-emitted property), and resolve the target from the same match.
     /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
     ///    head segment; Verify / Rebase kind-dispatch — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
     ///    with the Profile's `(config, config_hash)`, `baseline_subtree`, and the per-carrier
@@ -434,11 +436,11 @@ impl Engine {
     ///    into struct literals.
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
         // `Copy` carrier classification: which carrier, and — for the pre-fire carrier — the target +
-        // `forced` + `intent` + a `Copy` borrow of the `dirty` provenance, all read off state.
-        // `&PathSet` is `Copy` (every `&T` is), so the obligation *source* rides the carrier
-        // directly; the obligation itself is still built lazily in the render pass's `Subtree` arm,
-        // because collecting the chains allocates and a `File` anchor never builds one. The borrow
-        // is tied to the stable `&Profile` (`p`), so it stays valid for the whole resolution.
+        // `intent` + a `Copy` borrow of the `dirty` provenance, all read off state. `&PathSet` is
+        // `Copy` (every `&T` is), so the obligation *source* rides the carrier directly; the
+        // obligation itself is still built lazily in the render pass's `Subtree` arm, because
+        // collecting the chains allocates and a `File` anchor never builds one. The borrow is tied
+        // to the stable `&Profile` (`p`), so it stays valid for the whole resolution.
         #[derive(Clone, Copy)]
         enum Carrier<'a> {
             /// Profile `Pending` — the `Descent` wire is the prefix path plus the awaited head
@@ -448,24 +450,20 @@ impl Engine {
             /// structural query is not a quiescence observation).
             Descent { prefix: ResourceId, segment: &'a CompactString },
             /// Profile `Verifying`. `target` = the variant payload's `target` (the live id
-            /// `pre_fire_target` resolved, immutable for the Verifying variant's lifetime),
-            /// `forced` = `pre.forced`, `intent` feeds the obligation predicate
-            /// ([`Profile::event_chains_prove_quiescence`] — the same rule that resolved the target,
-            /// so the two cannot diverge), and `dirty` is a `Copy` borrow of the burst's [`PathSet`]
-            /// — the obligation source for the chains arm. Events-complete Standard ⇒ `Chains` from
-            /// `dirty`'s captured paths, read in the render pass (collecting them allocates, so the
-            /// obligation stays lazy — never built for a `File` anchor); Seed and events-incomplete
-            /// Standard ⇒ `WholeSubtree` (no trustworthy prior, or a stream that cannot witness
-            /// in-place writes). The *persisting* `dirty` outlives this probe across re-batching,
-            /// so the borrow is sound for the resolution.
-            PreFire { target: ResourceId, forced: bool, intent: BurstIntent, dirty: &'a PathSet },
-            /// Profile `Rebasing` — target is the anchor; the emission ships `forced = false` because
-            /// the obligation is unconditionally `WholeSubtree` (the command just mutated the tree,
-            /// so there is no trustworthy prior to mtime-skip against, exactly as Seed). The
-            /// post-fire [`CeilingState::Reached`] latch is the *response-side* `forced`, read by
-            /// `profile_probe_gate` for the [`ProfileProbeRoute::Rebasing`] payload — disjoint from
-            /// the emission knob. No accumulator drain — the fire-tail residual reset is owned by
-            /// `transition_to_rebasing`.
+            /// `pre_fire_target` resolved, immutable for the Verifying variant's lifetime), `intent`
+            /// feeds the obligation predicate ([`Profile::event_chains_prove_quiescence`] — the same
+            /// rule that resolved the target, so the two cannot diverge), and `dirty` is a `Copy`
+            /// borrow of the burst's [`PathSet`] — the obligation source for the chains arm.
+            /// Events-complete Standard ⇒ `Chains` from `dirty`'s captured paths, read in the render
+            /// pass (collecting them allocates, so the obligation stays lazy — never built for a
+            /// `File` anchor); Seed and events-incomplete Standard ⇒ `WholeSubtree` (no trustworthy
+            /// prior, or a stream that cannot witness in-place writes). The *persisting* `dirty`
+            /// outlives this probe across re-batching, so the borrow is sound for the resolution.
+            PreFire { target: ResourceId, intent: BurstIntent, dirty: &'a PathSet },
+            /// Profile `Rebasing` — target is the anchor, the obligation unconditionally
+            /// `WholeSubtree` (the command just mutated the tree, so there is no trustworthy prior
+            /// to mtime-skip against, exactly as Seed). No accumulator drain — the fire-tail residual
+            /// reset is owned by `transition_to_rebasing`.
             Rebase,
         }
 
@@ -476,10 +474,10 @@ impl Engine {
         // `pending_probe_for` reads (`probe_correlation` is `pub(crate)` to `core`; the engine never
         // reaches past the state surface into a carrier's private slot). `?` on an empty slot ⇒
         // `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — target /
-        // `forced` / `intent` / the `dirty` borrow — independently of the correlation just read. A
-        // `Some` correlation *implies* a probe-bearing carrier (Batching / Draining / Awaiting /
-        // Settling / Idle hold no slot), so those arms are structurally dead when the read-back
-        // succeeded; they fold to `None` exactly as the response gate's twin arms do.
+        // `intent` / the `dirty` borrow — independently of the correlation just read. A `Some`
+        // correlation *implies* a probe-bearing carrier (Batching / Draining / Awaiting / Settling
+        // / Idle hold no slot), so those arms are structurally dead when the read-back succeeded;
+        // they fold to `None` exactly as the response gate's twin arms do.
         let correlation = p.state().probe_correlation()?;
         let carrier = match p.state() {
             ProfileState::Pending(d) => Carrier::Descent {
@@ -487,12 +485,9 @@ impl Engine {
                 segment: d.remaining_components().head(),
             },
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-                PreFirePhase::Verifying { target, .. } => Carrier::PreFire {
-                    target: *target,
-                    forced: pre.forced,
-                    intent: pre.intent,
-                    dirty: &pre.dirty,
-                },
+                PreFirePhase::Verifying { target, .. } => {
+                    Carrier::PreFire { target: *target, intent: pre.intent, dirty: &pre.dirty }
+                }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
@@ -505,13 +500,13 @@ impl Engine {
         };
 
         // The Rebase target is the anchor (the post-fire side carries no probe target on its variant
-        // — Rebasing's target is structurally fixed); `forced` is pre-fire -only so `false`. No
-        // mutation here — the Rebase obligation is `WholeSubtree` (built in the render pass), so
-        // this resolution needs no `&mut` to drain anything.
-        let (target, forced) = match carrier {
-            Carrier::Descent { prefix, .. } => (prefix, false),
-            Carrier::PreFire { target, forced, .. } => (target, forced),
-            Carrier::Rebase => (anchor, false),
+        // — Rebasing's target is structurally fixed). No mutation here — the Rebase obligation is
+        // `WholeSubtree` (built in the render pass), so this resolution needs no `&mut` to drain
+        // anything.
+        let target = match carrier {
+            Carrier::Descent { prefix, .. } => prefix,
+            Carrier::PreFire { target, .. } => target,
+            Carrier::Rebase => anchor,
         };
 
         // Render via `&self.tree`. Descent is the prefix path plus the awaited segment; the pre-fire
@@ -591,7 +586,6 @@ impl Engine {
                         captured_with,
                         baseline_subtree,
                         obligation,
-                        forced,
                     }
                 }
             },

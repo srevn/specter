@@ -569,9 +569,8 @@ pub struct DescentState {
     /// probe, not how many, so any number of mid-flight signals collapse to one repay (idempotent
     /// set, single consume). The repay preserves the in-flight observation — the park arm still
     /// records the absence half of the appearance witness, so the postdating probe can complete it
-    /// with presence — which is why descent latches rather than superseding the way the pre-fire
-    /// burst's `event_drives_batching` does (a stale stability sample is worthless; a point-in-time
-    /// absence is half a witness).
+    /// with presence — which is why descent latches rather than dropping the in-flight answer (a
+    /// point-in-time absence is half a witness).
     ///
     /// Dies with the descent: terminal materialization, contract-violation abandon, and every cancel
     /// / teardown drop [`DescentState`] wholesale, so a latched-but-never-repaid debt cannot leak
@@ -2358,7 +2357,7 @@ mod tests {
     use compact_str::CompactString;
     use std::collections::BTreeMap;
     use std::sync::Arc;
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
     const SETTLE: Duration = Duration::from_millis(100);
     const MAX_SETTLE: Duration = Duration::from_secs(6);
@@ -2915,19 +2914,13 @@ mod tests {
         set.iter().map(AsRef::as_ref).collect()
     }
 
-    fn batching_burst(settle: TimerId, deadline: TimerId) -> PreFireBurst {
-        PreFireBurst::new(
-            deadline,
-            PreFirePhase::Batching { settle_timer: settle },
-            BurstIntent::Standard,
-            PathSet::new(),
-            None,
-            false,
-        )
+    fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
+        unit_pre(PreFirePhase::Batching { timer }, deadline)
     }
 
     fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-        PreFireBurst::new(deadline, phase, BurstIntent::Standard, PathSet::new(), None, false)
+        let born = Instant::now();
+        PreFireBurst::new(deadline, phase, BurstIntent::Standard, PathSet::new(), None, born, false)
     }
 
     /// ProfileState::Idle owns no timers.
@@ -3009,7 +3002,11 @@ mod tests {
             )),
             ProfileState::Active(
                 ActiveBurst::PreFire(unit_pre(
-                    PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: r },
+                    PreFirePhase::Verifying {
+                        slot: ProbeSlot::empty(),
+                        target: r,
+                        sent: Instant::now(),
+                    },
                     tid(1),
                 )),
                 BurstFinish::ReturnToIdle,
@@ -3702,9 +3699,10 @@ mod tests {
 
         p.transition_state(active_prefire());
         let pre = p.pre_fire_burst_mut().expect("PreFire carries the payload");
-        pre.forced = true;
-        assert!(
-            p.pre_fire_burst_mut().expect("still PreFire").forced,
+        pre.surprised = 1;
+        assert_eq!(
+            p.pre_fire_burst_mut().expect("still PreFire").surprised,
+            1,
             "mutation through the projection persists",
         );
     }

@@ -36,7 +36,7 @@ everything else has a default.
 | `actions`    | —                    | What runs when the watch settles. See below.       |
 | `enabled`    | `true`               | `false` ⇒ inert at runtime; toggle without deleting.|
 | `settle`     | `200ms`              | Quiet window after the last event.                 |
-| `max_settle` | `1h`                 | Forced fire even if events keep arriving.          |
+| `max_settle` | `1h`                 | Forced fire even if events keep arriving; on Linux an event-queue overflow restarts the wait. |
 | `scope`      | `subtree-root`       | `subtree-root` \| `per-stable-file`.               |
 | `events`     | (depends on scope)   | Event mask — see below.                            |
 | `pattern`    | unset (match-all)    | Glob filter.                                       |

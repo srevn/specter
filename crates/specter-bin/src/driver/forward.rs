@@ -420,12 +420,19 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
                  once readable, or excluded)",
             );
         }
+        Diagnostic::QuiescenceUnreadable { profile, unread, intent } => tracing::warn!(
+            ?profile,
+            ?intent,
+            ?unread,
+            "quiescence unreadable (the walk could not read unread, a directory it had cause to \
+             read); reading again each settle until it can, or until max_settle sets the burst's \
+             evidence aside (named once a burst)",
+        ),
         Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent } => tracing::warn!(
             ?profile,
             ?intent,
-            "pre-fire burst deadline ceiling reached AND the hash channel observed concrete \
-             change (prior ≠ response) at the last sample; fired against the freshest \
-             observation anyway (tree visibly moving when the deadline expired)",
+            "pre-fire burst deadline reached while a read that found a change no event announced \
+             held the window open; fired against the freshest read anyway",
         ),
         Diagnostic::RebaseCeilingForced { profile, intent, observed_change } => {
             if *observed_change {
@@ -460,8 +467,8 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?profile,
             ?intent,
             retries,
-            "forced ceiling reached after consecutive event-silent retry windows that each \
-             hashed differently: the proof object is moving via change classes outside the \
+            "forced ceiling reached after reads that each found the tree moved with no event \
+             between them: the proof object is moving via change classes outside the \
              profile's subscribed `events` mask (e.g. in-place writes under events=STRUCTURE); \
              committed the freshest observation anyway — widen `events` to the classes that \
              actually move the tree",
@@ -629,6 +636,7 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::AwaitGateDeadlineForceRebasing { .. }
         | D::AwaitGateDeadlineReap { .. }
         | D::QuiescenceCeilingUnreadable { .. }
+        | D::QuiescenceUnreadable { .. }
         | D::QuiescenceCeilingForcedDespiteChange { .. }
         | D::RebaseCeilingForced { .. }
         | D::RebaseCeilingUnreadable { .. }

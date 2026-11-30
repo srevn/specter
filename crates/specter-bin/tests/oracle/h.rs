@@ -8,7 +8,8 @@ fn per_file() -> Scenario {
     on(Watch::at("w").per_file().events(STRUCTURE)).with(Op::write("w/a.txt", 1))
 }
 
-/// `b.txt` made at 3, as the cold Seed's walk reads.
+/// `b.txt` made at 3, as the cold Seed's walk reads: the walk is kept, its answer is the first
+/// sample, and the read a `settle` after `b.txt` agrees with it.
 #[test]
 fn h01_an_event_inside_a_per_file_watchs_first_read() {
     per_file()
@@ -19,7 +20,7 @@ fn h01_an_event_inside_a_per_file_watchs_first_read() {
         .run()
         .pins(
             "
-            2007 idle
+            1006 idle
             5004 idle
             8004 idle
             end: idle; disk {a.txt=1 b.txt=1 c1=1 c2=1}; view = disk; reference unset

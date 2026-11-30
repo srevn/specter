@@ -48,12 +48,11 @@ impl PartialOrd for TimerEntry {
 /// Sizing: live count is at most two per Active Profile — `Batching` holds `Settle` +
 /// `BurstDeadline`; `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` holds
 /// `AwaitGateDeadline` alone; `Rebasing` holds the rebase loop's `RebaseCeiling` once it is armed,
-/// and `Settling` its `PostFireSettle` beside it. Stale entries are bounded by the settle-reuse
-/// discipline: at most one per settle reschedule (events during Batching update
-/// `Burst.last_event_time` without re-inserting; the on-expiry handler reschedules at
-/// `last_event_time + settle` only when events arrived since), plus the per-burst orphans from
-/// post-fire transitions (`BurstDeadline` orphans at `Awaiting` entry; `AwaitGateDeadline` orphans
-/// at `Rebasing` entry).
+/// and `Settling` its `PostFireSettle` beside it. Stale entries are bounded by reads, not events: a
+/// note in `Batching` moves the burst's window and inserts nothing, and a popped `Settle` re-arms
+/// only where the window's close moved later. What goes stale is a timer a phase change overtakes:
+/// the resting `Settle` the deadline's read leaves, `BurstDeadline` at `Awaiting` entry, and
+/// `AwaitGateDeadline` at `Rebasing` entry.
 ///
 /// **Visibility.** `pub(crate)` — the heap itself is engine-internal; the bin layer only ever holds
 /// the [`TimerEntry`] returned by [`crate::Engine::pop_expired`]. Demoting the type keeps the engine
@@ -71,8 +70,8 @@ impl TimerHeap {
     /// Profile's burst so `pop_expired` can recognize live timers from cancelled ones.
     ///
     /// `kind` rides along on the entry; on pop it tells the engine which burst slot to validate
-    /// against (settle_timer vs. burst_deadline) and which transition to dispatch — without it, the
-    /// engine would re-derive from state on every fire.
+    /// against and which transition to dispatch — without it, the engine would re-derive from state
+    /// on every fire.
     ///
     /// The minted id is unique within this heap's lifetime. [`TimerId`] is a plain `u64` wrapper
     /// minted by [`MonotonicCounter`] (the id space lives in `specter_core`'s `ids` module); the

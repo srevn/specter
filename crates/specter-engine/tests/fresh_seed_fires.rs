@@ -20,7 +20,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    anchor_dir, attach_returning, attach_structure_only, batching_settle_id,
+    anchor_dir, attach_returning, attach_structure_only, batching_settle_id, burst_deadline_id,
     complete_effect_to_rebasing, first_probe_correlation, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,15 +33,6 @@ const MAX_SETTLE: Duration = Duration::from_secs(6);
 /// `events_witness_quiescence == true`, so a single Authoritative sample closes the verdict floor's
 /// hash-equality channel.
 const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
-
-/// `pid`'s pre-fire `burst_deadline` (`BurstDeadline`) timer id, or panic with the actual state.
-/// Used to fire the max-settle ceiling deterministically for the forced-terminal setup (test c).
-fn burst_deadline_id(e: &Engine, pid: ProfileId) -> specter_core::TimerId {
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
-        other => panic!("expected {pid:?} in Active(PreFire(_)), got {other:?}"),
-    }
-}
 
 /// Single-file directory snapshot with an explicit `size` so two snapshots over the same name + inode
 /// hash distinctly when the leaf grows in place — the canonical scp / in-place-write shape the N=2
@@ -197,33 +188,33 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     );
     assert!(!e.profiles().get(pid).unwrap().baseline_is_some(), "fresh attach has no baseline yet");
 
-    // Witness real activity: an anchor content change during the cold-arm Verifying phase. Anchor
-    // events bypass the class filter, so the NO_EVENTS mask still routes it through
-    // `event_drives_batching`, which Cancels the cold-arm verify slot and reschedules Batching with
-    // the trigger in `dirty`.
-    let act_out = e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
-        now + Duration::from_millis(1),
-    );
+    // Witness real activity: an anchor content change inside the cold walk. Anchor events bypass
+    // the class filter, so it is noted, the trigger in `dirty`, and the walk is kept.
+    let act_at = now + Duration::from_millis(1);
+    let act_out =
+        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, act_at);
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state(),
             ProfileState::Active(
                 ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Batching { .. },
+                    phase: PreFirePhase::Verifying { .. },
                     intent: BurstIntent::Seed,
                     ..
                 }),
                 _
             )
         ),
-        "anchor event during cold-arm Verifying re-enters PreFire(Batching) (Cancel + re-armed settle)",
+        "anchor event inside the cold walk keeps it in flight",
     );
     assert!(act_out.effects().is_empty(), "the bare event does not itself fire");
+    // The kept walk's answer meets the window the event opened: the Seed rests.
+    let rested = seed_cycle(&mut e, pid, &snap, act_at);
+    assert!(rested.effects().is_empty(), "the window the walk met is open: no fire yet");
 
-    // The first Authoritative response fires: `seed_owes_first_fire` reads `!dirty.is_empty()`,
-    // routing the fresh-with-activity Seed through `FreshSeedFire`.
-    let t1 = now + Duration::from_millis(1) + SETTLE;
+    // The read at the window's close fires: `seed_owes_first_fire` reads `!dirty.is_empty()`, routing
+    // the fresh-with-activity Seed through `FreshSeedFire`.
+    let t1 = act_at + SETTLE;
     let stable_out = seed_cycle(&mut e, pid, &snap, t1);
 
     assert_eq!(
@@ -268,11 +259,12 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
 /// (no per-file FDs wired, and the per-Profile class filter drops descendant CONTENT events even if
 /// they arrived), so settle-window silence is **not** a quiescence witness — the burst owes the
 /// hash-equality channel for fire-bearing consequences. Anchor events bypass the class filter, so a
-/// single anchor `content` change Cancels the cold-arm verify slot and re-enters Batching with
-/// `dirty` non-empty — a triggered (not cold) Seed whose `owes_proof_from` is `true`.
+/// single anchor `content` change inside the cold walk is noted with the walk kept, `dirty` non-empty
+/// — a Seed whose `owes_proof_from` is `true`.
 ///
-/// The three settle-spaced samples: read1=S1 (prior None ⇒ Retry, carrier := hash(S1)), read2=S2 ≠
-/// S1 (prior hash(S1) ⇒ Retry, carrier := hash(S2)), read3=S2 (prior hash(S2) ⇒ Stable ⇒ fire).
+/// The three settle-spaced samples, the kept cold walk the first: read1=S1 (prior None ⇒ the window
+/// reopens, carrier := hash(S1)), read2=S2 ≠ S1 (a surprise, carrier := hash(S2)), read3=S2 (prior
+/// hash(S2) ⇒ the window stays closed ⇒ fire).
 #[test]
 fn fresh_seed_with_activity_growing_leaf_fires_one() {
     let mut e = Engine::new();
@@ -280,9 +272,8 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     let now = Instant::now();
     let (sid, pid) = attach_structure_only(&mut e, r, now);
 
-    // Anchor event during the cold-arm Verifying phase: bypasses the class filter, Cancels the
-    // cold-arm verify slot, re-enters Batching with `dirty` non-empty (triggered Seed — owes a
-    // quiescence proof).
+    // Anchor event inside the cold walk: bypasses the class filter, is noted with `dirty` non-empty
+    // (the Seed owes a quiescence proof), and keeps the walk in flight.
     e.step(
         Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
         now + Duration::from_millis(1),
@@ -292,14 +283,14 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
             e.profiles().get(pid).unwrap().state(),
             ProfileState::Active(
                 ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Batching { .. },
+                    phase: PreFirePhase::Verifying { .. },
                     intent: BurstIntent::Seed,
                     ..
                 }),
                 _
             )
         ),
-        "anchor event during cold-arm Verifying re-enters PreFire(Batching) as a triggered Seed",
+        "anchor event inside the cold walk keeps it in flight",
     );
 
     let s1 = dir_snap_sized_file("big.bin", 21, 10);
@@ -310,9 +301,8 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
         "the growing-leaf samples must hash distinctly so the carrier observes disagreement",
     );
 
-    // Two re-batch samples (still-moving — no fire); the third is the stable verdict. Each iteration
-    // advances time by SETTLE: the prior step's `retry_drives_batching` armed a fresh `Settle`
-    // deadline at `prior + SETTLE`, so the next `seed_cycle` expires it cleanly.
+    // Two samples that reopen the window (still moving — no fire); the third concludes. Each answer
+    // rests the burst a `settle` past it, so the next `seed_cycle`, a `SETTLE` on, takes its read.
     let mut at = now + Duration::from_millis(1);
     for read in [&s1, &s2] {
         at += SETTLE;
@@ -500,8 +490,8 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         "child is mid-Standard-burst and gates the parent",
     );
 
-    // The parent witnesses activity (anchor content change during its Seed Batching), then its verify
-    // is driven to Stable while the child gates.
+    // The parent witnesses activity (an anchor content change inside its cold walk, which is kept),
+    // then its reads are driven to a conclusion while the child gates.
     let t_parent_act = t_child_burst + SETTLE + Duration::from_millis(1);
     e.step(
         Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) },
@@ -512,19 +502,21 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
             e.profiles().get(pid_parent).unwrap().state(),
             ProfileState::Active(
                 ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Batching { .. },
+                    phase: PreFirePhase::Verifying { .. },
                     intent: BurstIntent::Seed,
                     ..
                 }),
                 _
             )
         ),
-        "parent witnessed activity and is a fresh Seed in Batching",
+        "parent witnessed activity inside its kept cold walk",
     );
+    // The kept walk's answer meets the window the activity opened: the parent rests.
+    let rested = seed_cycle(&mut e, pid_parent, &parent_snap, t_parent_act);
+    assert!(rested.effects().is_empty(), "the window the walk met is open");
 
-    // The parent's single Authoritative response folds to fire-or-park via the Draining gate. The
-    // child has no expirable settle timer, so stepping the parent's own settle id does not advance
-    // it.
+    // The read at the window's close concludes, and the Draining gate decides fire or park. The child
+    // has no expirable settle timer, so stepping the parent's own settle id does not advance it.
     let p2 = t_parent_act + SETTLE;
     let parent_stable_out = seed_cycle(&mut e, pid_parent, &parent_snap, p2);
 
@@ -633,8 +625,7 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
 
         // Post-fire rebase → child Idle. The terminal `Stable` step calls `finish_burst_to_idle`,
         // whose Draining sweep re-evaluates the parent's now-false covered-descendant query and
-        // transitions the parent Draining → Verifying *in the same step* — the reconfirm probe is
-        // read back off this output.
+        // releases the parent onto a timer already due.
         let child_terminal_out = rebase_post_fire_to_idle(
             &mut e,
             pid_child,
@@ -655,29 +646,24 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
             "child no longer gates the parent (Draining gate input is now false)",
         );
 
-        // The child's `finish_burst_to_idle` Draining sweep reconfirms the parent (Draining →
-        // Verifying) in that same terminal step. If a topology nuance defers it, drive the parent's
-        // re-armed settle to reach the reconfirm Verifying.
-        let parent_reconfirm_corr = if parent_reconfirmed(&child_terminal_out) {
-            first_probe_correlation(&child_terminal_out).expect("parent reconfirm probe in flight")
-        } else {
-            // The parent re-armed a Batching settle on a witnessed event; expire it well past
-            // `last_event_time + SETTLE` (a wide margin keeps `now − last ≥ settle` regardless of
-            // which witnessed-event instant pinned `last_event_time`).
-            let p_settle = batching_settle_id(&e, pid_parent);
-            let rc = e.step(
-                Input::TimerExpired { profile: pid_parent, kind: TimerKind::Settle, id: p_settle },
-                p2 + SETTLE * 4,
-            );
-            first_probe_correlation(&rc)
-                .expect("parent reconfirm probe after Draining→Verifying via settle")
-        };
+        // The release reads by its timer, not in the child's terminal step: popped, it takes the
+        // reconfirm read.
+        assert!(
+            !parent_reconfirmed(&child_terminal_out),
+            "the released parent rests on a due timer"
+        );
+        let p_settle = batching_settle_id(&e, pid_parent);
+        let rc = e.step(
+            Input::TimerExpired { profile: pid_parent, kind: TimerKind::Settle, id: p_settle },
+            p2 + SETTLE * 3,
+        );
+        let parent_reconfirm_corr =
+            first_probe_correlation(&rc).expect("the due timer takes the parent's reconfirm read");
 
         // The child reached Idle at `(p2 + SETTLE + 2ms) + SETTLE` (the rebase loop's terminal step);
-        // the parent's reconfirm probe was emitted there. Answer it at `p2 + SETTLE * 3` (strictly
-        // later than that instant, so the timeline stays monotonic). With the gate lifted and `dirty`
-        // still carrying the witnessed `/src` event, the reconfirm's stable verdict must fire exactly
-        // one Effect.
+        // the parent's reconfirm read was sent at `p2 + SETTLE * 3`. Answer it there. With the gate
+        // lifted and `dirty` still carrying the witnessed `/src` event, the reconfirm's stable
+        // verdict must fire exactly one Effect.
         let reconfirm_out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid_parent,

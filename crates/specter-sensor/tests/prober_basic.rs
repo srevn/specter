@@ -61,7 +61,6 @@ fn subtree_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -
         captured_with: 0,
         baseline_subtree: None,
         obligation: ProofObligation::WholeSubtree,
-        forced: false,
     }
 }
 

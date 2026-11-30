@@ -19,17 +19,17 @@
 use crate::Engine;
 use compact_str::CompactString;
 use specter_core::program::SpawnBody;
-use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, single_exec_program};
+use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, proven, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, BurstFinish, BurstIntent,
     CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
     DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
-    OverflowScope, PathSet, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot, ProfileState,
-    ProofAuthority, ProofObligation, QuiescenceVerdict, ResourceId, ResourceKind, ResourceRole,
-    StableReason, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubtreeScan,
-    Termination, TimerKind, TreeSnapshot, WatchOp,
+    Opened, OverflowScope, PathSet, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot,
+    ProfileState, ProofAuthority, ProofObligation, ResourceId, ResourceKind, ResourceRole,
+    StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubtreeScan, Termination,
+    TimerKind, TreeSnapshot, Unsettled, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -1040,102 +1040,78 @@ fn standard_burst_on_file_anchor_targets_anchor_not_parent_dir() {
     );
 }
 
+/// A window a change holds open at the deadline is cut short: the deadline's read is the burst's
+/// last, and its run is forced.
 #[test]
 fn standard_burst_force_fires_on_max_settle() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-    // Burst deadline fires before settle.
-    let deadline = now + MAX_SETTLE + Duration::from_millis(1);
-    while let Some(entry) = e.pop_expired(deadline) {
-        e.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            deadline,
-        );
-    }
-    // After force-fire, we're either in Verifying (forced=true) or already Awaiting if the deadline
-    // race resolved both timers. Drive the response back if needed.
-    if let Some(correlation) = e.pending_probe_for(pid) {
-        // Inject a not-stable response to test the forced effect emission.
-        let snap = dir_tree_snap(vec![("new.rs", EntryKind::File, 99)]);
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            deadline,
-        );
-        // Forced fire transitions to Awaiting (Effect in flight). The post-fire rebase happens when
-        // the eventual EffectComplete drives the Awaiting → Rebasing transition.
-        let phase = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
-            _ => panic!("expected Active(Awaiting)"),
-        };
-        assert!(
-            matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
-            "force-fired stable verdict transitions to Awaiting; got {phase:?}",
-        );
-        assert_eq!(out.effects().len(), 1);
-        assert!(out.effects()[0].forced, "force-fired Effect must carry forced=true");
-    }
+    let change = || Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) };
+    e.step(change(), now);
+    // A change inside the last settle before the deadline holds the window open through it.
+    let held = now + MAX_SETTLE;
+    e.step(change(), held);
+    let deadline = held + Duration::from_millis(1);
+    crate::testkit::drain_due(&mut e, deadline);
+    let correlation = e.pending_probe_for(pid).expect("the deadline reads at once");
+
+    let snap = dir_tree_snap(vec![("new.rs", EntryKind::File, 99)]);
+    let out = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation,
+            outcome: ProbeOutcome::SubtreeProven {
+                snapshot: snap,
+                authority: ProofAuthority::Authoritative,
+            },
+        }),
+        deadline,
+    );
+    // Forced fire transitions to Awaiting (Effect in flight). The post-fire rebase happens when the
+    // eventual EffectComplete drives the Awaiting → Rebasing transition.
+    let phase = match e.profiles.get(pid).unwrap().state() {
+        ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
+        _ => panic!("expected Active(Awaiting)"),
+    };
+    assert!(
+        matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
+        "force-fired stable verdict transitions to Awaiting; got {phase:?}",
+    );
+    assert_eq!(out.effects().len(), 1);
+    assert!(out.effects()[0].forced, "force-fired Effect must carry forced=true");
 }
 
+/// No event cancels a walk: a change during the Seed's walk is noted — the window opens at it — and
+/// the walk stays in flight, its correlation, its phase and the burst's intent as they were.
 #[test]
-fn fs_event_content_changed_during_seed_probing_preserves_intent() {
+fn an_event_during_a_walk_keeps_the_walk() {
     let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
-    // The Seed burst is Batching-first; expire the settle window so it reaches Verifying with a probe
-    // in flight, then inject an FsEvent — it should cancel that probe and return to Active(Seed
-    // Batching) with the Seed intent preserved.
     assert_seed_verifying(&e);
-    let out = e.step(
-        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-        Instant::now(),
-    );
+    let in_flight = e.pending_probe_for(pid).expect("the Seed's walk is in flight");
+    let at = Instant::now();
+    let out =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
+    assert!(out.probe_ops().is_empty(), "no Cancel and no walk: {:?}", out.probe_ops());
+    assert_eq!(e.pending_probe_for(pid), Some(in_flight), "the walk stays in flight");
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
-        _ => panic!(),
+        other => panic!("expected Active(PreFire), got {other:?}"),
     };
-    assert_eq!(burst.intent, BurstIntent::Seed, "intent preserved across Verifying → Batching");
-    assert!(matches!(burst.phase, PreFirePhase::Batching { .. }));
-    let cancels = out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Cancel { .. })).count();
-    assert_eq!(cancels, 1);
-}
-
-/// Field-discipline pin for `event_drives_batching`: an FsEvent during Verifying disarms the verify
-/// slot atomically with the Cancel emission, so the `Verifying → Batching` rewrite cannot leave an
-/// armed slot behind for the just-cancelled probe.
-#[test]
-fn event_drives_batching_clears_pending_probe() {
-    let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
-    // The Seed burst is Batching-first; drive it to Verifying so a probe is actually in flight to
-    // be cleared.
-    assert_seed_verifying(&e);
-    assert!(e.pending_probe_for(pid).is_some(), "Seed probe in flight after settle expiry");
-
-    let _ = e.step(
-        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-        Instant::now(),
-    );
-
-    assert!(
-        e.pending_probe_for(pid).is_none(),
-        "slot disarmed atomically with Verifying → Batching transition",
-    );
+    assert_eq!(burst.intent, BurstIntent::Seed);
+    assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
+    assert_eq!(burst.opened, Some(Opened { at, by: Unsettled::Event }));
+    let _ = e.cancel_all_in_flight_probes();
 }
 
 /// Hash-channel carrier survival across the pre-fire phase swaps, pinned through the **verdict** —
 /// `last_certified_hash` is `pub(crate)` on core, so this crate cannot read the field directly and
 /// pins survival black-box. The Layer-C channel needs the prior sample to ride through every pre-fire
-/// swap for a *second, equal* Authoritative sample to fold `Stable(Natural)` and fire; if any phase
-/// helper reset the carrier the second sample's `prior` reverts to `None`, folding `Unstable` forever
-/// (never fires). The fire is therefore the executable witness that the carrier survived
-/// `transition_to_verifying` (Batching → Verifying), `retry_drives_batching` (the first sample's
-/// `Unstable` re-Batch), and `event_drives_batching` (an FsEvent during Verifying).
+/// swap for a *second, equal* Authoritative sample to conclude and fire; if any phase writer reset
+/// the carrier the second sample's `prior` reverts to `None`, reopening the window forever (never
+/// fires). The fire is therefore the executable witness that the carrier survived
+/// `transition_to_verifying` (Batching → Verifying), `transition_to_batching` (the first sample's
+/// rest), and `note` (an FsEvent while the burst rests).
 ///
 /// Requires a CONTENT-free (`STRUCTURE`-only) Profile so the channel engages
 /// (`events_witness_quiescence == false`); a CONTENT-bearing Profile closes the obligation on one
@@ -1166,8 +1142,8 @@ fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
     crate::testkit::drain_due(&mut e, t1);
     let corr1 = e.pending_probe_for(pid).expect("settle expiry reaches the first Verifying probe");
 
-    // Sample 1: Authoritative hash H. prior = None ⇒ Unstable ⇒ retry_drives_batching re-Batches;
-    // carrier := Some(H).
+    // Sample 1: Authoritative hash H. prior = None ⇒ the window reopens ⇒ the burst rests; carrier
+    // := Some(H).
     let out1 = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -1189,34 +1165,21 @@ fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _)
                 if matches!(pre.phase, PreFirePhase::Batching { .. })
         ),
-        "Unstable re-Batches via retry_drives_batching",
+        "the first sample rests the burst",
     );
 
-    // Batching → Verifying (#2) via settle expiry.
-    let t2 = t1 + SETTLE * 2;
-    crate::testkit::drain_due(&mut e, t2);
-    assert!(e.pending_probe_for(pid).is_some(), "settle expiry reaches the second Verifying probe");
-
-    // FsEvent during Verifying ⇒ event_drives_batching cancels the probe and re-Batches. The carrier
-    // (Some(H)) must ride through this swap.
+    // FsEvent while the burst rests: the window opens anew; the carrier (Some(H)) must ride it.
+    let t2 = t1 + SETTLE;
     let _ =
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
-    assert!(
-        matches!(
-            e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                if matches!(pre.phase, PreFirePhase::Batching { .. })
-        ),
-        "event_drives_batching cancels the verify and re-Batches",
-    );
 
-    // Batching → Verifying (#3) via settle expiry.
+    // Batching → Verifying (#2) once the window has closed.
     let t3 = t2 + SETTLE * 2;
     crate::testkit::drain_due(&mut e, t3);
-    let corr3 = e.pending_probe_for(pid).expect("settle expiry reaches the third Verifying probe");
+    let corr3 = e.pending_probe_for(pid).expect("the window's close reaches the second walk");
 
-    // Sample 2: Authoritative, *equal* hash H. prior = Some(H) == response ⇒ Stable(Natural) ⇒ FIRE
-    // — iff the carrier survived swaps #1–#3.
+    // Sample 2: Authoritative, *equal* hash H. prior = Some(H) == response ⇒ the window stays closed
+    // ⇒ FIRE — iff the carrier survived the swaps.
     let out2 = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -1230,8 +1193,8 @@ fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
     );
     assert!(
         !out2.effects().is_empty(),
-        "second equal Authoritative sample folds Stable(Natural) and fires — \
-         the surviving carrier; a reset would fold Unstable forever",
+        "second equal Authoritative sample concludes and fires — the surviving carrier; a reset \
+         would reopen the window forever",
     );
     assert!(
         matches!(
@@ -1285,6 +1248,98 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
         respond(&mut e, t1 + SETTLE * 2, unread, ProofAuthority::certify(BTreeSet::from([denied])));
     assert!(out.watch_ops.is_empty(), "an unread answer asks for no watch: {:?}", out.watch_ops);
     assert_eq!(current_hash(&e, pid), Some(read.dir_hash()), "an unread answer is not the view");
+}
+
+/// What `out` names unreadable ([`Diagnostic::QuiescenceUnreadable`]), in order.
+fn named_unreadable(out: &StepOutput) -> Vec<&std::path::Path> {
+    out.diagnostics
+        .iter()
+        .filter_map(|d| match d {
+            Diagnostic::QuiescenceUnreadable { unread, .. } => Some(unread.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A walk that could not read a directory names it at the first answer that meets it, and again only
+/// for one that joins it, until a read that reads all it was sent for clears the set.
+#[test]
+fn an_unread_directory_is_named_once_until_a_full_read() {
+    use std::path::Path;
+    let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
+    complete_seed_burst(&mut e, pid);
+    let structure =
+        || Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+    let mut at = Instant::now();
+    let _ = e.step(structure(), at);
+    // Answer the walk in flight, `denied` the directories it could not read.
+    let answer = |e: &mut Engine, at: Instant, denied: &[&str]| {
+        let correlation = e.pending_probe_for(pid).expect("a walk in flight");
+        let authority =
+            ProofAuthority::certify(denied.iter().map(|d| Arc::from(Path::new(d))).collect());
+        let outcome = ProbeOutcome::SubtreeProven { snapshot: dir_tree_snap(vec![]), authority };
+        e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+    };
+
+    let walks: [(&[&str], &[&str]); 3] = [
+        (&["/anchor/a"], &["/anchor/a"]),
+        (&["/anchor/a"], &[]),
+        (&["/anchor/a", "/anchor/b"], &["/anchor/b"]),
+    ];
+    for (denied, named) in walks {
+        at += SETTLE * 2;
+        crate::testkit::drain_due(&mut e, at);
+        let out = answer(&mut e, at, denied);
+        let named: Vec<&Path> = named.iter().map(Path::new).collect();
+        assert_eq!(named_unreadable(&out), named, "{denied:?} names {named:?}");
+    }
+
+    // A read of all it was sent for clears the set; an event inside it keeps the burst from
+    // concluding on it.
+    at += SETTLE * 2;
+    crate::testkit::drain_due(&mut e, at);
+    let _ = e.step(structure(), at);
+    let out = answer(&mut e, at, &[]);
+    assert!(out.effects().is_empty(), "the event inside the walk keeps its window open");
+    at += SETTLE * 2;
+    crate::testkit::drain_due(&mut e, at);
+    let out = answer(&mut e, at, &["/anchor/a"]);
+    assert_eq!(named_unreadable(&out), [Path::new("/anchor/a")], "named again after a full read");
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// An answer is judged by the window its walk met between its send and its answer: an event inside
+/// the walk keeps the window open, however late the answer comes.
+#[test]
+fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
+    let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
+    complete_seed_burst(&mut e, pid);
+    let structure =
+        || Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+    let t0 = Instant::now();
+    let _ = e.step(structure(), t0);
+    let sent = t0 + SETTLE;
+    crate::testkit::drain_due(&mut e, sent);
+    let correlation = e.pending_probe_for(pid).expect("the window's close sends a walk");
+    let _ = e.step(structure(), sent + Duration::from_millis(1));
+
+    let outcome = ProbeOutcome::SubtreeProven {
+        snapshot: dir_tree_snap(vec![]),
+        authority: ProofAuthority::Authoritative,
+    };
+    let out = e.step(
+        Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }),
+        sent + SETTLE * 3,
+    );
+    assert!(out.effects().is_empty(), "the window the walk met is open: no fire");
+    assert!(
+        matches!(
+            e.profiles.get(pid).unwrap().state(),
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Batching { .. })
+        ),
+        "the burst rests until its window closes",
+    );
 }
 
 /// Field-discipline pin for `finalize_anchor_lost`: an anchor terminal event during Verifying cancels
@@ -1711,16 +1766,15 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
              not silently dropped",
         );
         assert_eq!(
-            pre.last_event_time,
-            Some(t1),
-            "anchor event advanced last_event_time (debounce basis)",
+            pre.opened,
+            Some(Opened { at: t1, by: Unsettled::Event }),
+            "the anchor event opened the window anew",
         );
     }
     assert!(out_b.effects().is_empty(), "no fire on the second event");
 
-    // The original settle timer expires at its deadline (t0 + SETTLE), but the last event was at t1
-    // (< SETTLE ago) → debounce: stay Batching, reschedule a fresh settle at last_event_time +
-    // SETTLE.
+    // The original timer expires at t0 + SETTLE, but the window opened at t1 (< SETTLE ago): it rests
+    // again, at the window's close.
     let ta = t0 + SETTLE;
     let entry = e.pop_expired(ta).expect("first settle timer ready");
     let out_c =
@@ -2879,12 +2933,14 @@ fn engine_with_fast_and_slow_subs()
 
 #[test]
 fn detach_sub_leaves_the_next_window_to_the_subs_that_remain() {
-    // Detach the faster of two Subs: the next window the Profile opens is the slower one's.
-    let (mut e, _, fast, _, r) = engine_with_fast_and_slow_subs();
+    // Detach the faster of two Subs: the next window the Profile opens is the slower one's. It opens
+    // at the event, and the walk in flight's answer rests the burst until it closes.
+    let (mut e, pid, fast, _, r) = engine_with_fast_and_slow_subs();
     let _ = e.step(Input::DetachSub(fast), Instant::now());
 
     let t = Instant::now();
     let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+    let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
     assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -2903,6 +2959,7 @@ fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
 
     let t = Instant::now();
     let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+    let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
     assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -3266,7 +3323,7 @@ fn drive_to_first_effect(
     // Drain settle timer → Verifying.
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-            PreFirePhase::Batching { settle_timer } => *settle_timer,
+            PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
             _ => panic!("expected Batching"),
         },
         _ => panic!("expected Active"),
@@ -3538,14 +3595,6 @@ fn walking_below_the_anchor(e: &mut Engine) -> (specter_core::ProfileId, Instant
     (pid, walking)
 }
 
-/// Answer `pid`'s walk in flight with `outcome`.
-fn answer_walk(
-    e: &mut Engine, pid: specter_core::ProfileId, outcome: ProbeOutcome, at: Instant,
-) -> StepOutput {
-    let correlation = e.pending_probe_for(pid).expect("a walk in flight");
-    e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
-}
-
 /// A walk whose root below the anchor is gone — an `rm -rf` racing it — reads again at the listing
 /// that held the root, and climbs no further than the removal reached: at depth two, then at depth
 /// one, the anchor standing throughout, its claim never released, nothing narrated.
@@ -3554,7 +3603,7 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     let mut e = Engine::new();
     let (pid, mut at) = walking_below_the_anchor(&mut e);
     for listing in ["/w/d", "/w"] {
-        let out = answer_walk(&mut e, pid, ProbeOutcome::Vanished, at);
+        let out = crate::testkit::answer_walk(&mut e, pid, ProbeOutcome::Vanished, at);
         assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
         assert!(
             !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
@@ -3569,31 +3618,43 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A walk whose root below the anchor may not be read retries a window later, as a walk short of a
-/// resource does, and at its deadline sets the burst's evidence aside: the watch neither parks nor
-/// lets a claim go.
+/// A walk whose root below the anchor may not be read could not read that directory: it is named
+/// once, read again a window later, and at the deadline the burst's evidence is set aside: the watch
+/// neither parks nor lets a claim go.
 #[test]
 fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() {
     let mut e = Engine::new();
     let (pid, at) = walking_below_the_anchor(&mut e);
     let denied = || ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+    let root = std::path::Path::new("/w/d/e");
 
-    let out = answer_walk(&mut e, pid, denied(), at);
+    let out = crate::testkit::answer_walk(&mut e, pid, denied(), at);
     assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
-    assert!(out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeFailed { .. })));
+    assert_eq!(named_unreadable(&out), [root], "named as a directory the walk could not read");
+    assert!(
+        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeFailed { .. })),
+        "it says nothing of the anchor: {:?}",
+        out.diagnostics,
+    );
     let walked = crate::testkit::verify_walk(&mut e, at + SETTLE * 2);
-    assert_eq!(walked.as_deref(), Some(std::path::Path::new("/w/d/e")), "the same root, again");
+    assert_eq!(walked.as_deref(), Some(root), "the same root, again");
 
     let deadline = at + MAX_SETTLE;
-    let _ = answer_walk(&mut e, pid, denied(), at + SETTLE * 2);
+    let out = crate::testkit::answer_walk(&mut e, pid, denied(), at + SETTLE * 2);
+    assert!(named_unreadable(&out).is_empty(), "named once a burst");
     let walked = crate::testkit::verify_walk(&mut e, deadline);
-    assert_eq!(
-        walked.as_deref(),
-        Some(std::path::Path::new("/w/d/e")),
-        "in flight at the deadline"
-    );
-    let out = answer_walk(&mut e, pid, denied(), deadline);
+    assert_eq!(walked.as_deref(), Some(root), "in flight at the deadline");
+    let out = crate::testkit::answer_walk(&mut e, pid, denied(), deadline);
     assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
+    assert!(
+        out.diagnostics.iter().any(|d| matches!(
+            d,
+            Diagnostic::QuiescenceCeilingUnreadable { first_unread, .. }
+                if first_unread.as_ref() == root
+        )),
+        "the deadline names what it still could not read: {:?}",
+        out.diagnostics,
+    );
     let p = e.profiles.get(pid).expect("the watch's Profile");
     assert!(matches!(p.state(), ProfileState::Idle), "set aside, not parked: {:?}", p.state());
     assert_eq!(p.anchor_claim(), AnchorClaim::Held);
@@ -3618,7 +3679,7 @@ fn drive_to_standard_verifying(
         .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-            PreFirePhase::Batching { settle_timer } => *settle_timer,
+            PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
             _ => panic!("expected Standard Batching"),
         },
         _ => panic!("expected Active"),
@@ -4190,7 +4251,7 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         })
         .expect("Rebase probe minted on EffectComplete (Awaiting → Rebasing)");
     match req {
-        ProbeRequest::Subtree { obligation, forced, .. } => {
+        ProbeRequest::Subtree { obligation, .. } => {
             assert!(
                 matches!(obligation, ProofObligation::WholeSubtree),
                 "rebase probes the whole subtree even with an \
@@ -4198,7 +4259,6 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
                  scope a Chains walk against (the command just mutated \
                  the tree); got {obligation:?}",
             );
-            assert!(!forced, "rebase is never forced");
         }
         other => panic!("Rebasing on Dir-anchored Profile must emit Subtree probe; got {other:?}"),
     }
@@ -4245,14 +4305,13 @@ fn rebasing_without_absorbs_still_probes_whole_subtree() {
         })
         .expect("Rebase probe minted on EffectComplete (Awaiting → Rebasing)");
     match req {
-        ProbeRequest::Subtree { obligation, forced, .. } => {
+        ProbeRequest::Subtree { obligation, .. } => {
             assert!(
                 matches!(obligation, ProofObligation::WholeSubtree),
                 "rebase ships WholeSubtree even with no absorbs — the \
                  post-command tree has no trustworthy prior to mtime-skip \
                  against; got {obligation:?}",
             );
-            assert!(!forced, "rebase is never forced");
         }
         other => panic!("expected Subtree probe; got {other:?}"),
     }
@@ -4512,7 +4571,7 @@ fn post_fire_retry_loops_via_settling() {
 }
 
 /// The gate-deadline non-zombie recovery skips the rebase-loop ceiling entirely:
-/// `handle_gate_deadline` calls `force_pending_post_fire` (lockstep `forced := true; rebase_ceiling
+/// `handle_gate_deadline` calls `reach_rebase_loop_ceiling` (lockstep `forced := true; rebase_ceiling
 /// := None`) then `transition_to_rebasing` directly — there is no `Settling` window between
 /// `Awaiting` and `Rebasing`. Pairs with `fire_cycle_gate_deadline_force_transitions_to_rebasing`
 /// (which pins the phase and probe emission); this test additionally pins the field-level shape
@@ -4844,7 +4903,7 @@ fn rebase_ceiling_in_rebasing_is_set_only_inflight_response_applies_terminal() {
             assert!(
                 matches!(post.ceiling, CeilingState::Reached),
                 "the ceiling latched: CeilingState::Reached raised by \
-                 force_pending_post_fire; got {:?}",
+                 reach_rebase_loop_ceiling; got {:?}",
                 post.ceiling,
             );
         }
@@ -5189,7 +5248,9 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
     // Fire the BurstDeadline mid-Batching: `force_pending` sets `forced=true`, then
     // `handle_burst_deadline` drives a fresh Verifying probe (Batching phase: no probe in flight).
     let bd_id = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
+        ProfileState::Active(ActiveBurst::PreFire(_), _) => {
+            crate::testkit::burst_deadline_id(&e, pid)
+        }
         other => panic!("expected Active(PreFire) post-Sample-1; got {other:?}"),
     };
     let bd_out = e.step(
@@ -5326,7 +5387,7 @@ fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
             s1_out.diagnostics,
         );
 
-        // Fire the RebaseCeiling mid-Settling: `force_pending_post_fire` sets `forced=true` + drops
+        // Fire the RebaseCeiling mid-Settling: `reach_rebase_loop_ceiling` sets `forced=true` + drops
         // `rebase_ceiling = None`; `handle_rebase_ceiling` drives Rebasing (Settling phase: no probe
         // in flight).
         let ceiling = rebase_ceiling_timer(&e, pid);
@@ -5388,107 +5449,112 @@ fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
     }
 }
 
-/// The mask-blindspot upgrade at the pre-fire ceiling: a touch-storm under `events = STRUCTURE`.
-/// Every settle window is event-silent (no STRUCTURE event ever arrives, so `retry_streak` never
-/// resets) yet every sample hashes differently — in-place writes / mtime churn fold into `leaf_hash`
-/// while the subscribed class stays quiet. After `CHANGE_OUTSIDE_MASK_RETRY_FLOOR` consecutive Retry
-/// windows, the forced-ceiling disagreement emits `ChangeOutsideEventMask` (carrying the streak)
-/// **instead of** the generic `QuiescenceCeilingForcedDespiteChange`; the bounded fire itself is
-/// unchanged.
+/// The mask-blindspot upgrade at the pre-fire deadline: a touch-storm under `events = STRUCTURE`.
+/// No STRUCTURE event arrives after the first, yet every sample hashes differently — in-place writes
+/// / mtime churn fold into `leaf_hash` while the subscribed class stays quiet. Where the forced read
+/// is the `CHANGE_OUTSIDE_MASK_RETRY_FLOOR`th surprise since the last event, itself counted, the
+/// run emits `ChangeOutsideEventMask` (carrying the count) **instead of** the generic
+/// `QuiescenceCeilingForcedDespiteChange`; one event before the deadline breaks the streak, and the
+/// same storm narrates the generic line. The bounded fire itself is unchanged.
 #[test]
 fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
     let floor = crate::transitions::CHANGE_OUTSIDE_MASK_RETRY_FLOOR;
-    let mut e = Engine::new();
-    let r = e.tree.ensure_root("anchor", ResourceRole::User);
-    e.tree.set_kind(r, ResourceKind::Dir);
-    let now = Instant::now();
-    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-    let baseline = dir_tree_snap(vec![]);
-    let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
+    for broken in [false, true] {
+        let mut e = Engine::new();
+        let r = e.tree.ensure_root("anchor", ResourceRole::User);
+        e.tree.set_kind(r, ResourceKind::Dir);
+        let now = Instant::now();
+        let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
+        let baseline = dir_tree_snap(vec![]);
+        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
+        let structure =
+            || Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) };
 
-    let burst_start = seed_done + Duration::from_millis(1);
-    e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-        burst_start,
-    );
+        let burst_start = seed_done + Duration::from_millis(1);
+        e.step(structure(), burst_start);
 
-    // One priming round plus `floor` disagreement rounds: each settle expiry drives a verify whose
-    // sample hashes differently from the carrier's prior (distinct sizes ⇒ distinct leaf/dir hashes).
-    // The first round folds `Retry { observed_motion: false }` (`prior = None` is absence of
-    // confirmation) and holds the streak; every subsequent round observes concrete disagreement and
-    // bumps it. No FsEvent arrives anywhere in the loop: the streak never resets.
-    let mut at = burst_start;
-    for round in 0..=floor {
-        at += SETTLE * 2;
-        crate::testkit::drain_due(&mut e, at);
-        let corr =
-            e.pending_probe_for(pid).expect("settle expiry drives a Verifying probe each round");
-        let sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(round) + 1)]);
-        let out = e.step(
+        // One priming round plus `floor - 1` disagreement rounds: each window's close drives a walk
+        // whose sample hashes differently from the carrier's prior (distinct sizes ⇒ distinct
+        // leaf/dir hashes). The first round reopens the window as an event does (`prior = None`)
+        // and holds the streak; every later one is a surprise and counts.
+        let mut at = burst_start;
+        for round in 0..floor {
+            at += SETTLE * 2;
+            crate::testkit::drain_due(&mut e, at);
+            let corr = e
+                .pending_probe_for(pid)
+                .expect("settle expiry drives a Verifying probe each round");
+            let sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(round) + 1)]);
+            let out = e.step(
+                Input::ProbeResponse(ProbeResponse {
+                    owner: pid,
+                    correlation: corr,
+                    outcome: ProbeOutcome::SubtreeProven {
+                        snapshot: sample,
+                        authority: ProofAuthority::Authoritative,
+                    },
+                }),
+                at,
+            );
+            assert!(out.effects().is_empty(), "round {round}: Retry must not fire");
+        }
+        if broken {
+            e.step(structure(), at + SETTLE);
+        }
+
+        // The deadline mid-Batching: reached, and the burst reads at once.
+        let bd_id = crate::testkit::burst_deadline_id(&e, pid);
+        let bd_out = e.step(
+            Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
+            burst_start + MAX_SETTLE + Duration::from_millis(1),
+        );
+        let corr_forced = bd_out
+            .probe_ops()
+            .iter()
+            .find_map(|op| match op {
+                ProbeOp::Probe { request } => Some(request.correlation()),
+                ProbeOp::Cancel { .. } => None,
+            })
+            .expect("BurstDeadline drives a fresh forced Verifying probe");
+
+        // The forced sample still disagrees with the carrier (the storm never quiesced): the
+        // `floor`th surprise, or, the streak broken, the first since the event.
+        let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(floor) + 2)]);
+        let s_out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
-                correlation: corr,
+                correlation: corr_forced,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: sample,
+                    snapshot: final_sample,
                     authority: ProofAuthority::Authoritative,
                 },
             }),
-            at,
+            burst_start + MAX_SETTLE + Duration::from_millis(2),
         );
-        assert!(out.effects().is_empty(), "round {round}: Retry must not fire");
+
+        assert_eq!(
+            s_out.effects().len(),
+            1,
+            "broken={broken}: the narration never changes the bounded fire",
+        );
+        let hint = s_out.diagnostics.iter().any(|d| {
+            matches!(
+                d,
+                Diagnostic::ChangeOutsideEventMask { profile, intent, retries }
+                    if *profile == pid && *intent == BurstIntent::Standard && *retries == floor,
+            )
+        });
+        let generic = s_out.diagnostics.iter().any(|d| {
+            matches!(d, Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, .. } if *profile == pid)
+        });
+        assert_eq!(
+            (hint, generic),
+            (!broken, broken),
+            "broken={broken}: a streak at the floor upgrades the generic line to the mask hint, and \
+             an event breaks it; got {:?}",
+            s_out.diagnostics,
+        );
     }
-
-    // BurstDeadline mid-Batching: `forced = true` + a fresh Verifying probe.
-    let bd_id = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
-        other => panic!("expected Active(PreFire) after the retry rounds; got {other:?}"),
-    };
-    let bd_out = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
-        burst_start + MAX_SETTLE + Duration::from_millis(1),
-    );
-    let corr_forced = bd_out
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("BurstDeadline drives a fresh forced Verifying probe");
-
-    // The forced sample still disagrees with the carrier (the storm never quiesced) — the terminal
-    // pairs `hash_channel_disagreed = true` with `retry_streak == floor`, selecting the hint.
-    let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(floor) + 2)]);
-    let s_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr_forced,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: final_sample,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        burst_start + MAX_SETTLE + Duration::from_millis(2),
-    );
-
-    assert_eq!(s_out.effects().len(), 1, "the hint changes the diagnostic, never the bounded fire");
-    assert!(
-        s_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::ChangeOutsideEventMask { profile, intent, retries }
-                if *profile == pid && *intent == BurstIntent::Standard && *retries == floor,
-        )),
-        "streak at the floor upgrades the forced-ceiling disagreement to the mask hint; got {:?}",
-        s_out.diagnostics,
-    );
-    assert!(
-        s_out
-            .diagnostics
-            .iter()
-            .all(|d| !matches!(d, Diagnostic::QuiescenceCeilingForcedDespiteChange { .. })),
-        "the hint replaces the generic despite-change diagnostic, not alongside it; got {:?}",
-        s_out.diagnostics,
-    );
 }
 
 /// The mask-blindspot streak is disagreement-denominated: a window that observed *nothing* — a
@@ -5552,11 +5618,8 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
         assert!(out.effects().is_empty(), "round {round}: a failed window must not fire");
     }
 
-    // BurstDeadline mid-Batching: `forced = true` + a fresh Verifying probe.
-    let bd_id = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
-        other => panic!("expected Active(PreFire) after the pressure rounds; got {other:?}"),
-    };
+    // The deadline mid-Batching: reached, and the burst reads at once.
+    let bd_id = crate::testkit::burst_deadline_id(&e, pid);
     let bd_out = e.step(
         Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
         burst_start + MAX_SETTLE + Duration::from_millis(1),
@@ -5744,14 +5807,15 @@ fn active_pre_fire_burst(
     e: &mut Engine, pid: specter_core::ProfileId, phase: PreFirePhase, intent: BurstIntent,
     now: Instant,
 ) -> ProfileState {
-    let burst_deadline = e.timers.schedule(now + MAX_SETTLE, pid, TimerKind::BurstDeadline);
+    let deadline = e.timers.schedule(now + MAX_SETTLE, pid, TimerKind::BurstDeadline);
     ProfileState::Active(
         ActiveBurst::PreFire(PreFireBurst::new(
-            burst_deadline,
+            deadline,
             phase,
             intent,
             PathSet::new(),
             None,
+            now,
             false,
         )),
         BurstFinish::ReturnToIdle,
@@ -5837,7 +5901,7 @@ fn dispatch_rebase_ok_consumes_survival_witness() {
     // ceiling-terminal arms are exercised by the rebase-loop tests.)
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
-    e.dispatch_rebase_ok(pid, QuiescenceVerdict::Stable(StableReason::Natural), now, &mut out);
+    e.dispatch_rebase_ok(pid, ProofAuthority::Authoritative, None, false, now, &mut out);
 
     let p = e.profiles.get(pid).expect("Profile lives");
     assert!(p.baseline().is_some(), "rebase settled the grafted current as the new baseline");
@@ -5849,44 +5913,46 @@ fn dispatch_rebase_ok_consumes_survival_witness() {
     );
 }
 
-/// `dispatch_quiescence_ok` contract — pre-fire `Stable(Forced)` arm. The pre-fire forced ceiling
-/// fires through the Draining gate regardless of the disagreement bit; the bit selects only the
-/// diagnostic:
-/// - `hash_channel_disagreed = true` ⇒ exactly one
-///   [`Diagnostic::QuiescenceCeilingForcedDespiteChange`].
-/// - `hash_channel_disagreed = false` ⇒ zero diagnostics from this arm (the `forced` bit is already
-///   operator-visible on the emitted Effect; pre-fire's quiet ceiling stays silent).
-///
-/// Pins audit Test Gap #3 for the pre-fire forced dispatch.
+/// `dispatch_pre_fire_ok` contract — a run the deadline forces, its answer's commit having reopened
+/// the window, is narrated only where a surprise reopened it:
+/// - by an event ⇒ no diagnostic from this arm (`forced` is operator-visible on the emitted Effect).
+/// - by a surprise ⇒ exactly one [`Diagnostic::QuiescenceCeilingForcedDespiteChange`].
 #[test]
-fn dispatch_quiescence_ok_stable_forced_emits_diagnostic_only_when_disagreed() {
-    for (disagreed, label) in [(false, "quiet forced"), (true, "loud forced")] {
+fn dispatch_pre_fire_ok_narrates_a_forced_run_a_surprise_held_open() {
+    for by in [Unsettled::Event, Unsettled::Surprise] {
         let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
         let _ = e.cancel_all_in_flight_probes();
 
         let state = active_pre_fire_burst(
             &mut e,
             pid,
-            PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+            PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
             BurstIntent::Standard,
             now,
         );
         if let Some(p) = e.profiles.get_mut(pid) {
             p.transition_state(state);
         }
+        e.reach_deadline(pid);
 
         let snap = dir_tree_snap(vec![("a", EntryKind::File, 1)]);
         let mut out = StepOutput::default();
         e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
             .expect("the view takes the answer");
-        e.dispatch_quiescence_ok(
+        e.dispatch_pre_fire_ok(
             pid,
-            QuiescenceVerdict::Stable(StableReason::Forced { hash_channel_disagreed: disagreed }),
+            &ProofAuthority::Authoritative,
+            Some(by),
+            now,
             BurstIntent::Standard,
             now,
             &mut out,
         );
 
+        assert!(
+            out.effects().iter().all(|effect| effect.forced),
+            "{by:?}: the deadline cut the window short, so the run is forced",
+        );
         let ceiling_count = out
             .diagnostics
             .iter()
@@ -5894,34 +5960,33 @@ fn dispatch_quiescence_ok_stable_forced_emits_diagnostic_only_when_disagreed() {
             .count();
         assert_eq!(
             ceiling_count,
-            usize::from(disagreed),
-            "{label}: QuiescenceCeilingForcedDespiteChange emits iff \
-             hash_channel_disagreed; got diagnostics {:?}",
+            usize::from(by == Unsettled::Surprise),
+            "{by:?}: QuiescenceCeilingForcedDespiteChange emits iff a surprise held the window \
+             open; got diagnostics {:?}",
             out.diagnostics,
         );
         assert!(
             !out.diagnostics
                 .iter()
                 .any(|d| matches!(d, Diagnostic::QuiescenceCeilingUnreadable { .. })),
-            "{label}: Stable(Forced) never emits QuiescenceCeilingUnreadable; \
-             got {:?}",
+            "{by:?}: Stable(Forced) never emits QuiescenceCeilingUnreadable; got {:?}",
             out.diagnostics,
         );
     }
 }
 
-/// `dispatch_quiescence_ok` contract — pre-fire `Abandon` arm. The bounded ceiling already fired
-/// and the walker still refused on `first_unread`; the dispatch must emit exactly one
+/// `dispatch_pre_fire_ok` contract — pre-fire `Abandon` arm. The deadline is reached and the walker
+/// still could not read `first_unread`; the dispatch must emit exactly one
 /// [`Diagnostic::QuiescenceCeilingUnreadable`] carrying the unread path and finish the burst to Idle.
 #[test]
-fn dispatch_quiescence_ok_abandon_emits_unreadable_and_finishes() {
+fn dispatch_pre_fire_ok_abandon_emits_unreadable_and_finishes() {
     let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
     let _ = e.cancel_all_in_flight_probes();
 
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
         BurstIntent::Standard,
         now,
     );
@@ -5929,11 +5994,14 @@ fn dispatch_quiescence_ok_abandon_emits_unreadable_and_finishes() {
         p.transition_state(state);
     }
 
+    e.reach_deadline(pid);
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/sealed"));
     let mut out = StepOutput::default();
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Abandon { first_unread: Arc::clone(&unread) },
+        &ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
+        None,
+        now,
         BurstIntent::Standard,
         now,
         &mut out,
@@ -5996,7 +6064,9 @@ fn dispatch_rebase_ok_stable_forced_emits_exactly_one_ceiling_diagnostic() {
             .expect("the view takes the answer");
         e.dispatch_rebase_ok(
             pid,
-            QuiescenceVerdict::Stable(StableReason::Forced { hash_channel_disagreed: disagreed }),
+            ProofAuthority::Authoritative,
+            disagreed.then_some(Unsettled::Surprise),
+            true,
             now,
             &mut out,
         );
@@ -6044,7 +6114,7 @@ fn seed_recovery_seal_consumes_survival_witness() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
         BurstIntent::Seed,
         now,
     );
@@ -6060,9 +6130,11 @@ fn seed_recovery_seal_consumes_survival_witness() {
     );
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Stable(StableReason::Natural),
+        &ProofAuthority::Authoritative,
+        None,
+        now,
         BurstIntent::Seed,
         now,
         &mut out,
@@ -6098,7 +6170,7 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
         BurstIntent::Seed,
         now,
     );
@@ -6116,9 +6188,11 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(regrafted), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Stable(StableReason::Natural),
+        &ProofAuthority::Authoritative,
+        None,
+        now,
         BurstIntent::Seed,
         now,
         &mut out,
@@ -6189,7 +6263,7 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
         BurstIntent::Seed,
         now,
     );
@@ -6206,9 +6280,11 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Stable(StableReason::Natural),
+        &ProofAuthority::Authoritative,
+        None,
+        now,
         BurstIntent::Seed,
         now,
         &mut out,
@@ -6244,7 +6320,7 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
         BurstIntent::Seed,
         now,
     );
@@ -6262,9 +6338,11 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Stable(StableReason::Natural),
+        &ProofAuthority::Authoritative,
+        None,
+        now,
         BurstIntent::Seed,
         now,
         &mut out,
@@ -6303,7 +6381,7 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor },
+        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
         BurstIntent::Seed,
         now,
     );
@@ -6320,9 +6398,11 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Stable(StableReason::Natural),
+        &ProofAuthority::Authoritative,
+        None,
+        now,
         BurstIntent::Seed,
         now,
         &mut out,
@@ -6549,9 +6629,11 @@ fn fire_history_is_per_sub_detach_drops_it_no_purge() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(regrafted), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_quiescence_ok(
+    e.dispatch_pre_fire_ok(
         pid,
-        QuiescenceVerdict::Stable(StableReason::Natural),
+        &ProofAuthority::Authoritative,
+        None,
+        now,
         BurstIntent::Seed,
         now,
         &mut out,
@@ -6581,7 +6663,7 @@ fn drive_standard_verdict(
     );
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-            PreFirePhase::Batching { settle_timer } => *settle_timer,
+            PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
             other => panic!("expected Standard Batching; got {other:?}"),
         },
         other => panic!("expected Active(PreFire); got {other:?}"),
@@ -6924,7 +7006,7 @@ fn residual_restart_under_window_folds() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
             assert_eq!(pre.intent, BurstIntent::Standard, "residual restart is Standard");
             match &pre.phase {
-                PreFirePhase::Batching { settle_timer } => *settle_timer,
+                PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
                 other => panic!("residual restart re-enters Batching; got {other:?}"),
             }
         }

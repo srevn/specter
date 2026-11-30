@@ -59,7 +59,6 @@ fn segments(
         captured_with: 0,
         baseline_subtree: None,
         obligation: ProofObligation::WholeSubtree,
-        forced: false,
     });
     let resp = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {
         Input::ProbeResponse(r) => r,

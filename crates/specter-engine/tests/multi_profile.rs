@@ -16,7 +16,7 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, drain_due, rebase_post_fire_to_idle,
-    reconfirm_probed, seed_to_idle, verify,
+    reconfirm_probed, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -304,8 +304,13 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
         "restarted burst finished to Idle (zero effects ⇒ direct finish)",
     );
     assert!(
-        reconfirm_probed(&finish_out, pid_parent),
-        "parent reconfirms exactly once — at the restarted burst's single finish",
+        !reconfirm_probed(&finish_out, pid_parent),
+        "the restarted burst's single finish releases the parent onto a due timer",
+    );
+    let reconfirm = step_reconfirm(&mut e, pid_parent, t_rdrain);
+    assert!(
+        reconfirm_probed(&reconfirm, pid_parent),
+        "the parent reconfirms exactly once — at that timer's pop",
     );
     assert!(
         matches!(
@@ -316,6 +321,67 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
             ),
         ),
         "parent transitioned Draining → Verifying on the reconfirm",
+    );
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// The outer gate and the Effect read the deadline apart: a parent held in `Draining` by a running
+/// child fires past it once its deadline is reached, and, its read having met its window closed,
+/// its Effect is not forced.
+#[test]
+fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforced() {
+    let mut e = Engine::new();
+    let src = e.tree_mut().ensure_root("src", ResourceRole::User);
+    e.tree_mut().set_kind(src, ResourceKind::Dir);
+    let foo = e.tree_mut().ensure_child(src, "foo", ResourceRole::User).expect("test live parent");
+    e.tree_mut().set_kind(foo, ResourceKind::Dir);
+    let now = Instant::now();
+    let attach = |e: &mut Engine, name: &str, anchor: ResourceId| {
+        let request = SubAttachRequest::for_anchor(
+            name.into(),
+            SubAttachAnchor::Resource(anchor),
+            SubtreeScan::builder().build(),
+            MAX_SETTLE,
+            SETTLE,
+            empty_program(),
+            EffectScope::SubtreeRoot,
+            DEFAULT_EVENTS,
+        );
+        let out = e.step(Input::AttachSub(request), now);
+        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
+        e.subs().get(sid).unwrap().profile()
+    };
+    let parent = attach(&mut e, "parent", src);
+    let parent_seeded = seed_to_idle(&mut e, parent, &dir_snap(&[]), now);
+    let child = attach(&mut e, "child", foo);
+    let child_seeded = seed_to_idle(&mut e, child, &dir_snap(&[]), parent_seeded);
+
+    // One change at `foo` opens both bursts; the parent's read concludes while the child's is in
+    // flight, so the gate holds the parent in `Draining`.
+    let opened = child_seeded + Duration::from_millis(10);
+    e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) }, opened);
+    drain_due(&mut e, opened + SETTLE * 2);
+    let _ = verify(&mut e, parent, &dir_snap(&[]), opened + SETTLE * 2);
+    assert!(
+        matches!(
+            e.profiles().get(parent).unwrap().state(),
+            ProfileState::Active(
+                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
+                _
+            )
+        ),
+        "the running child holds the parent in Draining",
+    );
+
+    // Both deadlines are reached; the parent reads at once, the child's walk is still in flight.
+    let reached = opened + MAX_SETTLE;
+    drain_due(&mut e, reached);
+    let fired = verify(&mut e, parent, &dir_snap(&[]), reached);
+    let effect = fired.out.effects().first().expect("the parent fires past the running child");
+    assert!(!effect.forced, "its read met the window closed: the run is not forced");
+    assert!(
+        e.profiles().get(child).unwrap().state().in_active_standard_burst(),
+        "the child is still running",
     );
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -473,9 +539,10 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // Response Authoritative ⇒ commit → child finish_burst_to_idle. The sweep re-evaluates the
     // parent's fresh query (child now Idle, interposed Profile only Seed) → false → parent
     // reconfirms. No panic (the old `dirty_descendants underflow` debug_assert is gone), no strand.
+    let reconfirm = step_reconfirm(&mut e, pid_parent, r.finish_at);
     assert!(
-        reconfirm_probed(&r.finish, pid_parent),
-        "parent reconfirms at the child's finish despite the interposed Profile",
+        reconfirm_probed(&reconfirm, pid_parent),
+        "the child's finish releases the parent despite the interposed Profile: it reconfirms",
     );
     assert!(
         matches!(
@@ -660,9 +727,10 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
 
     // Response Authoritative ⇒ commit → P finish_burst_to_idle → the sweep re-checks every Draining
     // Profile.
+    let reconfirm = step_reconfirm(&mut e, pid_a, p_r.finish_at);
     assert!(
-        reconfirm_probed(&p_r.finish, pid_a),
-        "the sweep reconfirms A even though P's chain no longer reaches it",
+        reconfirm_probed(&reconfirm, pid_a),
+        "the sweep releases A even though P's chain no longer reaches it: it reconfirms",
     );
     assert!(
         matches!(
@@ -929,11 +997,16 @@ fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
 
-    // At most one probe op for the ancestor, and it is the sweep's reconfirm Probe — never a second
-    // same-owner emit.
+    // The overflow step holds no op for the ancestor — the child's finish released it onto a due
+    // timer — and its pop one, the reconfirm Probe: never a Cancel, never a second same-owner emit.
     let owner = pid_parent;
+    assert!(
+        out.probe_ops().iter().all(|op| op.owner() != owner),
+        "the overflow step emits nothing for the released ancestor",
+    );
+    let reconfirm = step_reconfirm(&mut e, pid_parent, parked_at);
     let parent_ops: Vec<&ProbeOp> =
-        out.probe_ops().iter().filter(|op| op.owner() == owner).collect();
+        reconfirm.probe_ops().iter().filter(|op| op.owner() == owner).collect();
     assert_eq!(
         parent_ops.len(),
         1,
@@ -941,7 +1014,7 @@ fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
     );
     assert!(
         matches!(parent_ops[0], ProbeOp::Probe { .. }),
-        "the single ancestor op is the sweep's reconfirm Probe, not a Cancel",
+        "the single ancestor op is the reconfirm Probe, not a Cancel",
     );
 
     // DISCRIMINATOR. Post-fix `A` stays on the descendant-driven Standard reconfirm the sweep armed.
@@ -999,6 +1072,7 @@ fn resource_overflow_excludes_draining_ancestor_keeps_reconfirm() {
         draining_parent_gated_by_child();
 
     e.step(Input::SensorOverflow { scope: OverflowScope::Resource(src) }, parked_at);
+    let _ = step_reconfirm(&mut e, pid_parent, parked_at);
 
     // The discriminator, reached through the Resource snapshot path: the in-scope Draining ancestor
     // is excluded from the reseed and stays on the sweep's Standard reconfirm instead of returning
@@ -1061,6 +1135,7 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
         e.profiles().get(pid_parent).is_some(),
         "Draining+Reap ancestor NOT reaped inside the overflow step",
     );
+    let reconfirm_step = step_reconfirm(&mut e, pid_parent, parked_at);
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
@@ -1077,12 +1152,16 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
     );
 
     let owner = pid_parent;
+    assert!(
+        out.probe_ops().iter().all(|op| op.owner() != owner),
+        "the overflow step emits nothing for the released ancestor (no reap Cancel)",
+    );
     let parent_ops: Vec<&ProbeOp> =
-        out.probe_ops().iter().filter(|op| op.owner() == owner).collect();
+        reconfirm_step.probe_ops().iter().filter(|op| op.owner() == owner).collect();
     assert_eq!(parent_ops.len(), 1, "one probe op for the ancestor");
     assert!(
         matches!(parent_ops[0], ProbeOp::Probe { .. }),
-        "the single ancestor op is the sweep's reconfirm Probe (not a reap Cancel)",
+        "the single ancestor op is the reconfirm Probe (not a reap Cancel)",
     );
 
     // The deferred reap completes on the reconfirm's resolution: the child reseed left it non-gating

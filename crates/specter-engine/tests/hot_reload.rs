@@ -12,8 +12,8 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_request, discovery_req, drain_due,
-    minted_subs_of, pid_of, pre_place_dir, seed_to_idle, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, attach_request, discovery_req,
+    drain_due, minted_subs_of, pid_of, pre_place_dir, seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -802,6 +802,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     );
     let _ =
         e.step(Input::FsEvent { resource: x, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    let _ = answer_walk(&mut e, profile, proven(dir_snap(&[])), now);
     assert_eq!(
         e.next_deadline(),
         Some(now + SETTLE * 3),

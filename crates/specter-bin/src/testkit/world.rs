@@ -632,7 +632,6 @@ impl World {
                     captured_with: profile.config_hash(),
                     baseline_subtree: None,
                     obligation: ProofObligation::WholeSubtree,
-                    forced: true,
                 },
                 TreeSnapshot::File(_) => ProbeRequest::AnchorFile {
                     owner: tracked.profile,
@@ -702,13 +701,12 @@ impl World {
 
     fn shape(&self, request: &ProbeRequest) -> String {
         match request {
-            ProbeRequest::Subtree { target_path, obligation, forced, .. } => {
+            ProbeRequest::Subtree { target_path, obligation, .. } => {
                 let read = match obligation {
                     ProofObligation::Chains(chains) => format!("chains×{}", chains.iter().count()),
                     ProofObligation::WholeSubtree => "whole".to_owned(),
                 };
-                let forced = if *forced { ", forced" } else { "" };
-                format!("@{} {read}{forced}", self.root.show(target_path))
+                format!("@{} {read}", self.root.show(target_path))
             }
             ProbeRequest::Descent { target_path, segment, .. } => {
                 format!("descent @{} for {segment}", self.root.show(target_path))

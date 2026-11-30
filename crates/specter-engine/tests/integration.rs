@@ -315,61 +315,6 @@ fn vanished_during_seed_clears_baseline_and_diagnoses() {
 }
 
 #[test]
-fn pending_event_race_late_probe_response_discarded() {
-    let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let now = Instant::now();
-    let t0 = now;
-    let (_sid, pid, attach_out) = attach_returning(
-        &mut e,
-        "build",
-        SubAttachAnchor::Resource(r),
-        cfg_recursive(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        t0,
-    );
-
-    // The Seed is Batching-first (no probe at attach). The first Seed probe materializes only after
-    // the initial settle expiry; its correlation is the one the intervening FsEvent will render
-    // stale.
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
-    let (stale_correlation, _) = assert_seed_verifying(&mut e, pid, t0);
-
-    // Inject FsEvent while the first Seed probe is in flight (Verifying). `event_drives_batching`
-    // Cancels + disarms that verify and re-arms Batching, preserving Seed intent — the correlation
-    // above is now stale.
-    let evt_t = t0 + SETTLE + Duration::from_millis(1);
-    let _evt_out =
-        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, evt_t);
-
-    // Late ProbeResponse with the now-stale correlation arrives.
-    let late_resp = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: stale_correlation,
-            outcome: proven(dir_snap(&[])),
-        }),
-        evt_t + Duration::from_millis(1),
-    );
-    assert!(
-        late_resp.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. }))
-    );
-    // No baseline change; Profile still Active (re-batched as Seed).
-    assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), specter_core::ProfileState::Active(..)),
-        "Profile remains Active after the stale late response is discarded",
-    );
-    assert!(
-        e.profiles().get(pid).unwrap().baseline().is_none(),
-        "stale late response must not commit a baseline",
-    );
-}
-
-#[test]
 fn seed_burst_descendants_watched_via_first_probe() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
