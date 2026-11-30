@@ -17,7 +17,7 @@
 use crossbeam::channel::{Sender, unbounded};
 use slotmap::SlotMap;
 use specter_core::{
-    ClassSet, Input, Named, Noted, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId,
+    ClassSet, Input, Named, Noted, Owed, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId,
     ProofAuthority, ProofObligation, Reopened, ScanConfig, SubtreeScan, TreeSnapshot, Unsettled,
     diff_dir_pair, reopens,
 };
@@ -93,6 +93,7 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
             Some(&TreeSnapshot::Dir(Arc::clone(prior))),
             &TreeSnapshot::Dir(Arc::clone(answer)),
             [told, &Named::default()],
+            &Owed::default(),
             ClassSet::SUBTREE_CHANGES,
         )
     };

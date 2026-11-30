@@ -11,7 +11,8 @@ use crate::snapshot::tree::{ChildEntry, LeafEntry, TreeSnapshot};
 use crate::sub::ClassSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -675,14 +676,17 @@ pub struct Reopened {
     pub owed: PathSet,
 }
 
-/// What a commit shows that a burst's window reopens for, against what the burst was told.
+/// What a commit shows that a burst's window reopens for, against what the burst was told and owes.
 ///
 /// `diff` is the commit's, its entries read at `base`, between `prior`, the view there before the
 /// commit, and `answer`; `heard` is what the walk was sent for and what was noted while it ran. What
 /// was noted while one walk ran is heard by the next walk too, whose answer may already hold what
 /// it said: a note is read only against a difference the answer shows, never where nothing differs.
-/// `None` where every difference is a change an event announced at an entry the view held. `proof`
-/// is the classes the shape's proof object holds: a difference in a class it does not hold is none.
+/// `owed` is what the burst owes every later closing read: where it is the whole subtree, the answer
+/// leaves nothing more owed, and the sort ends at its first surprise, which nothing after it can
+/// move. `None` where every difference is a change an event announced at an entry the view held.
+/// `proof` is the classes the shape's proof object holds: a difference in a class it does not hold
+/// is none.
 ///
 /// Each difference is sorted by one test, whether something said it:
 ///
@@ -707,36 +711,15 @@ pub struct Reopened {
 #[must_use]
 pub fn reopens(
     diff: &Diff, base: &Path, prior: Option<&TreeSnapshot>, answer: &TreeSnapshot,
-    heard: [&Named; 2], proof: ClassSet,
+    heard: [&Named; 2], owed: &Owed, proof: ClassSet,
 ) -> Option<Reopened> {
-    let (structure, content) =
-        (proof.contains(ClassSet::STRUCTURE), proof.contains(ClassSet::CONTENT));
     let Some(prior) = prior else {
-        return (structure && !diff.created.is_empty())
+        return (proof.contains(ClassSet::STRUCTURE) && !diff.created.is_empty())
             .then(|| Reopened { by: Unsettled::Event, owed: PathSet::new() });
     };
-    let mut sort = Sort::new(diff, base, heard);
-    if structure {
-        for entry in &diff.deleted {
-            sort.departed(&entry.segment);
-        }
-        for entry in &diff.created {
-            sort.first_seen(&entry.segment);
-        }
-        for rename in &diff.renamed {
-            sort.renamed(&rename.from.segment, &rename.to.segment);
-        }
-    }
-    if content {
-        for rename in &diff.renamed {
-            if leaf_moved(prior, answer, &rename.from.segment, &rename.to.segment) {
-                sort.rewritten(&rename.from.segment, &rename.to.segment);
-            }
-        }
-        for entry in &diff.modified {
-            sort.modified(&entry.segment);
-        }
-    }
+    let mut sort = Sort::new(diff, base, heard, owed);
+    // A break only ends the sort early: what it tallied is the answer either way.
+    let _ = sort.differences(diff, prior, answer, proof);
     let Sort { by, owed, .. } = sort;
     by.map(|by| Reopened { by, owed })
 }
@@ -744,21 +727,28 @@ pub fn reopens(
 /// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
 struct Sort<'a> {
     base: &'a Path,
-    heard: [&'a Named; 2],
+    /// What was said, each path by the key the diff gives its entry ([`keyed`]).
+    listings: BTreeSet<&'a str>,
+    files: BTreeSet<&'a str>,
+    gone: BTreeSet<&'a str>,
     /// The directories the diff deleted, and those it shows for the first time.
     deleted: BTreeSet<&'a str>,
     created: BTreeSet<&'a str>,
     /// The directories the diff renamed, from their new path to their old.
     moved: BTreeMap<&'a str, &'a str>,
+    /// What the burst owes every later closing read.
+    owes: &'a Owed,
     by: Option<Unsettled>,
     owed: PathSet,
 }
 
 impl<'a> Sort<'a> {
-    fn new(diff: &'a Diff, base: &'a Path, heard: [&'a Named; 2]) -> Self {
+    fn new(diff: &'a Diff, base: &'a Path, heard: [&'a Named; 2], owes: &'a Owed) -> Self {
         Self {
             base,
-            heard,
+            listings: keyed(heard, |named| &named.listings, base),
+            files: keyed(heard, |named| &named.files, base),
+            gone: keyed(heard, |named| &named.gone, base),
             deleted: directories(&diff.deleted),
             created: directories(&diff.created),
             moved: diff
@@ -767,64 +757,92 @@ impl<'a> Sort<'a> {
                 .filter(|rename| rename.to.kind == EntryKind::Dir)
                 .map(|rename| (rename.to.segment.as_str(), rename.from.segment.as_str()))
                 .collect(),
+            owes,
             by: None,
             owed: PathSet::new(),
         }
     }
 
+    /// Each difference of `diff` in the classes `proof` holds, sorted, until a surprise settles the
+    /// sort ([`Self::surprise`]).
+    fn differences(
+        &mut self, diff: &'a Diff, prior: &TreeSnapshot, answer: &TreeSnapshot, proof: ClassSet,
+    ) -> ControlFlow<()> {
+        if proof.contains(ClassSet::STRUCTURE) {
+            diff.deleted.iter().try_for_each(|entry| self.departed(&entry.segment))?;
+            diff.created.iter().try_for_each(|entry| self.first_seen(&entry.segment))?;
+            diff.renamed
+                .iter()
+                .try_for_each(|rename| self.renamed(&rename.from.segment, &rename.to.segment))?;
+        }
+        if proof.contains(ClassSet::CONTENT) {
+            diff.renamed
+                .iter()
+                .filter(|rename| {
+                    leaf_moved(prior, answer, &rename.from.segment, &rename.to.segment)
+                })
+                .try_for_each(|rename| self.rewritten(&rename.from.segment, &rename.to.segment))?;
+            diff.modified.iter().try_for_each(|entry| self.modified(&entry.segment))?;
+        }
+        ControlFlow::Continue(())
+    }
+
     /// A known entry gone, unless it went with its directory: its own departure, or an event at its
     /// directory, announces it.
-    fn departed(&mut self, rel: &str) {
+    fn departed(&mut self, rel: &str) -> ControlFlow<()> {
         if !under(&self.deleted, rel) && !self.gone(rel) && !self.listing(parent(rel)) {
-            self.surprise(self.at(parent(rel).unwrap_or_default()));
+            return self.surprise(parent(rel).unwrap_or_default());
         }
+        ControlFlow::Continue(())
     }
 
     /// An entry for the first time, unless it came with its directory: an event at its directory,
     /// or a departure at its own name whose object another replaced, announces it.
-    fn first_seen(&mut self, rel: &str) {
+    fn first_seen(&mut self, rel: &str) -> ControlFlow<()> {
         if under(&self.created, rel) {
-            return;
+            return ControlFlow::Continue(());
         }
         if self.listing(parent(rel)) || self.gone(rel) {
             self.by.get_or_insert(Unsettled::Event);
+            ControlFlow::Continue(())
         } else {
-            self.surprise(self.at(parent(rel).unwrap_or_default()));
+            self.surprise(parent(rel).unwrap_or_default())
         }
     }
 
     /// A known entry under another name, unless it moved with its directory: its own departure
     /// announces it, and otherwise an event at the directory it left and one at the directory it
     /// joined — where that came with it, nothing could have.
-    fn renamed(&mut self, from: &str, to: &str) {
+    fn renamed(&mut self, from: &str, to: &str) -> ControlFlow<()> {
         if self.carried(from, to) || self.gone(from) {
-            return;
+            return ControlFlow::Continue(());
         }
         if !self.listing(parent(from)) {
-            self.surprise(self.at(parent(from).unwrap_or_default()));
+            self.surprise(parent(from).unwrap_or_default())?;
         }
         if !under(&self.created, to) && !self.listing(parent(to)) {
-            self.surprise(self.at(parent(to).unwrap_or_default()));
+            self.surprise(parent(to).unwrap_or_default())?;
         }
+        ControlFlow::Continue(())
     }
 
     /// A renamed file whose bytes moved too: an event at the file, at either name, announces it.
-    fn rewritten(&mut self, from: &str, to: &str) {
-        if !self.heard(|named| &named.files, &self.at(from))
-            && !self.heard(|named| &named.files, &self.at(to))
-        {
-            self.surprise(self.at(to));
+    fn rewritten(&mut self, from: &str, to: &str) -> ControlFlow<()> {
+        if !self.files.contains(from) && !self.files.contains(to) {
+            return self.surprise(to);
         }
+        ControlFlow::Continue(())
     }
 
     /// A known file whose bytes moved: an event at it announces it; a departure at its name says
     /// another object took the number, seen for the first time.
-    fn modified(&mut self, rel: &str) {
+    fn modified(&mut self, rel: &str) -> ControlFlow<()> {
         if self.gone(rel) {
             self.by.get_or_insert(Unsettled::Event);
-        } else if !self.heard(|named| &named.files, &self.at(rel)) {
-            self.surprise(self.at(rel));
+        } else if !self.files.contains(rel) {
+            return self.surprise(rel);
         }
+        ControlFlow::Continue(())
     }
 
     /// Whether the entry renamed `from` → `to` moved with a directory the diff renamed, under its
@@ -839,35 +857,52 @@ impl<'a> Sort<'a> {
     /// Whether an event at the directory `dir` (`None`: `base`) was heard, under its path or under
     /// its old one.
     fn listing(&self, dir: Option<&str>) -> bool {
-        let at = |rel: &str| self.heard(|named| &named.listings, &self.at(rel));
         let dir = dir.unwrap_or_default();
-        at(dir) || self.moved.get(dir).is_some_and(|old| at(old))
+        self.listings.contains(dir)
+            || self.moved.get(dir).is_some_and(|old| self.listings.contains(old))
     }
 
     /// Whether the entry at `rel` was heard to leave its name, under its path or under the old path
     /// of its directory.
     fn gone(&self, rel: &str) -> bool {
-        let at = |path: &Path| self.heard(|named| &named.gone, path);
-        at(&self.at(rel))
+        self.gone.contains(rel)
             || parent(rel)
                 .and_then(|dir| self.moved.get(dir))
-                .is_some_and(|old| at(&self.at(old).join(name(rel))))
-    }
-
-    fn heard(&self, said: impl Fn(&Named) -> &PathSet, path: &Path) -> bool {
-        self.heard.iter().any(|named| said(named).contains(path))
+                .is_some_and(|old| self.gone.contains(format!("{old}/{}", name(rel)).as_str()))
     }
 
     /// The path of `rel` under `base`; the empty `rel` is `base` itself (a file anchor's own leaf).
-    fn at(&self, rel: &str) -> PathBuf {
-        if rel.is_empty() { self.base.to_path_buf() } else { self.base.join(rel) }
+    fn at(&self, rel: &str) -> Arc<Path> {
+        if rel.is_empty() { Arc::from(self.base) } else { Arc::from(self.base.join(rel)) }
     }
 
-    /// A difference nothing announced: the window reopens by a surprise, and `owed` is read again.
-    fn surprise(&mut self, owed: PathBuf) {
+    /// A difference nothing announced: the window reopens by a surprise, and `rel` is owed a read.
+    /// A burst that owes the whole subtree reads it anyway, so nothing is owed, and the sort is
+    /// settled: no difference after a surprise can move it.
+    fn surprise(&mut self, rel: &str) -> ControlFlow<()> {
         self.by = Some(Unsettled::Surprise);
-        self.owed.insert(Arc::from(owed));
+        match self.owes {
+            Owed::Paths(_) => {
+                let owed = self.at(rel);
+                self.owed.insert(owed);
+                ControlFlow::Continue(())
+            }
+            Owed::Whole => ControlFlow::Break(()),
+        }
     }
+}
+
+/// The paths of `heard` that `said` holds under `base`, each by the key the diff gives its entry:
+/// its path relative to `base`, the empty one `base` itself. A path outside `base` keys no entry,
+/// nor one that is not UTF-8, as every key is.
+fn keyed<'a>(
+    heard: [&'a Named; 2], said: fn(&Named) -> &PathSet, base: &Path,
+) -> BTreeSet<&'a str> {
+    heard
+        .into_iter()
+        .flat_map(|named| said(named).iter())
+        .filter_map(|path| path.strip_prefix(base).ok()?.to_str())
+        .collect()
 }
 
 /// The directories among `entries`, by relative path.
@@ -1913,7 +1948,7 @@ mod tests {
     /// [`super::reopens`]' table, row by row, over the diffs `diff_dir_pair` makes of two listings
     /// of `/w`.
     mod reopens {
-        use super::super::{Named, Noted, Reopened, Unsettled, reopens};
+        use super::super::{Named, Noted, Owed, Reopened, Unsettled, reopens};
         use crate::diff::Diff;
         use crate::fs_id::FsIdentity;
         use crate::snapshot::EntryKind;
@@ -1958,10 +1993,10 @@ mod tests {
         }
 
         /// What `reopens` makes of `/w` read as `prior` and then as `answer`, the walk told `told`,
-        /// on a shape whose proof holds `proof`.
+        /// on a shape whose proof holds `proof`, of a burst that owes `owed`.
         fn sorted_on(
-            proof: ClassSet, prior: &[(&str, ChildEntry)], answer: &[(&str, ChildEntry)],
-            told: impl IntoIterator<Item = Noted>,
+            proof: ClassSet, owed: &Owed, prior: &[(&str, ChildEntry)],
+            answer: &[(&str, ChildEntry)], told: impl IntoIterator<Item = Noted>,
         ) -> Option<Reopened> {
             let (prior, answer) = (listing(1, prior), listing(1, answer));
             let diff = diff_dir_pair(&prior, &answer);
@@ -1975,6 +2010,7 @@ mod tests {
                 Some(&TreeSnapshot::Dir(prior)),
                 &TreeSnapshot::Dir(answer),
                 [&heard, &Named::default()],
+                owed,
                 proof,
             )
         }
@@ -1983,7 +2019,7 @@ mod tests {
             prior: &[(&str, ChildEntry)], answer: &[(&str, ChildEntry)],
             told: impl IntoIterator<Item = Noted>,
         ) -> Option<Reopened> {
-            sorted_on(ClassSet::SUBTREE_CHANGES, prior, answer, told)
+            sorted_on(ClassSet::SUBTREE_CHANGES, &Owed::default(), prior, answer, told)
         }
 
         fn by_an_event() -> Reopened {
@@ -2162,8 +2198,24 @@ mod tests {
         #[test]
         fn a_match_sets_proof_holds_no_files_bytes() {
             let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
-            assert_eq!(sorted_on(ClassSet::MEMBERSHIP_CHANGES, &before, &after, []), None);
+            assert_eq!(
+                sorted_on(ClassSet::MEMBERSHIP_CHANGES, &Owed::default(), &before, &after, []),
+                None
+            );
             assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&["f"])));
+        }
+
+        /// A burst that owes the whole subtree reads every entry at each close: what nothing
+        /// announced reopens its window by a surprise and is owed nothing more, where a burst owing
+        /// paths owes each.
+        #[test]
+        fn a_burst_owing_the_whole_subtree_is_owed_no_path() {
+            let before = [("f", file(2, 1)), ("g", file(3, 1))];
+            let after = [("f", file(2, 2)), ("g", file(3, 2))];
+            let owing =
+                |owed: &Owed| sorted_on(ClassSet::SUBTREE_CHANGES, owed, &before, &after, []);
+            assert_eq!(owing(&Owed::default()), Some(by_a_surprise(&["f", "g"])));
+            assert_eq!(owing(&Owed::Whole), Some(by_a_surprise(&[])));
         }
 
         /// Over no view every entry is seen for the first time and none could have been announced:
@@ -2178,6 +2230,7 @@ mod tests {
                     None,
                     &TreeSnapshot::Dir(answer),
                     [&Named::default(), &Named::default()],
+                    &Owed::default(),
                     ClassSet::SUBTREE_CHANGES,
                 )
             };

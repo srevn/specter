@@ -518,9 +518,9 @@ impl Engine {
     }
 
     /// What `committed`, the answer of `profile_id`'s walk rooted at `target`, reopens the burst's
-    /// window for ([`reopens`]), against what the walk covered and what was noted while it ran.
-    /// Nothing where the burst owes no proof ([`Self::owes_proof_from`]), and nothing past its fire:
-    /// a rebase's cut proves nothing.
+    /// window for ([`reopens`]), against what the walk covered, what was noted while it ran and what
+    /// the burst owes. Nothing where the burst owes no proof ([`Self::owes_proof_from`]), and nothing
+    /// past its fire: a rebase's cut proves nothing.
     fn reopened(
         &self, profile_id: ProfileId, target: ResourceId, committed: &Committed,
     ) -> Option<Reopened> {
@@ -541,6 +541,7 @@ impl Engine {
             committed.prior.as_ref(),
             &committed.answer,
             [covers, &pre.named],
+            &pre.owed,
             p.config().quiescence_witness_classes(),
         )
     }
