@@ -186,7 +186,7 @@ fn e11_a_write_between_the_walks_read_and_the_watch_structure_only() {
         "
         4 idle
         4006 #1 held {new.bin=2} diff c:[new.bin]
-        5310 idle
+        4308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -371,9 +371,9 @@ fn a_touch_of_a_watched_file_under_metadata() {
         "
         4 idle
         3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        4308 idle
+        3306 idle
         8004 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
-        9308 idle
+        8306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -411,7 +411,7 @@ fn a_chmod_of_a_watched_file_under_metadata() {
         "
         4 idle
         3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        4308 idle
+        3306 idle
         8004 idle
         end: idle; view = disk; reference = disk
         ",
@@ -449,7 +449,7 @@ fn a_mapping_of_a_watched_file_under_metadata() {
         "
         4 idle
         3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -516,7 +516,7 @@ fn a_chmod_of_the_watched_directory_under_metadata() {
         "
         4 idle
         3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );

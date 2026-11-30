@@ -94,7 +94,7 @@ fn a06_a_file_created_and_filled_structure_only() {
         "
         4 idle
         8014 #1 held {newfile.bin=30} diff c:[newfile.bin]
-        9318 idle
+        8316 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -113,7 +113,7 @@ fn a06_a_directory_created_and_filled_structure_only() {
             "
             4 idle
             8904 #1 held {d/{f00..f29=10}} diff c:[d,d/f00..d/f29]
-            10208 idle
+            9206 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -228,7 +228,7 @@ fn a09_a_delete_structure_only() {
         "
         4 idle
         3004 #1 held {} diff d:[victim.txt]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -260,7 +260,7 @@ fn a10_a_create_inside_the_verifying_walk_structure_only() {
         "
         4 idle
         3004 #1 held {a=1 b=1} diff c:[a,b]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -273,7 +273,7 @@ fn a11_a_single_create_structure_only() {
         "
         4 idle
         3004 #1 held {x=1} diff c:[x]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -309,8 +309,9 @@ fn a13_a_writer_past_max_settle_structure_only() {
             "
             4 idle
             5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
-            9304 idle
-            end: idle; view = disk; reference = disk
+            5304 idle
+            end: idle; disk {big.bin=35 trigger.txt=1}; view {big.bin=22 trigger.txt=1}; reference \
+            {big.bin=22 trigger.txt=1}
             ",
         );
 }
@@ -366,7 +367,7 @@ fn a15_an_agreeing_answer_at_the_deadline_structure_only() {
             "
             4 idle
             9002 #1 forced held {big.bin=30 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
-            10306 idle
+            9304 idle
             end: idle; view = disk; reference = disk
             ",
         );

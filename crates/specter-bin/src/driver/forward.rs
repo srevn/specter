@@ -434,27 +434,12 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             "pre-fire burst deadline reached while a read that found a change no event announced \
              held the window open; fired against the freshest read anyway",
         ),
-        Diagnostic::RebaseCeilingForced { profile, intent, observed_change } => {
-            if *observed_change {
-                tracing::warn!(
-                    ?profile,
-                    ?intent,
-                    "post-fire rebase ceiling reached AND the hash channel observed concrete \
-                     change (prior ≠ response) at the last sample; pinned the freshest \
-                     observation as baseline anyway (post-command tree visibly moving when \
-                     the ceiling expired)",
-                );
-            } else {
-                tracing::warn!(
-                    ?profile,
-                    ?intent,
-                    "post-fire rebase ceiling reached without the hash channel confirming \
-                     quiescence (samples agreed at the last read, the ceiling forced the \
-                     first sample, or the channel was inactive); pinned the freshest \
-                     observation as baseline and finished the burst",
-                );
-            }
-        }
+        Diagnostic::RebaseCeilingForced { profile, intent, .. } => tracing::warn!(
+            ?profile,
+            ?intent,
+            "post-fire rebase ceiling reached; pinned the read taken at the ceiling as baseline \
+             and finished the burst",
+        ),
         Diagnostic::RebaseCeilingUnreadable { profile, first_unread, intent } => tracing::warn!(
             ?profile,
             ?intent,

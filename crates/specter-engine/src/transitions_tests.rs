@@ -4026,8 +4026,8 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
     );
 }
 
-/// (Rebase, Transient, `!forced`). FD pressure on a rebase loops back through `Rebasing → Settling`
-/// — the post-fire mirror of the Undischarged Retry — bounded by the already-armed `RebaseCeiling`.
+/// (Rebase, Transient, `!forced`). FD pressure on a rebase loops back through `Rebasing → Settling`,
+/// as a rebase that could not read does, bounded by the already-armed `RebaseCeiling`.
 #[test]
 fn rebase_transient_not_forced_settles() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -4364,10 +4364,9 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
         .pending_probe_for(pid)
         .expect("rebase probe in flight after EffectComplete drove Awaiting → Rebasing");
 
-    // Fold the first rebase response to Retry (Undischarged + !terminal walker refusal) so the burst
-    // enters the spacing Settling window — the only post-fire Settling entry. `now_a` is the
-    // Retry-response instant: `last_event_time` and the PostFireSettle timer are set here, scheduled
-    // at `now_a + SETTLE`.
+    // Answer the first rebase unread (a walker refusal) so the burst enters the Settling wait — the
+    // only post-fire Settling entry. `now_a` is the unread response's instant: `last_event_time`
+    // and the PostFireSettle timer are set here, scheduled at `now_a + SETTLE`.
     let now_a = now + SETTLE * 3;
     let unread: std::sync::Arc<std::path::Path> =
         std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
@@ -4386,7 +4385,7 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
     let settle_timer_1 = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
             PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => panic!("Retry must loop into Settling; got {other:?}"),
+            other => panic!("an unread rebase must wait in Settling; got {other:?}"),
         },
         other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
     };
@@ -4476,21 +4475,19 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A `Retry` rebase response loops back through `transition_to_settling` (no commit), the next
-/// `PostFireSettle` expiry re-enters `Rebasing` with a fresh probe, and a follow-up `Authoritative`
-/// response commits and finishes — the only surviving post-fire loop. Pairs with
-/// `rebase_retry_does_not_poison_current` (which pins the first loop-back); this test pins the
-/// COMPLETE retry path: loop entry → settle expiry → re-Rebasing → Authoritative commit. The `Retry`
-/// verdict has two origins — channel disagreement and walker refusal with `terminal: false` — that
-/// share this dispatcher arm; the test exercises the walker-refusal origin.
+/// A rebase response the walker could not fully read waits through `transition_to_settling` (no
+/// commit), the next `PostFireSettle` expiry re-enters `Rebasing` with a fresh probe, and a follow-up
+/// fully read response commits and finishes — the only post-fire loop. Pairs with
+/// `rebase_unread_does_not_poison_current` (which pins the first loop-back); this test pins the
+/// COMPLETE path: loop entry → settle expiry → re-Rebasing → commit.
 #[test]
-fn post_fire_retry_loops_via_settling() {
+fn post_fire_unread_loops_via_settling() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
 
-    // First Rebasing response: Undischarged + !terminal authority folds to Retry → Settling. No
-    // commit; the baseline must not move.
+    // First Rebasing response: unread, the ceiling not reached → Settling. No commit; the baseline
+    // must not move.
     let unread: std::sync::Arc<std::path::Path> =
         std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
     let degraded = dir_tree_snap(vec![("ghost", EntryKind::File, 9)]);
@@ -4509,14 +4506,14 @@ fn post_fire_retry_loops_via_settling() {
     let retry_settle_id = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
             PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => panic!("Retry must loop into Settling; got {other:?}"),
+            other => panic!("an unread rebase must wait in Settling; got {other:?}"),
         },
         other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
     };
     assert_eq!(
         baseline_hash(&e, pid),
         baseline_before,
-        "Retry must not commit — baseline stays put",
+        "an unread rebase must not commit — baseline stays put",
     );
 
     // PostFireSettle expiry past the settle window: Settling → Rebasing with a fresh probe (different
@@ -4533,10 +4530,10 @@ fn post_fire_retry_loops_via_settling() {
             ProbeOp::Probe { request } => Some(request.correlation()),
             ProbeOp::Cancel { .. } => None,
         })
-        .expect("retry mints a fresh Rebasing probe correlation");
+        .expect("the next read mints a fresh Rebasing probe correlation");
     assert_ne!(
         retry_corr, rebase_corr,
-        "retry's correlation is fresh (the loop-back disarmed before re-emitting)",
+        "the next read's correlation is fresh (the loop-back disarmed before re-emitting)",
     );
     assert!(
         matches!(
@@ -4546,10 +4543,11 @@ fn post_fire_retry_loops_via_settling() {
                 _,
             ),
         ),
-        "retry transitioned Settling → Rebasing",
+        "the next read transitioned Settling → Rebasing",
     );
 
-    // Authoritative on the retry: commit + finish. The baseline now moves to the fresh snapshot.
+    // A fully read answer to the next read: commit + finish. The baseline moves to the fresh
+    // snapshot.
     let fresh = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -4564,12 +4562,12 @@ fn post_fire_retry_loops_via_settling() {
     );
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Authoritative on the retry commits and finishes the burst",
+        "a fully read next read commits and finishes the burst",
     );
     assert_eq!(
         baseline_hash(&e, pid),
         Some(fresh.dir_hash()),
-        "retry's commit rebases the baseline to the fresh snapshot",
+        "its commit rebases the baseline to the fresh snapshot",
     );
 }
 
@@ -4699,8 +4697,8 @@ fn current_hash(e: &Engine, pid: specter_core::ProfileId) -> Option<u128> {
     e.profiles.get(pid).unwrap().current().map(|s| s.hash())
 }
 
-/// `Authoritative`, ceiling not reached: an `Stable(StableReason::Natural)` rebase response commits
-/// the snapshot, rebases the baseline, and finishes — no loop, no settle-spaced sample.
+/// A rebase that read all it was sent for, its ceiling not reached, commits the snapshot, rebases
+/// the baseline, and finishes — no loop, no second read.
 #[test]
 fn rebase_authoritative_commits_baseline_and_finishes() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -4721,26 +4719,26 @@ fn rebase_authoritative_commits_baseline_and_finishes() {
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Authoritative + !forced is the natural fire arm — finish to Idle",
+        "a rebase that read concludes — finish to Idle",
     );
     assert_eq!(
         baseline_hash(&e, pid),
         Some(observed.dir_hash()),
-        "Authoritative + !forced commits the snapshot and rebases the baseline",
+        "it commits the snapshot and rebases the baseline",
     );
 }
 
-/// A rebase whose walker could not read a directory it had cause to folds to `Retry` and loops back
-/// through `transition_to_settling`, a settle-spaced sample later: its answer is never committed —
-/// an unread region must not poison `current` — and the baseline stays.
+/// A rebase whose walker could not read a directory it had cause to waits through
+/// `transition_to_settling` and reads again a settle later: its answer is never committed — an unread
+/// region must not poison `current` — and the baseline stays.
 #[test]
-fn rebase_retry_does_not_poison_current() {
+fn rebase_unread_does_not_poison_current() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
     let current_before = current_hash(&e, pid);
 
-    // An unread response — the walk could not read a directory it had cause to — folds to Retry while
+    // An unread response — the walk could not read a directory it had cause to — waits while
     // unforced.
     let unread: std::sync::Arc<std::path::Path> =
         std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
@@ -4760,7 +4758,7 @@ fn rebase_retry_does_not_poison_current() {
     match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => assert!(
             matches!(post.phase, PostFirePhase::Settling { .. }),
-            "Retry loops back through Settling; got {:?}",
+            "an unread rebase waits in Settling; got {:?}",
             post.phase,
         ),
         other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
@@ -4770,12 +4768,11 @@ fn rebase_retry_does_not_poison_current() {
         current_before,
         "an unread answer is not committed — an unread region cannot poison current",
     );
-    assert_eq!(baseline_hash(&e, pid), baseline_before, "Retry never rebases the baseline");
+    assert_eq!(baseline_hash(&e, pid), baseline_before, "an unread rebase never rebases");
 }
 
-/// `Authoritative`, ceiling **reached** (forced=true): the `RebaseCeiling` fired but the walker still
-/// certified. Pin the freshest observation as the new baseline anyway (a deliberate, loud terminal
-/// — not a wedge) and finish.
+/// A rebase that read all it was sent for at its **reached** ceiling (forced=true): pin it as the
+/// new baseline (a deliberate, loud terminal — not a wedge), narrated once, and finish.
 #[test]
 fn rebase_authoritative_at_ceiling_pins_freshest_and_diagnoses() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -4805,33 +4802,37 @@ fn rebase_authoritative_at_ceiling_pins_freshest_and_diagnoses() {
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Authoritative + forced=true is a terminal — the burst finishes",
+        "a fully read rebase at its ceiling is a terminal — the burst finishes",
     );
     assert_eq!(
         baseline_hash(&e, pid),
         Some(freshest.dir_hash()),
-        "Authoritative + forced=true pins the freshest observation as the rebased baseline",
+        "it pins the read taken at the ceiling as the rebased baseline",
     );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::RebaseCeilingForced {
-                profile,
-                intent,
-                observed_change: false,
-            } if *profile == pid && *intent == BurstIntent::Standard,
-        )),
-        "Authoritative + forced=true emits the loud RebaseCeilingForced; the single \
-         sample (prior=None) saw no disagreement ⇒ observed_change=false; got {:?}",
+    let forced = out
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d,
+                Diagnostic::RebaseCeilingForced { profile, intent, observed_change: false }
+                    if *profile == pid && *intent == BurstIntent::Standard,
+            )
+        })
+        .count();
+    assert_eq!(
+        forced, 1,
+        "exactly one RebaseCeilingForced, observed_change false: a rebase compares no samples; \
+         got {:?}",
         out.diagnostics,
     );
 }
 
-/// An `Abandon { first_unread }` rebase response — Undischarged authority with the ceiling
-/// **reached** (forced=true) — refuses to rebase blind. No commit, no rebase — the prior baseline
-/// stays in place — plus the loud `RebaseCeilingUnreadable` carrying `first_unread`.
+/// A rebase the walker still could not fully read at its **reached** ceiling (forced=true) refuses
+/// to rebase blind. No commit, no rebase — the prior baseline stays in place — plus the loud
+/// `RebaseCeilingUnreadable` carrying `first_unread`.
 #[test]
-fn rebase_abandon_refuses_blind_rebase_and_diagnoses() {
+fn rebase_unread_at_its_ceiling_refuses_blind_rebase_and_diagnoses() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
     let baseline_before = baseline_hash(&e, pid);
@@ -4858,12 +4859,12 @@ fn rebase_abandon_refuses_blind_rebase_and_diagnoses() {
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Abandon is a terminal — the burst finishes",
+        "an unread rebase at its ceiling is a terminal — the burst finishes",
     );
     assert_eq!(
         baseline_hash(&e, pid),
         baseline_before,
-        "Abandon never rebases blind — the prior baseline stays in place",
+        "it never rebases blind — the prior baseline stays in place",
     );
     assert!(
         out.diagnostics.iter().any(|d| matches!(
@@ -4873,7 +4874,7 @@ fn rebase_abandon_refuses_blind_rebase_and_diagnoses() {
                     && first_unread.as_ref() == std::path::Path::new("anchor/opaque")
                     && *intent == BurstIntent::Standard,
         )),
-        "Abandon emits RebaseCeilingUnreadable carrying first_unread; got {:?}",
+        "it emits RebaseCeilingUnreadable carrying first_unread; got {:?}",
         out.diagnostics,
     );
 }
@@ -4933,18 +4934,16 @@ fn rebase_ceiling_in_rebasing_is_set_only_inflight_response_applies_terminal() {
 
 /// B4 mirror — `RebaseCeiling` expiry while the burst is in `Settling` (no probe in flight) latches
 /// `forced = true` and drives `Rebasing` in the same step — the post-fire mirror of
-/// `handle_burst_deadline` driving a verify when no Verifying probe is in flight. The
-/// `Stable(StableReason::Forced)` response then commits + emits `RebaseCeilingForced` (the
-/// Undischarged-retry withheld the carrier, so the forced sample sees `prior == None` ⇒
-/// `observed_change == false`).
+/// `handle_burst_deadline` driving a verify when no Verifying probe is in flight. The driven read's
+/// fully read answer then commits and emits `RebaseCeilingForced`.
 #[test]
 fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
 
-    // Loop back through Settling via a Retry response — produced by an Undischarged !forced authority
-    // (the only surviving post-fire loop). The `Stable(Natural)` arm finishes immediately; we need
-    // the burst still alive in Settling to fire the ceiling there.
+    // Loop back through Settling via an unread response, the ceiling not reached (the only post-fire
+    // loop: a fully read one concludes at once); the burst must still be alive in Settling to fire
+    // the ceiling there.
     let unread: std::sync::Arc<std::path::Path> =
         std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
     e.step(
@@ -4966,7 +4965,7 @@ fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
                 _,
             ),
         ),
-        "Retry loops the post-fire burst back through Settling",
+        "an unread rebase waits in Settling",
     );
 
     // Now fire the RebaseCeiling in Settling.
@@ -4999,8 +4998,7 @@ fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
         other => panic!("expected Active(PostFire(Rebasing)); got {other:?}"),
     }
 
-    // That driven probe's `Authoritative` response folds with forced=true to the ceiling-pin
-    // terminal: commit + diagnose + finish.
+    // That driven read answers fully at the reached ceiling: commit + diagnose + finish.
     let freshest = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
     let final_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -5015,12 +5013,12 @@ fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
     );
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Authoritative + forced=true is the rebase-ceiling terminal → Idle",
+        "a fully read rebase at its ceiling is the terminal → Idle",
     );
     assert_eq!(
         baseline_hash(&e, pid),
         Some(freshest.dir_hash()),
-        "Authoritative + forced=true pins the freshest observation",
+        "it pins the read taken at the ceiling",
     );
     assert!(
         final_out.diagnostics.iter().any(|d| matches!(
@@ -5031,40 +5029,23 @@ fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
                 ..
             } if *profile == pid,
         )),
-        "ceiling terminal emits RebaseCeilingForced (observed_change=false — the \
-         Undischarged-retry withheld the carrier, so prior=None); got {:?}",
+        "the ceiling terminal emits RebaseCeilingForced (observed_change=false); got {:?}",
         final_out.diagnostics,
     );
 }
 
-/// Spacing soundness — the reason post-fire `Settling` settle-spaces consecutive rebase samples on
-/// an events-incomplete Profile. A writer whose period exceeds the probe round-trip but is shorter
-/// than `settle` would let two back-to-back `WholeSubtree` reads catch the same transient byte-state
-/// and manufacture a premature `Stable`. The loop instead settle-separates consecutive samples
-/// through `Settling`: a mid-loop change makes sample N+1 differ from sample N ⇒ `Retry` ⇒ keep
-/// looping; only two settle-spaced *equal* samples close `Stable`.
-///
-/// Pins, on a `STRUCTURE`-only Profile (the hash channel is active for the rebase loop): a differing
-/// second sample does NOT prematurely finish, a `Settling` settle-spacer always sits between samples,
-/// and the third equal sample is what closes the loop. The events-reliable rebase path skips the
-/// channel entirely (a single sample fires), so this scenario is reachable only on events-incomplete
-/// masks.
+/// A rebase is a cut of the post-command tree and proves nothing: on a mask whose events cannot
+/// witness quiescence it concludes on its first fully read answer as on any other — that answer is
+/// the baseline, with no `Settling` wait and no second read.
 #[test]
-fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
+fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
     let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
+    let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &dir_tree_snap(vec![]), now);
 
-    // Cold-Seed bypass — a never-fired Profile with `dirty.is_empty()` does not owe a quiescence
-    // proof; one Authoritative sample pins the baseline → Idle even on an events-incomplete mask.
-    let baseline = dir_tree_snap(vec![]);
-    let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
-
-    // Open the post-fire loop. The Standard fire owes the hash channel (structure-only mask,
-    // fire-bearing burst): drive two equal samples to a single `Stable` and Effect. The pre-fire
-    // path is exercised mechanically — the test's claim is the post-fire loop below.
     let fire_snap = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
     let fire_start = seed_done + Duration::from_millis(1);
     let stable_out = crate::testkit::drive_standard_n2_until_stable(
@@ -5075,127 +5056,30 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
         fire_start,
     );
     let effect = &stable_out.effects()[0];
-
-    // EffectComplete → Awaiting → Rebasing directly (probe-first; the rebase loop's natural entry).
-    // `arm_rebase_loop_ceiling` armed `RebaseCeiling` here for the whole loop's bound — well past
-    // the settle windows this test walks through. Sample 1's WholeSubtree probe is already in flight.
-    // The helper advances `at += SETTLE * 2` per sample and fired on the second equal sample, so we
-    // are at `fire_start + SETTLE * 4`.
     let after_fire = fire_start + SETTLE * 4 + Duration::from_millis(1);
     e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
-    let corr1 = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => {
-            assert!(
-                matches!(post.phase, PostFirePhase::Rebasing(_)),
-                "expected Rebasing after EffectComplete::Ok; got {:?}",
-                post.phase,
-            );
-            e.pending_probe_for(pid)
-                .expect("sample 1's rebase probe in flight after EffectComplete drove Rebasing")
-        }
-        other => panic!("expected Active(PostFire) after EffectComplete::Ok; got {other:?}"),
-    };
+    let correlation = e.pending_probe_for(pid).expect("the rebase in flight after EffectComplete");
 
-    // Sample 1: the writer's state at this instant (carrier prior None ⇒ Retry). Committed at its
-    // arrival, it records carrier := hash(A); the response routes through `transition_to_settling`.
-    let a = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
-    let t_s1 = after_fire + SETTLE * 2;
-    e.step(
+    // The command left the tree other than the fire read it.
+    let written = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
+    let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
-            correlation: corr1,
+            correlation,
             outcome: ProbeOutcome::SubtreeProven {
-                snapshot: Arc::clone(&a),
+                snapshot: Arc::clone(&written),
                 authority: ProofAuthority::Authoritative,
             },
         }),
-        t_s1,
+        after_fire + SETTLE,
     );
-    let settle1 = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => panic!("sample 1 must settle-space before sample 2; got {other:?}"),
-        },
-        other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
-    };
 
-    // PostFireSettle expiry → Rebasing for sample 2.
-    let rearm1 = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::PostFireSettle, id: settle1 },
-        t_s1 + SETTLE,
-    );
-    let corr2 = rearm1
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("PostFireSettle re-arms Rebasing #2");
-
-    // Sample 2, settle-spaced: the slow writer advanced, so this read differs (B ≠ A). carrier prior
-    // hash(A) ≠ hash(B) ⇒ Retry — NOT a premature Stable just because it is the "second" sample.
-    let b = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("more", EntryKind::File, 2)]);
-    let t_s2 = t_s1 + SETTLE * 2;
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr2,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: Arc::clone(&b),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t_s2,
-    );
-    let settle2 = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => panic!(
-                "a differing settle-spaced sample must NOT prematurely Stable — keep looping; got {other:?}",
-            ),
-        },
-        other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
-    };
-
-    // PostFireSettle expiry → Rebasing for sample 3.
-    let rearm2 = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::PostFireSettle, id: settle2 },
-        t_s2 + SETTLE,
-    );
-    let corr3 = rearm2
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("PostFireSettle re-arms Rebasing #3");
-
-    // Sample 3, settle-spaced: the writer has now quiesced (== B). carrier prior hash(B) == hash(B)
-    // ⇒ Stable ⇒ rebase + finish. Two settle-spaced *equal* samples close the loop — never a
-    // sub-settle coincidence.
-    let t_s3 = t_s2 + SETTLE * 2;
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr3,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: Arc::clone(&b),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t_s3,
-    );
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "two settle-spaced equal samples (B, B) finally close Stable → Idle",
+        "the first fully read rebase concludes the burst",
     );
-    assert_eq!(
-        baseline_hash(&e, pid),
-        Some(b.dir_hash()),
-        "the natural Stable terminal rebases the baseline to the freshest equal sample",
-    );
+    assert_eq!(baseline_hash(&e, pid), Some(written.dir_hash()), "that answer is the baseline");
+    assert!(out.probe_ops().is_empty(), "no second read: {:?}", out.probe_ops());
 }
 
 /// The strong-signal pre-fire ceiling diagnostic: `QuiescenceCeilingForcedDespiteChange` is written
@@ -5304,154 +5188,6 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
         "a surprise at the reached deadline ⇒ strong-signal pre-fire ceiling diagnostic; got {:?}",
         s2_out.diagnostics,
     );
-}
-
-/// U2 — the post-fire forced-ceiling diagnostic carries the carrier's disagreement bit in
-/// `observed_change`, end to end. Drives a structure-only Profile through the post-fire loop until
-/// the `RebaseCeiling` forces a commit, then varies only the second (forced) sample relative to the
-/// carried first sample:
-///
-/// - second sample DIFFERS ⇒ its commit reopened by a surprise, at the reached ceiling ⇒
-///   `RebaseCeilingForced { observed_change: true }` (the strong "tree visibly still moving at
-///   ceiling expiry" signal).
-/// - second sample EQUALS the first ⇒ its commit reopened nothing, at the reached ceiling ⇒
-///   `RebaseCeilingForced { observed_change: false }` — the same-step race the ceiling resolves:
-///   the samples agreed, which settles the loop anyway, but the read was the ceiling's, so the settle
-///   is narrated forced.
-///
-/// Exactly one `RebaseCeilingForced` per forced rebase either way; only the bit varies. The
-/// equal-sample (`prior == response`) arm is the path no other end-to-end test exercises — the case
-/// the retired `RebaseCeilingStillChanging` name libeled.
-#[test]
-fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
-    let first = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
-    let distinct = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
-    assert_ne!(
-        first.dir_hash(),
-        distinct.dir_hash(),
-        "the disagreement arm needs a distinct second-sample hash",
-    );
-
-    for (second, expected_observed_change) in
-        [(Arc::clone(&distinct), true), (Arc::clone(&first), false)]
-    {
-        let mut e = Engine::new();
-        let r = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(r, ResourceKind::Dir);
-        let now = Instant::now();
-        let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-        let baseline = dir_tree_snap(vec![]);
-        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
-
-        // Fire the Standard burst (events-incomplete pre-fire: N=2 with two equal samples) →
-        // EffectComplete → Awaiting → Rebasing directly (probe-first; rebase probe in flight;
-        // RebaseCeiling armed at the natural Awaiting→Rebasing entry).
-        let fire_snap = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
-        let fire_start = seed_done + Duration::from_millis(1);
-        let stable_out = crate::testkit::drive_standard_n2_until_stable(
-            &mut e,
-            pid,
-            r,
-            &[Arc::clone(&fire_snap), Arc::clone(&fire_snap)],
-            fire_start,
-        );
-        let effect = &stable_out.effects()[0];
-        let after_fire = fire_start + SETTLE * 4 + Duration::from_millis(1);
-        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
-        let corr1 = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => {
-                assert!(
-                    matches!(post.phase, PostFirePhase::Rebasing(_)),
-                    "expected Rebasing after EffectComplete::Ok; got {:?}",
-                    post.phase,
-                );
-                e.pending_probe_for(pid)
-                    .expect("sample 1's rebase probe in flight after EffectComplete drove Rebasing")
-            }
-            other => panic!("expected Active(PostFire); got {other:?}"),
-        };
-
-        // Sample 1 in Rebasing: `first` ⇒ carrier prior=None ⇒ Retry ⇒ transition_to_settling
-        // (carrier := hash(first)).
-        let t_s1 = after_fire + SETTLE * 2;
-        let s1_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr1,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&first),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            t_s1,
-        );
-        assert!(
-            s1_out.diagnostics.iter().all(|d| !matches!(d, Diagnostic::RebaseCeilingForced { .. })),
-            "Sample 1 (Retry + ceiling not yet reached) emits no rebase ceiling \
-             diagnostic; got {:?}",
-            s1_out.diagnostics,
-        );
-
-        // Fire the RebaseCeiling mid-Settling: `reach_rebase_loop_ceiling` latches
-        // `CeilingState::Reached`; `handle_rebase_ceiling` drives Rebasing (Settling phase: no probe
-        // in flight).
-        let ceiling = rebase_ceiling_timer(&e, pid);
-        let ceiling_out = e.step(
-            Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-            t_s1 + Duration::from_millis(1),
-        );
-        let corr2 = ceiling_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request.correlation()),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("RebaseCeiling in Settling drives a fresh forced Rebasing probe");
-
-        // Sample 2 (forced): carrier prior=Some(hash(first)), response=hash(second). `second ==
-        // first` ⇒ p == response ⇒ nothing reopened; `second != first` ⇒ a surprise.
-        let s2_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr2,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&second),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            t_s1 + Duration::from_millis(2),
-        );
-
-        assert!(
-            matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-            "Stable(Forced) is the rebase-ceiling terminal → Idle",
-        );
-        assert_eq!(
-            baseline_hash(&e, pid),
-            Some(second.dir_hash()),
-            "Stable(Forced) pins the freshest observation as the rebased baseline",
-        );
-        let forced: Vec<bool> = s2_out
-            .diagnostics
-            .iter()
-            .filter_map(|d| match d {
-                Diagnostic::RebaseCeilingForced { profile, intent, observed_change }
-                    if *profile == pid && *intent == BurstIntent::Standard =>
-                {
-                    Some(*observed_change)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            forced,
-            vec![expected_observed_change],
-            "exactly one RebaseCeilingForced per forced rebase; observed_change carries \
-             the carrier-disagreement bit; got {:?}",
-            s2_out.diagnostics,
-        );
-    }
 }
 
 /// The mask-blindspot upgrade at the pre-fire deadline: a touch-storm under `events = STRUCTURE`.
@@ -5670,138 +5406,6 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
     );
 }
 
-/// The post-fire mirror of the mask-blindspot upgrade: the rebase loop's own `retry_streak`
-/// (incremented at every `Rebasing → Settling` loop-back, fresh across the fire boundary) reaches
-/// the floor with every window event-silent, and the `RebaseCeiling` terminal's disagreement then
-/// emits `ChangeOutsideEventMask` **instead of** `RebaseCeilingForced`. The commit semantics are
-/// unchanged: the freshest observation is still pinned as the rebased baseline.
-#[test]
-fn post_fire_forced_ceiling_after_retry_streak_emits_mask_hint() {
-    let floor = crate::transitions::CHANGE_OUTSIDE_MASK_RETRY_FLOOR;
-    let mut e = Engine::new();
-    let r = e.tree.ensure_root("anchor", ResourceRole::User);
-    e.tree.set_kind(r, ResourceKind::Dir);
-    let now = Instant::now();
-    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-    let baseline = dir_tree_snap(vec![]);
-    let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
-
-    // Fire a Standard burst, complete its Effect → Rebasing probe-first.
-    let fire_snap = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
-    let fire_start = seed_done + Duration::from_millis(1);
-    let stable_out = crate::testkit::drive_standard_n2_until_stable(
-        &mut e,
-        pid,
-        r,
-        &[Arc::clone(&fire_snap), Arc::clone(&fire_snap)],
-        fire_start,
-    );
-    let effect = &stable_out.effects()[0];
-    let mut at = fire_start + SETTLE * 4 + Duration::from_millis(1);
-    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), at);
-
-    // One priming loop-back plus `floor` disagreement loop-backs: each Rebasing sample hashes
-    // differently from the carrier's prior, looping back to Settling; the settle expiry re-arms
-    // Rebasing for the next sample. The first round's `prior = None` reopens as an event does
-    // (`observed_motion: false`) and holds the streak; each subsequent round's concrete disagreement
-    // bumps it. No FsEvent is absorbed anywhere: the streak never resets.
-    for round in 0..=floor {
-        let corr = e.pending_probe_for(pid).expect("Rebasing probe in flight each round");
-        let sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(round) + 2)]);
-        at += SETTLE * 2;
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: sample,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            at,
-        );
-        assert!(
-            out.diagnostics.iter().all(|d| !matches!(d, Diagnostic::RebaseCeilingForced { .. })),
-            "round {round}: Retry before the ceiling emits no forced diagnostic",
-        );
-        // Settling → Rebasing for the next sample — except after the last round, where the ceiling
-        // (not the settle timer) drives the terminal probe below.
-        if round < floor {
-            let settle_id = match e.profiles.get(pid).unwrap().state() {
-                ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-                    PostFirePhase::Settling { settle_timer } => *settle_timer,
-                    other => panic!("expected Settling after Retry; got {other:?}"),
-                },
-                other => panic!("expected Active(PostFire); got {other:?}"),
-            };
-            at += SETTLE;
-            e.step(
-                Input::TimerExpired {
-                    profile: pid,
-                    kind: TimerKind::PostFireSettle,
-                    id: settle_id,
-                },
-                at,
-            );
-        }
-    }
-
-    // RebaseCeiling mid-Settling: latch the forced terminal + drive the final Rebasing probe.
-    let ceiling = rebase_ceiling_timer(&e, pid);
-    at += Duration::from_millis(1);
-    let ceiling_out = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-        at,
-    );
-    let corr_forced = ceiling_out
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("RebaseCeiling in Settling drives a fresh forced Rebasing probe");
-
-    // The forced sample still disagrees — a moved hash at `retry_streak == floor` selects the hint
-    // over the generic RebaseCeilingForced.
-    let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(floor) + 3)]);
-    let s_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr_forced,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: Arc::clone(&final_sample),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        at + Duration::from_millis(1),
-    );
-
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "the forced terminal still finishes the burst to Idle",
-    );
-    assert_eq!(
-        baseline_hash(&e, pid),
-        Some(final_sample.dir_hash()),
-        "the hint changes the diagnostic, never the freshest-observation pin",
-    );
-    assert!(
-        s_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::ChangeOutsideEventMask { profile, intent, retries }
-                if *profile == pid && *intent == BurstIntent::Standard && *retries == floor,
-        )),
-        "post-fire streak at the floor upgrades the forced terminal to the mask hint; got {:?}",
-        s_out.diagnostics,
-    );
-    assert!(
-        s_out.diagnostics.iter().all(|d| !matches!(d, Diagnostic::RebaseCeilingForced { .. })),
-        "the hint replaces RebaseCeilingForced, not alongside it; got {:?}",
-        s_out.diagnostics,
-    );
-}
-
 // ---------- rebase_baseline witness clears at every site ----------
 
 /// Construct an `Active(PreFire)` state populated with default empty per-burst sets and the supplied
@@ -5900,12 +5504,12 @@ fn dispatch_rebase_ok_consumes_survival_witness() {
         rebased_hash, witness_hash,
         "test setup: rebased snapshot must differ from the witness",
     );
-    // An `Stable(StableReason::Natural)` rebase verdict is the consume-the-witness arm:
-    // rebase_baseline + finish, over the answer committed at its arrival. (The looping /
-    // ceiling-terminal arms are exercised by the rebase-loop tests.)
+    // A rebase that read is the consume-the-witness arm: rebase_baseline + finish, over the answer
+    // committed at its arrival. (The unread loop and the ceiling's terminals are exercised by the
+    // rebase-loop tests.)
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
-    e.dispatch_rebase_ok(pid, ProofAuthority::Authoritative, None, false, now, &mut out);
+    e.dispatch_rebase_ok(pid, ProofAuthority::Authoritative, false, now, &mut out);
 
     let p = e.profiles.get(pid).expect("Profile lives");
     assert!(p.baseline().is_some(), "rebase settled the grafted current as the new baseline");
@@ -6034,73 +5638,6 @@ fn dispatch_pre_fire_ok_abandon_emits_unreadable_and_finishes() {
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
         "Abandon finishes the burst to Idle",
     );
-}
-
-/// `dispatch_rebase_ok` contract — post-fire `Stable(Forced)` arm. The post-fire forced ceiling
-/// always commits (graft + `rebase_baseline`) AND emits exactly one
-/// [`Diagnostic::RebaseCeilingForced`], carrying the disagreement bit as `observed_change` — loud
-/// on both, because no `Effect` records the forced fallback downstream (the principled asymmetry
-/// with the pre-fire mirror, which stays silent on the quiet path).
-#[test]
-fn dispatch_rebase_ok_stable_forced_emits_exactly_one_ceiling_diagnostic() {
-    for disagreed in [false, true] {
-        let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
-        let _ = e.cancel_all_in_flight_probes();
-
-        let baseline = dir_tree_snap(vec![("seed", EntryKind::File, 1)]);
-        let current = dir_tree_snap(vec![("seed", EntryKind::File, 2)]);
-        enter_active_mode(&mut e, pid, baseline, current);
-        let state = active_post_fire_burst(
-            &mut e,
-            pid,
-            PostFirePhase::Rebasing(ProbeSlot::empty()),
-            BurstIntent::Standard,
-            now,
-        );
-        if let Some(p) = e.profiles.get_mut(pid) {
-            p.transition_state(state);
-        }
-
-        let snap = dir_tree_snap(vec![("seed", EntryKind::File, 7)]);
-        let snap_hash = snap.dir_hash();
-        let mut out = StepOutput::default();
-        e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
-            .expect("the view takes the answer");
-        e.dispatch_rebase_ok(
-            pid,
-            ProofAuthority::Authoritative,
-            disagreed.then_some(Unsettled::Surprise),
-            true,
-            now,
-            &mut out,
-        );
-
-        let forced: Vec<bool> = out
-            .diagnostics
-            .iter()
-            .filter_map(|d| match d {
-                Diagnostic::RebaseCeilingForced { observed_change, .. } => Some(*observed_change),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            forced,
-            vec![disagreed],
-            "disagreed={disagreed}: exactly one RebaseCeilingForced, observed_change \
-             carries the bit; got {:?}",
-            out.diagnostics,
-        );
-        assert_eq!(
-            baseline_hash(&e, pid),
-            Some(snap_hash),
-            "Stable(Forced) commits + rebases the baseline (the prelude \
-             absorbs into the outer Stable(_) arm)",
-        );
-        assert!(
-            matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-            "Stable(Forced) finishes the burst to Idle",
-        );
-    }
 }
 
 #[test]

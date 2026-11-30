@@ -55,15 +55,15 @@ pub enum BurstHelper {
     TransitionToAwaiting,
     /// `Engine::transition_to_rebasing` — Awaiting → Rebasing (natural post-`EffectComplete`
     /// unforced, or gate-deadline-recovery forced) or Settling → Rebasing (settle-expiry or
-    /// ceiling-driven force, out of the HashChannel spacing loop). Rebase-loop ceiling arming lives
-    /// separately on `Engine::arm_rebase_loop_ceiling` (the natural `Awaiting → Rebasing` entry
-    /// only); this helper is single-purpose (mint correlation, clear residual, write phase, emit
-    /// probe).
+    /// ceiling-driven force, out of the wait after a rebase that could not read). Rebase-loop ceiling
+    /// arming lives separately on `Engine::arm_rebase_loop_ceiling` (the natural `Awaiting →
+    /// Rebasing` entry only); this helper is single-purpose (mint correlation, clear residual, write
+    /// phase, emit probe).
     TransitionToRebasing,
-    /// `Engine::transition_to_settling` — post-fire HashChannel re-sample spacing. Reached only from
-    /// the `Rebasing → Settling` retry loop-back (`dispatch_rebase_ok`, a rebase that did not
-    /// settle). The natural rebase entry is probe-first (`Awaiting → Rebasing`), so there is no
-    /// `Awaiting → Settling` advance.
+    /// `Engine::transition_to_settling` — the wait before a rebase that could not read reads again.
+    /// Reached only from the `Rebasing → Settling` loop-back (`dispatch_rebase_ok`,
+    /// `dispatch_rebase_failed`). The natural rebase entry is probe-first (`Awaiting → Rebasing`),
+    /// so there is no `Awaiting → Settling` advance.
     TransitionToSettling,
     /// `Engine::absorb_event_into_fire_tail` — post-fire FsEvent absorb.
     AbsorbEventIntoFireTail,
@@ -417,51 +417,39 @@ pub enum Diagnostic {
     /// change, the dispatch upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak
     /// witnesses a mask blindspot, not a slow writer caught by the deadline.
     QuiescenceCeilingForcedDespiteChange { profile: ProfileId, intent: BurstIntent },
-    /// The post-fire rebase loop reached its `RebaseCeiling` and the engine pinned the freshest
-    /// observation as the new baseline anyway (a bounded terminal, not a wedge), then finished the
-    /// burst. `observed_change` is whether the hash channel observed concrete disagreement (`prior
-    /// != response`) at the last `WholeSubtree` sample:
+    /// The post-fire rebase loop reached its `RebaseCeiling` and the read it took there read all it
+    /// was sent for: the engine pinned it as the new baseline (a bounded terminal, not a wedge),
+    /// then finished the burst. `observed_change` is always `false`: a rebase concludes on its first
+    /// fully read answer and compares no samples.
     ///
-    /// - `true` — the channel was active AND disagreed: the post-command tree was visibly still
-    ///   moving when the ceiling expired (the strong signal).
-    /// - `false` — the ceiling expired without the hash channel observing disagreement. Reachable
-    ///   shapes: settle-spaced reads agreed at the last sample (`prior == response`); the ceiling
-    ///   forced the first sample before a second could confirm (`prior == None` — absence of
-    ///   confirmation, not observed change); or the hash channel was inactive because the Profile's
-    ///   `events_union` already witnesses quiescence ([`crate::Profile::events_witness_quiescence`]).
-    ///
-    /// The post-fire forced arm is always **loud** — every forced rebase emits either this or its
-    /// [`Self::ChangeOutsideEventMask`] upgrade (a `true` bit at the tail of a persistent
-    /// event-silent retry streak), because no `Effect` carries `forced` downstream to record that
-    /// the rebase was a ceiling fallback. This is the principled asymmetry with the pre-fire
-    /// counterpart [`Self::QuiescenceCeilingForcedDespiteChange`], which emits *only* where a read's
-    /// surprise held the window open and stays silent otherwise (there `forced` already rides
-    /// `Effect.forced`). `intent` distinguishes a Standard post-fire rebase from a Seed-drift one,
-    /// exactly as on [`Self::ProbeVanished`] / [`Self::ProbeFailed`].
+    /// The post-fire forced arm is always **loud**, because no `Effect` carries `forced` downstream
+    /// to record that the rebase was a ceiling fallback. This is the principled asymmetry with the
+    /// pre-fire counterpart [`Self::QuiescenceCeilingForcedDespiteChange`], which emits *only* where
+    /// a read's surprise held the window open and stays silent otherwise (there `forced` already
+    /// rides `Effect.forced`). `intent` distinguishes a Standard post-fire rebase from a Seed-drift
+    /// one, exactly as on [`Self::ProbeVanished`] / [`Self::ProbeFailed`].
     RebaseCeilingForced { profile: ProfileId, intent: BurstIntent, observed_change: bool },
     /// The post-fire twin of [`Self::QuiescenceCeilingUnreadable`]: the rebase ceiling fired and
     /// the walk of the post-command tree still could not read a directory it had cause to,
     /// `first_unread` the first. The baseline is never rebased blind: it stays as it was, and the
     /// next burst re-proves the final window.
     RebaseCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
-    /// Both forced-ceiling terminals' mask-blindspot refinement — of
-    /// [`Self::QuiescenceCeilingForcedDespiteChange`] / [`Self::RebaseCeilingForced`] — where
-    /// `retries` consecutive reads found the tree moved with **not one mask-admitted event** between
-    /// them: pre-fire, the commits that reopened the window by a surprise since the burst's last
-    /// event, the forced one among them; post-fire, the rebase samples looped back because their
-    /// hash moved, before a forced one that moved too. Any in-mask event resets the count; a
-    /// transient walker refusal or probe failure observed nothing and holds it. Settle windows the
-    /// events stream swore were quiet kept hashing differently, so the proof object is moving via
-    /// change classes outside the Profile's subscribed `events` mask; the streak is the witness.
-    /// The canonical shape: `events = STRUCTURE` over files written in place (mmap writers, touch
-    /// storms) — mtime folds into `leaf_hash`, so every sample differs while STRUCTURE stays silent.
-    /// The remedy is config-side: widen `events` to the classes that actually move the tree.
+    /// The pre-fire forced terminal's mask-blindspot refinement of
+    /// [`Self::QuiescenceCeilingForcedDespiteChange`], where `retries` consecutive reads found the
+    /// tree moved with **not one mask-admitted event** between them: the commits that reopened the
+    /// window by a surprise since the burst's last event, the forced one among them. Any in-mask
+    /// event resets the count; a transient walker refusal or probe failure observed nothing and holds
+    /// it. Settle windows the events stream swore were quiet kept hashing differently, so the proof
+    /// object is moving via change classes outside the Profile's subscribed `events` mask; the streak
+    /// is the witness. The canonical shape: `events = STRUCTURE` over files written in place (mmap
+    /// writers, touch storms) — mtime folds into `leaf_hash`, so every sample differs while STRUCTURE
+    /// stays silent. The remedy is config-side: widen `events` to the classes that actually move
+    /// the tree.
     ///
-    /// Emitted **instead of** the generic ceiling diagnostic, at both terminals (the pre-fire
-    /// `BurstDeadline` and the post-fire `RebaseCeiling` — `intent` plus the engine's dispatch site
-    /// distinguish them in logs exactly as for the generic pair). Reachable only when the hash
-    /// channel was engaged — an events-incomplete mask is a precondition of both the disagreement
-    /// bit and the channel itself — so an events-reliable Profile can never receive a false hint.
+    /// Emitted **instead of** the generic despite-change diagnostic, at the `BurstDeadline`.
+    /// Reachable only when the hash channel was engaged — an events-incomplete mask is a precondition
+    /// of both the disagreement bit and the channel itself — so an events-reliable Profile can never
+    /// receive a false hint.
     ChangeOutsideEventMask { profile: ProfileId, intent: BurstIntent, retries: u32 },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
     /// and the watcher surfaced the loss-of-trust signal. The engine reseeds every in-scope Profile

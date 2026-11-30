@@ -457,9 +457,9 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
         "the final-window event is absorbed into the residual",
     );
 
-    // The forced walk responds Authoritative (it raced the write — same snapshot). The gate projects
-    // forced = true off `CeilingState::Reached` ⇒ Stable(Forced): the ceiling narrates BEFORE the
-    // exit, then the non-empty residual restarts.
+    // The forced walk reads all it was sent for (it raced the write — same snapshot). The gate
+    // projects forced = true off `CeilingState::Reached`, so the read concludes: the ceiling narrates
+    // BEFORE the exit, then the non-empty residual restarts.
     let t_term = t_gate + Duration::from_millis(5);
     let term_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -1003,11 +1003,11 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
 }
 
 #[test]
-fn fire_cycle_zombie_rebase_retry_short_circuits_to_reap() {
+fn fire_cycle_zombie_rebase_unread_short_circuits_to_reap() {
     // A burst whose last Sub detached mid-tail (`BurstFinish::Reap`) has no consumer for the baseline
-    // its rebase loop would walk to certify. The next Retry-folding response must finish the burst
-    // (and reap the Profile) instead of walking settle-spaced `WholeSubtree` probes to the ceiling
-    // — mirroring `handle_gate_deadline`'s zombie route.
+    // its rebase would settle. The next unread response must finish the burst (and reap the Profile)
+    // instead of walking settle-spaced `WholeSubtree` probes to the ceiling — mirroring
+    // `handle_gate_deadline`'s zombie route.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -1022,7 +1022,7 @@ fn fire_cycle_zombie_rebase_retry_short_circuits_to_reap() {
     let _ = complete_effect_to_rebasing(&mut e, effect, t_rebase);
     let corr = e.pending_probe_for(pid).expect("rebase probe in flight");
 
-    // First refusal (unforced `Undischarged`) folds Retry: the live burst loops to Settling.
+    // First refusal (unforced `Undischarged`): the live burst waits in Settling.
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/opaque"));
     let undischarged = || ProbeOutcome::SubtreeProven {
         snapshot: Arc::clone(&snap),
@@ -1054,7 +1054,7 @@ fn fire_cycle_zombie_rebase_retry_short_circuits_to_reap() {
     );
 
     // The settle expiry drives the already-armed loop once more (Settling → Rebasing probe); the
-    // Retry-folding response then short-circuits: finish + reap in this step, zero further probes.
+    // unread response then short-circuits: finish + reap in this step, zero further probes.
     let t2 = t1 + SETTLE * 2;
     let _ = drain_due(&mut e, t2);
     let corr = e.pending_probe_for(pid).expect("loop probe in flight after the settle expiry");

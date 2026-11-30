@@ -488,7 +488,7 @@ pub enum StateLabel {
     Awaiting,
     /// [`PostFirePhase::Rebasing`] — post-fire baseline-capture probe.
     Rebasing,
-    /// [`PostFirePhase::Settling`] — re-sample spacing wait (the `Rebasing ⇄ Settling` retry loop).
+    /// [`PostFirePhase::Settling`] — the wait before a rebase that could not read reads again.
     Settling,
 }
 
@@ -1610,9 +1610,7 @@ impl Profile {
     }
 
     /// Borrow the post-fire burst payload iff `state == Active(PostFire(_), _)` — the `&self` mirror
-    /// of [`Self::post_fire_burst_mut`], symmetric with [`Self::pre_fire_burst`]. The engine's
-    /// post-fire dispatch reads (the forced-ceiling `retry_streak` consult) route through this
-    /// instead of re-matching `state()` inline.
+    /// of [`Self::post_fire_burst_mut`], symmetric with [`Self::pre_fire_burst`].
     #[must_use]
     pub const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
         match &self.state {
@@ -1988,10 +1986,9 @@ impl Profile {
         self.state.note_effect_completion(correlation)
     }
 
-    /// The single in-life mutator of the pre-fire and post-fire `last_certified_hash` carriers —
-    /// cat-(b) cascade entry, pure delegation through the state machine. The dispatch in
-    /// [`ActiveBurst::advance_certified_sample`] routes to whichever burst variant is live;
-    /// non-Active states fold to `None`.
+    /// The single in-life mutator of the pre-fire `last_certified_hash` carrier — cat-(b) cascade
+    /// entry, pure delegation through the state machine; a post-fire burst and the non-Active states
+    /// fold to `None` ([`ActiveBurst::advance_certified_sample`]).
     ///
     /// **Authoritative-only contract** sits at the caller (the verdict choke in
     /// `certify_probe_response`): only call after extracting a `ProofAuthority::Authoritative`

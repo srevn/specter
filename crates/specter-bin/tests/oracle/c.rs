@@ -29,7 +29,7 @@ fn c02_a_quiet_command_structure_only() {
         "
         4 idle
         3004 #1 held {a=1 trig=1} diff c:[trig]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -55,7 +55,7 @@ fn c03_the_command_makes_a_file_structure_only() {
         "
         4 idle
         3004 #1 held {a=1 trig=1} diff c:[trig]
-        4308 idle
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -113,7 +113,9 @@ fn c05_a_delete_after_the_exit_structure_only() {
             "
             4 idle
             3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
-            5708 idle
+            3306 idle
+            5708 #2 held {trig=1} diff d:[victim.txt]
+            6010 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -125,7 +127,9 @@ fn c05_a_create_half_a_settle_after_the_exit_structure_only() {
         "
         4 idle
         3004 #1 held {a=1 trig=1} diff c:[trig]
-        5808 idle
+        3306 idle
+        5808 #2 held {a=1 trig=1 x=1} diff c:[x]
+        6110 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -201,9 +205,9 @@ fn c07_a_create_the_exits_walk_reads() {
     );
 }
 
-/// The second walk after the exit is emitted at exit + 1002 and reads at exit + 1003.
+/// The delete lands at exit + 1003, after the exit's walk read: it runs.
 #[test]
-fn c07_a_delete_the_second_walk_after_the_exit_reads_structure_only() {
+fn c07_a_delete_the_exits_walk_does_not_read_structure_only() {
     w(STRUCTURE)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
@@ -213,7 +217,9 @@ fn c07_a_delete_the_second_walk_after_the_exit_reads_structure_only() {
             "
             4 idle
             3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
-            5310 idle
+            3306 idle
+            6311 #2 held {trig=1} diff d:[victim.txt]
+            6613 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -253,7 +259,9 @@ fn c09_a_writer_left_behind_creates_structure_only() {
             "
             4 idle
             3004 #1 held {a=1 trig=1} diff c:[trig]
-            6508 idle
+            3306 idle
+            6508 #2 held {a=1 c1..c3=1 out=1 trig=1} diff c:[c1..c3]
+            6810 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -271,8 +279,9 @@ fn c10_a_create_in_a_directory_the_run_made_structure_only() {
             "
             4 idle
             3004 #1 held {a=1 trig=1} diff c:[trig]
+            3306 idle
             6312 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
-            7616 idle
+            6614 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -310,9 +319,9 @@ fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
             "
             4 idle
             3004 #1 held {prime.txt=1} diff c:[prime.txt]
-            4308 idle
+            3306 idle
             9404 #2 held {prime.txt=1} diff ∅
-            10708 idle
+            9706 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -355,9 +364,9 @@ fn c12_the_exits_read_unreadable_then_a_later_change_structure_only() {
             4 idle
             3004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
             7306 idle
-            14308 #2 held {d/{} later.txt=1 out/{late.txt=1 o1=1} prime.txt=1} diff c:[later.txt,\
-            out,out/late.txt,out/o1,prime.txt]
-            15612 idle
+            14308 #2 held {d/{} later.txt=1 out/{late.txt=1 o1=1} prime.txt=1} diff \
+            c:[later.txt,out,out/late.txt,out/o1,prime.txt]
+            14610 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -402,9 +411,9 @@ fn c13_an_inner_watchs_tail_under_an_outer_structure_only() {
         4 w idle
         6 in idle
         3004 in #1 held {b=1 trig=1} diff c:[trig]
-        4308 in idle
+        3306 in idle
         5108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
-        6412 w idle
+        5410 w idle
         end w: idle; view = disk; reference = disk
         end in: idle; view = disk; reference = disk
         ",

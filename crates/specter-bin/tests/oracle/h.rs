@@ -40,7 +40,9 @@ fn h01_arrivals_after_a_per_file_watchs_first_read() {
             "
             4 idle
             5004 #1 held {a.txt=1 c1=1} per-file[c1]
-            8004 idle
+            5306 idle
+            8004 #2 held {a.txt=1 c1=1 c2=1} per-file[c2]
+            8306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -59,6 +61,7 @@ fn h03_a_per_file_watchs_anchor_lost_and_restored() {
             "
             4 idle
             3004 #1 held {a.txt=1 b=1} per-file[b]
+            3306 idle
             4000 pending
             6506 idle
             9004 idle
@@ -143,7 +146,7 @@ fn h04_a_truncation_inside_the_window_then_a_rewrite_structure_only() {
             "
             4 idle
             4006 #1 held {f.txt=16 trig.txt=1} diff c:[trig.txt] m:[f.txt]
-            5110 idle
+            4108 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -162,7 +165,7 @@ fn h05_a_delete_then_a_rewrite_inside_the_settle_structure_only() {
             "
             4 idle
             3004 #1 held {f.txt=16} diff d:[victim] m:[f.txt]
-            4308 idle
+            3306 idle
             end: idle; view = disk; reference = disk
             ",
         );

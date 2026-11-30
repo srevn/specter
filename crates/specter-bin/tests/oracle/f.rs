@@ -73,7 +73,8 @@ fn f06_a_create_after_the_exit_in_a_directory_the_run_made_structure_only() {
             "
             4 idle
             3004 #1 held {a=1 trig=1} diff c:[trig]
-            5310 idle
+            5310 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
+            5612 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -127,7 +128,9 @@ fn f10_a_forced_fire_the_writer_going_on_structure_only() {
         "
         4 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
-        9304 idle
+        5304 idle
+        9502 #2 forced held {f01..f24=1} diff c:[f16..f24]
+        9804 idle
         end: idle; view = disk; reference = disk
         ",
     );

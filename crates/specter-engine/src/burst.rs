@@ -631,7 +631,7 @@ impl Engine {
     /// **Sole caller.** [`Engine::on_effect_complete`]'s `LastReached + ReturnToIdle` arm (the
     /// natural `Awaiting → Rebasing` entry, `outstanding` just hit zero). Invoked **before** calling
     /// [`Self::transition_to_rebasing`], so the ceiling is armed at the loop's *start* — its scope
-    /// covers the whole `Rebasing ⇄ Settling` loop, not each sample.
+    /// covers the whole `Rebasing ⇄ Settling` loop, not each read.
     ///
     /// `handle_gate_deadline`'s non-zombie arm does NOT call this helper — gate-deadline-recovery
     /// has already waited 4× max_settle and the [`CeilingState::Reached`] latch guarantees the next
@@ -698,20 +698,19 @@ impl Engine {
     /// - `Awaiting → Rebasing`, **natural / unforced** — [`Engine::on_effect_complete`]'s
     ///   `LastReached + ReturnToIdle` arm. The command's effects just drained, so go probe-first
     ///   (no driving FS event — the Cold-Seed mirror). The caller armed the loop ceiling immediately
-    ///   before (`Armed`, not `Reached`), so the response folds normally and a HashChannel Profile
-    ///   still proves quiescence over N≥2 samples.
+    ///   before (`Armed`, not `Reached`), so a response that could not read waits and reads again.
     /// - `Awaiting → Rebasing`, **gate-deadline / forced** — [`Engine::handle_gate_deadline`]'s
     ///   non-zombie arm. The actuator hung 4× max_settle; the caller latched
     ///   [`CeilingState::Reached`] via [`Self::reach_rebase_loop_ceiling`] first, so this response
     ///   commits in one walk (no loop bound needed).
     /// - `Settling → Rebasing`, **settle-expiry** — [`Engine::handle_post_fire_settle_expired`],
-    ///   the next sample of the HashChannel spacing loop (ceiling still `Armed`).
+    ///   the next read after one that could not read (ceiling still `Armed`).
     /// - `Settling → Rebasing`, **ceiling-driven** — [`Engine::handle_rebase_ceiling`]'s drive-now
-    ///   arm (the ceiling just latched `Reached`; this response commits the final sample).
+    ///   arm (the ceiling just latched `Reached`; this response is the loop's last).
     ///
     /// The shared `Awaiting → Rebasing` edge is taken **unforced** by the natural completion and
     /// **forced** by the gate-deadline recovery — same edge, different `CeilingState`; the `forced`
-    /// bit is read off the ceiling at the verdict fold, not threaded through this helper.
+    /// bit is read off the ceiling at the response, not threaded through this helper.
     ///
     /// **Probe slot.** A fresh correlation is minted and the `Rebasing` phase is written already
     /// armed with it, in one move — the slot *is* the phase. I5 holds by representability: the prior
@@ -732,10 +731,9 @@ impl Engine {
     /// **Fire-tail residual reset, every entry.** `final_window_residual` (the events
     /// `absorb_event_into_fire_tail` captured) is cleared at *every* entry. Under `WholeSubtree` it
     /// is not an obligation source — the walk observes the tree regardless — only the final-window
-    /// restart seed: clearing per entry means an `Authoritative` terminal sees only events from the
-    /// *final* probe round-trip and restarts solely for that genuine race, not for every
-    /// tree-touching command. Earlier-round absorbs are not lost; the next `WholeSubtree` read folded
-    /// them into the verdict.
+    /// restart seed: clearing per entry means a concluding rebase sees only events from the *final*
+    /// probe round-trip and restarts solely for that genuine race, not for every tree-touching
+    /// command. Earlier-round absorbs are not lost; the next `WholeSubtree` read reads them.
     ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire)` (phase `Awaiting`
     /// for the natural completion and the gate-deadline-recovery skip, `Settling` for the
@@ -768,8 +766,8 @@ impl Engine {
             );
         };
         // Reset the fire-tail residual at every Rebasing entry: under `WholeSubtree` it is only the
-        // final-window restart seed, not an obligation source, so clearing here keeps a `Stable`
-        // terminal from spuriously restarting on every tree-touching command. Earlier-round absorbs
+        // final-window restart seed, not an obligation source, so clearing here keeps a concluding
+        // rebase from spuriously restarting on every tree-touching command. Earlier-round absorbs
         // are not lost — the `WholeSubtree` walk observes them regardless.
         post.reset_residual();
         post.phase = PostFirePhase::Rebasing(ProbeSlot::armed(correlation));
@@ -779,24 +777,17 @@ impl Engine {
         self.emit_owner_probe(profile_id, out);
     }
 
-    /// `Rebasing → Settling`: a rebase response that did not settle (HashChannel disagreement or
-    /// first sample, or a walk that could not read, the ceiling not yet reached) loops the burst
-    /// back through a settle-sized spacing window before the next `WholeSubtree` sample. The natural
-    /// rebase entry is probe-first (`Awaiting → Rebasing`), so this is the *only* post-fire
-    /// `Settling` entry — the spacing half of the bounded `Rebasing ⇄ Settling` loop, not a debounce
-    /// of the fire's own events.
+    /// `Rebasing → Settling`: a rebase that could not read — a walk that could not read a directory
+    /// it had cause to, or one that failed for want of a resource, the ceiling not yet reached —
+    /// waits a `settle` before the next `WholeSubtree` read. The natural rebase entry is probe-first
+    /// (`Awaiting → Rebasing`), so this is the *only* post-fire `Settling` entry — the wait half of
+    /// the bounded `Rebasing ⇄ Settling` loop, not a debounce of the fire's own events.
     ///
-    /// **Two callers.** `dispatch_rebase_ok` (hash-channel disagreement, `observed_motion: true`; a
-    /// first sample or a walker refusal, `false`) and the post-fire
-    /// [`specter_core::ProbeFailure::Transient`] arm in `dispatch_rebase_failed` (the probe failed
-    /// entirely under FD pressure — it observed nothing, and loops back identically with static
-    /// `observed_motion = false`). Both run with the rebase slot already disarmed at the top of
-    /// `on_profile_probe_response`. The loop ceiling was armed once at the `Awaiting → Rebasing`
-    /// entry ([`Self::arm_rebase_loop_ceiling`]); no re-arm here.
-    ///
-    /// `observed_motion` gates the streak: only windows that observed sample-to-sample motion count
-    /// toward [`specter_core::PostFireBurst::retry_streak`] — a refusal or a failed probe says
-    /// nothing about the post-command tree and holds the streak.
+    /// **Two callers.** `dispatch_rebase_ok` (the walker's refusal) and the post-fire
+    /// [`specter_core::ProbeFailure::Transient`] arm in `dispatch_rebase_failed`. Both run with the
+    /// rebase slot already disarmed at the top of `on_profile_probe_response`. The loop ceiling was
+    /// armed once at the `Awaiting → Rebasing` entry ([`Self::arm_rebase_loop_ceiling`]); no re-arm
+    /// here.
     ///
     /// Writes `phase = Settling { settle_timer }`, pins `last_event_time = Some(now)` (the
     /// unfavorable-response instant), and arms a fresh [`TimerKind::PostFireSettle`] timer. Ceiling
@@ -813,7 +804,7 @@ impl Engine {
     /// settle` (true by construction) and transitions cleanly — independent of any clock skew between
     /// this call and any prior `last_event_time`.
     pub(crate) fn transition_to_settling(
-        &mut self, profile_id: ProfileId, observed_motion: bool, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToSettling, out) {
             return;
@@ -833,13 +824,6 @@ impl Engine {
             );
             post.phase = PostFirePhase::Settling { settle_timer };
             post.last_event_time = Some(now);
-            // One more rebase window that was event-silent yet *observed motion* (hash-channel
-            // disagreement) — the post-fire half of the mask-blindspot streak
-            // (`Diagnostic::ChangeOutsideEventMask`). A refusal or failed probe observed nothing
-            // and holds the streak.
-            if observed_motion {
-                post.retry_streak = post.retry_streak.saturating_add(1);
-            }
         }
     }
 
@@ -1001,8 +985,8 @@ impl Engine {
     /// restart seed) and the absorb timestamp is recorded on `PostFireBurst.last_event_time`.
     ///
     /// The rebase loop's soundness does **not** depend on the residual set: the rebase probe walks
-    /// `WholeSubtree`, so every absorbed event is re-observed by the next sample whether or not it
-    /// is recorded here. The residual survives only as the final-window restart seed (reset at every
+    /// `WholeSubtree`, so every absorbed event is re-observed by the next read whether or not it is
+    /// recorded here. The residual survives only as the final-window restart seed (reset at every
     /// `Rebasing` entry by `transition_to_rebasing`); it is the POSIX content-edit hole's closure
     /// for the *restart* decision, not the walk.
     ///
@@ -1023,9 +1007,6 @@ impl Engine {
         {
             post.final_window_residual.insert(Arc::clone(chain));
             post.last_event_time = Some(now);
-            // An absorbed in-mask event explains the rebase loop's sample motion — the mask-blindspot
-            // streak breaks, as a note breaks the pre-fire one.
-            post.retry_streak = 0;
         }
     }
 
