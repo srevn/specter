@@ -678,7 +678,9 @@ pub struct Reopened {
 /// What a commit shows that a burst's window reopens for, against what the burst was told.
 ///
 /// `diff` is the commit's, its entries read at `base`, between `prior`, the view there before the
-/// commit, and `answer`; `heard` is what the walk was sent for and what was noted while it ran.
+/// commit, and `answer`; `heard` is what the walk was sent for and what was noted while it ran. What
+/// was noted while one walk ran is heard by the next walk too, whose answer may already hold what
+/// it said: a note is read only against a difference the answer shows, never where nothing differs.
 /// `None` where every difference is a change an event announced at an entry the view held. `proof`
 /// is the classes the shape's proof object holds: a difference in a class it does not hold is none.
 ///
