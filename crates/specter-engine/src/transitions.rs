@@ -887,16 +887,16 @@ impl Engine {
     /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
     /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
     /// takes its route ([`Self::on_watch_response`]). Every Profile in scope is reseeded, so its
-    /// post-probe Seed-Ok (`dispatch_quiescence_ok`) re-establishes baseline against disk reality
-    /// and runs drift detection. Active-mode drift (`baseline.hash() != current.hash()`) fires once
-    /// for every SubtreeRoot Sub on the Profile that has fired, then rebases.
+    /// post-probe Seed-Ok (`dispatch_pre_fire_ok`) re-establishes baseline against disk reality and
+    /// runs drift detection. Active-mode drift (`baseline.hash() != current.hash()`) fires once for
+    /// every SubtreeRoot Sub on the Profile that has fired, then rebases.
     ///
     /// # Per-Profile dispatch
     ///
     /// Each in-scope Profile is reseeded according to its current state:
     ///
     /// - **`Idle`** — direct [`Engine::start_seed_burst`]. The Profile's `current` is preserved as
-    ///   the seed probe's `baseline_subtree` for mtime-skip; the response (`dispatch_quiescence_ok`)
+    ///   the seed probe's `baseline_subtree` for mtime-skip; the response (`dispatch_pre_fire_ok`)
     ///   rebases or fires-on-drift.
     /// - **`Active(_)`** — abandon the in-flight burst via [`Engine::finish_burst_to_idle`] (which
     ///   cancels any pending probe and runs the Draining-sweep reconfirm cascade), then start a fresh
@@ -951,10 +951,10 @@ impl Engine {
         // both the verified snapshot and the "ancestor fires once after the gating descendant
         // settles" relationship. The exclusion has to be at snapshot time, not an iteration-time
         // phase guard on the Active arm: a prior iteration's `finish_burst_to_idle` Draining sweep
-        // can flip an in-scope Draining ancestor `Draining → Verifying` before the loop reaches it,
-        // so by iteration time it is no longer Draining and the guard would never fire. Removing it
-        // from the snapshot also means that, once the sweep has armed the lone reconfirm probe for
-        // such an ancestor, the loop never reaches a second same-owner emission for it.
+        // can release an in-scope Draining ancestor to `Batching`, on a timer already due, before
+        // the loop reaches it, so by iteration time it is no longer Draining and the guard would
+        // never fire. Removing it from the snapshot also keeps that release: the loop never reseeds
+        // the ancestor over the read its due timer takes.
         let profiles_to_reseed: SmallVec<[ProfileId; 8]> = self
             .profiles
             .iter()

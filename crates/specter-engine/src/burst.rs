@@ -265,7 +265,7 @@ impl Engine {
 
     /// Start a Standard burst: its window opened at `now` by what `chain` names, a timer armed at
     /// its close, and its deadline. No Probe — that is taken when the window closes. No ancestor
-    /// bookkeeping: the `Draining → Verifying` reconfirm is a fresh query
+    /// bookkeeping: what releases a `Draining` ancestor is a fresh query
     /// ([`crate::coverage::has_active_standard_descendant`]) over the live tree, so a burst start
     /// contributes nothing to maintain.
     ///
@@ -360,10 +360,8 @@ impl Engine {
     /// holds; one armed at an instant already past pops in the tick that armed it or the next, and
     /// nothing here reads the clock.
     ///
-    /// Callers: an answer that read and does not conclude, one that could not read, a root found
-    /// gone, a `Settle` timer whose instant moved later, a note in `Draining`, and the release of a
-    /// draining burst. No walk is in flight at any of them: a `Verifying` slot reaching the phase
-    /// overwrite armed would orphan its correlation.
+    /// No walk is in flight when it is called: a `Verifying` slot reaching the phase overwrite armed
+    /// would orphan its correlation.
     pub(crate) fn transition_to_batching(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToBatching, out) {
             return;
@@ -776,9 +774,8 @@ impl Engine {
         post.reset_residual();
         post.phase = PostFirePhase::Rebasing(ProbeSlot::armed(correlation));
 
-        // The choke reads the correlation back off the `Rebasing` slot, targets the anchor (`forced`
-        // is pre-fire-only ⇒ `false`), and ships the `WholeSubtree` obligation — no accumulator
-        // drain.
+        // The choke reads the correlation back off the `Rebasing` slot, targets the anchor, and ships
+        // the `WholeSubtree` obligation — no accumulator drain.
         self.emit_owner_probe(profile_id, out);
     }
 

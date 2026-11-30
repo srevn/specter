@@ -1,10 +1,10 @@
 //! Multi-Profile composition end-to-end. Two Profiles co-located on one Resource share `watch_demand`
-//! via refcount aggregation. The `Draining → Verifying` reconfirm is exercised through the burst
-//! lifecycle: a parent that stabilises while a covered descendant is mid-Standard-burst enters
-//! `Draining`, and the `finish_burst_to_idle` sweep re-evaluates the fresh covered-descendant query
-//! for every Draining Profile — reconfirming exactly when no covered descendant remains in an Active
-//! Standard burst, robust under mid-burst topology moves (interpose / reap) and across a fire-tail
-//! residual restart.
+//! via refcount aggregation. A `Draining` burst's release is exercised through the burst lifecycle:
+//! a parent that stabilises while a covered descendant is mid-Standard-burst enters `Draining`, and
+//! the `finish_burst_to_idle` sweep re-evaluates the fresh covered-descendant query for every
+//! Draining Profile — releasing it, onto a timer already due that takes its reconfirm read, exactly
+//! when no covered descendant remains in an Active Standard burst, robust under mid-burst topology
+//! moves (interpose / reap) and across a fire-tail residual restart.
 
 use specter_core::testkit::{dir_snap, empty_program};
 use specter_core::{
@@ -278,8 +278,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // Authoritative response folds to a single fire decision: baseline.hash() == current.hash() (the
     // rebase just synced them) AND Sub.has_fired == true ⇒ every Sub suppresses via B1 dedup,
     // emit_effects returns count == 0, and fire_and_settle short-circuits to finish_burst_to_idle.
-    // One walk, one response, then finish. The Draining sweep at that finish flips the parent
-    // Draining → Verifying.
+    // One walk, one response, then finish. The Draining sweep at that finish releases the parent
+    // onto a timer already due.
     let t_rdrain = t_restart + SETTLE;
     drain_due(&mut e, t_rdrain);
     let verify_corr =
@@ -320,7 +320,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
                 BurstFinish::ReturnToIdle
             ),
         ),
-        "parent transitioned Draining → Verifying on the reconfirm",
+        "the parent's due timer took its reconfirm read",
     );
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -552,7 +552,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
                 BurstFinish::ReturnToIdle
             ),
         ),
-        "parent is not stranded — it transitioned Draining → Verifying",
+        "parent is not stranded — released, its due timer took the read",
     );
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -740,7 +740,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
                 BurstFinish::ReturnToIdle
             ),
         ),
-        "A is not stranded — sweep drove Draining → Verifying",
+        "A is not stranded — the sweep released it, and its due timer took the read",
     );
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -869,8 +869,8 @@ struct DrainingFixture {
 /// earlier slotmap slot — `Engine::profiles().iter()` (the very iterator the Global overflow snapshot
 /// consumes) then yields the descendant `D` before the ancestor `A`. That descendant-before-ancestor
 /// order is the one that exercises the sweep↔reseed-loop seam: `finish_burst_to_idle(D)`'s Draining
-/// sweep flips `A` `Draining→Verifying` *before* a reseed loop would otherwise reach `A`. The order
-/// is asserted, not assumed, so a future slotmap change cannot silently make the fixture order-lucky.
+/// sweep releases `A` *before* a reseed loop would otherwise reach `A`. The order is asserted, not
+/// assumed, so a future slotmap change cannot silently make the fixture order-lucky.
 fn draining_parent_gated_by_child() -> DrainingFixture {
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
@@ -981,12 +981,12 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
 fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
     // Overflow-with-Draining-ancestor regression. A Global sensor overflow lands while `A` is
     // `Draining` and its covered child `D` is mid-burst, with `D` iterating before `A`. The overflow
-    // loop processes `D` first: `finish_burst_to_idle(D)`'s Draining sweep flips `A`
-    // `Draining→Verifying` and arms exactly one reconfirm Probe. Without the snapshot-time Draining
-    // exclusion the loop then reaches `A` (now `Verifying`, so an iteration-time phase guard never
-    // sees `Draining`), tears it down, and reseeds it — discarding `A`'s verified-stable `current`
-    // and the descendant-driven reconfirm. The snapshot-time exclusion removes `A` from the loop
-    // entirely, so the sweep's single reconfirm stands.
+    // loop processes `D` first: `finish_burst_to_idle(D)`'s Draining sweep releases `A` to
+    // `Batching`, on a timer already due. Without the snapshot-time Draining exclusion the loop then
+    // reaches `A` (now `Batching`, so an iteration-time phase guard never sees `Draining`), tears
+    // it down, and reseeds it — discarding `A`'s verified-stable `current` and the descendant-driven
+    // reconfirm. The snapshot-time exclusion removes `A` from the loop entirely, so its due timer
+    // takes the single reconfirm read.
     let DrainingFixture { mut e, pid_parent, pid_child, parked_at, .. } =
         draining_parent_gated_by_child();
 
@@ -1099,12 +1099,12 @@ fn resource_overflow_excludes_draining_ancestor_keeps_reconfirm() {
 fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
     // Reap sub-shape. The Draining ancestor's sole Sub is detached mid-Draining, flipping its
     // burst-finish directive to a deferred `Reap`. A Global overflow then arrives. Without the
-    // snapshot-time exclusion the reseed loop reaches the ancestor (the sweep already moved it
-    // `Draining→Verifying`), takes its `will_reap` branch, and `finish_burst_to_idle` honours the
-    // directive — the Profile is reaped *inside the overflow step*, before its descendant-driven
-    // reconfirm could run. With the exclusion the ancestor stays out of the loop: the sweep arms
-    // its lone reconfirm Probe, the `Reap` directive rides through unchanged, and the reap is
-    // correctly deferred to that reconfirm's resolution (the standard Draining-exit contract, covered
+    // snapshot-time exclusion the reseed loop reaches the ancestor (the sweep already released it
+    // to `Batching`), takes its `will_reap` branch, and `finish_burst_to_idle` honours the directive
+    // — the Profile is reaped *inside the overflow step*, before its descendant-driven reconfirm
+    // could run. With the exclusion the ancestor stays out of the loop: the sweep releases it onto
+    // a timer already due, the `Reap` directive rides through unchanged, and the reap is correctly
+    // deferred to that reconfirm's resolution (the standard Draining-exit contract, covered
     // elsewhere).
     let DrainingFixture { mut e, pid_parent, pid_child, sid_parent, parked_at, .. } =
         draining_parent_gated_by_child();

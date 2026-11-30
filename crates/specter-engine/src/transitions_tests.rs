@@ -205,7 +205,7 @@ fn attach_sub_caches_anchor_kind_for_classified_resource() {
 }
 
 /// Resource-based attach against an `Unknown` slot leaves `Profile.kind = None` until the first probe
-/// response classifies the anchor. The `dispatch_quiescence_ok` fallback writes the field from the
+/// response classifies the anchor. The `dispatch_pre_fire_ok` fallback writes the field from the
 /// response shape — the rare unprobed-attach path's only signal of the anchor's classification.
 #[test]
 fn attach_sub_unprobed_anchor_seeds_kind_on_first_response() {
@@ -1722,10 +1722,10 @@ fn timer_expired_settle_in_settling_transitions_to_probing() {
 }
 
 /// An external `FsEvent` on the burst's own anchor, arriving mid-Batching, is processed (not silently
-/// dropped): it lands in the pre-fire burst's `dirty` and advances `last_event_time`, so the next
-/// settle expiry **reschedules** the settle timer (debounce) instead of verifying. The two anchor
-/// events plus the reschedule collapse into a single fire — no double-fire. Deterministic via
-/// explicit clock control; no soak.
+/// dropped): it lands in the pre-fire burst's `dirty` and opens the window anew, so the next settle
+/// expiry **reschedules** the settle timer (debounce) instead of verifying. The two anchor events
+/// plus the reschedule collapse into a single fire — no double-fire. Deterministic via explicit clock
+/// control; no soak.
 #[test]
 fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
@@ -1746,7 +1746,7 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
     assert!(out_a.effects().is_empty(), "no fire at burst open");
 
     // Second anchor event, still inside the settle window. Assert it is recorded — it enters the
-    // burst accumulator and advances `last_event_time`.
+    // burst accumulator and opens the window anew.
     let t1 = t0 + SETTLE / 2;
     let out_b =
         e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
@@ -3861,15 +3861,15 @@ fn dispatch_rebase_failed_clears_profile_kind() {
 // A `Transient` probe failure (FD / kernel-resource pressure — `EMFILE`, errno 24) is the epistemic
 // twin of an `Undischarged` proof: the probe observed nothing, so the engine takes the same
 // consequence the verdict floor gives `Undischarged` — retry the window while the deadline holds,
-// finish to Idle once it forces — never tearing the anchor down. Only `Denied`-class failures tear
-// the anchor down, pinned by the `*_clears_profile_kind` tests above.
+// finish to Idle once it is reached — never tearing the anchor down. Only `Denied`-class failures
+// tear the anchor down, pinned by the `*_clears_profile_kind` tests above.
 
-/// (Standard, Transient). FD pressure on a Standard verify re-batches for another window (`!forced`)
-/// — the anchor watch and baseline retained, the pressure surfaced — then, once the `BurstDeadline`
-/// forces, finishes to Idle with the anchor watch and baseline **still** retained, so the anchor's
-/// own next event re-bursts without waiting on the parent (a `Denied`-class failure would instead
-/// tear it down). Pins both Standard-route Transient arms in one lifecycle; the retained baseline
-/// is the central regression guard a baseline-less Seed cannot assert.
+/// (Standard, Transient). FD pressure on a Standard verify re-batches for another window, its
+/// deadline not reached — the anchor watch and baseline retained, the pressure surfaced — then, once
+/// the deadline is reached, finishes to Idle with the anchor watch and baseline **still** retained,
+/// so the anchor's own next event re-bursts without waiting on the parent (a `Denied`-class failure
+/// would instead tear it down). Pins both Standard-route Transient arms in one lifecycle; the
+/// retained baseline is the central regression guard a baseline-less Seed cannot assert.
 #[test]
 fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -3877,7 +3877,8 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     let baseline = baseline_hash(&e, pid);
     assert!(baseline.is_some(), "the Standard burst inherits the Seed baseline");
 
-    // !forced: re-batch for another window; baseline + anchor watch retained, pressure surfaced.
+    // Before the deadline: re-batch for another window; baseline + anchor watch retained, pressure
+    // surfaced.
     let retry_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -3889,7 +3890,7 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
             matches!(pre.phase, PreFirePhase::Batching { .. }),
-            "Transient !forced re-batches for another window; got {:?}",
+            "Transient before the deadline re-batches for another window; got {:?}",
             pre.phase,
         ),
         other => panic!("expected Active(PreFire(Batching)); got {other:?}"),
@@ -3912,8 +3913,8 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
         retry_out.diagnostics,
     );
 
-    // forced: the BurstDeadline forces the next window's response to the bounded terminal (set-only
-    // while a probe is in flight — the re-verify the settle expiry drove carries forced=true).
+    // At the deadline: reached while the walk the settle expiry sent is in flight, which makes that
+    // walk's answer the burst's last — here a failure, the bounded terminal.
     let deadline = now + MAX_SETTLE + Duration::from_millis(1);
     while let Some(entry) = e.pop_expired(deadline) {
         e.step(
@@ -3921,7 +3922,8 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
             deadline,
         );
     }
-    let correlation = e.pending_probe_for(pid).expect("the forced re-verify is in flight");
+    let correlation =
+        e.pending_probe_for(pid).expect("the walk the settle expiry sent is in flight");
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -3933,7 +3935,7 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "forced Transient is the bounded terminal — the burst finishes",
+        "Transient at a reached deadline is the bounded terminal — the burst finishes",
     );
     assert_eq!(
         baseline_hash(&e, pid),
@@ -3947,10 +3949,10 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     );
 }
 
-/// (Seed, Transient). A cold Seed under FD pressure re-batches with no baseline established
-/// (`!forced`), then — once the `BurstDeadline` forces — finishes to Idle still baseline-less but
-/// with the anchor watch retained: the next event at the anchor re-seeds. Pins both Seed-route
-/// Transient arms in one lifecycle.
+/// (Seed, Transient). A cold Seed under FD pressure re-batches with no baseline established, its
+/// deadline not reached, then — once it is reached — finishes to Idle still baseline-less but with
+/// the anchor watch retained: the next event at the anchor re-seeds. Pins both Seed-route Transient
+/// arms in one lifecycle.
 #[test]
 fn seed_transient_retries_then_forced_finishes_without_baseline() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -3958,7 +3960,7 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
     let correlation = e.pending_probe_for(pid).expect("cold Seed Verifying probe");
     assert_eq!(baseline_hash(&e, pid), None, "a fresh Seed has no baseline");
 
-    // !forced: re-batch, still baseline-less, anchor watch retained.
+    // Before the deadline: re-batch, still baseline-less, anchor watch retained.
     let retry_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -3976,7 +3978,7 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
             );
             assert!(
                 matches!(pre.phase, PreFirePhase::Batching { .. }),
-                "Seed Transient !forced re-batches; got {:?}",
+                "Seed Transient before the deadline re-batches; got {:?}",
                 pre.phase,
             );
         }
@@ -3993,7 +3995,7 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
         retry_out.diagnostics,
     );
 
-    // forced: the BurstDeadline forces the next window's response to terminal.
+    // At the deadline: the walk in flight is the burst's last, and its failure the terminal.
     let deadline = now + MAX_SETTLE + Duration::from_millis(1);
     while let Some(entry) = e.pop_expired(deadline) {
         e.step(
@@ -4001,7 +4003,8 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
             deadline,
         );
     }
-    let correlation = e.pending_probe_for(pid).expect("the forced re-verify is in flight");
+    let correlation =
+        e.pending_probe_for(pid).expect("the walk the settle expiry sent is in flight");
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -4013,7 +4016,7 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "forced Transient finishes the Seed burst",
+        "Transient at a reached deadline finishes the Seed burst",
     );
     assert_eq!(baseline_hash(&e, pid), None, "a Seed that never observed pins no baseline");
     assert_eq!(
@@ -4322,9 +4325,9 @@ fn rebasing_without_absorbs_still_probes_whole_subtree() {
 
 /// An `FsEvent` absorbed during the post-fire `Settling` window updates
 /// `PostFireBurst.last_event_time`, and the next `PostFireSettle` expiry reschedules (now −
-/// last_event_time < settle) instead of transitioning to `Rebasing` — the post-fire mirror of
-/// pre-fire's `event_drives_batching` reschedule. A subsequent expiry past the quiet window then
-/// completes the natural Settling → Rebasing advance.
+/// last_event_time < settle) instead of transitioning to `Rebasing` — the post-fire mirror of a
+/// pre-fire `Settle` pop that re-arms where its window's close moved. A subsequent expiry past the
+/// quiet window then completes the natural Settling → Rebasing advance.
 #[test]
 fn post_fire_settling_reschedules_on_absorbed_event() {
     // Use a CONTENT-mask Sub so a content change at the anchor's covered descendant reaches the
@@ -5093,8 +5096,8 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
         other => panic!("expected Active(PostFire) after EffectComplete::Ok; got {other:?}"),
     };
 
-    // Sample 1: the writer's state at this instant (carrier prior None ⇒ Retry). Records carrier :=
-    // hash(A); the response routes through `transition_to_settling` (no commit).
+    // Sample 1: the writer's state at this instant (carrier prior None ⇒ Retry). Committed at its
+    // arrival, it records carrier := hash(A); the response routes through `transition_to_settling`.
     let a = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
     let t_s1 = after_fire + SETTLE * 2;
     e.step(
@@ -5170,7 +5173,7 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
         .expect("PostFireSettle re-arms Rebasing #3");
 
     // Sample 3, settle-spaced: the writer has now quiesced (== B). carrier prior hash(B) == hash(B)
-    // ⇒ Stable ⇒ commit + finish. Two settle-spaced *equal* samples close the loop — never a
+    // ⇒ Stable ⇒ rebase + finish. Two settle-spaced *equal* samples close the loop — never a
     // sub-settle coincidence.
     let t_s3 = t_s2 + SETTLE * 2;
     e.step(
@@ -5195,16 +5198,16 @@ fn rebase_loop_spacing_defeats_a_premature_stable_on_a_slow_writer() {
     );
 }
 
-/// The strong-signal pre-fire ceiling diagnostic: `QuiescenceCeilingForcedDespiteChange` fires only
-/// when the hash channel was active AND observed concrete `prior != response` disagreement before
-/// the `BurstDeadline` expired. On the natural `Stable(Forced)` arm (channel inactive OR first-sample
-/// `prior=None` OR `prior == response`), pre-fire stays silent — the `forced` bit is already
-/// operator-visible on `Effect.forced`.
+/// The strong-signal pre-fire ceiling diagnostic: `QuiescenceCeilingForcedDespiteChange` is written
+/// only where the deadline cut short a window a surprise held open — the hash channel active, its
+/// read disagreeing with the sample before (`prior != response`). A run forced on a window an event
+/// held open is silent, `Effect.forced` saying it; a first sample (`prior = None`) reopens the window
+/// as an event does.
 ///
 /// Drives a structure-only Profile through Sample 1 (carrier prior = None → Retry, carrier :=
-/// hash(A)), then expires the `BurstDeadline` mid-Batching to set `forced = true` and drive a fresh
-/// Verifying probe; Sample 2 (hash(B) ≠ hash(A)) folds to `Stable(Forced { hash_channel_disagreed:
-/// true })` ⇒ the strong-signal diagnostic emits exactly once alongside the bounded fire.
+/// hash(A)), then reaches the `BurstDeadline` mid-Batching, which takes the read at once; Sample 2
+/// (hash(B) ≠ hash(A)) folds to `Stable(Forced(Surprise))` ⇒ the strong-signal diagnostic emits
+/// exactly once alongside the bounded fire.
 #[test]
 fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic() {
     let mut e = Engine::new();
@@ -5223,8 +5226,8 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
         burst_start,
     );
 
-    // Sample 1: Settle expires → Verifying probe → response (snap A). Carrier prior=None ⇒ Retry ⇒
-    // `retry_drives_batching` re-arms Batching with carrier := hash(A).
+    // Sample 1: Settle expires → Verifying probe → response (snap A), committed: the carrier's first
+    // sample reopens the window as an event does ⇒ Retry ⇒ Batching, carrier := hash(A).
     let a = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
     let s1_at = burst_start + SETTLE * 2;
     crate::testkit::drain_due(&mut e, s1_at);
@@ -5245,8 +5248,8 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
         "Sample 1: carrier prior=None ⇒ Retry ⇒ no fire (re-Batching)",
     );
 
-    // Fire the BurstDeadline mid-Batching: `force_pending` sets `forced=true`, then
-    // `handle_burst_deadline` drives a fresh Verifying probe (Batching phase: no probe in flight).
+    // Fire the BurstDeadline mid-Batching: `reach_deadline` marks it reached, and
+    // `handle_burst_deadline` takes the read at once (Batching phase: no probe in flight).
     let bd_id = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(_), _) => {
             crate::testkit::burst_deadline_id(&e, pid)
@@ -5264,10 +5267,11 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
             ProbeOp::Probe { request } => Some(request.correlation()),
             ProbeOp::Cancel { .. } => None,
         })
-        .expect("BurstDeadline drives a fresh forced Verifying probe");
+        .expect("the reached deadline takes the read at once");
 
-    // Sample 2: forced=true + carrier prior=Some(hash(A)), response=hash(B) (≠) ⇒
-    // Stable(Forced{disagreed=true}) ⇒ QuiescenceCeilingForcedDespiteChange + fire.
+    // Sample 2, at the reached deadline: carrier prior=Some(hash(A)), response=hash(B) (≠) — a
+    // surprise holds the window open ⇒ Stable(Forced(Surprise)), one surprised read, below the floor
+    // ⇒ QuiescenceCeilingForcedDespiteChange + fire.
     let b = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
     assert_ne!(
         a.dir_hash(),
@@ -5297,7 +5301,7 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
             Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent }
                 if *profile == pid && *intent == BurstIntent::Standard,
         )),
-        "forced=true + observed disagreement ⇒ strong-signal pre-fire ceiling diagnostic; got {:?}",
+        "a surprise at the reached deadline ⇒ strong-signal pre-fire ceiling diagnostic; got {:?}",
         s2_out.diagnostics,
     );
 }
@@ -5307,12 +5311,13 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
 /// the `RebaseCeiling` forces a commit, then varies only the second (forced) sample relative to the
 /// carried first sample:
 ///
-/// - second sample DIFFERS ⇒ `Stable(Forced{disagreed=true})` ⇒ `RebaseCeilingForced
-///   { observed_change: true }` (the strong "tree visibly still moving at ceiling expiry" signal).
-/// - second sample EQUALS the first ⇒ `Stable(Forced{disagreed=false})` ⇒ `RebaseCeilingForced
-///   { observed_change: false }` — the same-step race the ceiling resolves: the samples agreed, but
-///   the ceiling ran out before two consecutive equal reads could fold a natural `Stable`, so the
-///   freshest observation is pinned anyway.
+/// - second sample DIFFERS ⇒ its commit reopened by a surprise, at the reached ceiling ⇒
+///   `RebaseCeilingForced { observed_change: true }` (the strong "tree visibly still moving at
+///   ceiling expiry" signal).
+/// - second sample EQUALS the first ⇒ its commit reopened nothing, at the reached ceiling ⇒
+///   `RebaseCeilingForced { observed_change: false }` — the same-step race the ceiling resolves:
+///   the samples agreed, which settles the loop anyway, but the read was the ceiling's, so the settle
+///   is narrated forced.
 ///
 /// Exactly one `RebaseCeilingForced` per forced rebase either way; only the bit varies. The
 /// equal-sample (`prior == response`) arm is the path no other end-to-end test exercises — the case
@@ -5387,8 +5392,8 @@ fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
             s1_out.diagnostics,
         );
 
-        // Fire the RebaseCeiling mid-Settling: `reach_rebase_loop_ceiling` sets `forced=true` + drops
-        // `rebase_ceiling = None`; `handle_rebase_ceiling` drives Rebasing (Settling phase: no probe
+        // Fire the RebaseCeiling mid-Settling: `reach_rebase_loop_ceiling` latches
+        // `CeilingState::Reached`; `handle_rebase_ceiling` drives Rebasing (Settling phase: no probe
         // in flight).
         let ceiling = rebase_ceiling_timer(&e, pid);
         let ceiling_out = e.step(
@@ -5405,7 +5410,7 @@ fn post_fire_forced_ceiling_observed_change_tracks_carrier_disagreement() {
             .expect("RebaseCeiling in Settling drives a fresh forced Rebasing probe");
 
         // Sample 2 (forced): carrier prior=Some(hash(first)), response=hash(second). `second ==
-        // first` ⇒ p == response ⇒ disagreed=false; `second != first` ⇒ disagreed=true.
+        // first` ⇒ p == response ⇒ nothing reopened; `second != first` ⇒ a surprise.
         let s2_out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -5515,7 +5520,7 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
                 ProbeOp::Probe { request } => Some(request.correlation()),
                 ProbeOp::Cancel { .. } => None,
             })
-            .expect("BurstDeadline drives a fresh forced Verifying probe");
+            .expect("the reached deadline takes the read at once");
 
         // The forced sample still disagrees with the carrier (the storm never quiesced): the
         // `floor`th surprise, or, the streak broken, the first since the event.
@@ -5561,9 +5566,8 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
 /// transient probe failure (FD pressure) — holds the streak rather than inflating it. A burst that
 /// suffered `floor` such windows and then one genuine disagreement at the forced ceiling reports
 /// the generic `QuiescenceCeilingForcedDespiteChange`, **not** `ChangeOutsideEventMask`: the story
-/// was pressure, not motion outside the mask. (The walker-refusal Retry origin folds
-/// `observed_motion: false` identically — `quiescence_verdict_folds_three_axes` pins the fold; this
-/// pins the streak consequence through the engine's failure arm.)
+/// was pressure, not motion outside the mask. (An answer the walker could not fully read holds it
+/// the same way, through `Engine::unwalked`; this pins the failure arm.)
 #[test]
 fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
     let floor = crate::transitions::CHANGE_OUTSIDE_MASK_RETRY_FLOOR;
@@ -5581,8 +5585,8 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
         burst_start,
     );
 
-    // Round 0 primes the carrier: one Authoritative sample (`prior = None` ⇒ Retry with no motion
-    // observed — streak stays 0, carrier := the sample's hash).
+    // Round 0 primes the carrier: one Authoritative sample (`prior = None`: it reopens the window
+    // as an event does — `surprised` stays 0 — and the carrier takes its hash).
     let mut at = burst_start + SETTLE * 2;
     crate::testkit::drain_due(&mut e, at);
     let corr = e.pending_probe_for(pid).expect("first Verifying probe in flight");
@@ -5631,11 +5635,11 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
             ProbeOp::Probe { request } => Some(request.correlation()),
             ProbeOp::Cancel { .. } => None,
         })
-        .expect("BurstDeadline drives a fresh forced Verifying probe");
+        .expect("the reached deadline takes the read at once");
 
-    // The forced sample disagrees with the primed carrier — but the streak witnessed only pressure,
-    // so the terminal pairs `hash_channel_disagreed = true` with `retry_streak == 0`: the generic
-    // despite-change diagnostic, never the mask hint.
+    // The deadline's sample disagrees with the primed carrier: a surprise holds the window open,
+    // `Forced(Surprise)`, but the pressure windows counted none, so `surprised` is 1, below the
+    // floor: the generic despite-change diagnostic, never the mask hint.
     let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, 2)]);
     let s_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -5697,10 +5701,10 @@ fn post_fire_forced_ceiling_after_retry_streak_emits_mask_hint() {
     e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), at);
 
     // One priming loop-back plus `floor` disagreement loop-backs: each Rebasing sample hashes
-    // differently from the carrier's prior, folding Retry → Settling; the settle expiry re-arms
-    // Rebasing for the next sample. The first round's `prior = None` folds `observed_motion: false`
-    // and holds the streak; each subsequent round's concrete disagreement bumps it. No FsEvent is
-    // absorbed anywhere: the streak never resets.
+    // differently from the carrier's prior, looping back to Settling; the settle expiry re-arms
+    // Rebasing for the next sample. The first round's `prior = None` reopens as an event does
+    // (`observed_motion: false`) and holds the streak; each subsequent round's concrete disagreement
+    // bumps it. No FsEvent is absorbed anywhere: the streak never resets.
     for round in 0..=floor {
         let corr = e.pending_probe_for(pid).expect("Rebasing probe in flight each round");
         let sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(round) + 2)]);
@@ -5758,8 +5762,8 @@ fn post_fire_forced_ceiling_after_retry_streak_emits_mask_hint() {
         })
         .expect("RebaseCeiling in Settling drives a fresh forced Rebasing probe");
 
-    // The forced sample still disagrees — `hash_channel_disagreed = true` at `retry_streak == floor`
-    // selects the hint over the generic RebaseCeilingForced.
+    // The forced sample still disagrees — a moved hash at `retry_streak == floor` selects the hint
+    // over the generic RebaseCeilingForced.
     let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(floor) + 3)]);
     let s_out = e.step(
         Input::ProbeResponse(ProbeResponse {

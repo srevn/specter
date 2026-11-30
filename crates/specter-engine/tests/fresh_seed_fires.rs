@@ -1,10 +1,10 @@
 //! Fresh-attach Seed-with-activity fire contract.
 //!
 //! A fresh-attach **Seed** burst that witnessed filesystem activity (its `PreFireBurst.dirty`
-//! provenance, populated by `event_drives_batching`, is non-empty) fires its Sub's command on the
-//! stable verdict, routing through the same Standard stable consequence — including the Draining
-//! gate when a covered Standard descendant is mid-burst. For a `SubtreeRoot` Sub it fires **exactly
-//! one** Effect, establishes a baseline, then behaves as a Standard burst thereafter.
+//! provenance, populated by `note`, is non-empty) fires its Sub's command on the stable verdict,
+//! routing through the same Standard stable consequence — including the Draining gate when a covered
+//! Standard descendant is mid-burst. For a `SubtreeRoot` Sub it fires **exactly one** Effect,
+//! establishes a baseline, then behaves as a Standard burst thereafter.
 //!
 //! A fresh Seed that witnessed **no** activity pins its baseline silently (restart-safe: Specter
 //! persists no baseline, so a daemon restart over a static tree must not re-fire); a recovery Seed
@@ -327,13 +327,14 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
 }
 
 /// Drive a fresh Seed to the `QuiescenceVerdict::Abandon` ceiling terminal so the Profile ends Idle
-/// with NO baseline (no FsEvents, expire the BurstDeadline so `forced=true`, answer the verify with
-/// a `ProofAuthority::Undischarged` authority — the fold projects this to `QuiescenceVerdict::Abandon
-/// { first_unread }`, and the dispatch runs `finish_burst_to_idle` with no commit and no
-/// `rebase_baseline`). Then inject a *single* `FsEvent` (Idle + `!baseline_is_some()` ⇒
-/// `start_seed_burst`) and drive a clean Seed proof to `Stable`. Asserts exactly one Effect — this
-/// pins the constructor-symmetry contract specifically: a fresh Seed re-opened by a single event
-/// after a forced-ceiling terminal still carries its witnessed activity into the fire path.
+/// with NO baseline (no FsEvents, reach the BurstDeadline while the verify is in flight, answer it
+/// with a `ProofAuthority::Undischarged` authority — the fold projects this to
+/// `QuiescenceVerdict::Abandon { first_unread }`, and the dispatch runs `finish_burst_to_idle` with
+/// no commit and no `rebase_baseline`). Then inject a *single* `FsEvent` (Idle +
+/// `!baseline_is_some()` ⇒ `start_seed_burst`) and drive a clean Seed proof to `Stable`. Asserts
+/// exactly one Effect — this pins the constructor-symmetry contract specifically: a fresh Seed
+/// re-opened by a single event after a forced-ceiling terminal still carries its witnessed activity
+/// into the fire path.
 #[test]
 fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
     let mut e = Engine::new();
@@ -351,16 +352,17 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
 
     // Cold-arm: the Seed verify probe is in flight at burst construction (no settle window to
     // expire). Expire the BurstDeadline (max-settle ceiling) while the verify is in flight →
-    // `force_pending` sets `forced=true`; the phase stays Verifying (a probe is in flight) and the
-    // in-flight response will dispatch with `forced` observed.
+    // `reach_deadline` marks it reached; the phase stays Verifying (a probe is in flight), and the
+    // in-flight answer is the burst's last.
     let bd_id = burst_deadline_id(&e, pid);
     e.step(
         Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
         now + MAX_SETTLE + Duration::from_millis(1),
     );
-    let corr = e.pending_probe_for(pid).expect("forced Seed verify probe still in flight");
-    // `ProofAuthority::Undischarged` + forced ⇒ the fold projects to `QuiescenceVerdict::Abandon`
-    // (the ceiling terminal): finish to Idle, NO commit, NO rebase_baseline.
+    let corr = e.pending_probe_for(pid).expect("the Seed's verify is still in flight");
+    // `ProofAuthority::Undischarged` at a reached deadline ⇒ the fold projects to
+    // `QuiescenceVerdict::Abandon` (the ceiling terminal): finish to Idle, NO commit, NO
+    // rebase_baseline.
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/unreadable"));
     let ceil_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -549,8 +551,8 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         )
     );
 
-    // Finish the child's Standard burst, then drive the parent's Draining → Verifying reconfirm to
-    // a firing stable verdict. Guarded on `parent_entered_draining` so the block is structurally
+    // Finish the child's Standard burst, then drive the parent's release, and its reconfirm read,
+    // to a firing stable verdict. Guarded on `parent_entered_draining` so the block is structurally
     // tied to the gate state it asserts (a parent already Idle would skip it and the test would fail
     // cleanly at the unconditional single-Effect assertion below rather than panicking on a missing
     // parent probe).
@@ -575,14 +577,6 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         // (`has_active_standard_descendant` counts post-fire phases too) until its rebase loop closes
         // to Idle. We must run the full fire → EffectComplete → rebase → Idle cycle, not assume a
         // straight finish-to-Idle.
-        //
-        // Timing rule (`on_settle_expired`): a step that expires a re-armed Batching settle timer
-        // must use an instant `≥ last_event_time + SETTLE`, else the handler reschedules (stays
-        // Batching, no probe). `retry_drives_batching` pins `last_event_time = <response step
-        // instant>`. The child first response is stepped at `p2` exactly (no `+1ms`), so the child
-        // re-batches with `last_event_time = p2` and a fresh settle deadline at `p2 + SETTLE`; the
-        // child's next-sample settle is then expired at exactly `p2 + SETTLE` (== `last_event_time +
-        // SETTLE`), which satisfies `now − last ≥ settle`.
 
         // A single Authoritative verify response fires the child's Effect. The child never fired ⇒
         // Emit (not B1 dedup).
@@ -676,8 +670,8 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         // Defensive: if the reconfirm did not fire on its first Authoritative response (e.g. a
         // transient re-Draining or a `QuiescenceVerdict::Retry`), drive successive settle windows
         // until an Effect is emitted. The `pop_expired` drain advances `t` by `SETTLE * 4` per
-        // iteration, always well past `last_event_time + SETTLE`, so each re-armed settle expiry
-        // transitions to Verifying rather than rescheduling.
+        // iteration, always well past the window's close, so each re-armed settle expiry transitions
+        // to Verifying rather than re-arming.
         let mut fire_out =
             if reconfirm_out.effects().is_empty() { None } else { Some(reconfirm_out) };
         if fire_out.is_none() {

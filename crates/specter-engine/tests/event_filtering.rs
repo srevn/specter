@@ -1573,7 +1573,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     //
     // Setup: two Profiles share the anchor with DIFFERENT events masks. P=CONTENT, Q=METADATA. Both
     // seed with `subdir` as a covered Dir. subdir.watch_demand = 2; subdir.events_union = CONTENT |
-    // METADATA. P's probe response says `subdir` is gone — `dispatch_quiescence_ok` → `graft` →
+    // METADATA. P's probe response says `subdir` is gone — `Engine::commit` → `graft` →
     // `release_deleted` for `subdir`. The recompute must yield Q's mask only, not the union.
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
@@ -1625,8 +1625,8 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     drain_due(&mut e, t2);
     let correlation = e.pending_probe_for(pid_p).expect("P probe in flight");
 
-    // Probe response: subdir is GONE (P sees a tree where it's been deleted). dispatch_quiescence_ok
-    // → graft → `release_deleted` fires `release_watch` for subdir keyed by
+    // Probe response: subdir is GONE (P sees a tree where it's been deleted). `Engine::commit` →
+    // graft → `release_deleted` fires `release_watch` for subdir keyed by
     // `ContribKey::ProfileDescendant(pid_p)`.
     let response = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),

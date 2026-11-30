@@ -130,8 +130,8 @@ pub fn post_fire_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
     }
 }
 
-/// `out` contains a `Probe` owned by `pid` — the public-surface signal that a Draining Profile
-/// reconfirmed (`Draining → Verifying`).
+/// `out` contains a `Probe` owned by `pid` — the public-surface signal that a released `Draining`
+/// Profile took its read.
 #[must_use]
 pub fn reconfirm_probed(out: &StepOutput, pid: ProfileId) -> bool {
     out.probe_ops().iter().any(|op| {

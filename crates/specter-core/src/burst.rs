@@ -561,7 +561,7 @@ pub enum Deadline {
 ///   or its events witness every class that could move its proof object
 ///   ([`crate::Profile::events_witness_quiescence`]), so a window's silence is believed.
 /// - [`Self::HashChannel`] — an events-incomplete burst that owes a proof: `prior` is the burst's
-///   last sample ([`CertifiedSample`], `None` before its first), `response` this answer's hash.
+///   last sample (`CertifiedSample`, `None` before its first), `response` this answer's hash.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum QuiescenceWitness {
     EventsReliable,

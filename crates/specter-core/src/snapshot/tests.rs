@@ -1584,7 +1584,7 @@ fn diff_tree_rename_into_kind_change_slot() {
 
 #[test]
 fn diff_tree_file_pair_device_change_is_delete_create() {
-    // File-anchored Profile, anchor's device flips. `diff_file_pair` must emit Deleted+Created (not
+    // File-anchored Profile, anchor's device flips. `diff_leaf` must emit Deleted+Created (not
     // Modified): the snapshot identity changed.
     let a = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 7, 0));
     let b = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 7, 1));

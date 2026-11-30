@@ -644,10 +644,10 @@ impl Engine {
     ///
     /// 4. **Anchor try-reap.** `Tree::try_reap(anchor)` cascades upward through any now-orphaned
     ///    ancestors (the watch-root parent slot is freed in this step if the anchor was its sole
-    ///    remaining child). No parent-edge recompute accompanies it: the `Draining → Verifying`
-    ///    reconfirm is a fresh `coverage` query, so a reaped Profile leaves no cached ancestor edge
-    ///    for dependents to have rewritten — they re-derive on their next query against the
-    ///    post-detach topology.
+    ///    remaining child). No parent-edge recompute accompanies it: what releases a `Draining` burst
+    ///    is a fresh `coverage` query, so a reaped Profile leaves no cached ancestor edge for
+    ///    dependents to have rewritten — they re-derive on their next query against the post-detach
+    ///    topology.
     ///
     /// 5. **`Diagnostic::ProfileReaped` emit.** Last by convention so the diagnostic ordering across
     ///    a step (which is sorted by emission site rather than by the

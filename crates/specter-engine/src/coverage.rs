@@ -10,9 +10,9 @@
 //! [`nearest_covering_ancestor`] is the transitive derivation of [`covers`], and
 //! [`has_active_standard_descendant`] (via [`chain_reaches`]) is the pure query answering, fresh at
 //! each consult point, "is some Active-Standard strict-descendant Profile still covering this
-//! ancestor?" — the `Draining → Verifying` reconfirm condition. Evaluating it as a query rather than
-//! maintaining it as a counter is what makes it robust to mid-burst topology moves; the rationale
-//! lives on [`has_active_standard_descendant`].
+//! ancestor?" — the condition a `Draining` burst is released on. Evaluating it as a query rather
+//! than maintaining it as a counter is what makes it robust to mid-burst topology moves; the
+//! rationale lives on [`has_active_standard_descendant`].
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned `&mut PathBuf` scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
@@ -184,7 +184,7 @@ fn classify_chain(
 }
 
 /// Resolve the nearest covering ancestor Profile of `child` — the derivation companion to [`covers`],
-/// and the **query core** of the `Draining → Verifying` reconfirm.
+/// and the **query core** of a `Draining` burst's release.
 ///
 /// Walks Resource ancestors of `child.resource`; at each ancestor Resource, picks the smallest
 /// covering [`ProfileId`] for a deterministic tie-break. Returns `None` for root Profiles whose

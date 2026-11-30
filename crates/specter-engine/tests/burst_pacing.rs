@@ -1,11 +1,6 @@
-//! Regression suite for the settle-timer pacing contract.
-//!
-//! These cases capture the failure mode that motivated splitting the pre-fire re-Batch into
-//! `event_drives_batching` (driven by an `FsEvent`) and `retry_drives_batching` (driven by a
-//! `QuiescenceVerdict::Retry` verify response): a dense storm of `FsEvent`s used to inflate the
-//! settle backoff curve, eventually pegging the timer at `burst_deadline` and forcing the Effect to
-//! fire `forced = true`. The current contract is "every event re-arms `now + settle`," so the burst
-//! converges naturally once the storm stops.
+//! Regression suite for the settle-timer pacing contract: an event moves the window's close to a
+//! `settle` after it, and an answer the walker could not read rests the next read a `settle` on —
+//! neither backs off — so a storm's burst converges a `settle` after the storm stops, unforced.
 
 use compact_str::CompactString;
 use specter_core::testkit::{dir_snap, empty_program};
@@ -61,9 +56,9 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     }
     let last_event = storm_start + storm_step * (storm_count - 1);
 
-    // Each event re-armed the settle timer to `last_event + settle`. Drain timers from there onward;
-    // the next probe must fire close to `last_event + SETTLE` (well below `burst_deadline = now +
-    // MAX_SETTLE`).
+    // Each event moved the window's close to `last_event + settle`, where its timer re-arms at its
+    // pop. Drain timers from there onward; the next probe must fire close to `last_event + SETTLE`
+    // (well below `burst_deadline = now + MAX_SETTLE`).
     let probe_emit = last_event + SETTLE;
     let probe_correlation = loop {
         let Some(entry) = e.pop_expired(probe_emit) else {
@@ -98,8 +93,8 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     assert_eq!(stable_out.effects().len(), 1, "Authoritative stable verdict fires one Effect");
     assert!(
         !stable_out.effects()[0].forced,
-        "post-fix burst converges before burst_deadline; \
-         `forced = true` would mean the regression is back",
+        "the burst converges before its deadline; \
+         a forced Effect would mean the storm held the window open to it",
     );
 
     // The Effect must arrive well below the Standard burst's `burst_deadline`. The Seed runs first
@@ -122,12 +117,11 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
 
 #[test]
 fn sustained_undischarged_response_storm_paces_at_settle() {
-    // Verify the second leg of the conflation fix: the `QuiescenceVerdict::Retry` path (here driven
-    // by walker-refused `Undischarged !terminal` authority responses) routes via
-    // `retry_drives_batching`, which schedules the next attempt at `now + settle`, not at the
-    // exponential-backoff curve. We reproduce a sustained-undischarged burst: every probe response
-    // refuses the obligation; no events arrive in between. Each cycle's next-probe deadline must
-    // equal `last_response + settle`, regardless of how many cycles preceded.
+    // An answer the walker could not fully read (`Undischarged`) folds to `QuiescenceVerdict::Retry`,
+    // and `Engine::unwalked` rests the next read a `settle` on, not on a backoff curve. We reproduce
+    // a sustained-undischarged burst: every probe response refuses the obligation; no events arrive
+    // in between. Each cycle's next-probe deadline must equal `last_response + settle`, regardless
+    // of how many cycles preceded.
     let mut e = Engine::new();
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);
@@ -159,7 +153,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     let _ =
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
 
-    // Three consecutive `ProofAuthority::Undischarged` !terminal probe responses (each folding to
+    // Three consecutive `ProofAuthority::Undischarged` probe responses (each folding to
     // `QuiescenceVerdict::Retry`). After each, the next probe should fire at `last_response +
     // SETTLE`, not amplified.
     let mut response_at = t_event + SETTLE;
@@ -178,9 +172,8 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
             }
         };
 
-        // Reply with an Undischarged !terminal authority. This folds to `QuiescenceVerdict::Retry`,
-        // which routes via `retry_drives_batching` — the surviving retry path that schedules the
-        // next attempt at `now + settle`.
+        // Reply with an Undischarged authority: `QuiescenceVerdict::Retry`, the next read a `settle`
+        // on.
         let mut entries = BTreeMap::<CompactString, ChildEntry>::new();
         entries.insert(
             CompactString::new("file"),

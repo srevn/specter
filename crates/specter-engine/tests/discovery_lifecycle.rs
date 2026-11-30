@@ -1567,8 +1567,8 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_profile() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// `max_settle` ceiling expiry under churn forces the probe and the forced verdict still reconciles
-/// and seals — mint latency stays bounded.
+/// At a reached `max_settle` deadline the walk in flight is the burst's last, and its answer still
+/// reconciles and seals — mint latency stays bounded.
 #[test]
 fn forced_ceiling_reconciles_and_seals() {
     let mut e = Engine::new();
@@ -1581,14 +1581,14 @@ fn forced_ceiling_reconciles_and_seals() {
     let _ =
         e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     // Drain at the burst-deadline horizon: the settle expiry fires first (Verifying), then the
-    // ceiling forces a fresh probe through `force_pending`.
+    // deadline is reached (`reach_deadline`) and the walk in flight is the burst's last.
     let horizon = t1 + MAX_SETTLE;
     drain_due(&mut e, horizon);
     let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), horizon);
-    assert_eq!(minted_paths(&out).len(), 1, "forced verdict reconciles from the forced graft");
+    assert_eq!(minted_paths(&out).len(), 1, "the deadline's answer reconciles from its commit");
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "forced reconcile seals to Idle",
+        "the deadline's reconcile seals to Idle",
     );
     assert_eq!(minted_subs_of(&e, sid).len(), 1);
     let _ = e.cancel_all_in_flight_probes();

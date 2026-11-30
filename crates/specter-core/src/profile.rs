@@ -1181,7 +1181,7 @@ pub struct AbsorbWindow {
 /// module-private [`ProfileState`] field `state`, read via [`Self::state`] and transitioned via
 /// [`Self::transition_state`] / the typed-move accessors — its variants (`Idle | Pending | Active`)
 /// and their payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of
-/// every burst invariant. The `Draining → Verifying` reconfirm is a *fresh query*
+/// every burst invariant. What releases a `Draining` burst is a *fresh query*
 /// ([`crate::ProfileState::in_active_standard_burst`] over the live tree), not a cached counter.
 /// (Effect fire history is per-Sub — [`crate::Sub::has_fired`] — not a Profile substructure; *fold*
 /// history is the mirror image — per-Profile, since folding is per-Profile — and lives here as
@@ -1216,9 +1216,8 @@ pub struct Profile {
     /// Burst state machine. Module-private; the variant payloads carry every burst invariant by
     /// construction (the [`ActiveBurst`] split type-bans cross-phase field leaks), so no wrapper or
     /// sidecar counter is needed. Read via [`Self::state`], transitioned via
-    /// [`Self::transition_state`] / the typed-move accessors. The `Draining → Verifying` reconfirm
-    /// is a fresh query over the live tree ([`ProfileState::in_active_standard_burst`]), not cached
-    /// here.
+    /// [`Self::transition_state`] / the typed-move accessors. What releases a `Draining` burst is a
+    /// fresh query over the live tree ([`ProfileState::in_active_standard_burst`]), not cached here.
     state: ProfileState,
     /// Deferred-release obligations to the Tree refcount aggregate (`anchor_claim`,
     /// `watch_root_parent`). Drift = refcount leak. Read via [`Self::anchor_claim`] /
@@ -1382,19 +1381,9 @@ impl Profile {
     /// survival witness is *consumed* — the `Witness → Snapshot` move is the structural end of the
     /// loss→recovery window (no separate witness-clear step exists).
     ///
-    /// Called only at a **terminal pin**, after a successful graft where `current.is_some()` holds:
-    /// - `dispatch_rebase_ok` on [`crate::QuiescenceVerdict::Stable`] — both `StableReason::Natural`
-    ///   (two settle-spaced equal post-command samples) and `StableReason::Forced` (the bounded
-    ///   rebase-loop terminal — pin the freshest observation against the ceiling).
-    /// - the Seed-Ok recovery pin — the `EmitMode::SeedDrift` seal in the engine's `fire_and_settle`,
-    ///   and the silent `SilentPin` pin — reached from the [`crate::QuiescenceVerdict::Stable`] Seed
-    ///   verdicts (both `Natural` and `Forced`).
-    ///
-    /// The rebase-loop [`crate::QuiescenceVerdict::Retry`] arm (not yet at the ceiling) and the Seed
-    /// [`crate::QuiescenceVerdict::Retry`] arm graft (or skip) but **do not** rebase: the
-    /// witness-survival contract — the survival witness must outlive an unbounded re-batch / rebase
-    /// loop and be consumed only at the eventual terminal pin, so this consumer must never run on a
-    /// looping arm.
+    /// Called only at a **terminal pin**, where `current.is_some()` holds — a rebase that settled,
+    /// or a Seed's recovery pin — and never on a looping arm: the survival witness must outlive an
+    /// unbounded re-batch / rebase loop and be consumed only at the eventual terminal pin.
     pub fn rebase_baseline(&mut self) {
         match &mut self.anchor {
             AnchorClassification::Dir { current, settled } => {

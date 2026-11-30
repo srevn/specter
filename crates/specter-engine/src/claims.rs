@@ -245,16 +245,10 @@ impl Engine {
     /// - The survival witness — `clear_anchor_classification` derives it from the settled reference's
     ///   hash and stores it in the collapsed `Unclassified` arm, substituting for the dropped
     ///   baseline in the next Seed-Ok's drift verdict ([`Engine::seed_drift_observed`] reads it via
-    ///   [`specter_core::Profile::settled_hash`]). `dispatch_rebase_ok` and the Seed-Ok recovery
-    ///   pin only (the `EmitMode::SeedDrift` seal in `fire_and_settle`, or the silent `SilentPin`
-    ///   arm of `fire_or_seal`, reached from the [`specter_core::QuiescenceVerdict::Stable`] Seed
-    ///   verdicts — both `Natural` and `Forced`) call [`specter_core::Profile::rebase_baseline`],
-    ///   which consumes it (the `Witness → Snapshot` move); the Seed
-    ///   [`specter_core::QuiescenceVerdict::Retry`] arm grafts (or skips) without rebasing, so the
-    ///   witness outlives an unbounded re-batch loop and is consumed only at the eventual pin. A
-    ///   live baseline and a survival witness are mutually exclusive *by construction* in the anchor
-    ///   sum — the old `baseline.is_some() ⇒ …is_none()` rule is a type property now, not a
-    ///   step-boundary invariant.
+    ///   [`specter_core::Profile::settled_hash`]). [`specter_core::Profile::rebase_baseline`]
+    ///   consumes it at the eventual terminal pin (its `Witness → Snapshot` move), so it outlives
+    ///   an unbounded re-batch loop. A live baseline and a survival witness are mutually exclusive
+    ///   *by construction* in the anchor sum: a type property, not a step-boundary invariant.
     ///
     /// **Pre-condition.** The owner's probe slot must already be disarmed. The sole caller,
     /// `finalize_anchor_lost`, invokes [`Engine::cancel_owner_probe`] first (a no-op on the
