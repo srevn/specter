@@ -45,6 +45,31 @@ pub enum ActiveBurst {
     PostFire(PostFireBurst),
 }
 
+/// What an event, or a bind's finding, says of an entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Noted {
+    /// A directory's entry list moved.
+    Listing(Arc<Path>),
+    /// A file changed.
+    File(Arc<Path>),
+    /// An entry left its name: its object was removed or renamed, or a bind found another there, or
+    /// none.
+    Gone(Arc<Path>),
+}
+
+impl Noted {
+    /// The chain a walk reads afresh for what was said: the listing that moved, the file that
+    /// changed, or the listing that held what left — its own name holds nothing to read.
+    #[must_use]
+    pub fn chain(&self) -> Arc<Path> {
+        match self {
+            Self::Listing(path) | Self::File(path) => Arc::clone(path),
+            // A departure noted is never the root's: an anchor's is its loss.
+            Self::Gone(path) => path.parent().map_or_else(|| Arc::clone(path), Arc::from),
+        }
+    }
+}
+
 /// A set of paths in component order: what a burst was told of, by path alone.
 ///
 /// Its paths are the chains a walk must read afresh, and their component-LCA bounds where the walk

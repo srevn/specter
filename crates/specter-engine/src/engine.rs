@@ -37,7 +37,7 @@ use specter_core::ResourceKind;
 // Probe + effect correlation.
 use specter_core::{CorrelationId, ProbeCorrelation};
 // Engine step I/O.
-use specter_core::{Diagnostic, FsEvent, Input, StepOutput};
+use specter_core::{Diagnostic, FsEvent, Input, Noted, StepOutput};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -283,9 +283,9 @@ impl Engine {
     /// The Profile is found or created at `terminus` under the spec's minted identity. A fresh one
     /// seeds at its anchor with the entry's witness: an enumeration pins cold, an appearance owes
     /// its first fire. One that already stood takes the join, and an appearance is noted into
-    /// whatever burst it runs — a STRUCTURE event at the anchor, which is what an appearance is —
-    /// so its verdict fires instead of pinning cold; a Pending or Parked Profile drops the note,
-    /// its descent keeping its own witness.
+    /// whatever burst it runs as the anchor's listing moved — a STRUCTURE event at the anchor, which
+    /// is what an appearance is — so its verdict fires instead of pinning cold; a Pending or Parked
+    /// Profile drops the note, its descent keeping its own witness.
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the Sub's own `SubAttached`.
     pub(crate) fn mint_sub(
@@ -319,7 +319,8 @@ impl Engine {
             ProfileOrigin::Existing(join) => {
                 self.join_profile(profile_id, join, now, out);
                 if entry == MintEntry::Appeared
-                    && self.drive_burst(profile_id, &path, now, out) == Driven::Folded
+                    && self.drive_burst(profile_id, &Noted::Listing(Arc::clone(&path)), now, out)
+                        == Driven::Folded
                 {
                     out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                         profile: profile_id,

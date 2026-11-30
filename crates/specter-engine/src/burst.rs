@@ -245,7 +245,7 @@ impl Engine {
     /// `WholeSubtree` otherwise — [`Profile::event_chains_prove_quiescence`]); a merged constructor
     /// behind a runtime `intent` flag re-introduces exactly the dispatch flag the burst-helper
     /// doctrine rejects. The bodies differ in `intent`, the trigger discriminator above, and
-    /// Standard's mandatory `event_path`.
+    /// Standard's mandatory `chain`.
     ///
     /// **Callers.** Three unconditionally-cold sites, one witness-selected site, one
     /// unconditionally-triggered site:
@@ -393,18 +393,17 @@ impl Engine {
     /// → Verifying` reconfirm is a fresh query ([`crate::coverage::has_active_standard_descendant`])
     /// over the live tree, so a burst start contributes nothing to maintain.
     ///
-    /// `event_path` is the path of the `FsEvent`'s slot, captured pre-dispatch. It seeds `dirty`,
-    /// whose captured paths — when the events stream witnesses quiescence
-    /// ([`Profile::event_chains_prove_quiescence`]) — are both the basis for the next probe's scope
-    /// (their component-LCA, resolved to a live id) and the source of its `ProofObligation::Chains`
-    /// (the chains the walker must freshly observe — refusing mtime-skip — so the response can
-    /// certify quiescence). Sourcing both from the path makes a reaped trigger unable to collapse
-    /// the obligation. On an events-incomplete Profile the emission is anchor + `WholeSubtree`
-    /// instead and `dirty` still accumulates (it remains the `owes_proof_from` activity witness and
-    /// the diagnostic basis).
+    /// `chain` is the chain a walk reads afresh for what opened the burst
+    /// ([`specter_core::Noted::chain`]). It seeds `dirty`, whose captured paths — when the events
+    /// stream witnesses quiescence ([`Profile::event_chains_prove_quiescence`]) — are both the basis
+    /// for the next probe's scope (their component-LCA, resolved to a live id) and the source of
+    /// its `ProofObligation::Chains` (the chains the walker must freshly observe — refusing
+    /// mtime-skip — so the response can certify quiescence). Sourcing both from the path makes a
+    /// reaped trigger unable to collapse the obligation. On an events-incomplete Profile the emission
+    /// is anchor + `WholeSubtree` instead and `dirty` still accumulates (it remains the
+    /// `owes_proof_from` activity witness and the diagnostic basis).
     pub(crate) fn start_standard_burst(
-        &mut self, profile_id: ProfileId, event_path: &Arc<Path>, now: Instant,
-        out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, chain: &Arc<Path>, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_idle(profile_id, BurstHelper::StartStandardBurst, out) {
             return;
@@ -433,7 +432,7 @@ impl Engine {
             .profiles
             .get_mut(profile_id)
             .map_or_else(PathSet::new, Profile::take_standing_obligation);
-        dirty.insert(Arc::clone(event_path));
+        dirty.insert(Arc::clone(chain));
 
         self.profiles.transition_state(
             profile_id,
@@ -461,7 +460,7 @@ impl Engine {
     }
 
     /// Caller: `drive_burst` Active branch — an `FsEvent` arrived during a burst. Cancels any
-    /// in-flight verify (iff the prior phase was `Verifying`), notes `event_path` into `dirty` (the
+    /// in-flight verify (iff the prior phase was `Verifying`), notes `chain` into `dirty` (the
     /// captured-path basis for the next verify's probe scope and its `ProofObligation::Chains`),
     /// updates `last_event_time`, arms a fresh settle timer **only when re-entering Batching from
     /// Verifying or Draining**, and writes `phase = Batching { settle_timer }`. `intent`, `forced`,
@@ -488,8 +487,7 @@ impl Engine {
     /// Re-entries from `Verifying` or `Draining` have no live settle timer to reuse and therefore
     /// schedule a fresh entry. `Batching` re-entries skip the schedule.
     pub(crate) fn event_drives_batching(
-        &mut self, profile_id: ProfileId, event_path: &Arc<Path>, now: Instant,
-        out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, chain: &Arc<Path>, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::EventDrivesBatching, out) {
             return;
@@ -533,7 +531,7 @@ impl Engine {
             // A delivered in-mask event explains any sample-to-sample motion, so the mask-blindspot
             // streak breaks here — only event-*silent* retry windows count.
             pre.retry_streak = 0;
-            pre.dirty.insert(Arc::clone(event_path));
+            pre.dirty.insert(Arc::clone(chain));
             if let Some(timer_id) = new_settle_timer {
                 pre.phase = PreFirePhase::Batching { settle_timer: timer_id };
             }
@@ -1269,15 +1267,14 @@ impl Engine {
     /// What it absorbs is an entry named while the command runs — by an event, or by a bind that
     /// found it not as read; its caller narrates which.
     pub(crate) fn absorb_event_into_fire_tail(
-        &mut self, profile_id: ProfileId, event_path: &Arc<Path>, now: Instant,
-        out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, chain: &Arc<Path>, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::AbsorbEventIntoFireTail, out) {
             return;
         }
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
-            post.final_window_residual.insert(Arc::clone(event_path));
+            post.final_window_residual.insert(Arc::clone(chain));
             post.last_event_time = Some(now);
             // An absorbed in-mask event explains the rebase loop's sample motion — the mask-blindspot
             // streak breaks, mirroring `event_drives_batching`'s pre-fire reset.
@@ -1559,8 +1556,8 @@ mod tests {
         e.profiles.get_mut(pid).expect("live Profile").install_dir_current(listing);
     }
 
-    /// The live resource's materialised path — what the sensor reports as an `FsEvent`'s `event_path`
-    /// and what anchor-rooted resolution re-descends. Panics on a stale id (a fixture bug).
+    /// The live resource's materialised path — the chain a change at it is noted by, and what
+    /// anchor-rooted resolution re-descends. Panics on a stale id (a fixture bug).
     fn rpath(e: &Engine, id: ResourceId) -> Arc<Path> {
         Arc::clone(e.tree.get(id).expect("live resource").path())
     }

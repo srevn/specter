@@ -17,9 +17,12 @@ use crate::transitions::ParkNarration;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
-    EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId, StepOutput,
-    Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, subtree_at_dir,
+    EntryStat, FsIdentity, LeafEntry, Noted, ProfileId, ProfileState, Release, ResourceId,
+    StepOutput, Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
+    subtree_at_dir,
 };
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// `key` claims `r`'s watch with `mask`, in place of what it claimed there before, and the sensor
@@ -312,8 +315,8 @@ impl Engine {
     }
 
     /// Compare what was bound at `resource` with `viewer`'s read of it, and tell the Profile where
-    /// it is not as read: an entry moved since is named itself for a read; another object under its
-    /// name is the read object's departure.
+    /// it is not as read: an entry moved since is noted as what was compared, a directory's listing
+    /// or a file; another object under its name is the read object's departure.
     fn check_view(
         &mut self, viewer: Viewer, resource: ResourceId, bound: &EntryStat, now: Instant,
         out: &mut StepOutput,
@@ -321,7 +324,13 @@ impl Engine {
         match self.against(viewer, resource, bound) {
             // Read as bound, or not read yet: its read follows the watch.
             Some(Against::AsRead) | None => {}
-            Some(Against::Moved) => self.unread(viewer.profile(), resource, resource, now, out),
+            Some(Against::Moved) => {
+                let noted = match bound {
+                    EntryStat::Dir(_) => Noted::Listing,
+                    EntryStat::File { .. } => Noted::File,
+                };
+                self.unread(viewer.profile(), resource, noted, now, out);
+            }
             Some(Against::Other) => self.departed(viewer, resource, now, out),
         }
     }
@@ -353,33 +362,30 @@ impl Engine {
         }
     }
 
-    /// The entry at `resource`, which `pid`'s view does not hold as a bind found it, is named for
-    /// its next read at `named`. A bind's finding is not an event, but it is named as one is
-    /// ([`Self::drive_burst`]), whatever the Profile's mask: the Profile asked for this watch, and
-    /// a view that is not the disk with nothing stepped for it is the claim's own falsifier.
+    /// The entry at `resource`, which `pid`'s view does not hold as a bind found it, is noted for
+    /// its next read as `noted` says it of the entry's path. A bind's finding is not an event, but
+    /// it is noted as one is ([`Self::drive_burst`]), whatever the Profile's mask: the Profile asked
+    /// for this watch, and a view that is not the disk with nothing stepped for it is the claim's
+    /// own falsifier.
     fn unread(
-        &mut self, pid: ProfileId, resource: ResourceId, named: ResourceId, now: Instant,
-        out: &mut StepOutput,
+        &mut self, pid: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted,
+        now: Instant, out: &mut StepOutput,
     ) {
         out.diagnostics.push(Diagnostic::BoundNotAsRead { profile: pid, resource });
-        if let Some(path) = self.tree.path_of(named) {
-            self.drive_burst(pid, &path, now, out);
+        if let Some(path) = self.tree.path_of(resource) {
+            self.drive_burst(pid, &noted(path), now, out);
         }
     }
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
-    /// none: an anchor is lost, and an entry is named for a read by the listing that held it. Named
-    /// itself, a directory gone would root the walk at nothing, and its `Vanished` would take the
-    /// whole Profile through its anchor's loss.
+    /// none: an anchor is lost, and an entry is noted gone, which a walk reads at the listing that
+    /// held it ([`Noted::chain`]).
     fn departed(
         &mut self, viewer: Viewer, resource: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
         match viewer {
             Viewer::Anchor(pid) => self.finalize_anchor_lost_and_descend(pid, out),
-            Viewer::Entry(pid) => {
-                let listing = self.tree.parent(resource).unwrap_or(resource);
-                self.unread(pid, resource, listing, now, out);
-            }
+            Viewer::Entry(pid) => self.unread(pid, resource, Noted::Gone, now, out),
         }
     }
 
@@ -810,11 +816,10 @@ mod tests {
         let _ = e.cancel_all_in_flight_probes();
     }
 
-    /// A watched directory that a watch finds gone is named by the listing that held it: rooted at
-    /// the directory itself, the walk would find nothing and take the whole Profile through its
-    /// anchor's loss.
+    /// A watched directory that a bind finds gone is noted gone, and read at the listing that held
+    /// it: its own name holds nothing to read.
     #[test]
-    fn a_watched_directory_found_gone_is_named_by_its_listing() {
+    fn a_watched_directory_found_gone_is_read_at_its_listing() {
         let mut e = Engine::new();
         let w = pre_place_dir(&mut e, &["w"]);
         let (_, pid, at) = attach_seeded(
@@ -832,6 +837,32 @@ mod tests {
         let out = e.step(MockSensor::watch_response(d, None, WatchOutcome::Vanished), at);
 
         assert_eq!(unread(&out), [(pid, d)]);
+        let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
+        assert_eq!(walked.as_path(), Path::new("/w"));
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// A watched directory's own departure is read at the listing that held it, as a bind's finding
+    /// is: the event alone, with no word from that listing's watch, roots the next walk there.
+    #[test]
+    fn a_watched_directorys_departure_is_read_at_its_listing() {
+        let mut e = Engine::new();
+        let w = pre_place_dir(&mut e, &["w"]);
+        let (_, _, at) = attach_seeded(
+            &mut e,
+            "w",
+            SubAttachAnchor::Resource(w),
+            SubtreeScan::builder().build(),
+            DEFAULT_EVENTS,
+            MAX_SETTLE,
+            &dir_snap_nested(&[("d", covered_at(2, &[]))]),
+            Instant::now(),
+        );
+        let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
+
+        let _ =
+            e.step(Input::FsEvent { resource: d, event: FsEvent::Gone(Departure::Removed) }, at);
+
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
         let _ = e.cancel_all_in_flight_probes();

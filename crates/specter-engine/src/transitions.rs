@@ -25,11 +25,11 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
     DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff, Effect,
-    EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, OverflowScope,
-    PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState,
-    ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId, ResourceKind, Run,
-    StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree,
-    TreeSnapshot, quiescence_verdict,
+    EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Noted,
+    OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId,
+    ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId,
+    ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId,
+    TimerKind, Tree, TreeSnapshot, quiescence_verdict,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -74,11 +74,11 @@ impl Engine {
     ) {
         // Idempotence + the single pre-dispatch resource resolution. One `tree.get`: a stale id or
         // `watch_demand == 0` is a race between Unwatch and the Sensor's drain (drop with
-        // `EventOnUnwatchedResource`). A live, watched slot yields the event path, captured here —
-        // pre-dispatch, off the proven-live `&Resource`. The path is the staleness-immune historical
-        // fact the burst accumulators need: a later covering dispatch can reap the slot, so a
-        // post-dispatch `path_of` would be fallible exactly where the obligation must not lose an
-        // entry.
+        // `EventOnUnwatchedResource`). A live, watched slot yields what the event says, noted here
+        // — pre-dispatch, off the proven-live `&Resource`. Its path is the staleness-immune
+        // historical fact the burst accumulators need: a later covering dispatch can reap the slot,
+        // so a post-dispatch `path_of` would be fallible exactly where the obligation must not lose
+        // an entry.
         let Some(r) = self.tree.get(resource) else {
             out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource });
             return;
@@ -87,11 +87,21 @@ impl Engine {
             out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource });
             return;
         }
-        // `Arc::clone` of the slot's materialised path — an O(1) refcount bump, total by construction
-        // (the slot is live). The kind, which gives a departure its class, is read off the live slot
-        // too: the departure's own dispatch below can reap it. An unprobed slot reads as File-shape
-        // (`kind_or_file`).
-        let event_path = Arc::clone(r.path());
+        // Noted once, the same to every Profile the event reaches, off an `Arc::clone` of the slot's
+        // materialised path — an O(1) refcount bump, total by construction (the slot is live). A
+        // change that holds `structure` is a listing's, for a directory registers no other class
+        // and a file never that one; any other change is a file's. So a slot whose kind is not yet
+        // known is noted truly. The kind, which gives a departure its class, is read off the live
+        // slot too: the departure's own dispatch below can reap it. An unprobed slot reads as
+        // File-shape (`kind_or_file`).
+        let path = Arc::clone(r.path());
+        let noted = match event {
+            FsEvent::Changed(classes) if classes.contains(ClassSet::STRUCTURE) => {
+                Noted::Listing(path)
+            }
+            FsEvent::Changed(_) => Noted::File(path),
+            FsEvent::Gone(_) => Noted::Gone(path),
+        };
         let resource_kind = r.kind_or_file();
 
         let carriers = self.classify_event_carriers(resource);
@@ -170,7 +180,7 @@ impl Engine {
                 // burst; the next probe response reconciles a departed slot through the
                 // diff-against-prior pass.
                 FsEvent::Gone(_) | FsEvent::Changed(_) => {
-                    if self.drive_burst(profile_id, &event_path, now, out) == Driven::Folded {
+                    if self.drive_burst(profile_id, &noted, now, out) == Driven::Folded {
                         out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                             profile: profile_id,
                             resource,
@@ -1076,28 +1086,31 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
     }
 
-    /// Name the entry at `path` for `profile_id`'s next read, as what the Profile is doing takes
-    /// it: at rest a burst opens on it — Seed if no baseline yet, Standard if one is established;
+    /// Note what `noted` says for `profile_id`'s next read, as what the Profile is doing takes it:
+    /// at rest a burst opens on it — Seed if no baseline yet, Standard if one is established;
     /// pre-fire `Active` folds it through `event_drives_batching` (notes into `dirty`, emits a Cancel
-    /// iff a probe was in flight, arms a fresh settle timer); post-fire `Active` (`Awaiting` /
-    /// `Rebasing`) defers it via `absorb_event_into_fire_tail`. Each caller narrates its own cause,
-    /// by where the entry went.
+    /// iff a probe was in flight, arms a fresh settle timer); post-fire `Active` (`Awaiting`,
+    /// `Rebasing` or `Settling`) defers it via `absorb_event_into_fire_tail`. Each caller narrates
+    /// its own cause, by where the entry went.
     ///
-    /// Pre-fire, `dirty` is the single accumulator — its captured paths both derive the probe scope
-    /// (their component-LCA, resolved to a live id) and are projected to the `Chains` proof
-    /// obligation at the emission choke. The post-fire absorb notes `path` into the post-fire `dirty`
-    /// (the fire-tail residual): the next `WholeSubtree` rebase read re-observes it by construction
-    /// (that obligation never mtime-skips), and a non-empty residual restarts a fresh Standard burst
+    /// A burst holds what it was told as one set of paths, each the chain a walk reads afresh for
+    /// it ([`Noted::chain`]): a departure enters as the listing that held the entry. Pre-fire,
+    /// `dirty` is the single accumulator — its chains both derive the probe scope (their
+    /// component-LCA, resolved to a live id) and are projected to the `Chains` proof obligation at
+    /// the emission choke. The post-fire absorb notes the chain into the post-fire `dirty` (the
+    /// fire-tail residual): the next `WholeSubtree` rebase read re-observes it by construction (that
+    /// obligation never mtime-skips), and a non-empty residual restarts a fresh Standard burst
     /// instead of finishing to Idle — the post-command self-trigger guard.
     ///
     /// The "no baseline → Seed" branch handles the degenerate post-`Vanished` Idle state
     /// (`current.is_none()`): a Standard burst with no baseline cannot dispatch a stability verdict.
     pub(crate) fn drive_burst(
-        &mut self, profile_id: ProfileId, path: &Arc<Path>, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
     ) -> Driven {
         let Some(p) = self.profiles.get(profile_id) else {
             return Driven::Dropped;
         };
+        let chain = noted.chain();
         match p.state() {
             ProfileState::Idle => {
                 // The fork's real question is "do I have a trustworthy *settled baseline* to debounce
@@ -1111,12 +1124,12 @@ impl Engine {
                 // — "is the anchor absent ⇒ loss-recovery candidate?" — and correctly stays
                 // `current_is_some()`.)
                 if p.baseline_is_some() {
-                    self.start_standard_burst(profile_id, path, now, out);
+                    self.start_standard_burst(profile_id, &chain, now, out);
                 } else {
                     // Thread the named entry into the Seed's provenance so an isolated post-recovery
                     // change (Idle+!baseline reached via the `Abandon` ceiling terminal) is witnessed
                     // — symmetric with `start_standard_burst`.
-                    self.start_seed_burst(profile_id, Some(Arc::clone(path)), now, out);
+                    self.start_seed_burst(profile_id, Some(chain), now, out);
                 }
                 Driven::Opened
             }
@@ -1125,11 +1138,11 @@ impl Engine {
             // and the helper owns the mutation in `burst.rs` so `transitions.rs` never reaches for
             // burst internals.
             ProfileState::Active(ActiveBurst::PostFire(_), _) => {
-                self.absorb_event_into_fire_tail(profile_id, path, now, out);
+                self.absorb_event_into_fire_tail(profile_id, &chain, now, out);
                 Driven::Folded
             }
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
-                self.event_drives_batching(profile_id, path, now, out);
+                self.event_drives_batching(profile_id, &chain, now, out);
                 Driven::Joined
             }
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
