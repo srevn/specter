@@ -2986,8 +2986,6 @@ fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
 #[test]
 fn per_stable_file_fires_one_effect_per_created_entry() {
     // Profile with PerStableFile Sub; burst stabilizes with 2 created file entries.
-    // `DEFAULT_PER_FILE` matches the production default for PerStableFile and carries CONTENT —
-    // events_witness_quiescence ⇒ a single Authoritative sample fires.
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
