@@ -786,7 +786,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "specter-actuator"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "compact_str",
  "crossbeam",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "specter-bin"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "anstyle",
  "anstyle-query",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "specter-config"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "clap",
  "compact_str",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "specter-core"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "compact_str",
  "globset",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "specter-engine"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "compact_str",
  "proptest",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "specter-sensor"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "compact_str",
  "crossbeam",
