@@ -439,17 +439,14 @@ pub enum Diagnostic {
     /// tree moved with **not one mask-admitted event** between them: the commits that reopened the
     /// window by a surprise since the burst's last event, the forced one among them. Any in-mask
     /// event resets the count; a transient walker refusal or probe failure observed nothing and holds
-    /// it. Settle windows the events stream swore were quiet kept hashing differently, so the proof
-    /// object is moving via change classes outside the Profile's subscribed `events` mask; the streak
-    /// is the witness. The canonical shape: `events = STRUCTURE` over files written in place (mmap
-    /// writers, touch storms) — mtime folds into `leaf_hash`, so every sample differs while STRUCTURE
-    /// stays silent. The remedy is config-side: widen `events` to the classes that actually move
-    /// the tree.
+    /// it. Settle windows the events stream swore were quiet kept showing changes no event announced,
+    /// so the proof object is moving via change classes outside the Profile's subscribed `events`
+    /// mask, or on an entry whose watch the kernel refused; the streak is the witness. The canonical
+    /// shape: `events = STRUCTURE` over files written in place (mmap writers, touch storms) — every
+    /// read finds the leaves moved while STRUCTURE stays silent. Where the mask misses a class, the
+    /// remedy is config-side: widen `events` to the classes that actually move the tree.
     ///
     /// Emitted **instead of** the generic despite-change diagnostic, at the `BurstDeadline`.
-    /// Reachable only when the hash channel was engaged — an events-incomplete mask is a precondition
-    /// of both the disagreement bit and the channel itself — so an events-reliable Profile can never
-    /// receive a false hint.
     ChangeOutsideEventMask { profile: ProfileId, intent: BurstIntent, retries: u32 },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
     /// and the watcher surfaced the loss-of-trust signal. The engine reseeds every in-scope Profile

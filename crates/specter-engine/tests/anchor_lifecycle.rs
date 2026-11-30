@@ -29,9 +29,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    assert_seed_verifying, attach_returning, complete_effect_to_rebasing, descent_advance,
-    drain_due, fire_standard_once, first_probe_correlation, pre_place_dir, respond_anchor_file,
-    seed_to_idle, seed_to_idle_with,
+    Verify, assert_seed_verifying, attach_returning, complete_effect_to_rebasing, conclude_with,
+    descent_advance, drain_due, fire_standard_once, first_probe_correlation, pre_place_dir,
+    respond_anchor_file, seed_to_idle, seed_to_idle_with,
 };
 use std::time::{Duration, Instant};
 
@@ -108,15 +108,15 @@ fn replace_cycle(
         e.pending_probe_for(pid).is_none(),
         "triggered Seed opens Batching-first — no cold walk in flight",
     );
-    // Settle expiry -> Verifying; the response folds the recovery verdict.
-    let t3 = t2 + SETTLE * 2;
-    drain_due(e, t3);
-    let verdict = respond_anchor_file(e, pid, inode, t3);
+    // The Seed's first read is over no view, which reopens its window; the read a `settle` on folds
+    // the recovery verdict.
+    let Verify { out: verdict, at } =
+        conclude_with(e, pid, || anchor_ok(file_leaf(EntryKind::File, inode)), t2);
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Idle | ProfileState::Active(_, _)
     ));
-    (verdict, t3 + SETTLE)
+    (verdict, at + SETTLE)
 }
 
 #[test]
@@ -479,15 +479,14 @@ fn parent_event_before_terminal_still_recovers_and_fires() {
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t3);
     assert!(out.effects().is_empty());
-    let t4 = t3 + SETTLE * 2;
-    drain_due(&mut e, t4);
-    let out = respond_anchor_file(&mut e, pid, 3, t4);
+    let Verify { out, .. } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "recovery fires with no post-terminal parent event");
     let _ = e.cancel_all_in_flight_probes();
 }
 
 /// `dispatch_pre_fire_vanished` (Standard route) at a descendant LCA while the anchor survives: an
-/// `rm -rf` racing the walk yields `Vanished` at the dirty-LCA descendant. The descent resolves the
+/// `rm -rf` racing the walk yields `Vanished` at the LCA descendant. The descent resolves the
 /// ambiguity in one hop — the anchor re-materializes from the parent listing and the triggered Seed
 /// fires (the `rm` was a change) instead of the watch parking dead.
 #[test]
@@ -502,8 +501,8 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
     let child =
         e.tree().lookup(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
 
-    // A change at the child opens a Standard burst whose dirty-LCA — and probe target — is the child
-    // itself.
+    // A change at the child opens a Standard burst whose closing read — and probe target — roots at
+    // the child itself.
     let t1 = t0 + SETTLE;
     let _ =
         e.step(Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
@@ -580,9 +579,8 @@ fn replace_storm_within_settle_window_fires_once() {
 
     // The storm ends; the last save's Seed survives its settle window -> exactly one fire, with
     // the last save's content.
-    let t_end = t + SETTLE * 2;
-    drain_due(&mut e, t_end);
-    let out = respond_anchor_file(&mut e, pid, 4, t_end);
+    let Verify { out, .. } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t);
     assert_eq!(out.effects().len(), 1, "the storm debounces to one fire");
     assert!(e.subs().get(sid).unwrap().has_fired());
     let _ = e.cancel_all_in_flight_probes();
@@ -639,9 +637,8 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     // Recovery completes against the second replacement -> exactly one fire.
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t3);
     assert!(out.effects().is_empty());
-    let t4 = t3 + SETTLE * 2;
-    drain_due(&mut e, t4);
-    let out = respond_anchor_file(&mut e, pid, 3, t4);
+    let Verify { out, .. } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "the last save fires exactly once");
     assert!(e.subs().get(sid).unwrap().has_fired());
     let _ = e.cancel_all_in_flight_probes();
@@ -704,9 +701,8 @@ fn delete_then_write_parks_narrated_then_recovers() {
     assert!(e.pending_probe_for(pid).is_none(), "triggered Seed opens Batching-first");
 
     // The latch persisted through the park: the recovery owes — and fires — the save's fire.
-    let t3 = t2 + SETTLE * 2;
-    drain_due(&mut e, t3);
-    let out = respond_anchor_file(&mut e, pid, 2, t3);
+    let Verify { out, .. } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 2)), t2);
     assert_eq!(out.effects().len(), 1, "the delete-then-write save fires once recovered");
     let _ = e.cancel_all_in_flight_probes();
 }

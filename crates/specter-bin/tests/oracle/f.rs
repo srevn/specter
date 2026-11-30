@@ -19,9 +19,9 @@ fn f04_a_net_zero_change_straddling_the_exits_read() {
     net_zero_around_the_exits_read(2).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        3306 #2 held {a=1 trig=1} diff d:[tmp]
-        3608 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        4308 #2 held {a=1 trig=1} diff d:[tmp]
+        4610 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -33,8 +33,8 @@ fn f04_a_net_zero_change_before_the_exits_read() {
     net_zero_around_the_exits_read(1).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        3306 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        4308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -52,8 +52,8 @@ fn f06_a_write_after_the_exit_into_a_file_the_run_made() {
         .pins(
             "
             4 idle
-            2002 #1 held {a=1 trig=1} diff c:[trig]
-            2304 idle
+            3004 #1 held {a=1 trig=1} diff c:[trig]
+            3306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -93,10 +93,10 @@ fn f09_a_failed_per_file_run_then_a_change() {
         .pins(
             "
             4 idle
-            2002 #1 held {a=1 trig=1} per-file[trig]
-            2304 idle
-            7002 #2 held {a=1 new=1 out=1 trig=1} per-file[new]
-            7304 idle
+            3004 #1 held {a=1 trig=1} per-file[trig]
+            3306 idle
+            8004 #2 held {a=1 new=1 out=1 trig=1} per-file[new]
+            8306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -114,8 +114,8 @@ fn f10_a_forced_fire_the_writer_going_on() {
         4 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
         5304 idle
-        8902 #2 held {f01..f24=1} diff c:[f16..f24]
-        9204 idle
+        9502 #2 forced held {f01..f24=1} diff c:[f16..f24]
+        9804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -178,10 +178,10 @@ fn f13_the_command_writes_as_it_dies() {
     super::b::hung().at(At::fire(1, 8003), Op::write("w/late", 1)).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        10004 idle
-        11007 #2 held {a=1 late=1 trig=1} diff c:[late]
-        11309 idle
+        3002 #1 forced held {a=1 trig=1} diff c:[trig]
+        11004 idle
+        13007 #2 forced held {a=1 late=1 trig=1} diff c:[late]
+        13309 idle
         end: idle; view = disk; reference = disk
         ",
     );

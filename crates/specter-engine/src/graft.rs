@@ -6,9 +6,19 @@ use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind, Profile,
     ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree,
-    diff_dir_pair, splice, subtree_at_dir,
+    TreeSnapshot, diff_dir_pair, splice, subtree_at_dir,
 };
 use std::sync::Arc;
+
+/// A walk's answer that read all it was sent for, as its commit took it: the diff the view moved
+/// by, its entries read at the walk's root, and the view there before the commit and after it.
+#[derive(Debug)]
+pub(crate) struct Committed {
+    pub(crate) diff: Diff,
+    /// `None` where the view held nothing there: the Profile's first read.
+    pub(crate) prior: Option<TreeSnapshot>,
+    pub(crate) answer: TreeSnapshot,
+}
 
 /// Walk `rel_path` component-by-component beneath `anchor`, ensuring each slot. Sets the leaf's
 /// `kind` to the slot kind of a `leaf_kind` entry — none for a symlink or a special file;
@@ -176,19 +186,20 @@ fn claim_departed(profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out:
 /// and those it still shows that the Tree holds departed ask again ([`claim_departed`]); and install
 /// the view ([`specter_core::Profile::install_dir_current`]).
 ///
-/// Returns the diff it applied, its entries read at `target`; `None` where the splice could not reach
-/// `target`, which changes nothing.
+/// Returns what it committed; `None` where the splice could not reach `target`, which changes
+/// nothing.
 #[must_use]
 pub(crate) fn graft(
     profile_id: ProfileId, target: ResourceId, answer: &Arc<DirSnapshot>, tree: &mut Tree,
     profiles: &mut ProfileMap, out: &mut StepOutput,
-) -> Option<Diff> {
+) -> Option<Committed> {
     let profile = profiles.get(profile_id)?;
     let (anchor, prior) = (profile.resource(), profile.current_dir());
 
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
-    let diff = match prior.and_then(|root| subtree_at_dir(root, anchor, target, tree)) {
-        Some(at_target) => diff_dir_pair(&at_target, answer),
+    let at_target = prior.and_then(|root| subtree_at_dir(root, anchor, target, tree));
+    let diff = match &at_target {
+        Some(at_target) => diff_dir_pair(at_target, answer),
         None => Diff::all_created(answer),
     };
     // Before any release or claim, so a splice that cannot reach `target` leaves the Tree as it is.
@@ -211,7 +222,11 @@ pub(crate) fn graft(
     claim_created(&diff, profile, profile_id, target, answer, tree, out);
     claim_departed(profile_id, target, tree, out);
     profiles.get_mut(profile_id)?.install_dir_current(view);
-    Some(diff)
+    Some(Committed {
+        diff,
+        prior: at_target.map(TreeSnapshot::Dir),
+        answer: TreeSnapshot::Dir(Arc::clone(answer)),
+    })
 }
 
 #[cfg(test)]
@@ -578,8 +593,10 @@ mod tests {
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
 
         let mut out = StepOutput::default();
-        let applied = graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
-        assert_eq!(applied, Some(Diff::all_created(&response)));
+        let committed = graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+            .expect("the splice reaches the root");
+        assert_eq!(committed.diff, Diff::all_created(&response));
+        assert_eq!(committed.prior, None, "the view held nothing at the root");
         let p = profiles.get(pid).unwrap();
         assert!(p.current().is_some());
         let current = p.current().unwrap();
@@ -767,8 +784,8 @@ mod tests {
         let response = dir_snap(200, vec![]);
 
         let mut out = StepOutput::default();
-        let applied = graft(pid, b_id, &response, &mut tree, &mut profiles, &mut out);
-        assert_eq!(applied, None, "a splice that cannot reach its target applies nothing");
+        let committed = graft(pid, b_id, &response, &mut tree, &mut profiles, &mut out);
+        assert!(committed.is_none(), "a splice that cannot reach its target applies nothing");
 
         let has_diag = out.diagnostics.iter().any(|d| {
             matches!(

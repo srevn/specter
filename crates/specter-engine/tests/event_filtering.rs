@@ -434,8 +434,8 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
 // IT-EF-6 — a `metadata` change on a CONTENT-only Sub does not fire
 //
 // Descendant `metadata` changes on a Sub whose mask excludes METADATA drop with `EventClassDropped`
-// and do NOT extend the pre-fire or post-fire burst's `dirty` provenance (the class filter sits
-// before dirty-provenance notes). The Profile remains in its prior state; no Effect emerges.
+// and tell neither the pre-fire nor the post-fire burst anything (the class filter sits before the
+// note). The Profile remains in its prior state; no Effect emerges.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -1100,13 +1100,8 @@ fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceI
     drain_due(&mut e, t2);
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            specter_core::ActiveBurst::PreFire(specter_core::PreFireBurst {
-                phase: specter_core::PreFirePhase::Verifying { .. },
-                ..
-            }),
-            _,
-        )
+        ProfileState::Active(specter_core::ActiveBurst::PreFire(pre), _)
+            if matches!(pre.phase, specter_core::PreFirePhase::Verifying { .. })
     ));
 
     let out = e.step(Input::FsEvent { resource: root, event }, t2);
@@ -1423,13 +1418,8 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
         v.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            specter_core::ActiveBurst::PostFire(specter_core::PostFireBurst {
-                phase: specter_core::PostFirePhase::Awaiting { .. },
-                ..
-            }),
-            _,
-        ),
+        ProfileState::Active(specter_core::ActiveBurst::PostFire(post), _)
+            if matches!(post.phase, specter_core::PostFirePhase::Awaiting { .. }),
     ));
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the WholeSubtree rebase

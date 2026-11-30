@@ -76,16 +76,6 @@ pub enum IssueKind {
     /// segment, non-absolute, Windows prefix, or a malformed glob segment. Detail carries the
     /// rendered [`specter_core::PatternError`] message.
     InvalidPattern,
-    /// The watch's event mask does not cover the classes its scan shape needs to witness quiescence
-    /// over a settle window — for a subtree watch, CONTENT. Advisory, never fatal: emitted by
-    /// [`crate::Config::warnings`], never by `validate`. The configuration is documented and intended
-    /// (the hash-channel safety net for `mmap` / async-I/O / `splice(2)` writers whose in-place
-    /// writes the kernel may not surface as events), but its price is structural: every fire must
-    /// prove quiescence through two consecutive agreeing full subtree walks at the anchor with
-    /// mtime-skip disabled, instead of one event-scoped walk. The warning makes that cost visible
-    /// at config load; the detail carries the trade-off and the opt-out (add `"content"` to `events`
-    /// when no such writers exist).
-    EventsIncompleteMask,
     /// `actions[i].timeout` is set on an action variant that doesn't support a top-level timeout.
     /// v1: only `exec` accepts it. Future variants (`pipe`, `conditional`) set timeouts on their
     /// stages / predicate, not on the action itself; this kind catches the "operator misread the
@@ -221,7 +211,6 @@ const fn kind_label(k: IssueKind) -> &'static str {
         IssueKind::DuplicateEventClass => "duplicate-event-class",
         IssueKind::InvalidName => "invalid-name",
         IssueKind::InvalidPattern => "invalid-pattern",
-        IssueKind::EventsIncompleteMask => "events-incomplete-mask",
         IssueKind::TimeoutNotApplicable => "timeout-not-applicable",
         IssueKind::TimeoutZero => "timeout-zero",
         IssueKind::ConditionalIncomplete => "conditional-incomplete",

@@ -205,8 +205,7 @@ fn duplicate_name_across_enabled_and_disabled_rejected() {
 /// Dynamic-prefix canonicalisation, the composition payoff: a dynamic pattern's literal prefix is
 /// symlink-resolved at lowering exactly like a static path, so a dynamic watch and a static watch
 /// over the *same* symlinked tree anchor the same Tree branch (they compose). The divergent-anchor
-/// advisory that the verbatim regime needed has nothing left to report — the only remaining advisory
-/// channel is the events-incomplete mask.
+/// advisory that the verbatim regime needed has nothing left to report.
 #[cfg(unix)]
 #[test]
 fn dynamic_prefix_canonicalises_and_composes_with_static() {
@@ -238,14 +237,6 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         WatchTarget::Static(target),
         "the static sibling resolves to the same target — they compose",
     );
-
-    // Nothing diverges, so the once-divergent advisory is silent; the default mask witnesses CONTENT,
-    // so the events advisory stays silent too.
-    assert!(
-        cfg.warnings().is_empty(),
-        "canonical anchors produce no advisory: {:?}",
-        cfg.warnings(),
-    );
 }
 
 /// A dynamic pattern whose literal prefix genuinely faults — here ENOTDIR, the prefix traversing a
@@ -267,35 +258,6 @@ fn dynamic_prefix_inaccessible_is_fatal() {
     assert_eq!(errors.len(), 1, "got {errors:?}");
     assert_eq!(errors[0].kind, IssueKind::PathInaccessible);
     assert_eq!(errors[0].field, "path");
-}
-
-/// [`Config::warnings`], the events-incomplete advisory: a mask that cannot witness its scan shape's
-/// quiescence classes engages the hash-channel safety net (two consecutive agreeing full subtree
-/// walks per fire), which is supported but expensive — the warning surfaces the cost. The checked
-/// mask is the one the firing Profiles run under, a static or a dynamic entry's own `events`. The
-/// scope-conditional default mask carries CONTENT and stays silent.
-#[test]
-fn warnings_flag_events_incomplete_mask() {
-    let toml = format!(
-        "[[watch]]\nname = \"structure-only\"\npath = \"{ROOT}\"\n\
-         actions = [{{ exec = [\"echo\"] }}]\nevents = [\"structure\"]\n\
-         [[watch]]\nname = \"defaulted\"\npath = \"{ROOT}\"\n\
-         actions = [{{ exec = [\"echo\"] }}]\n\
-         [[watch]]\nname = \"dynamic\"\npath = \"{ROOT}*/log\"\n\
-         actions = [{{ exec = [\"echo\"] }}]\nevents = [\"structure\"]",
-    );
-    let warnings = Config::from_str(&toml).unwrap().warnings();
-    assert_eq!(
-        warnings.len(),
-        2,
-        "the explicit structure-only static mask and the structure-only template warn; \
-         the CONTENT-bearing default is silent: {warnings:?}",
-    );
-    for (w, idx) in warnings.iter().zip([0usize, 2]) {
-        assert_eq!(w.kind, IssueKind::EventsIncompleteMask);
-        assert_eq!(w.watch_index, Some(idx));
-        assert_eq!(w.field, "events");
-    }
 }
 
 #[test]

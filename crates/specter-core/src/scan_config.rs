@@ -118,11 +118,11 @@ impl SubtreeScan {
         SubtreeScanBuilder::default()
     }
 
-    /// The classes a mask must cover for silence to witness a subtree's quiescence: the `Subtree`
-    /// arm of [`ScanConfig::quiescence_witness_classes`], for a holder of the knobs alone.
+    /// The classes a subtree's proof object holds: the `Subtree` arm of
+    /// [`ScanConfig::quiescence_witness_classes`], for a holder of the knobs alone.
     #[must_use]
     pub const fn quiescence_witness_classes(&self) -> ClassSet {
-        ClassSet::IN_PLACE_WRITES
+        ClassSet::SUBTREE_CHANGES
     }
 }
 
@@ -372,22 +372,19 @@ impl ScanConfig {
         }
     }
 
-    /// The event classes a Profile's mask must cover for settle-window silence to witness this
-    /// shape's quiescence — the shape half of the witness criterion the verdict floor reads through
-    /// `Profile::events_witness_quiescence`.
+    /// The classes this shape's proof object holds: a difference a read shows in another is none,
+    /// and a mask that misses one leaves no watch to speak for the whole subtree
+    /// (`Profile::events_witness_quiescence`).
     ///
-    /// The scan shape determines the proof object, and the proof object determines which change
-    /// classes could cross a settle window invisibly:
-    /// - `Subtree` proves a content hash ⇒ [`ClassSet::IN_PLACE_WRITES`]: in-place writes are the
-    ///   one change kind that moves `leaf_hash` without a point event.
-    /// - `MatchChain` proves a match set ⇒ [`ClassSet::MEMBERSHIP_CHANGES`]: membership changes are
-    ///   STRUCTURE point events; no in-place-write analog exists for set membership (the leaf-content
-    ///   residual is documented at that constant).
+    /// - `Subtree` proves a content hash ⇒ [`ClassSet::SUBTREE_CHANGES`]: its entries and their
+    ///   files' bytes.
+    /// - `MatchChain` proves a match set ⇒ [`ClassSet::MEMBERSHIP_CHANGES`]: its members' coming
+    ///   and going; a matched file that grows moves nothing of it.
     ///
     /// The returned set is always non-empty. [`ClassSet::contains`] reports `false` for an empty
-    /// argument, so a hypothetical "silence always witnesses" shape must not encode itself as `EMPTY`
-    /// here — it would read as *never* witnessing. Such a shape needs an explicit fold at the
-    /// projection instead.
+    /// argument, so a hypothetical shape that holds no class must not encode itself as `EMPTY` here
+    /// — every mask would read as missing it. Such a shape needs an explicit fold at the projection
+    /// instead.
     #[must_use]
     pub const fn quiescence_witness_classes(&self) -> ClassSet {
         match self {

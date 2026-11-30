@@ -12,8 +12,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, attach_request, discovery_req,
-    drain_due, minted_subs_of, pid_of, pre_place_dir, seed_to_idle, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_walk, attach_request,
+    conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir, seed_to_idle,
+    verify,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -718,7 +719,9 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let a_pid = pid_of(&e, a_sub);
-    let fired = respond(&mut e, a_pid, &dir_snap(&[("f", EntryKind::File, 3)]), t2);
+    // `f`, seen for the first time, reopens the match's window; the read a `settle` on fires.
+    let Verify { out: fired, at: t2 } =
+        conclude_with(&mut e, a_pid, || proven(dir_snap(&[("f", EntryKind::File, 3)])), t2);
     assert!(
         matches!(&fired.effects()[..], [effect] if Arc::ptr_eq(&effect.program, &program)),
         "the match's next fire runs the new program; got {:?}",
@@ -730,7 +733,7 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let t3 = t2 + SETTLE * 2;
     drain_due(&mut e, t3);
     let grown = [listing[0], listing[1], ("c", EntryKind::Dir, 4)];
-    let out = respond(&mut e, discovery, &dir_snap(&grown), t3);
+    let Verify { out, .. } = conclude_with(&mut e, discovery, || proven(dir_snap(&grown)), t3);
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,

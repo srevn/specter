@@ -23,10 +23,10 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, attach, attach_discovery, attach_discovery_returning,
-    attach_request, complete_effect_to_rebasing, descent_advance, discovery_req, drain_due,
-    fire_standard_once, is_draining, last_probe_path, minted_subs_of, pid_of, pre_place_dir,
-    respond_anchor_file, seed_to_idle, seed_to_idle_with,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach, attach_discovery,
+    attach_discovery_returning, attach_request, complete_effect_to_rebasing, conclude_with,
+    descent_advance, discovery_req, drain_due, fire_standard_once, is_draining, last_probe_path,
+    minted_subs_of, pid_of, pre_place_dir, respond_anchor_file, seed_to_idle, seed_to_idle_with,
 };
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -47,15 +47,16 @@ fn respond(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant)
     )
 }
 
-/// Open a Standard burst with a `structure` change at `resource`, drain the settle window, answer
-/// the verify probe with `snap` — one event, one probe, one reconcile (`EventsReliable`, N = 1).
+/// Open a Standard burst with a `structure` change at `resource` and answer each read of the pass
+/// with `snap` until it concludes: a read that shows a match or a chain directory for the first time
+/// reopens the pass, and the read a `DISCOVERY_SETTLE` on, finding nothing new, reconciles. Returns
+/// the concluding read's output and its instant.
 fn burst_and_respond(
     e: &mut Engine, pid: ProfileId, resource: ResourceId, snap: &Arc<DirSnapshot>, now: Instant,
 ) -> (StepOutput, Instant) {
     let _ = e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let at = now + SETTLE * 2;
-    drain_due(e, at);
-    (respond(e, pid, snap, at), at)
+    let Verify { out, at } = conclude_with(e, pid, || proven(Arc::clone(snap)), now);
+    (out, at)
 }
 
 /// Drive one minted Profile to Idle from whatever entry state it holds. A parked recovery descent
@@ -541,10 +542,11 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A storm of chain events inside one settle window coalesces into one Batching window, one probe,
-/// one reconcile that mints everything — never one probe per event.
+/// A storm of chain events inside one settle window coalesces into one window and one reconcile that
+/// mints everything — never a read per event. The window's close shows the batch for the first time,
+/// which reopens the pass; the read a `DISCOVERY_SETTLE` on reconciles.
 #[test]
-fn storm_coalesces_to_one_probe_and_one_reconcile() {
+fn storm_coalesces_into_one_window_and_one_reconcile() {
     let mut e = Engine::new();
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
@@ -571,6 +573,10 @@ fn storm_coalesces_to_one_probe_and_one_reconcile() {
         ("y", EntryKind::Dir, 2),
         ("z.log", EntryKind::File, 3),
     ]);
+    let out = respond(&mut e, pid, &untar, drain_at);
+    assert!(minted_paths(&out).is_empty(), "the batch, first seen, reopens the pass");
+    let drain_at = drain_at + SETTLE * 2;
+    drain_due(&mut e, drain_at);
     let out = respond(&mut e, pid, &untar, drain_at);
     assert_eq!(minted_paths(&out).len(), 3, "one settle-debounced reconcile mints the whole batch");
     assert_eq!(minted_subs_of(&e, sid).len(), 3);
@@ -1103,8 +1109,13 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
         "same SubId across the replace",
     );
 
-    // The minted Seed's verify folds the recovery verdict: fired before + witness drift ⇒
-    // RecoveryFire. Full parity with the static replace.
+    // The minted Seed's first read is over no view, which reopens its window; the read a `settle`
+    // on folds the recovery verdict: fired before + witness drift ⇒ RecoveryFire. Full parity with
+    // the static replace.
+    let out = respond_anchor_file(&mut e, minted_pid, 7, t4);
+    assert!(out.effects().is_empty(), "a read over no view reopens the window");
+    let t4 = t4 + SETTLE * 2;
+    drain_due(&mut e, t4);
     let out = respond_anchor_file(&mut e, minted_pid, 7, t4);
     assert_eq!(out.effects().len(), 1, "the replace re-fires through the surviving Sub");
     assert!(e.subs().get(mid).unwrap().has_fired(), "fire history preserved across the replace");
@@ -1629,7 +1640,9 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     assert!(e.pending_probe_for(disc_pid).is_some(), "discovery mid-burst at the outer verdict");
-    let out = respond(&mut e, outer_pid, &outer_base, t2);
+    // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
+    // was told: its answer is `apps`' listing as the view holds it.
+    let out = respond(&mut e, outer_pid, &dir_snap(&[]), t2);
     assert!(!is_draining(&e, outer_pid), "a chain-shaped descendant burst never holds the gate");
     assert!(!out.effects().is_empty(), "outer fires through — the filter, not the gate, decided");
     let _ = e.cancel_all_in_flight_probes();
@@ -1673,7 +1686,9 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
         e.pending_probe_for(minted_pid).is_some(),
         "minted Profile mid-burst at the outer verdict",
     );
-    let out = respond(&mut e, outer_pid, &outer_base, t2);
+    // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
+    // was told: its answer is `apps`' listing as the view holds it.
+    let out = respond(&mut e, outer_pid, &dir_snap(&[]), t2);
     assert!(
         is_draining(&e, outer_pid),
         "a minted Standard descendant gates the outer Profile through the discovery hop",
@@ -2033,9 +2048,16 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
     let _ =
         e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
+    // The Seed's first read is over no view, which reopens its pass; the read a `DISCOVERY_SETTLE`
+    // on reconciles.
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let out = respond(&mut e, pid, &dir_snap(&[("a", EntryKind::Dir, 1)]), t2);
+    let delivered = dir_snap(&[("a", EntryKind::Dir, 1)]);
+    let out = respond(&mut e, pid, &delivered, t2);
+    assert!(minted_paths(&out).is_empty(), "a read over no view reopens the pass");
+    let t2 = t2 + SETTLE * 2;
+    drain_due(&mut e, t2);
+    let out = respond(&mut e, pid, &delivered, t2);
     let entries: Vec<(SubId, MintEntry)> = out
         .diagnostics
         .iter()

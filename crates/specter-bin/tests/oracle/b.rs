@@ -15,8 +15,8 @@ fn b01_a_change_while_the_command_runs() {
         .pins(
             "
             4 idle
-            2002 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
-            8004 idle
+            3004 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
+            9006 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -32,8 +32,8 @@ fn b02_the_command_writes_its_own_tree() {
         .pins(
             "
             4 idle
-            2002 #1 held {trig=1} diff c:[trig]
-            2304 idle
+            3004 #1 held {trig=1} diff c:[trig]
+            3306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -55,8 +55,8 @@ fn b06_the_command_never_reports() {
     hung().at(13_000, Op::write("w/tmp", 1)).at(13_100, Op::remove("w/tmp")).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        10004 idle
+        3002 #1 forced held {a=1 trig=1} diff c:[trig]
+        11004 idle
         14102 #2 held {a=1 trig=1} diff ∅
         14404 idle
         end: idle; view = disk; reference = disk

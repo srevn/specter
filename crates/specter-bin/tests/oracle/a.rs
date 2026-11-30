@@ -52,9 +52,7 @@ fn a03_a_file_created_and_filled_past_settle() {
     created_and_filled(DEFAULT).run().pins(
         "
         4 idle
-        2002 #1 held {newfile.bin=6} diff c:[newfile.bin]
-        2304 idle
-        7802 #2 held {newfile.bin=30} diff m:[newfile.bin]
+        7802 #1 held {newfile.bin=30} diff c:[newfile.bin]
         8104 idle
         end: idle; view = disk; reference = disk
         ",
@@ -66,8 +64,8 @@ fn a04_a_file_filled_past_a_command_that_outlasts_it() {
     created_and_filled(DEFAULT).command(1, Command::lasting(12_000)).until(20_000).run().pins(
         "
         4 idle
-        2002 #1 held {newfile.bin=6} diff c:[newfile.bin]
-        14004 idle
+        7802 #1 held {newfile.bin=30} diff c:[newfile.bin]
+        19804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -79,10 +77,8 @@ fn a05_a_directory_created_and_filled_past_settle() {
     creates(w(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
         "
         4 idle
-        2002 #1 held {d/{f01..f05=1}} diff c:[d,d/f01..d/f05]
-        2304 idle
-        8002 #2 held {d/{f01..f30=1}} diff c:[d/f07..d/f30]
-        8304 idle
+        9002 #1 forced held {d/{f01..f30=1}} diff c:[d,d/f01..d/f30]
+        9304 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -101,7 +97,8 @@ fn a06_a_file_created_and_filled_structure_only() {
 }
 
 /// A6, E13: ten bytes a file, from 1100. `d/` is the view from the 2002 read, so each file made in
-/// it is heard: the window closes at 7900, and two agreeing reads follow.
+/// it is heard: the window closes at 7900, whose read shows the files for the first time, and the
+/// read a `settle` on concludes.
 #[test]
 fn a06_a_directory_created_and_filled_structure_only() {
     w(STRUCTURE)
@@ -129,12 +126,9 @@ fn a07_a_temporary_filled_and_renamed_over_its_target() {
         .pins(
             "
             4 idle
-            2002 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
-            2304 idle
-            4802 #2 held {prime.txt=1 target.txt=10 target.txt.tmp=6} diff c:[target.txt.tmp]
-            5104 idle
-            10802 #3 held {prime.txt=1 target.txt=30} diff d:[target.txt] \
-            r:[target.txt.tmp>target.txt]
+            3004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            3306 idle
+            10802 #2 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
             11104 idle
             end: idle; view = disk; reference = disk
             ",
@@ -159,8 +153,8 @@ fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
         4 idle
         2002 #1 held {.target.tmp=6 target.txt=10} view {target.txt=10} diff ∅
         2304 idle
-        7802 #2 held {target.txt=30} diff c:[target.txt] d:[target.txt]
-        8104 idle
+        8804 #2 held {target.txt=30} diff c:[target.txt] d:[target.txt]
+        9106 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -194,13 +188,13 @@ fn a08_an_entry_outside_the_scope_the_last_run_failed() {
         .pins(
             "
             4 idle
-            2002 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
-            2304 idle
-            4804 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
+            3004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            3306 idle
+            5806 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
             target.txt=10} diff ∅
-            5106 idle
-            10604 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
-            10906 idle
+            6108 idle
+            12608 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
+            12910 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -227,8 +221,8 @@ fn a09_a_delete_structure_only() {
     deleted(STRUCTURE).run().pins(
         "
         4 idle
-        3004 #1 held {} diff d:[victim.txt]
-        3306 idle
+        2002 #1 held {} diff d:[victim.txt]
+        2304 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -252,8 +246,8 @@ fn a10_an_append_inside_the_verifying_walk() {
         );
 }
 
-/// The walk sent at 2000 reads `b` and is kept: its answer is the first sample, and the read a
-/// `settle` after `b` agrees with it.
+/// The walk sent at 2000 reads `b` and is kept: its answer shows `a` and `b` for the first time,
+/// and the read a `settle` after it concludes.
 #[test]
 fn a10_a_create_inside_the_verifying_walk_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
@@ -386,8 +380,8 @@ fn a16_a_file_created_under_a_per_file_watch() {
         .pins(
             "
             4 idle
-            7002 #1 held {new.bin=15 old.txt=2} per-file[old.txt,new.bin]
-            7304 idle
+            8004 #1 held {new.bin=15 old.txt=2} per-file[old.txt,new.bin]
+            8306 idle
             end: idle; view = disk; reference = disk
             ",
         );

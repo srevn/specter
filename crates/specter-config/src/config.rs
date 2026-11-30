@@ -277,43 +277,6 @@ impl Config {
         self.watches.iter().filter(|s| !s.enabled).map(|s| s.name.as_str()).collect()
     }
 
-    /// Advisory findings on a validated config — hazards that load and run but probably don't mean
-    /// what the operator wrote. Pull-computed rather than carried on the value: `Config` stays
-    /// exactly the shape the reload diff compares, and the startup load parses before tracing init,
-    /// so the bin pulls and logs these once a subscriber exists (startup and every reload pulse).
-    /// Pure: no filesystem access — dynamic prefixes canonicalise at lowering (like static paths),
-    /// so anchor divergence is structurally impossible and there is nothing here to resolve.
-    ///
-    /// One kind today, [`IssueKind::EventsIncompleteMask`]: the watch's event mask cannot witness
-    /// its scan shape's quiescence classes, so every fire is proven by the hash channel — at least
-    /// two consecutive agreeing full subtree walks at the anchor, mtime-skip disabled. A supported,
-    /// deliberately expensive configuration (the safety net for writers the kernel may not surface
-    /// as events); the warning makes the cost visible.
-    ///
-    /// Disabled entries warn too, mirroring the validator's discipline: hazards surface at config
-    /// load, not at re-enable time.
-    #[must_use]
-    pub fn warnings(&self) -> Vec<ValidationIssue> {
-        let mut found = Vec::new();
-        for (i, spec) in self.watches.iter().enumerate() {
-            if !spec.events.contains(spec.scan.quiescence_witness_classes()) {
-                found.push(ValidationIssue::new(
-                    Some(i),
-                    "events",
-                    IssueKind::EventsIncompleteMask,
-                    "events mask cannot witness this scan shape's quiescence classes \
-                     (for a subtree watch: content), so settle-window silence proves nothing \
-                     and every fire requires two consecutive agreeing full subtree walks at \
-                     the anchor with mtime-skip disabled; intended for mmap/async-I/O/splice \
-                     writers the kernel may not surface as events — add \"content\" to events \
-                     if no such writers touch this tree"
-                        .to_owned(),
-                ));
-            }
-        }
-        found
-    }
-
     /// Parse a TOML string into a validated `Config`.
     ///
     /// Inherent name shadows `std::str::FromStr::from_str` (which is also implemented for ergonomic

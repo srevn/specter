@@ -379,7 +379,7 @@ impl Engine {
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
     /// none: an anchor is lost, and an entry is noted gone, which a walk reads at the listing that
-    /// held it ([`Noted::chain`]).
+    /// held it ([`specter_core::Named::chains`]).
     fn departed(
         &mut self, viewer: Viewer, resource: ResourceId, now: Instant, out: &mut StepOutput,
     ) {

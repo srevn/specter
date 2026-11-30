@@ -25,11 +25,11 @@ use specter_core::{
     CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
     DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
-    Opened, OverflowScope, PathSet, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot,
-    ProfileState, ProofAuthority, ProofObligation, ResourceId, ResourceKind, ResourceRole,
-    StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubtreeScan, Termination,
-    TimerKind, TreeSnapshot, Unsettled, WatchOp,
+    Named, NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFireBurst,
+    PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
+    ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reopened, ResourceId,
+    ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
+    SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -39,11 +39,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SETTLE: Duration = Duration::from_millis(100);
 const MAX_SETTLE: Duration = Duration::from_secs(6);
 /// Default events mask for the shared `engine_with_attached_sub` fixture — `STRUCTURE | CONTENT`
-/// matches production `EffectScope::SubtreeRoot` Profiles. CONTENT in the mask sets
-/// `events_witness_quiescence == true`, so a single Authoritative sample closes the N=2 hash-channel
-/// obligation (witness = `EventsReliable`). It also sets `has_per_file_fds = true`, so the reconciler
-/// emits per-file FD `WatchOp`s for File children. Tests that drive the N=2 hash channel directly
-/// or that pin "no per-file FDs" opt into `ClassSet::EMPTY` (or a CONTENT-free mask) inline.
+/// matches production `EffectScope::SubtreeRoot` Profiles: both classes of a subtree's proof, so a
+/// closing read reads the chains of what its burst was told. CONTENT also sets `has_per_file_fds =
+/// true`, so the reconciler emits per-file FD `WatchOp`s for File children. Tests that pin "no
+/// per-file FDs" opt into `ClassSet::EMPTY` (or a CONTENT-free mask) inline.
 const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 
@@ -115,11 +114,10 @@ fn file_tree_snap(kind: EntryKind, size: u64, mtime: SystemTime, inode: u64) -> 
 /// `Profile.baseline` are set to `snap`.
 ///
 /// The cold-arm Seed burst pins on the first `Authoritative` response: a cold-Seed `SilentPin`
-/// consequence does not owe quiescence proof, so the witness is [`QuiescenceWitness::EventsReliable`]
-/// and the fold folds to `Stable(StableReason::Natural)`; dispatch reaches `SilentPin` (no fired
-/// Subs, no drift) and finishes to Idle. The cold-arm Verifying-first contract puts the probe in
-/// flight at burst construction, so the helper answers it directly — no Batching settle expiry, no
-/// second sample.
+/// consequence owes no quiescence proof, so its answer is not sorted, its window is closed, and the
+/// fold folds to `Stable(StableReason::Natural)`; dispatch reaches `SilentPin` (no fired Subs, no
+/// drift) and finishes to Idle. The cold-arm Verifying-first contract puts the probe in flight at
+/// burst construction, so the helper answers it directly — no Batching settle expiry, no second read.
 ///
 /// Returns the pinning response's [`StepOutput`] so callers can assert the Seed-completion emission
 /// (a fresh Seed never fires, so it is effect-empty).
@@ -205,8 +203,8 @@ fn attach_sub_caches_anchor_kind_for_classified_resource() {
 }
 
 /// Resource-based attach against an `Unknown` slot leaves `Profile.kind = None` until the first probe
-/// response classifies the anchor. The `dispatch_pre_fire_ok` fallback writes the field from the
-/// response shape — the rare unprobed-attach path's only signal of the anchor's classification.
+/// response classifies the anchor. The commit of that response writes the field from its shape —
+/// the rare unprobed-attach path's only signal of the anchor's classification.
 #[test]
 fn attach_sub_unprobed_anchor_seeds_kind_on_first_response() {
     let mut e = Engine::new();
@@ -1029,8 +1027,8 @@ fn standard_burst_on_file_anchor_targets_anchor_not_parent_dir() {
         None => panic!("Profile.current must be Some(File(leaf)) post-Standard"),
     }
 
-    // (3) Stable verdict (same leaf hash) + dirty=0 ⇒ exactly one Effect fires.
-    assert_eq!(out.effects().len(), 1, "stable verdict + dirty=0 ⇒ exactly one Effect fires");
+    // (3) Stable verdict ⇒ exactly one Effect fires.
+    assert_eq!(out.effects().len(), 1, "stable verdict ⇒ exactly one Effect fires");
 
     // (4) The anchor's `watch_demand` is exactly 1 (Profile claim only).
     assert_eq!(
@@ -1102,107 +1100,6 @@ fn an_event_during_a_walk_keeps_the_walk() {
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert_eq!(burst.opened, Some(Opened { at, by: Unsettled::Event }));
     let _ = e.cancel_all_in_flight_probes();
-}
-
-/// Hash-channel carrier survival across the pre-fire phase swaps, pinned through the **verdict** —
-/// `last_certified_hash` is `pub(crate)` on core, so this crate cannot read the field directly and
-/// pins survival black-box. The Layer-C channel needs the prior sample to ride through every pre-fire
-/// swap for a *second, equal* Authoritative sample to conclude and fire; if any phase writer reset
-/// the carrier the second sample's `prior` reverts to `None`, reopening the window forever (never
-/// fires). The fire is therefore the executable witness that the carrier survived
-/// `transition_to_verifying` (Batching → Verifying), `transition_to_batching` (the first sample's
-/// rest), and `note` (an FsEvent while the burst rests).
-///
-/// Requires a CONTENT-free (`STRUCTURE`-only) Profile so the channel engages
-/// (`events_witness_quiescence == false`); a CONTENT-bearing Profile closes the obligation on one
-/// `EventsReliable` sample and never threads the carrier.
-#[test]
-fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
-    let mut e = Engine::new();
-    let anchor = e.tree.ensure_root("anchor", ResourceRole::User);
-    e.tree.set_kind(anchor, ResourceKind::Dir);
-    let t0 = Instant::now();
-    // STRUCTURE-only ⇒ the N=2 hash channel engages on the Standard burst.
-    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, anchor, t0);
-    // Cold-arm Seed pins on its first Authoritative sample (SilentPin owes no quiescence proof ⇒
-    // EventsReliable), independent of the mask; baseline := empty dir.
-    complete_seed_burst(&mut e, pid);
-
-    // Both Standard samples share one non-empty snapshot: their certified hashes are equal (the
-    // fold's `prior == response` input) and differ from the empty baseline (so the fire is not
-    // B1-deduped).
-    let sample = || dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
-
-    // Idle → Batching on the driving event.
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
-
-    // Batching → Verifying (#1) via settle expiry.
-    let t1 = t0 + SETTLE * 2;
-    crate::testkit::drain_due(&mut e, t1);
-    let corr1 = e.pending_probe_for(pid).expect("settle expiry reaches the first Verifying probe");
-
-    // Sample 1: Authoritative hash H. prior = None ⇒ the window reopens ⇒ the burst rests; carrier
-    // := Some(H).
-    let out1 = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr1,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: sample(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t1,
-    );
-    assert!(
-        out1.effects().is_empty(),
-        "first hash-channel sample folds Unstable (prior None) — no fire",
-    );
-    assert!(
-        matches!(
-            e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                if matches!(pre.phase, PreFirePhase::Batching { .. })
-        ),
-        "the first sample rests the burst",
-    );
-
-    // FsEvent while the burst rests: the window opens anew; the carrier (Some(H)) must ride it.
-    let t2 = t1 + SETTLE;
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
-
-    // Batching → Verifying (#2) once the window has closed.
-    let t3 = t2 + SETTLE * 2;
-    crate::testkit::drain_due(&mut e, t3);
-    let corr3 = e.pending_probe_for(pid).expect("the window's close reaches the second walk");
-
-    // Sample 2: Authoritative, *equal* hash H. prior = Some(H) == response ⇒ the window stays closed
-    // ⇒ FIRE — iff the carrier survived the swaps.
-    let out2 = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr3,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: sample(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t3,
-    );
-    assert!(
-        !out2.effects().is_empty(),
-        "second equal Authoritative sample concludes and fires — the surviving carrier; a reset \
-         would reopen the window forever",
-    );
-    assert!(
-        matches!(
-            e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(_), _)
-        ),
-        "the fire transitions the burst into the post-fire tail",
-    );
 }
 
 /// A walk that read all it was sent for is committed when it answers, before it is judged: the first
@@ -1511,7 +1408,7 @@ fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
         has_class_drop,
         "Removed on a descendant File folds to CONTENT and drops on STRUCTURE-only mask",
     );
-    // Profile remains Idle: dropped events do not extend dirty sets.
+    // Profile remains Idle: a dropped event tells no burst anything.
     assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle));
     // Sanity: anchor's contribution is intact (we did NOT terminate).
     assert_eq!(e.profiles.get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
@@ -1722,10 +1619,10 @@ fn timer_expired_settle_in_settling_transitions_to_probing() {
 }
 
 /// An external `FsEvent` on the burst's own anchor, arriving mid-Batching, is processed (not silently
-/// dropped): it lands in the pre-fire burst's `dirty` and opens the window anew, so the next settle
-/// expiry **reschedules** the settle timer (debounce) instead of verifying. The two anchor events
-/// plus the reschedule collapse into a single fire — no double-fire. Deterministic via explicit clock
-/// control; no soak.
+/// dropped): the burst is told it and its window opens anew, so the next settle expiry
+/// **reschedules** the settle timer (debounce) instead of verifying. The two anchor events plus the
+/// reschedule collapse into a single fire — no double-fire. Deterministic via explicit clock control;
+/// no soak.
 #[test]
 fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
@@ -1761,9 +1658,9 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
         );
         let root_path = e.tree.path_of(root).expect("anchor path resolves");
         assert!(
-            pre.dirty.iter().any(|path| *path == root_path),
-            "anchor event's path tracked in dirty (the obligation basis) — \
-             not silently dropped",
+            pre.named.chains().any(|path| path == root_path),
+            "the burst is told the anchor event's path, a chain its closing read reads — not \
+             silently dropped",
         );
         assert_eq!(
             pre.opened,
@@ -1991,9 +1888,9 @@ fn effect_emission_carries_diff_when_needs_diff() {
 
 #[test]
 fn seed_burst_descendants_watched_via_first_probe() {
-    // Uses an events-incomplete (`STRUCTURE`-only) Profile so the graft can be exercised on the first
-    // sample without per-file FDs landing on the File child — CONTENT in the mask would set
-    // `has_per_file_fds = true`, doubling the Watch count.
+    // Uses a `STRUCTURE`-only Profile so the graft can be exercised on the first read without
+    // per-file FDs landing on the File child — CONTENT in the mask would set `has_per_file_fds =
+    // true`, doubling the Watch count.
     let mut e = Engine::new();
     let anchor = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(anchor, ResourceKind::Dir);
@@ -2253,8 +2150,8 @@ fn sensor_overflow_global_idle_reseeds_to_active_seed() {
     assert_eq!(burst.intent, BurstIntent::Seed);
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert!(
-        burst.dirty.is_empty(),
-        "reseed starts a fresh Seed quiescence sequence (cold-arm Verifying-first)",
+        burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
+        "the reseed is told nothing and owes the whole subtree (cold-arm Verifying-first)",
     );
     assert!(
         e.pending_probe_for(pid).is_some(),
@@ -2272,8 +2169,8 @@ fn sensor_overflow_global_idle_reseeds_to_active_seed() {
 #[test]
 fn sensor_overflow_active_standard_transitions_to_active_seed() {
     // Active(Standard) Profile: an overflow `finish_burst_to_idle` + `start_seed_burst` round-trip
-    // transitions the burst to `Active(Seed)`. The Standard burst's `dirty` provenance and quiescence
-    // prior are discarded — the seed re-baselines.
+    // transitions the burst to `Active(Seed)`. What the Standard burst was told and owes is discarded
+    // — the Seed owes the whole subtree and re-baselines.
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
@@ -2299,9 +2196,8 @@ fn sensor_overflow_active_standard_transitions_to_active_seed() {
     );
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert!(
-        burst.dirty.is_empty(),
-        "seed burst starts with an empty dirty set and a fresh quiescence \
-         sequence — Standard's accumulators discarded",
+        burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
+        "the Seed is told nothing and owes the whole subtree — the Standard burst's discarded",
     );
     assert!(
         out.diagnostics
@@ -2363,7 +2259,10 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
     };
     assert_eq!(burst.intent, BurstIntent::Seed);
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
-    assert!(burst.dirty.is_empty(), "reseed starts a fresh Seed quiescence sequence");
+    assert!(
+        burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
+        "the reseed is told nothing and owes the whole subtree",
+    );
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -2419,7 +2318,10 @@ fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
     };
     assert_eq!(burst.intent, BurstIntent::Seed);
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
-    assert!(burst.dirty.is_empty(), "reseed starts a fresh Seed quiescence sequence");
+    assert!(
+        burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
+        "the reseed is told nothing and owes the whole subtree",
+    );
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -2996,14 +2898,9 @@ fn config_diff_added_only_attaches_subs() {
     assert!(
         matches!(
             p.state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Seed,
-                    ..
-                }),
-                _,
-            )
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Seed
         ),
         "ConfigDiff.added attaches the Sub and starts its cold-arm Verifying-first Seed burst",
     );
@@ -3141,22 +3038,13 @@ fn per_stable_file_fires_one_effect_per_created_entry() {
     while let Some(entry) = e.pop_expired(t2) {
         e.step(Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id }, t2);
     }
-    let std_corr = e.pending_probe_for(pid).expect("Verifying probe in flight");
+    assert!(e.pending_probe_for(pid).is_some(), "Verifying probe in flight");
 
-    // Inject an Authoritative response with 2 file entries — the CONTENT-subscribed Profile reaches
-    // `EventsReliable` on the single sample, so the fold yields `Stable(Natural)` and fires inline.
+    // Answer with 2 file entries: seen for the first time, they reopen the window, and the read a
+    // `settle` on folds to `Stable(Natural)` and fires.
     let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: std_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: snap,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t2,
-    );
+    let crate::testkit::Verify { out, .. } =
+        crate::testkit::conclude_with(&mut e, pid, || proven(Arc::clone(&snap)), t2);
     // Stable; baseline is empty, current has 2 files → diff.created has 2.
     let per_file_effects: Vec<&specter_core::Effect> = out
         .effects()
@@ -3267,7 +3155,7 @@ fn per_stable_file_skips_dir_entries() {
     while let Some(entry) = e.pop_expired(t2) {
         e.step(Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id }, t2);
     }
-    let std_corr = e.pending_probe_for(pid).expect("Verifying probe in flight");
+    assert!(e.pending_probe_for(pid).is_some(), "Verifying probe in flight");
 
     // Mixed snapshot: subdir (in the baseline), newdir (new Dir), main.rs (new File). Diff =
     // created=[main.rs, newdir]; a Dir never diffs as modified. Only main.rs should fire.
@@ -3276,19 +3164,10 @@ fn per_stable_file_skips_dir_entries() {
         ("newdir", specter_core::testkit::covered_at(11, &[])),
         subdir(),
     ]);
-    // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
-    // dispatch fires the per-file Effects.
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: std_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: mixed_snap,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t2,
-    );
+    // `main.rs` and `newdir`, seen for the first time, reopen the window; the read a `settle` on
+    // folds to `Stable(StableReason::Natural)` and fires the per-file Effects.
+    let crate::testkit::Verify { out, .. } =
+        crate::testkit::conclude_with(&mut e, pid, || proven(Arc::clone(&mixed_snap)), t2);
 
     let per_file_effects: Vec<&specter_core::Effect> = out
         .effects()
@@ -3306,12 +3185,12 @@ fn per_stable_file_skips_dir_entries() {
 
 // ---------- Dedup-hash + drift suppression ----------
 
-/// Drive a complete attach + Seed-Ok + FsEvent + single Standard-Ok response and return the
-/// StepOutput that contains the Effect emission. Common harness for SubtreeRoot dedup-hash tests.
+/// Drive a complete attach + Seed-Ok + FsEvent + the Standard burst's reads and return the StepOutput
+/// that contains the Effect emission. Common harness for SubtreeRoot dedup-hash tests.
 ///
-/// The verify response folds through `quiescence_verdict` to `Stable(StableReason::Natural)` — the
-/// CONTENT-subscribed `DEFAULT_EVENTS` mask makes the witness `EventsReliable`, so one Authoritative
-/// sample fires on classify-consequence Standard.
+/// The first read shows `a.rs` for the first time, which reopens the window; the read a `settle` on
+/// folds through `quiescence_verdict` to `Stable(StableReason::Natural)` and fires on
+/// classify-consequence Standard.
 fn drive_to_first_effect(
     e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, now: Instant,
 ) -> StepOutput {
@@ -3320,32 +3199,27 @@ fn drive_to_first_effect(
     // Inject FsEvent → Standard burst at root.
     let _ = e
         .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    // Drain settle timer → Verifying.
-    let settle_timer = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-            PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
-            _ => panic!("expected Batching"),
-        },
-        _ => panic!("expected Active"),
-    };
-    let _ = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: settle_timer },
-        now + SETTLE,
-    );
-    let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
-    // Single Authoritative probe response ⇒ fire (Consequence::StandardFire).
+    // The window's close reads `a.rs` for the first time, which reopens the window; the read a
+    // `settle` on finds nothing new and fires (Consequence::StandardFire).
     let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: snap,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now + SETTLE,
-    )
+    let read = |e: &mut Engine, at: Instant| {
+        crate::testkit::drain_due(e, at);
+        let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
+        e.step(
+            Input::ProbeResponse(ProbeResponse {
+                owner: pid,
+                correlation,
+                outcome: ProbeOutcome::SubtreeProven {
+                    snapshot: Arc::clone(&snap),
+                    authority: ProofAuthority::Authoritative,
+                },
+            }),
+            at,
+        )
+    };
+    let first = read(e, now + SETTLE);
+    assert!(first.effects().is_empty(), "a first-seen entry reopens the window");
+    read(e, now + SETTLE * 2)
 }
 
 #[test]
@@ -3415,12 +3289,13 @@ fn clears_fired_subs_on_effect_complete_failed() {
 
 #[test]
 fn fresh_seed_without_activity_does_not_fire() {
-    // Fresh attach, **no FsEvents witnessed** → silent Seed pin. With an empty `dirty`,
-    // `seed_owes_first_fire` is false and `seed_drift_observed` is false (never-fired), so the Seed
-    // pins silently (restart-safe: Specter persists no baseline, so a daemon restart over an
-    // unchanged tree must not re-fire). This is strictly the no-activity path; the witnessed-activity
-    // case (a fresh Seed that *did* see events fires exactly one Effect) is covered by the
-    // `fresh_seed_fires::*` tests. `complete_seed_burst` returns the pinning response's StepOutput.
+    // Fresh attach, **no FsEvents witnessed** → silent Seed pin. With nothing asking its burst for
+    // quiet, `seed_owes_first_fire` is false and `seed_drift_observed` is false (never-fired), so
+    // the Seed pins silently (restart-safe: Specter persists no baseline, so a daemon restart over
+    // an unchanged tree must not re-fire). This is strictly the no-activity path; the
+    // witnessed-activity case (a fresh Seed that *did* see events fires exactly one Effect) is
+    // covered by the `fresh_seed_fires::*` tests. `complete_seed_burst` returns the pinning
+    // response's StepOutput.
     let (mut e, pid, _sid, _root, _now) = engine_with_attached_sub();
     let out = complete_seed_burst(&mut e, pid);
     assert!(out.effects().is_empty(), "fresh Seed that witnessed no activity fires no Effect");
@@ -4164,12 +4039,12 @@ fn finalize_anchor_lost_was_active_pre_helper_ordering() {
 // ---------- rebase probes the whole subtree; residual is reset ----------
 
 /// The rebase probe's obligation is unconditionally `WholeSubtree`, even when an Awaiting absorb
-/// populated `dirty`: the command just mutated the tree, so there is no trustworthy prior to scope
-/// a `Chains` walk against — an in-place descendant edit need not bump an ancestor mtime, so a
-/// chains/mtime skip would re-clone a stale subtree and certify a false quiet. `dirty` is not a
-/// post-fire obligation source; `transition_to_rebasing` clears it at the loop entry, so an
-/// Awaiting-absorbed event is folded into the `WholeSubtree` read itself rather than carried as a
-/// restart seed.
+/// noted into the fire-tail residual: the command just mutated the tree, so there is no trustworthy
+/// prior to scope a `Chains` walk against — an in-place descendant edit need not bump an ancestor
+/// mtime, so a chains/mtime skip would re-clone a stale subtree and certify a false quiet. The
+/// residual is not a post-fire obligation source; `transition_to_rebasing` clears it at the loop
+/// entry, so an Awaiting-absorbed event is folded into the `WholeSubtree` read itself rather than
+/// carried as a restart seed.
 ///
 /// Sub uses `ClassSet::CONTENT` so the descendant `content` change passes both gates: (1) a per-file
 /// FD is wired up by the standard burst's reconcile (`has_per_file_fds = true`), bumping the leaf's
@@ -4232,9 +4107,8 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         _ => panic!("expected Active(Awaiting)"),
     };
     assert!(
-        burst.final_window_residual.iter().any(|path| *path == descendant_path),
-        "Awaiting absorb must accumulate the event's path into \
-         the fire-tail residual for the next Rebasing probe; got {:?}",
+        burst.final_window_residual.files.contains(&descendant_path),
+        "Awaiting absorb must note the event's path into the fire-tail residual; got {:?}",
         burst.final_window_residual,
     );
 
@@ -4458,10 +4332,8 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
     assert!(
         matches!(
             e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-                _,
-            ),
+            ProfileState::Active(ActiveBurst::PostFire(post), _)
+                if matches!(post.phase, PostFirePhase::Rebasing(_)),
         ),
         "second expiry (past the rescheduled deadline) transitions Settling → Rebasing",
     );
@@ -4538,10 +4410,8 @@ fn post_fire_unread_loops_via_settling() {
     assert!(
         matches!(
             e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-                _,
-            ),
+            ProfileState::Active(ActiveBurst::PostFire(post), _)
+                if matches!(post.phase, PostFirePhase::Rebasing(_)),
         ),
         "the next read transitioned Settling → Rebasing",
     );
@@ -4881,7 +4751,7 @@ fn rebase_unread_at_its_ceiling_refuses_blind_rebase_and_diagnoses() {
 
 /// B4 mirror — ceiling expiry **in `Rebasing`** (a probe in flight, the `Verifying` analogue):
 /// set-only. No immediate re-drive, no new probe; the in-flight response applies the terminal via
-/// `dispatch_rebase_ok`'s `reached` read.
+/// `dispatch_rebase_read`'s and `dispatch_rebase_unread`'s `forced` read.
 #[test]
 fn rebase_ceiling_in_rebasing_is_set_only_inflight_response_applies_terminal() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -4960,10 +4830,8 @@ fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
     assert!(
         matches!(
             e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Settling { .. }, .. }),
-                _,
-            ),
+            ProfileState::Active(ActiveBurst::PostFire(post), _)
+                if matches!(post.phase, PostFirePhase::Settling { .. }),
         ),
         "an unread rebase waits in Settling",
     );
@@ -5048,7 +4916,7 @@ fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
 
     let fire_snap = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
     let fire_start = seed_done + Duration::from_millis(1);
-    let stable_out = crate::testkit::drive_standard_n2_until_stable(
+    let stable_out = crate::testkit::drive_standard_until_fired(
         &mut e,
         pid,
         r,
@@ -5083,17 +4951,15 @@ fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
 }
 
 /// The strong-signal pre-fire ceiling diagnostic: `QuiescenceCeilingForcedDespiteChange` is written
-/// only where the deadline cut short a window a surprise held open — the hash channel active, its
-/// read disagreeing with the sample before (`prior != response`). A run forced on a window an event
-/// held open is silent, `Effect.forced` saying it; a first sample (`prior = None`) reopens the window
-/// as an event does.
+/// only where the deadline cut short a window a surprise held open — a read that showed what no event
+/// had said. A run forced on a window an event held open is silent, `Effect.forced` saying it.
 ///
-/// Drives a structure-only Profile through Sample 1 (carrier prior = None → Retry, carrier :=
-/// hash(A)), then reaches the `BurstDeadline` mid-Batching, which takes the read at once; Sample 2
-/// (hash(B) ≠ hash(A)) folds to `Stable(Forced(Surprise))` ⇒ the strong-signal diagnostic emits
-/// exactly once alongside the bounded fire.
+/// Drives a structure-only Profile through read 1 (`draft` first seen, its listing's event announcing
+/// it → Retry), then reaches the `BurstDeadline` mid-Batching, which takes the read at once; read 2
+/// (`late` first seen, announced by nothing) folds to `Stable(Forced(Surprise))` ⇒ the strong-signal
+/// diagnostic emits exactly once alongside the bounded fire.
 #[test]
-fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic() {
+fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
@@ -5110,8 +4976,8 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
         burst_start,
     );
 
-    // Sample 1: Settle expires → Verifying probe → response (snap A), committed: the carrier's first
-    // sample reopens the window as an event does ⇒ Retry ⇒ Batching, carrier := hash(A).
+    // Read 1: Settle expires → Verifying probe → response (snap A), committed: `draft`, first seen
+    // and announced by the anchor's event, reopens the window as an event does ⇒ Retry ⇒ Batching.
     let a = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
     let s1_at = burst_start + SETTLE * 2;
     crate::testkit::drain_due(&mut e, s1_at);
@@ -5129,7 +4995,7 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
     );
     assert!(
         s1_out.effects().is_empty(),
-        "Sample 1: carrier prior=None ⇒ Retry ⇒ no fire (re-Batching)",
+        "read 1: a first-seen entry ⇒ Retry ⇒ no fire (re-Batching)",
     );
 
     // Fire the BurstDeadline mid-Batching: `reach_deadline` marks it reached, and
@@ -5138,7 +5004,7 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
         ProfileState::Active(ActiveBurst::PreFire(_), _) => {
             crate::testkit::burst_deadline_id(&e, pid)
         }
-        other => panic!("expected Active(PreFire) post-Sample-1; got {other:?}"),
+        other => panic!("expected Active(PreFire) after read 1; got {other:?}"),
     };
     let bd_out = e.step(
         Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
@@ -5153,15 +5019,10 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
         })
         .expect("the reached deadline takes the read at once");
 
-    // Sample 2, at the reached deadline: carrier prior=Some(hash(A)), response=hash(B) (≠) — a
-    // surprise holds the window open ⇒ Stable(Forced(Surprise)), one surprised read, below the floor
-    // ⇒ QuiescenceCeilingForcedDespiteChange + fire.
+    // Read 2, at the reached deadline: `late`, first seen and announced by nothing — a surprise holds
+    // the window open ⇒ Stable(Forced(Surprise)), one surprised read, below the floor ⇒
+    // QuiescenceCeilingForcedDespiteChange + fire.
     let b = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
-    assert_ne!(
-        a.dir_hash(),
-        b.dir_hash(),
-        "the diagnostic-selection bit needs distinct sample hashes",
-    );
     let s2_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -5190,13 +5051,13 @@ fn pre_fire_forced_ceiling_with_hash_disagreement_emits_strong_signal_diagnostic
     );
 }
 
-/// The mask-blindspot upgrade at the pre-fire deadline: a touch-storm under `events = STRUCTURE`.
-/// No STRUCTURE event arrives after the first, yet every sample hashes differently — in-place writes
-/// / mtime churn fold into `leaf_hash` while the subscribed class stays quiet. Where the forced read
-/// is the `CHANGE_OUTSIDE_MASK_RETRY_FLOOR`th surprise since the last event, itself counted, the
-/// run emits `ChangeOutsideEventMask` (carrying the count) **instead of** the generic
-/// `QuiescenceCeilingForcedDespiteChange`; one event before the deadline breaks the streak, and the
-/// same storm narrates the generic line. The bounded fire itself is unchanged.
+/// The mask-blindspot upgrade at the pre-fire deadline: a storm under `events = STRUCTURE` no event
+/// announces after the first — each read shows `draft` replaced, a change the subscribed class did
+/// not say. Where the forced read is the `CHANGE_OUTSIDE_MASK_RETRY_FLOOR`th surprise since the last
+/// event, itself counted, the run emits `ChangeOutsideEventMask` (carrying the count) **instead of**
+/// the generic `QuiescenceCeilingForcedDespiteChange`; one event before the deadline — at `d`, which
+/// says nothing of `draft` — breaks the streak, and the same storm narrates the generic line. The
+/// bounded fire itself is unchanged.
 #[test]
 fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
     let floor = crate::transitions::CHANGE_OUTSIDE_MASK_RETRY_FLOOR;
@@ -5206,18 +5067,30 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
         let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-        let baseline = dir_tree_snap(vec![]);
-        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
-        let structure =
-            || Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+        let with_draft = |draft: Option<u64>| {
+            let d = ("d", covered_at(9, &[]));
+            match draft {
+                Some(inode) => dir_snap_nested(&[
+                    d,
+                    ("draft", specter_core::testkit::leaf(EntryKind::File, inode)),
+                ]),
+                None => dir_snap_nested(&[d]),
+            }
+        };
+        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &with_draft(None), now);
+        let d = e.tree.lookup(Some(r), "d").expect("the Seed's commit claims d");
+        let structure = |at: ResourceId| Input::FsEvent {
+            resource: at,
+            event: FsEvent::Changed(ClassSet::STRUCTURE),
+        };
 
         let burst_start = seed_done + Duration::from_millis(1);
-        e.step(structure(), burst_start);
+        e.step(structure(r), burst_start);
 
-        // One priming round plus `floor - 1` disagreement rounds: each window's close drives a walk
-        // whose sample hashes differently from the carrier's prior (distinct sizes ⇒ distinct
-        // leaf/dir hashes). The first round reopens the window as an event does (`prior = None`)
-        // and holds the streak; every later one is a surprise and counts.
+        // One round the event announces plus `floor - 1` surprise rounds: each window's close drives
+        // a walk that shows `draft` under another identity. The first round sees it for the first
+        // time, announced by the anchor's event, and holds the streak; every later one is a surprise
+        // and counts.
         let mut at = burst_start;
         for round in 0..floor {
             at += SETTLE * 2;
@@ -5225,22 +5098,18 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
             let corr = e
                 .pending_probe_for(pid)
                 .expect("settle expiry drives a Verifying probe each round");
-            let sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(round) + 1)]);
             let out = e.step(
                 Input::ProbeResponse(ProbeResponse {
                     owner: pid,
                     correlation: corr,
-                    outcome: ProbeOutcome::SubtreeProven {
-                        snapshot: sample,
-                        authority: ProofAuthority::Authoritative,
-                    },
+                    outcome: proven(with_draft(Some(u64::from(round) + 1))),
                 }),
                 at,
             );
             assert!(out.effects().is_empty(), "round {round}: Retry must not fire");
         }
         if broken {
-            e.step(structure(), at + SETTLE);
+            e.step(structure(d), at + SETTLE);
         }
 
         // The deadline mid-Batching: reached, and the burst reads at once.
@@ -5258,17 +5127,13 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
             })
             .expect("the reached deadline takes the read at once");
 
-        // The forced sample still disagrees with the carrier (the storm never quiesced): the
-        // `floor`th surprise, or, the streak broken, the first since the event.
-        let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, u64::from(floor) + 2)]);
+        // The forced read still shows `draft` moved (the storm never quiesced): the `floor`th
+        // surprise, or, the streak broken, the first since the event.
         let s_out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
                 correlation: corr_forced,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: final_sample,
-                    authority: ProofAuthority::Authoritative,
-                },
+                outcome: proven(with_draft(Some(u64::from(floor) + 2))),
             }),
             burst_start + MAX_SETTLE + Duration::from_millis(2),
         );
@@ -5417,15 +5282,16 @@ fn active_pre_fire_burst(
 ) -> ProfileState {
     let deadline = e.timers.schedule(now + MAX_SETTLE, pid, TimerKind::BurstDeadline);
     ProfileState::Active(
-        ActiveBurst::PreFire(PreFireBurst::new(
+        ActiveBurst::PreFire(Box::new(PreFireBurst::new(
             deadline,
             phase,
             intent,
-            PathSet::new(),
+            Named::default(),
+            Owed::default(),
             None,
             now,
             false,
-        )),
+        ))),
         BurstFinish::ReturnToIdle,
     )
 }
@@ -5437,7 +5303,7 @@ fn active_post_fire_burst(
     _now: Instant,
 ) -> ProfileState {
     ProfileState::Active(
-        ActiveBurst::PostFire(PostFireBurst::new(intent, phase, PathSet::new())),
+        ActiveBurst::PostFire(Box::new(PostFireBurst::new(intent, phase, Named::default()))),
         BurstFinish::ReturnToIdle,
     )
 }
@@ -5470,7 +5336,7 @@ fn enter_active_mode(
 }
 
 #[test]
-fn dispatch_rebase_ok_consumes_survival_witness() {
+fn dispatch_rebase_read_consumes_survival_witness() {
     let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
     // Drain the attach-time Seed-Verifying probe before the manual `transition_state` clobber below
     // drops that armed state.
@@ -5509,7 +5375,7 @@ fn dispatch_rebase_ok_consumes_survival_witness() {
     // rebase-loop tests.)
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
-    e.dispatch_rebase_ok(pid, ProofAuthority::Authoritative, false, now, &mut out);
+    e.dispatch_rebase_read(pid, false, now, &mut out);
 
     let p = e.profiles.get(pid).expect("Profile lives");
     assert!(p.baseline().is_some(), "rebase settled the grafted current as the new baseline");
@@ -5521,12 +5387,12 @@ fn dispatch_rebase_ok_consumes_survival_witness() {
     );
 }
 
-/// `dispatch_pre_fire_ok` contract — a run the deadline forces, its answer's commit having reopened
-/// the window, is narrated only where a surprise reopened it:
+/// `dispatch_pre_fire_verdict` contract — a run the deadline forces, its answer's commit having
+/// reopened the window, is narrated only where a surprise reopened it:
 /// - by an event ⇒ no diagnostic from this arm (`forced` is operator-visible on the emitted Effect).
 /// - by a surprise ⇒ exactly one [`Diagnostic::QuiescenceCeilingForcedDespiteChange`].
 #[test]
-fn dispatch_pre_fire_ok_narrates_a_forced_run_a_surprise_held_open() {
+fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
     for by in [Unsettled::Event, Unsettled::Surprise] {
         let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
         let _ = e.cancel_all_in_flight_probes();
@@ -5534,7 +5400,13 @@ fn dispatch_pre_fire_ok_narrates_a_forced_run_a_surprise_held_open() {
         let state = active_pre_fire_burst(
             &mut e,
             pid,
-            PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+            PreFirePhase::Verifying {
+                slot: ProbeSlot::empty(),
+                target: anchor,
+                covers: Named::default(),
+                obligation: ProofObligation::WholeSubtree,
+                sent: now,
+            },
             BurstIntent::Standard,
             now,
         );
@@ -5547,10 +5419,10 @@ fn dispatch_pre_fire_ok_narrates_a_forced_run_a_surprise_held_open() {
         let mut out = StepOutput::default();
         e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
             .expect("the view takes the answer");
-        e.dispatch_pre_fire_ok(
+        e.walked(pid, Some(Reopened { by, owed: PathSet::new() }), now);
+        e.dispatch_pre_fire_verdict(
             pid,
             &ProofAuthority::Authoritative,
-            Some(by),
             now,
             BurstIntent::Standard,
             now,
@@ -5583,18 +5455,24 @@ fn dispatch_pre_fire_ok_narrates_a_forced_run_a_surprise_held_open() {
     }
 }
 
-/// `dispatch_pre_fire_ok` contract — pre-fire `Abandon` arm. The deadline is reached and the walker
-/// still could not read `first_unread`; the dispatch must emit exactly one
+/// `dispatch_pre_fire_unread` contract — pre-fire `Abandon` arm. The deadline is reached and the
+/// walker still could not read `first_unread`; the dispatch must emit exactly one
 /// [`Diagnostic::QuiescenceCeilingUnreadable`] carrying the unread path and finish the burst to Idle.
 #[test]
-fn dispatch_pre_fire_ok_abandon_emits_unreadable_and_finishes() {
+fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
     let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
     let _ = e.cancel_all_in_flight_probes();
 
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+        PreFirePhase::Verifying {
+            slot: ProbeSlot::empty(),
+            target: anchor,
+            covers: Named::default(),
+            obligation: ProofObligation::WholeSubtree,
+            sent: now,
+        },
         BurstIntent::Standard,
         now,
     );
@@ -5605,15 +5483,8 @@ fn dispatch_pre_fire_ok_abandon_emits_unreadable_and_finishes() {
     e.reach_deadline(pid);
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/sealed"));
     let mut out = StepOutput::default();
-    e.dispatch_pre_fire_ok(
-        pid,
-        &ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
-        None,
-        now,
-        BurstIntent::Standard,
-        now,
-        &mut out,
-    );
+    let denied = NonEmptyPathSet::new(BTreeSet::from([Arc::clone(&unread)])).expect("one path");
+    e.dispatch_pre_fire_unread(pid, denied, now, BurstIntent::Standard, now, &mut out);
 
     let unreadable: Vec<_> = out
         .diagnostics
@@ -5655,7 +5526,13 @@ fn seed_recovery_seal_consumes_survival_witness() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+        PreFirePhase::Verifying {
+            slot: ProbeSlot::empty(),
+            target: anchor,
+            covers: Named::default(),
+            obligation: ProofObligation::WholeSubtree,
+            sent: now,
+        },
         BurstIntent::Seed,
         now,
     );
@@ -5671,10 +5548,10 @@ fn seed_recovery_seal_consumes_survival_witness() {
     );
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
-    e.dispatch_pre_fire_ok(
+    e.walked(pid, None, now);
+    e.dispatch_pre_fire_verdict(
         pid,
         &ProofAuthority::Authoritative,
-        None,
         now,
         BurstIntent::Seed,
         now,
@@ -5711,7 +5588,13 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+        PreFirePhase::Verifying {
+            slot: ProbeSlot::empty(),
+            target: anchor,
+            covers: Named::default(),
+            obligation: ProofObligation::WholeSubtree,
+            sent: now,
+        },
         BurstIntent::Seed,
         now,
     );
@@ -5729,10 +5612,10 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(regrafted), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_pre_fire_ok(
+    e.walked(pid, None, now);
+    e.dispatch_pre_fire_verdict(
         pid,
         &ProofAuthority::Authoritative,
-        None,
         now,
         BurstIntent::Seed,
         now,
@@ -5804,7 +5687,13 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+        PreFirePhase::Verifying {
+            slot: ProbeSlot::empty(),
+            target: anchor,
+            covers: Named::default(),
+            obligation: ProofObligation::WholeSubtree,
+            sent: now,
+        },
         BurstIntent::Seed,
         now,
     );
@@ -5821,10 +5710,10 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_pre_fire_ok(
+    e.walked(pid, None, now);
+    e.dispatch_pre_fire_verdict(
         pid,
         &ProofAuthority::Authoritative,
-        None,
         now,
         BurstIntent::Seed,
         now,
@@ -5861,7 +5750,13 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+        PreFirePhase::Verifying {
+            slot: ProbeSlot::empty(),
+            target: anchor,
+            covers: Named::default(),
+            obligation: ProofObligation::WholeSubtree,
+            sent: now,
+        },
         BurstIntent::Seed,
         now,
     );
@@ -5879,10 +5774,10 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_pre_fire_ok(
+    e.walked(pid, None, now);
+    e.dispatch_pre_fire_verdict(
         pid,
         &ProofAuthority::Authoritative,
-        None,
         now,
         BurstIntent::Seed,
         now,
@@ -5922,7 +5817,13 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
     let state = active_pre_fire_burst(
         &mut e,
         pid,
-        PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: anchor, sent: now },
+        PreFirePhase::Verifying {
+            slot: ProbeSlot::empty(),
+            target: anchor,
+            covers: Named::default(),
+            obligation: ProofObligation::WholeSubtree,
+            sent: now,
+        },
         BurstIntent::Seed,
         now,
     );
@@ -5939,10 +5840,10 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_pre_fire_ok(
+    e.walked(pid, None, now);
+    e.dispatch_pre_fire_verdict(
         pid,
         &ProofAuthority::Authoritative,
-        None,
         now,
         BurstIntent::Seed,
         now,
@@ -6170,10 +6071,10 @@ fn fire_history_is_per_sub_detach_drops_it_no_purge() {
     let mut out = StepOutput::default();
     e.commit(pid, anchor, TreeSnapshot::Dir(regrafted), &mut out)
         .expect("the view takes the answer");
-    e.dispatch_pre_fire_ok(
+    e.walked(pid, None, now);
+    e.dispatch_pre_fire_verdict(
         pid,
         &ProofAuthority::Authoritative,
-        None,
         now,
         BurstIntent::Seed,
         now,
@@ -6190,10 +6091,11 @@ fn fire_history_is_per_sub_detach_drops_it_no_purge() {
 // ---------- absorb: runtime fold-without-fire ----------
 
 /// Drive an already-Idle Profile through one Standard burst to its quiescence verdict, pinning
-/// against `snap`. FsEvent at `root` → Settle expiry → single Authoritative response. Returns the
-/// verdict `StepOutput` (the fire/fold emission) so callers assert effects + diagnostics. Births
-/// the burst at `fs_event_at`; the caller arms the window before this call (birth-latch). The
-/// retro-latch path arms mid-Batching and drives the steps inline.
+/// against `snap`: FsEvent at `root`, then the closing read — and, where it shows an entry for the
+/// first time, the read a `settle` on. Returns the verdict `StepOutput` (the fire/fold emission) so
+/// callers assert effects + diagnostics. Births the burst at `fs_event_at`; the caller arms the
+/// window before this call (birth-latch). The retro-latch path arms mid-Batching and drives the steps
+/// inline.
 fn drive_standard_verdict(
     e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, snap: Arc<DirSnapshot>,
     fs_event_at: Instant,
@@ -6202,30 +6104,7 @@ fn drive_standard_verdict(
         Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         fs_event_at,
     );
-    let settle_timer = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-            PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
-            other => panic!("expected Standard Batching; got {other:?}"),
-        },
-        other => panic!("expected Active(PreFire); got {other:?}"),
-    };
-    let _ = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: settle_timer },
-        fs_event_at + SETTLE,
-    );
-    let correlation =
-        e.pending_probe_for(pid).expect("Verifying probe in flight after Settle expiry");
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: snap,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        fs_event_at + SETTLE + Duration::from_millis(1),
-    )
+    crate::testkit::conclude_with(e, pid, || proven(Arc::clone(&snap)), fs_event_at).out
 }
 
 /// `baseline().hash() == current().hash()` for a Dir-anchored Profile — the post-fold witness that
@@ -6320,25 +6199,15 @@ fn arming_window_retro_latches_in_flight_batching_burst() {
         "arm_absorb retro-latches the in-flight Batching burst",
     );
 
-    // Drive the retro-latched burst to its verdict → folds.
+    // Drive the retro-latched burst to its verdict → folds: `echo.rs`, seen for the first time,
+    // reopens the window, and the read a `settle` on folds.
     let _ = e.step(
         Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: settle_timer },
         now + SETTLE,
     );
-    let correlation =
-        e.pending_probe_for(pid).expect("Verifying probe in flight after Settle expiry");
     let drift = dir_tree_snap(vec![("echo.rs", EntryKind::File, 7)]);
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: drift,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now + SETTLE + Duration::from_millis(1),
-    );
+    let crate::testkit::Verify { out, .. } =
+        crate::testkit::conclude_with(&mut e, pid, || proven(Arc::clone(&drift)), now + SETTLE);
 
     assert!(out.effects().is_empty(), "retro-latched burst folds, no Effect");
     assert!(
@@ -6504,8 +6373,8 @@ fn residual_restart_under_window_folds() {
     let child =
         e.tree.lookup(Some(root), "a.rs").expect("the standard burst's reconcile created a.rs");
 
-    // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first; probe in flight, dirty cleared
-    // at the loop entry).
+    // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first; probe in flight, the residual
+    // cleared at the loop entry).
     let rebasing_at = now + SETTLE * 2;
     let rearm_out =
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
@@ -6669,13 +6538,12 @@ fn absorb_window_is_inert_for_discovery() {
         e.profiles.get(pid).unwrap().state().burst_fold_latched(),
         "premise: the burst is born fold-latched under the window",
     );
-    let verifying_at = t1 + specter_core::DISCOVERY_SETTLE;
-    crate::testkit::drain_due(&mut e, verifying_at);
-    let verified = crate::testkit::verify(
+    // `x`, seen for the first time, reopens the pass; the read a `DISCOVERY_SETTLE` on mints it.
+    let verified = crate::testkit::conclude_with(
         &mut e,
         pid,
-        &specter_core::testkit::dir_snap(&[("x", EntryKind::Dir, 1)]),
-        verifying_at,
+        || proven(specter_core::testkit::dir_snap(&[("x", EntryKind::Dir, 1)])),
+        t1,
     );
     assert_eq!(e.subs.minted(sid).len(), 1, "the pass mints under the window");
     assert!(
@@ -6980,10 +6848,10 @@ mod props {
 
         /// `prop_seed_burst_without_activity_emits_no_effects`: from a fresh attach with **no
         /// FsEvents witnessed**, the Seed-burst's eventual ProbeResponse path never produces an
-        /// Effect. This is strictly the no-activity path: with no events injected and `dirty` empty,
-        /// the verdict routes to `SilentPin` and the burst finishes without emission. It does NOT
-        /// assert anything about a fresh Seed that *witnessed* activity — that case fires and is
-        /// covered by the `fresh_seed_fires::*` tests.
+        /// Effect. This is strictly the no-activity path: with no events injected, nothing asks the
+        /// burst for quiet, the verdict routes to `SilentPin` and the burst finishes without
+        /// emission. It does NOT assert anything about a fresh Seed that *witnessed* activity — that
+        /// case fires and is covered by the `fresh_seed_fires::*` tests.
         #[test]
         fn prop_seed_burst_without_activity_emits_no_effects(
             seed_outcome in prop_oneof![

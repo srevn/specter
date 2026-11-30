@@ -13,9 +13,9 @@ fn d01_a_globs_first_match() {
         .pins(
             "
             4 w/* idle
-            1152 w/* idle
-            2154 w/*@w/m #1 held {} diff -
-            2456 w/*@w/m idle
+            1304 w/* idle
+            2306 w/*@w/m #1 held {} diff -
+            2608 w/*@w/m idle
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
             ",

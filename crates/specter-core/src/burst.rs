@@ -1,14 +1,17 @@
 //! One fire cycle of a Profile: its two sides across the fire, their phases and timers, and the
 //! verdict a walk's answer folds to.
 
+use crate::diff::{Diff, EntryRef};
 use crate::ids::{CorrelationId, ResourceId, TimerId};
 use crate::input::FsEvent;
-use crate::op::ProofAuthority;
+use crate::op::{ProofAuthority, ProofObligation};
 use crate::probe::ProbeSlot;
+use crate::snapshot::EntryKind;
+use crate::snapshot::tree::{ChildEntry, LeafEntry, TreeSnapshot};
 use crate::sub::ClassSet;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,10 +33,13 @@ use std::time::{Duration, Instant};
 /// residual, is not a proof-obligation source (the `WholeSubtree` walk observes everything
 /// regardless), only the restart seed, reset at every `Rebasing` re-entry so a concluding rebase
 /// restarts only on the genuine final-window race.
+///
+/// Each side is boxed: a burst is the one large state a Profile holds, and holds only while it runs,
+/// so an idle Profile is the size of its other states.
 #[derive(Debug)]
 pub enum ActiveBurst {
-    PreFire(PreFireBurst),
-    PostFire(PostFireBurst),
+    PreFire(Box<PreFireBurst>),
+    PostFire(Box<PostFireBurst>),
 }
 
 /// What an event, or a bind's or a walk's finding, says of an entry.
@@ -62,25 +68,14 @@ impl Noted {
             FsEvent::Gone(_) => Self::Gone(path),
         }
     }
-
-    /// The chain a walk reads afresh for what was said: the listing that moved, the file that
-    /// changed, or the listing that held what left — its own name holds nothing to read.
-    #[must_use]
-    pub fn chain(&self) -> Arc<Path> {
-        match self {
-            Self::Listing(path) | Self::File(path) => Arc::clone(path),
-            // A departure noted is never the root's: an anchor's is its loss.
-            Self::Gone(path) => path.parent().map_or_else(|| Arc::clone(path), Arc::from),
-        }
-    }
 }
 
-/// A set of paths in component order: what a burst was told of, by path alone.
+/// A set of paths in component order.
 ///
 /// Its paths are the chains a walk must read afresh, and their component-LCA bounds where the walk
 /// may root. `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every
 /// member shares whatever leading components the first and the last share.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Eq, PartialEq)]
 pub struct PathSet(BTreeSet<Arc<Path>>);
 
 impl PathSet {
@@ -99,6 +94,12 @@ impl PathSet {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether `path` is held.
+    #[must_use]
+    pub fn contains(&self, path: &Path) -> bool {
+        self.0.contains(path)
     }
 
     /// Every path, in component order.
@@ -136,39 +137,100 @@ impl IntoIterator for PathSet {
     }
 }
 
-/// Sealed N=2 hash-channel sample carrier — the source of the verdict floor's
-/// [`QuiescenceWitness::HashChannel`] `prior` field, owned by [`PreFireBurst`]: `None` until the
-/// first Authoritative sample advances it, `Some(hash)` after.
-///
-/// The newtype *is* the single-writer discipline. The inner `Option` is private and [`Self::advance`]
-/// is the sole mutation; both that and [`Self::fresh`] are `pub(crate)`, so the engine — which holds
-/// a blanket `&mut` to the burst for cat-a phase swaps — has no syntactic name for the field and
-/// cannot reset it. The `transition_to_settling` carrier-clobber footgun is a compile error, not a
-/// silent quiescence regression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CertifiedSample(Option<u128>);
+impl FromIterator<Arc<Path>> for PathSet {
+    fn from_iter<I: IntoIterator<Item = Arc<Path>>>(paths: I) -> Self {
+        Self(paths.into_iter().collect())
+    }
+}
 
-impl CertifiedSample {
-    /// A carrier that has observed no sample yet — the birth value at every burst construction. No
-    /// construction path may seed a prior sample (the no-bypass discipline): the post-rebase tree a
-    /// fresh burst samples is a *different* tree, so carrying a hash across would be a category
-    /// error.
-    #[must_use]
-    pub(crate) const fn fresh() -> Self {
-        Self(None)
+impl From<PathSet> for BTreeSet<Arc<Path>> {
+    fn from(set: PathSet) -> Self {
+        set.0
+    }
+}
+
+/// What events and findings said since the last walk was sent, by what was said.
+///
+/// The three ask for different reads and announce different things ([`reopens`]): a listing that
+/// moved and an entry that left its name leave the view short of entries until they are read; a file
+/// that changed is known, and its last state is read once, by the closing read.
+#[derive(Debug, Default)]
+pub struct Named {
+    /// The directories whose entry list moved.
+    pub listings: PathSet,
+    /// The files that changed.
+    pub files: PathSet,
+    /// The entries that left their names.
+    pub gone: PathSet,
+}
+
+impl Named {
+    /// Note what `noted` says, beside what was said before.
+    pub fn note(&mut self, noted: Noted) {
+        match noted {
+            Noted::Listing(path) => self.listings.insert(path),
+            Noted::File(path) => self.files.insert(path),
+            Noted::Gone(path) => self.gone.insert(path),
+        };
     }
 
-    /// Record `hash` as the current Authoritative sample and return the prior (`None` on the first
-    /// sample). The returned prior is the [`QuiescenceWitness::HashChannel`] `prior` input. The
-    /// `Authoritative`-only contract sits at the caller (the verdict choke in
-    /// `certify_probe_response`, reached via [`crate::Profile::advance_certified_sample`]); the
-    /// carrier itself is a total `&mut` mutation with no phase gate, since its lifetime is the
-    /// burst's.
+    /// Note all `other` says as well.
+    pub fn union(&mut self, other: Self) {
+        self.listings.extend(other.listings);
+        self.files.extend(other.files);
+        self.gone.extend(other.gone);
+    }
+
+    /// Nothing said.
     #[must_use]
-    pub(crate) const fn advance(&mut self, hash: u128) -> Option<u128> {
-        let prior = self.0;
-        self.0 = Some(hash);
-        prior
+    pub fn is_empty(&self) -> bool {
+        self.listings.is_empty() && self.files.is_empty() && self.gone.is_empty()
+    }
+
+    /// The chain a walk reads afresh for each thing said: the listing that moved, the file that
+    /// changed, the listing that held what left — its own name holds nothing to read.
+    pub fn chains(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
+        // A departure noted is never the root's: an anchor's is its loss.
+        let held =
+            self.gone.iter().map(|path| path.parent().map_or_else(|| Arc::clone(path), Arc::from));
+        self.listings.iter().chain(self.files.iter()).map(Arc::clone).chain(held)
+    }
+}
+
+/// What a burst's closing reads read beyond what [`Named`] holds: the chains of these paths, or the
+/// whole subtree.
+#[derive(Debug)]
+pub enum Owed {
+    Paths(PathSet),
+    Whole,
+}
+
+impl Default for Owed {
+    fn default() -> Self {
+        Self::Paths(PathSet::new())
+    }
+}
+
+impl Owed {
+    /// Owe `paths` a read as well; the whole subtree holds them already.
+    pub fn owe(&mut self, paths: impl IntoIterator<Item = Arc<Path>>) {
+        if let Self::Paths(owed) = self {
+            owed.extend(paths);
+        }
+    }
+
+    /// Owe all `other` owes as well.
+    pub fn union(&mut self, other: Self) {
+        match other {
+            Self::Paths(paths) => self.owe(paths),
+            Self::Whole => *self = Self::Whole,
+        }
+    }
+
+    /// Nothing owed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Paths(paths) if paths.is_empty())
     }
 }
 
@@ -177,9 +239,9 @@ impl CertifiedSample {
 /// reverse-race retro-latch [`PreFireBurst::latch_fold`], and read at verdict time via
 /// [`crate::ProfileState::burst_fold_latched`].
 ///
-/// Like [`CertifiedSample`], the newtype *is* the seal: the inner `bool` is private and the
-/// constructor / mutator / reader are all `pub(crate)`, so the engine's blanket cat-a `&mut` cannot
-/// flip the latch outside the retro-latch edge.
+/// The newtype *is* the seal: the inner `bool` is private and the constructor / mutator / reader
+/// are all `pub(crate)`, so the engine's blanket cat-a `&mut` cannot flip the latch outside the
+/// retro-latch edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FoldLatch(bool);
 
@@ -209,10 +271,12 @@ impl FoldLatch {
 ///
 /// The burst reads when its window closes, a `settle` after what last asked it for quiet
 /// ([`Self::opened`]), and never before its pace allows ([`Self::next_read`]): [`Self::close_at`].
-/// Each answer is folded by [`quiescence_verdict`] over the burst's [`Self::deadline`] and the
-/// [`Window`] the walk met between its send and its answer ([`Self::window`]) — once the engine has
-/// written here what the answer said: a commit that reopened the window, or a directory a walk could
-/// not read.
+/// A walk takes what was said since the last was sent ([`Self::named`]) as what it covers, and its
+/// answer is judged against that and what was said while it ran ([`reopens`]); what it covered, read,
+/// is owed every later closing read ([`Self::owed`]). Each answer is folded by [`quiescence_verdict`]
+/// over the burst's [`Self::deadline`] and the [`Window`] the walk met between its send and its
+/// answer ([`Self::window`]) — once the engine has written here what the answer said: a commit that
+/// reopened the window, or a directory a walk could not read.
 ///
 /// Every field but `phase` lives the burst's whole pre-fire life; the typed move to [`PostFireBurst`]
 /// keeps `intent` alone.
@@ -222,10 +286,14 @@ pub struct PreFireBurst {
     pub deadline: Deadline,
     pub phase: PreFirePhase,
     pub intent: BurstIntent,
-    /// What the burst was told, by the chain a walk reads afresh for each ([`Noted::chain`]): its
-    /// trigger, each later note, and the standing obligation drained at its birth. Paths, not slots,
-    /// so a reaped trigger leaves its chain; and it only grows.
-    pub dirty: PathSet,
+    /// What events and findings said since the last walk was sent: its trigger, each later note,
+    /// and what a walk that could not read gave back. Paths, not slots, so a reaped trigger leaves
+    /// its chain.
+    pub named: Named,
+    /// What every closing read of this burst reads beyond [`Self::named`]: all its walks covered,
+    /// what a commit showed that no event announced, what an earlier burst parked, and the whole
+    /// subtree where the view it was born over is not to be stood on. It only grows.
+    pub owed: Owed,
     /// The directories this burst's walks had cause to read and could not, since one last read all
     /// it was sent for: each is named once, as it joins.
     pub unread: PathSet,
@@ -238,30 +306,23 @@ pub struct PreFireBurst {
     /// The commits that reopened the window by a surprise since the burst last noted an event, read
     /// at a forced conclusion for its narration.
     pub surprised: u32,
-    /// Pre-fire N=2 sample carrier — see [`CertifiedSample`] for the sealed single-writer contract.
-    /// Advanced on each fully read answer of a burst that owes a proof its events cannot witness;
-    /// born fresh and never advanced otherwise. Dropped by omission at [`Self::into_post_fire`]:
-    /// the rebase compares no samples.
-    pub(crate) last_certified_hash: CertifiedSample,
     /// Frozen "fold instead of fire" decision — see [`FoldLatch`] for the sealed monotone-latch
     /// contract. When set, a would-be-firing verdict is overridden to a silent baseline advance
     /// ([`crate::Diagnostic::QuiescenceAbsorbed`]).
     ///
-    /// **Orthogonal to [`Self::intent`].** Intent feeds the proof-obligation axis
-    /// ([`crate::Profile::event_chains_prove_quiescence`] — events-complete `Standard ⇒ Chains`,
-    /// all else ⇒ `WholeSubtree`); a fold-latched burst still runs its probe semantics in full and
-    /// changes only the *terminal consequence*. **Dropped by omission** at [`Self::into_post_fire`]
-    /// — a fold replaces the fire, so a latched burst must never cross the boundary; the move
-    /// debug-asserts `!latched` as the structural dual of the verdict-time override.
+    /// **Orthogonal to [`Self::intent`]**: a fold-latched burst still reads in full and changes only
+    /// the *terminal consequence*. **Dropped by omission** at [`Self::into_post_fire`] — a fold
+    /// replaces the fire, so a latched burst must never cross the boundary; the move debug-asserts
+    /// `!latched` as the structural dual of the verdict-time override.
     pub(crate) fold_latched: FoldLatch,
 }
 
 /// Pre-fire phase discriminator.
 ///
 /// `Batching` holds the timer the burst rests on, `Verifying` the walk in flight — a [`ProbeSlot`]
-/// with its root and the instant it was sent — so a verify in flight without a correlation or a
-/// target is unconstructable and I5 ("at most one outstanding probe") is a representability property
-/// of the single slot. `Draining` holds nothing: its exit is a fresh query over the live tree
+/// with what the walk was sent for and when — so a verify in flight without a correlation or a target
+/// is unconstructable and I5 ("at most one outstanding probe") is a representability property of
+/// the single slot. `Draining` holds nothing: its exit is a fresh query over the live tree
 /// ([`crate::ProfileState::in_active_standard_burst`]), swept at every `finish_burst_to_idle`.
 #[derive(Debug)]
 pub enum PreFirePhase {
@@ -271,29 +332,39 @@ pub enum PreFirePhase {
     /// A walk in flight.
     ///
     /// `slot` holds the correlation the response must echo; consuming the response disarms it exactly
-    /// once — the structural consume-once guarantee. `target` is the walk's root (`pre_fire_target`),
-    /// where its answer is committed. `sent` is when the walk was sent: an answer meets the window
-    /// open where anything opened it less than a `settle` before then, or since
-    /// ([`PreFireBurst::window`]).
+    /// once — the structural consume-once guarantee. `target` is the walk's root, where its answer
+    /// is committed, and `obligation` what the walker was told to read afresh: one value, built from
+    /// what the walk reads when it was sent. `covers` is what the walk took of
+    /// [`PreFireBurst::named`]: its answer's announcements, beside what was noted while it ran.
+    /// `sent` is when the walk was sent: an answer meets the window open where anything opened it
+    /// less than a `settle` before then, or since ([`PreFireBurst::window`]).
     ///
     /// Constructing the variant *requires* every field, so a verify phase without a correlation or
     /// without a target cannot exist:
     ///
     /// ```compile_fail
     /// use specter_core::{PreFirePhase, ProbeSlot};
-    /// // Missing `target` and `sent` — the struct literal is incomplete.
+    /// // Missing `target`, `covers`, `obligation` and `sent` — the struct literal is incomplete.
     /// let _ = PreFirePhase::Verifying { slot: ProbeSlot::empty() };
     /// ```
     ///
     /// ```
-    /// use specter_core::{PreFirePhase, ProbeSlot, ResourceId};
+    /// use specter_core::{Named, PreFirePhase, ProbeSlot, ProofObligation, ResourceId};
     /// let _ = PreFirePhase::Verifying {
     ///     slot: ProbeSlot::empty(),
     ///     target: ResourceId::default(),
+    ///     covers: Named::default(),
+    ///     obligation: ProofObligation::WholeSubtree,
     ///     sent: std::time::Instant::now(),
     /// };
     /// ```
-    Verifying { slot: ProbeSlot, target: ResourceId, sent: Instant },
+    Verifying {
+        slot: ProbeSlot,
+        target: ResourceId,
+        covers: Named,
+        obligation: ProofObligation,
+        sent: Instant,
+    },
     /// Self-stable; descendants pending. The stable snapshot lives on `Profile.current`, where the
     /// concluding answer was committed when it arrived, so the tree-reconcile / Watch side keeps a
     /// faithful baseline. The reconfirm read, taken once no covered descendant is still in an Active
@@ -331,18 +402,18 @@ pub enum PreFirePhase {
 pub struct PostFireBurst {
     pub intent: BurstIntent,
     pub phase: PostFirePhase,
-    /// The final-window restart seed — events absorbed during the post-fire tail (`Awaiting |
-    /// Rebasing | Settling`), captured by path in `absorb_event_into_fire_tail` in `drive_burst`'s
-    /// post-fire arm. Single-purpose: when the rebase concludes — on its first fully read answer,
-    /// at its ceiling or before; both run the identical final-round-trip race window — on a
-    /// `ReturnToIdle` burst with a non-empty residual, restart a fresh debounced Standard burst
-    /// seeded from it (`into_pre_fire_residual` moves the whole provenance, so the restarted burst's
-    /// first verify has its captured paths intact). The terminals that read nothing into the view
-    /// (a rebase still unread at its ceiling, a ceiling-forced transient probe failure) park it into
-    /// [`crate::Profile::park_burst_evidence`]'s standing obligation instead, for the next burst to
-    /// re-prove. A zombie (`Reap`) burst or an empty residual drops it at `finish_burst_to_idle`.
-    /// The restarted burst's settle window reckons from the rebase-response instant, not the absorbed
-    /// events', a bounded ≤ one-`settle` extra re-fire latency.
+    /// The final-window restart seed — what was said during the post-fire tail (`Awaiting |
+    /// Rebasing | Settling`), noted in `absorb_event_into_fire_tail` in `drive_burst`'s post-fire
+    /// arm. Single-purpose: when the rebase concludes — on its first fully read answer, at its
+    /// ceiling or before; both run the identical final-round-trip race window — on a `ReturnToIdle`
+    /// burst with a non-empty residual, restart a fresh debounced Standard burst seeded from it
+    /// (`into_pre_fire_residual` moves it whole, so the restarted burst is born with it named). The
+    /// terminals that read nothing into the view (a rebase still unread at its ceiling, a
+    /// ceiling-forced transient probe failure) park it into [`crate::Profile::park_burst_evidence`]'s
+    /// standing obligation instead, for the next burst to re-prove. A zombie (`Reap`) burst or an
+    /// empty residual drops it at `finish_burst_to_idle`. The restarted burst's settle window reckons
+    /// from the rebase-response instant, not the absorbed events', a bounded ≤ one-`settle` extra
+    /// re-fire latency.
     ///
     /// **Per-entry reset.** Cleared at *every* `Rebasing` entry (`transition_to_rebasing`, both the
     /// first `Awaiting → Rebasing` walk and each `Settling → Rebasing` re-read), so when the rebase
@@ -353,7 +424,7 @@ pub struct PostFireBurst {
     ///
     /// **Not a proof-obligation source.** The rebase probe walks `WholeSubtree`, so earlier-round
     /// absorbs are read by the walk directly — never read off this accumulator.
-    pub final_window_residual: PathSet,
+    pub final_window_residual: Named,
     /// Wall-clock instant of the most recent `FsEvent` absorbed into this post-fire burst by
     /// `absorb_event_into_fire_tail` (or the `Rebasing → Settling` transition instant via
     /// `transition_to_settling`, where the wait before the next read is reckoned from); born `None`
@@ -547,33 +618,249 @@ pub enum Deadline {
     Reached,
 }
 
-/// What the hash channel made of one fully read answer — the test, until a commit's diff is sorted,
-/// of whether its commit reopens the burst's window ([`Self::reopened`]).
-///
-/// - [`Self::EventsReliable`] — the channel is not engaged: the burst owes no proof (a cold Seed),
-///   or its events witness every class that could move its proof object
-///   ([`crate::Profile::events_witness_quiescence`]), so a window's silence is believed.
-/// - [`Self::HashChannel`] — an events-incomplete burst that owes a proof: `prior` is the burst's
-///   last sample (`CertifiedSample`, `None` before its first), `response` this answer's hash.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum QuiescenceWitness {
-    EventsReliable,
-    HashChannel { prior: Option<u128>, response: u128 },
+/// How a commit reopens a burst's window, and what it leaves owed a read at the close.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Reopened {
+    /// A surprise where any difference went unannounced; an event where every one was, and an entry
+    /// was seen for the first time.
+    pub by: Unsettled,
+    /// What the answer showed that no event announced, each owed a read by every later close.
+    pub owed: PathSet,
 }
 
-impl QuiescenceWitness {
-    /// How the commit of the answer this witness judged reopens its burst's window: by a surprise
-    /// where its hash moved from the burst's last sample; as an event does where it is the first
-    /// sample — it has none to agree with and observed no motion, so a second read a `settle` on
-    /// decides; not at all where it agreed, or where silence is believed.
-    #[must_use]
-    pub const fn reopened(self) -> Option<Unsettled> {
-        match self {
-            Self::HashChannel { prior: Some(prior), response } if prior == response => None,
-            Self::HashChannel { prior: Some(_), .. } => Some(Unsettled::Surprise),
-            Self::HashChannel { prior: None, .. } => Some(Unsettled::Event),
-            Self::EventsReliable => None,
+/// What a commit shows that a burst's window reopens for, against what the burst was told.
+///
+/// `diff` is the commit's, its entries read at `base`, between `prior`, the view there before the
+/// commit, and `answer`; `heard` is what the walk was sent for and what was noted while it ran.
+/// `None` where every difference is a change an event announced at an entry the view held. `proof`
+/// is the classes the shape's proof object holds: a difference in a class it does not hold is none.
+///
+/// Each difference is sorted by one test, whether something said it:
+///
+/// | the answer shows | announced by | announced | not |
+/// |---|---|---|---|
+/// | a known file's size or mtime moved | an event at the file | nothing | a surprise; the file owed |
+/// | the same, at a name whose object left | that departure | reopens, by an event | — |
+/// | a known entry gone | its own departure, or an event at its directory | nothing | a surprise; the directory owed |
+/// | a known entry under another name | its own departure, or an event at each of its two directories | nothing | a surprise; each directory unnamed owed |
+/// | a renamed file whose size or mtime moved too | an event at the file, at either name | nothing | a surprise; the file owed at its new name |
+/// | an entry for the first time | an event at its directory, or a departure at its own name | reopens, by an event | reopens, by a surprise; the directory owed |
+///
+/// An entry seen for the first time always reopens the window: an event can say its directory's
+/// listing moved, never what the entry held before it was read. An entry under a directory that is
+/// itself gone, first seen, or renamed with it under its own name went, came or moved with it, and
+/// is that directory's — but for a renamed file's own bytes. A rename into a directory first seen
+/// is half that directory's: nothing watched where it arrived, so only its departure is sorted; a
+/// rename out of a directory gone is sorted whole, that directory's watch having held until it went.
+/// A directory renamed in this diff is heard under its old name, the watch the kernel reports it by
+/// until a commit claims the new. Over no view every entry is seen for the first time and none could
+/// have been announced: the window reopens as an event's.
+#[must_use]
+pub fn reopens(
+    diff: &Diff, base: &Path, prior: Option<&TreeSnapshot>, answer: &TreeSnapshot,
+    heard: [&Named; 2], proof: ClassSet,
+) -> Option<Reopened> {
+    let (structure, content) =
+        (proof.contains(ClassSet::STRUCTURE), proof.contains(ClassSet::CONTENT));
+    let Some(prior) = prior else {
+        return (structure && !diff.created.is_empty())
+            .then(|| Reopened { by: Unsettled::Event, owed: PathSet::new() });
+    };
+    let mut sort = Sort::new(diff, base, heard);
+    if structure {
+        for entry in &diff.deleted {
+            sort.departed(&entry.segment);
         }
+        for entry in &diff.created {
+            sort.first_seen(&entry.segment);
+        }
+        for rename in &diff.renamed {
+            sort.renamed(&rename.from.segment, &rename.to.segment);
+        }
+    }
+    if content {
+        for rename in &diff.renamed {
+            if leaf_moved(prior, answer, &rename.from.segment, &rename.to.segment) {
+                sort.rewritten(&rename.from.segment, &rename.to.segment);
+            }
+        }
+        for entry in &diff.modified {
+            sort.modified(&entry.segment);
+        }
+    }
+    let Sort { by, owed, .. } = sort;
+    by.map(|by| Reopened { by, owed })
+}
+
+/// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
+struct Sort<'a> {
+    base: &'a Path,
+    heard: [&'a Named; 2],
+    /// The directories the diff deleted, and those it shows for the first time.
+    deleted: BTreeSet<&'a str>,
+    created: BTreeSet<&'a str>,
+    /// The directories the diff renamed, from their new path to their old.
+    moved: BTreeMap<&'a str, &'a str>,
+    by: Option<Unsettled>,
+    owed: PathSet,
+}
+
+impl<'a> Sort<'a> {
+    fn new(diff: &'a Diff, base: &'a Path, heard: [&'a Named; 2]) -> Self {
+        Self {
+            base,
+            heard,
+            deleted: directories(&diff.deleted),
+            created: directories(&diff.created),
+            moved: diff
+                .renamed
+                .iter()
+                .filter(|rename| rename.to.kind == EntryKind::Dir)
+                .map(|rename| (rename.to.segment.as_str(), rename.from.segment.as_str()))
+                .collect(),
+            by: None,
+            owed: PathSet::new(),
+        }
+    }
+
+    /// A known entry gone, unless it went with its directory: its own departure, or an event at its
+    /// directory, announces it.
+    fn departed(&mut self, rel: &str) {
+        if !under(&self.deleted, rel) && !self.gone(rel) && !self.listing(parent(rel)) {
+            self.surprise(self.at(parent(rel).unwrap_or_default()));
+        }
+    }
+
+    /// An entry for the first time, unless it came with its directory: an event at its directory,
+    /// or a departure at its own name whose object another replaced, announces it.
+    fn first_seen(&mut self, rel: &str) {
+        if under(&self.created, rel) {
+            return;
+        }
+        if self.listing(parent(rel)) || self.gone(rel) {
+            self.by.get_or_insert(Unsettled::Event);
+        } else {
+            self.surprise(self.at(parent(rel).unwrap_or_default()));
+        }
+    }
+
+    /// A known entry under another name, unless it moved with its directory: its own departure
+    /// announces it, and otherwise an event at the directory it left and one at the directory it
+    /// joined — where that came with it, nothing could have.
+    fn renamed(&mut self, from: &str, to: &str) {
+        if self.carried(from, to) || self.gone(from) {
+            return;
+        }
+        if !self.listing(parent(from)) {
+            self.surprise(self.at(parent(from).unwrap_or_default()));
+        }
+        if !under(&self.created, to) && !self.listing(parent(to)) {
+            self.surprise(self.at(parent(to).unwrap_or_default()));
+        }
+    }
+
+    /// A renamed file whose bytes moved too: an event at the file, at either name, announces it.
+    fn rewritten(&mut self, from: &str, to: &str) {
+        if !self.heard(|named| &named.files, &self.at(from))
+            && !self.heard(|named| &named.files, &self.at(to))
+        {
+            self.surprise(self.at(to));
+        }
+    }
+
+    /// A known file whose bytes moved: an event at it announces it; a departure at its name says
+    /// another object took the number, seen for the first time.
+    fn modified(&mut self, rel: &str) {
+        if self.gone(rel) {
+            self.by.get_or_insert(Unsettled::Event);
+        } else if !self.heard(|named| &named.files, &self.at(rel)) {
+            self.surprise(self.at(rel));
+        }
+    }
+
+    /// Whether the entry renamed `from` → `to` moved with a directory the diff renamed, under its
+    /// own name: its new directory is a renamed one whose old path holds `from`.
+    fn carried(&self, from: &str, to: &str) -> bool {
+        name(from) == name(to)
+            && parent(to)
+                .and_then(|dir| self.moved.get(dir))
+                .is_some_and(|&old| parent(from) == Some(old))
+    }
+
+    /// Whether an event at the directory `dir` (`None`: `base`) was heard, under its path or under
+    /// its old one.
+    fn listing(&self, dir: Option<&str>) -> bool {
+        let at = |rel: &str| self.heard(|named| &named.listings, &self.at(rel));
+        let dir = dir.unwrap_or_default();
+        at(dir) || self.moved.get(dir).is_some_and(|old| at(old))
+    }
+
+    /// Whether the entry at `rel` was heard to leave its name, under its path or under the old path
+    /// of its directory.
+    fn gone(&self, rel: &str) -> bool {
+        let at = |path: &Path| self.heard(|named| &named.gone, path);
+        at(&self.at(rel))
+            || parent(rel)
+                .and_then(|dir| self.moved.get(dir))
+                .is_some_and(|old| at(&self.at(old).join(name(rel))))
+    }
+
+    fn heard(&self, said: impl Fn(&Named) -> &PathSet, path: &Path) -> bool {
+        self.heard.iter().any(|named| said(named).contains(path))
+    }
+
+    /// The path of `rel` under `base`; the empty `rel` is `base` itself (a file anchor's own leaf).
+    fn at(&self, rel: &str) -> PathBuf {
+        if rel.is_empty() { self.base.to_path_buf() } else { self.base.join(rel) }
+    }
+
+    /// A difference nothing announced: the window reopens by a surprise, and `owed` is read again.
+    fn surprise(&mut self, owed: PathBuf) {
+        self.by = Some(Unsettled::Surprise);
+        self.owed.insert(Arc::from(owed));
+    }
+}
+
+/// The directories among `entries`, by relative path.
+fn directories(entries: &[EntryRef]) -> BTreeSet<&str> {
+    entries
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Dir)
+        .map(|entry| entry.segment.as_str())
+        .collect()
+}
+
+/// Whether `rel` lies directly in one of `directories`.
+fn under(directories: &BTreeSet<&str>, rel: &str) -> bool {
+    parent(rel).is_some_and(|dir| directories.contains(dir))
+}
+
+/// The directory `rel` lies in, `None` where it is `base`.
+fn parent(rel: &str) -> Option<&str> {
+    rel.rsplit_once('/').map(|(dir, _)| dir)
+}
+
+/// The last component of `rel`.
+fn name(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or(rel, |(_, name)| name)
+}
+
+/// Whether the leaf renamed `from` → `to` moved its size or mtime too, read in the two views.
+fn leaf_moved(prior: &TreeSnapshot, answer: &TreeSnapshot, from: &str, to: &str) -> bool {
+    match (leaf_at(prior, from), leaf_at(answer, to)) {
+        (Some(before), Some(after)) => before.leaf_hash() != after.leaf_hash(),
+        _ => false,
+    }
+}
+
+/// The leaf at `rel` in `view`; a file anchor's view holds no entry beneath it.
+fn leaf_at<'v>(view: &'v TreeSnapshot, rel: &str) -> Option<&'v LeafEntry> {
+    match view {
+        TreeSnapshot::Dir(listing) => match listing.entry_at(rel)?.1 {
+            ChildEntry::Leaf(leaf) => Some(leaf),
+            ChildEntry::Dir(_) => None,
+        },
+        TreeSnapshot::File(_) => None,
     }
 }
 
@@ -664,13 +951,13 @@ impl PreFireBurst {
     }
 
     /// Construct a pre-fire burst — the single construction seam: born at `born`, its deadline armed
-    /// on the `deadline` timer, its window `opened` by what asked it for quiet, if anything did.
+    /// on the `deadline` timer, told `named`, owing `owed`, its window `opened` by what asked it
+    /// for quiet, if anything did.
     ///
     /// Born fresh, always: it may read from its birth (`next_read`), has read nothing unreadable,
-    /// has been surprised by nothing, and its `last_certified_hash` opens `CertifiedSample::fresh`
-    /// (sole in-life writer: the cat-(b) [`Self::advance_certified_sample`]). Those fields take no
-    /// parameter precisely because *no* construction path may seed them — the no-bypass discipline
-    /// applied to construction, mirroring [`PostFireBurst::new`].
+    /// and has been surprised by nothing. Those fields take no parameter precisely because *no*
+    /// construction path may seed them — the no-bypass discipline applied to construction, mirroring
+    /// [`PostFireBurst::new`].
     ///
     /// `fold_latched` *is* a parameter — the operator's birth consult
     /// ([`crate::Profile::absorb_window_live`] at the burst's birth instant), a computed construction
@@ -678,19 +965,19 @@ impl PreFireBurst {
     /// [`Self::latch_fold`].
     #[must_use]
     pub const fn new(
-        deadline: TimerId, phase: PreFirePhase, intent: BurstIntent, dirty: PathSet,
+        deadline: TimerId, phase: PreFirePhase, intent: BurstIntent, named: Named, owed: Owed,
         opened: Option<Opened>, born: Instant, fold_latched: bool,
     ) -> Self {
         Self {
             deadline: Deadline::Armed(deadline),
             phase,
             intent,
-            dirty,
+            named,
+            owed,
             unread: PathSet::new(),
             opened,
             next_read: born,
             surprised: 0,
-            last_certified_hash: CertifiedSample::fresh(),
             fold_latched: FoldLatch::born(fold_latched),
         }
     }
@@ -714,33 +1001,23 @@ impl PreFireBurst {
         }
     }
 
-    /// Advance the pre-fire N=2 sample carrier — the sole in-life mutator of
-    /// `Self::last_certified_hash`. Records `hash` as the current Authoritative sample and returns
-    /// the prior value (`None` on first sample). The returned prior threads through the cat-(b)
-    /// cascade to the certifier as the [`QuiescenceWitness::HashChannel`] `prior` input.
-    ///
-    /// **Authoritative-only contract.** Callers gate on [`crate::ProofAuthority`] before reaching
-    /// this writer — an Undischarged observation must not advance the carrier (its hash would not
-    /// reflect a faithful read of every obligation chain). The gate sits at the caller (the verdict
-    /// choke in `certify_probe_response`), not on this writer; the writer is a total function on
-    /// the burst, mirroring [`PostFireBurst::note_effect_completion`]'s no-public-setter-floor
-    /// discipline.
-    ///
-    /// **No phase gate.** The carrier's lifetime is the burst's lifetime (preserved across every
-    /// pre-fire phase swap), so the writer takes `&mut PreFireBurst` and writes unconditionally.
-    /// `Verifying` is the only structurally reachable phase at the verdict choke (a response-bearing
-    /// transition); the cat-(b) edge does not re-enforce that, by design.
+    /// What a closing read sent now reads afresh: every chain [`Self::named`] holds, all the burst
+    /// owes, and `unwatched` — what the view holds that no watch speaks for.
     #[must_use]
-    pub const fn advance_certified_sample(&mut self, hash: u128) -> Option<u128> {
-        self.last_certified_hash.advance(hash)
+    pub fn closing_read(&self, unwatched: Owed) -> Owed {
+        let mut read = unwatched;
+        match &self.owed {
+            Owed::Paths(owed) => read.owe(owed.iter().map(Arc::clone).chain(self.named.chains())),
+            Owed::Whole => read = Owed::Whole,
+        }
+        read
     }
 
     /// Set the fold latch — the retro-latch leaf of the [`ActiveBurst::latch_fold`] cascade. Set-only
     /// (monotone) and idempotent: an operator arming a window over an already-running pre-fire burst
     /// flips it once and a re-arm is a no-op. The sole in-life writer of `Self::fold_latched`;
     /// construction sets the field directly from the birth consult. Total `&mut self`, no phase gate
-    /// — the carrier's lifetime is the burst's lifetime, mirroring
-    /// [`Self::advance_certified_sample`].
+    /// — the latch's lifetime is the burst's lifetime.
     pub const fn latch_fold(&mut self) {
         self.fold_latched.latch();
     }
@@ -753,12 +1030,12 @@ impl PreFireBurst {
     ///   post-command tree.
     /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase. Rebasing always targets the anchor.
-    /// - `dirty` and `unread` — pre-fire-only. Post-fire opens a *fresh, empty*
-    ///   `final_window_residual` (the fire-tail residual), not the pre-fire captured-path provenance.
+    /// - `named`, `owed` and `unread` — pre-fire-only. Post-fire opens a *fresh, empty*
+    ///   `final_window_residual` (the fire-tail residual); what a forced fire left unread is not
+    ///   owed across it.
     /// - `opened`, `next_read` and `surprised` — the pre-fire window and pace. Post-fire opens its
     ///   own `last_event_time = None`; the absorb tail reckons from its own first absorbed event,
     ///   not the fire instant.
-    /// - `last_certified_hash` — the pre-fire N=2 sample carrier: the rebase compares no samples.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
     ///   reach this move; the entry `debug_assert` is the structural dual of the verdict-time
     ///   `AbsorbFold` override, fail-stopping a classify-routing bug. Post-fire has no latch.
@@ -779,7 +1056,7 @@ impl PreFireBurst {
         PostFireBurst::new(
             self.intent,
             PostFirePhase::Awaiting { run, gate_deadline },
-            PathSet::new(),
+            Named::default(),
         )
     }
 }
@@ -836,7 +1113,7 @@ impl PostFireBurst {
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
     pub const fn new(
-        intent: BurstIntent, phase: PostFirePhase, final_window_residual: PathSet,
+        intent: BurstIntent, phase: PostFirePhase, final_window_residual: Named,
     ) -> Self {
         Self {
             intent,
@@ -851,7 +1128,7 @@ impl PostFireBurst {
     /// whatever the residual named, so a concluding rebase restarts only on what its final walk
     /// missed. [`PreFireBurst`] has no analogue: no edge drops a fire-bearing burst's paths.
     pub fn reset_residual(&mut self) {
-        self.final_window_residual = PathSet::new();
+        self.final_window_residual = Named::default();
     }
 
     /// Apply the completion of the Effect minted `correlation`, returning its verdict: the awaited
@@ -868,12 +1145,11 @@ impl PostFireBurst {
     /// of [`PreFireBurst::into_post_fire`].
     ///
     /// Consumes the post-fire burst at the rebase-ok boundary and re-arms a Standard debounce burst,
-    /// moving the `final_window_residual` provenance over whole: the events
-    /// `absorb_event_into_fire_tail` captured while the rebase probe was already in flight. Without
-    /// this the residual has no consumer — it drops when the post-fire burst is torn down, so a
-    /// descendant change that landed during the rebase round-trip is seen only by the next unrelated
-    /// event. The move keeps the captured paths intact, so the restarted Standard burst's first
-    /// verify obligates over them.
+    /// moving the `final_window_residual` over whole: what `absorb_event_into_fire_tail` noted while
+    /// the rebase probe was already in flight. Without this the residual has no consumer — it drops
+    /// when the post-fire burst is torn down, so a descendant change that landed during the rebase
+    /// round-trip is seen only by the next unrelated event. The restarted burst is born with it
+    /// named, so its reads cover it and its announcements stand.
     ///
     /// **In-place move, never finish-then-start.** The typed `PostFire → PreFire` move preserves
     /// the watched anchor: it neither installs nor releases a contribution, so the restarted burst
@@ -903,28 +1179,27 @@ impl PostFireBurst {
     ///
     /// `parked` is the caller's drained standing obligation
     /// ([`crate::Profile::take_standing_obligation`]) — every pre-fire burst birth begins from the
-    /// drained set, this one included — and the restarted burst holds both. Parks pair with burst
-    /// finishes, so in every current sequence the set is empty by the time a live post-fire burst
+    /// drained obligation, this one included — and the restarted burst owes it. Parks pair with burst
+    /// finishes, so in every current sequence it is empty by the time a live post-fire burst
     /// restarts; draining it here regardless keeps the birth rule uniform across the three
     /// constructors, and a future park edge cannot strand evidence.
     ///
     /// Sole production caller: `restart_burst_from_fire_tail_residual` in `burst.rs`.
     #[must_use]
     pub fn into_pre_fire_residual(
-        self, parked: PathSet, deadline: TimerId, timer: TimerId, now: Instant, fold_latched: bool,
+        self, parked: Owed, deadline: TimerId, timer: TimerId, now: Instant, fold_latched: bool,
     ) -> PreFireBurst {
         debug_assert!(
             !self.final_window_residual.is_empty(),
             "into_pre_fire_residual: empty residual — the restart has no \
              seed; the caller must gate on a non-empty fire-tail residual",
         );
-        let mut dirty = parked;
-        dirty.extend(self.final_window_residual);
         PreFireBurst::new(
             deadline,
             PreFirePhase::Batching { timer },
             BurstIntent::Standard,
-            dirty,
+            self.final_window_residual,
+            parked,
             Some(Opened { at: now, by: Unsettled::Event }),
             now,
             fold_latched,
@@ -967,29 +1242,27 @@ impl ActiveBurst {
         }
     }
 
-    /// Delegate to the pre-fire `last_certified_hash` carrier; [`Self::PostFire`] carries none —
-    /// the rebase compares no samples — folding to `None`, the mirror image of
-    /// [`Self::note_effect_completion`]'s fold. Wildcard-free.
+    /// Take what the live burst was told and owes, leaving it empty — `PreFire ⇒` its `named`, its
+    /// `owed` and what a walk in flight covers, `PostFire ⇒` its fire-tail residual — as one
+    /// obligation: what an earlier burst was told is not the next one's announcement. The lifecycle
+    /// layer of the park cascade ([`crate::Profile::park_burst_evidence`]); wildcard-free dispatch
+    /// with both variants taking (each side owns an evidence store), the same layered shape as
+    /// [`Self::timer_token`]. Crate-private: the only legitimate reader is the park edge — the take
+    /// runs immediately before the burst finish, so the emptied store never feeds another verify.
     #[must_use]
-    pub const fn advance_certified_sample(&mut self, hash: u128) -> Option<u128> {
+    pub(crate) fn take_evidence(&mut self) -> Owed {
         match self {
-            Self::PreFire(pre) => pre.advance_certified_sample(hash),
-            Self::PostFire(_) => None,
-        }
-    }
-
-    /// Take the live carrier's evidence store, leaving it empty — `PreFire ⇒ dirty` (the burst's
-    /// captured-path provenance), `PostFire ⇒ final_window_residual` (the fire-tail restart seed).
-    /// The lifecycle layer of the park cascade ([`crate::Profile::park_burst_evidence`]);
-    /// wildcard-free dispatch with both variants taking (each side owns an evidence store), the same
-    /// layered shape as [`Self::timer_token`]. Crate-private: the only legitimate reader is the park
-    /// edge — the take runs immediately before the burst finish, so the emptied store never feeds
-    /// another verify.
-    #[must_use]
-    pub(crate) fn take_evidence(&mut self) -> PathSet {
-        match self {
-            Self::PreFire(pre) => std::mem::take(&mut pre.dirty),
-            Self::PostFire(post) => std::mem::take(&mut post.final_window_residual),
+            Self::PreFire(pre) => {
+                let mut evidence = std::mem::take(&mut pre.owed);
+                evidence.owe(std::mem::take(&mut pre.named).chains());
+                if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
+                    evidence.owe(std::mem::take(covers).chains());
+                }
+                evidence
+            }
+            Self::PostFire(post) => {
+                Owed::Paths(std::mem::take(&mut post.final_window_residual).chains().collect())
+            }
         }
     }
 
@@ -1054,12 +1327,12 @@ pub enum TimerKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AwaitVerdict, BurstIntent, Deadline, Opened, PathSet, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Run, StableReason, TimerKind,
-        Unsettled, Window, quiescence_verdict,
+        ActiveBurst, AwaitVerdict, BurstIntent, Deadline, Named, Noted, Opened, Owed, PathSet,
+        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Run,
+        StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
     };
     use crate::ids::{CorrelationId, TimerId};
-    use crate::op::ProofAuthority;
+    use crate::op::{ProofAuthority, ProofObligation};
     use crate::probe::ProbeSlot;
     use crate::resource::ResourceRole;
     use crate::tree::Tree;
@@ -1094,8 +1367,8 @@ mod tests {
         set.iter().map(AsRef::as_ref).collect()
     }
 
-    // `PathSet`'s LCA, where a Standard walk may root, pinned on the type: the engine's
-    // `pre_fire_target` pins reach it only through a listing.
+    // `PathSet`'s LCA, where a walk over paths may root, pinned on the type: the engine's
+    // `pre_fire_walk` pins reach it only through a listing.
 
     #[test]
     fn path_set_lca_is_component_wise_not_byte_prefix() {
@@ -1129,7 +1402,16 @@ mod tests {
 
     fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
         let born = std::time::Instant::now();
-        PreFireBurst::new(deadline, phase, BurstIntent::Standard, PathSet::new(), None, born, false)
+        PreFireBurst::new(
+            deadline,
+            phase,
+            BurstIntent::Standard,
+            Named::default(),
+            Owed::default(),
+            None,
+            born,
+            false,
+        )
     }
 
     /// Settle on Batching returns the carried token.
@@ -1148,7 +1430,13 @@ mod tests {
         let sent = std::time::Instant::now();
         for phase in [
             PreFirePhase::Batching { timer: tid(1) },
-            PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: r, sent },
+            PreFirePhase::Verifying {
+                slot: ProbeSlot::empty(),
+                target: r,
+                covers: Named::default(),
+                obligation: ProofObligation::WholeSubtree,
+                sent,
+            },
             PreFirePhase::Draining,
         ] {
             let mut pre = unit_pre(phase, tid(42));
@@ -1167,6 +1455,8 @@ mod tests {
             PreFirePhase::Verifying {
                 slot: ProbeSlot::empty(),
                 target: r,
+                covers: Named::default(),
+                obligation: ProofObligation::WholeSubtree,
                 sent: std::time::Instant::now(),
             },
             PreFirePhase::Draining,
@@ -1189,7 +1479,7 @@ mod tests {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(55) },
-            PathSet::new(),
+            Named::default(),
         );
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(55)));
     }
@@ -1200,7 +1490,7 @@ mod tests {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            PathSet::new(),
+            Named::default(),
         );
         assert!(post.timer_token(TimerKind::AwaitGateDeadline).is_none());
     }
@@ -1213,7 +1503,7 @@ mod tests {
             PostFirePhase::Rebasing(ProbeSlot::empty()),
             PostFirePhase::Settling { settle_timer: tid(77) },
         ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, PathSet::new());
+            let post = PostFireBurst::new(BurstIntent::Standard, phase, Named::default());
             assert!(post.timer_token(TimerKind::Settle).is_none());
             assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
         }
@@ -1226,7 +1516,7 @@ mod tests {
         let settling = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Settling { settle_timer: tid(31) },
-            PathSet::new(),
+            Named::default(),
         );
         assert_eq!(settling.timer_token(TimerKind::PostFireSettle), Some(tid(31)));
 
@@ -1234,7 +1524,7 @@ mod tests {
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(1) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
         ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, PathSet::new());
+            let post = PostFireBurst::new(BurstIntent::Standard, phase, Named::default());
             assert!(post.timer_token(TimerKind::PostFireSettle).is_none());
         }
     }
@@ -1274,16 +1564,16 @@ mod tests {
     /// ActiveBurst delegates to the held inner type.
     #[test]
     fn active_burst_timer_token_dispatches_by_lifecycle() {
-        let pre = ActiveBurst::PreFire(batching_burst(tid(3), tid(4)));
+        let pre = ActiveBurst::PreFire(Box::new(batching_burst(tid(3), tid(4))));
         assert_eq!(pre.timer_token(TimerKind::Settle), Some(tid(3)));
         assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(tid(4)));
         assert!(pre.timer_token(TimerKind::AwaitGateDeadline).is_none());
 
-        let post = ActiveBurst::PostFire(PostFireBurst::new(
+        let post = ActiveBurst::PostFire(Box::new(PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(9) },
-            PathSet::new(),
-        ));
+            Named::default(),
+        )));
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(9)));
         assert!(post.timer_token(TimerKind::Settle).is_none());
         assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
@@ -1293,7 +1583,7 @@ mod tests {
         PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            PathSet::new(),
+            Named::default(),
         )
     }
 
@@ -1317,55 +1607,52 @@ mod tests {
         let mut post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            PathSet::new(),
+            Named::default(),
         );
         assert_eq!(post.note_effect_completion(CorrelationId::from(1)), AwaitVerdict::Unawaited);
     }
 
-    fn rebasing_post(intent: BurstIntent, residual: PathSet) -> PostFireBurst {
+    fn rebasing_post(intent: BurstIntent, residual: Named) -> PostFireBurst {
         PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
-    /// The residual provenance seeds the restart: the typed move re-arms a fresh `Batching` Standard
-    /// burst with the engine-minted timers and the anchor placeholder, carries the captured paths
-    /// over whole (so the restarted burst's first verify obligates over them), and opens a fresh
-    /// quiescence sequence — the restarted burst is constructed by
-    /// [`PostFireBurst::into_pre_fire_residual`] from scratch, so any sample-sequence bookkeeping
-    /// on the prior pre-fire burst does not survive the move.
+    /// What was said of `/w/<file>` for each of `files`: the residual a fire's tail notes.
+    fn files_said(files: &[&str]) -> Named {
+        let mut named = Named::default();
+        for file in files {
+            named.note(Noted::File(Arc::from(Path::new("/w").join(file))));
+        }
+        named
+    }
+
+    /// The residual seeds the restart: the typed move re-arms a fresh `Batching` Standard burst on
+    /// the engine-minted timers, told what the residual says, so its first closing read reads it.
     #[test]
     fn into_pre_fire_residual_seeds_a_fresh_batching_burst() {
-        let residual = path_set(&["/w/c1", "/w/c2"]);
         let now = std::time::Instant::now();
 
-        let pre = rebasing_post(BurstIntent::Standard, residual).into_pre_fire_residual(
-            PathSet::new(),
-            tid(7),
-            tid(8),
-            now,
-            false,
-        );
+        let pre = rebasing_post(BurstIntent::Standard, files_said(&["c1", "c2"]))
+            .into_pre_fire_residual(Owed::default(), tid(7), tid(8), now, false);
 
         assert_eq!(pre.deadline, Deadline::Armed(tid(7)));
         assert!(matches!(pre.phase, PreFirePhase::Batching { timer } if timer == tid(8)));
         assert_eq!(pre.intent, BurstIntent::Standard);
         assert_eq!(
-            held(&pre.dirty),
+            held(&pre.named.files),
             [Path::new("/w/c1"), Path::new("/w/c2")],
-            "the move preserves the residual's captured paths",
+            "the move tells the restarted burst what the residual says",
         );
         assert_eq!(pre.opened, Some(Opened { at: now, by: Unsettled::Event }));
     }
 
     /// A Seed-origin residual restarts just as a Standard one does: the move is origin-agnostic and
-    /// *sets* `intent: Standard` (a restarted debounce burst is Standard by definition). This is
-    /// the closed Seed-residual event-loss — a Seed drift → fire → rebase with absorbed events
-    /// rejoins the Standard debounce lifecycle instead of being dropped. No origin gate, no panic;
-    /// the reconfirm is a fresh query, so there is no per-origin balance to keep.
+    /// *sets* `intent: Standard` (a restarted debounce burst is Standard by definition), so a Seed
+    /// drift → fire → rebase with absorbed events rejoins the Standard debounce lifecycle instead
+    /// of being dropped.
     #[test]
     fn into_pre_fire_residual_seed_origin_restarts_as_standard() {
-        let residual = path_set(&["/w/c1"]);
-        let pre = rebasing_post(BurstIntent::Seed, residual).into_pre_fire_residual(
-            PathSet::new(),
+        let pre = rebasing_post(BurstIntent::Seed, files_said(&["c1"])).into_pre_fire_residual(
+            Owed::default(),
             tid(1),
             tid(2),
             std::time::Instant::now(),
@@ -1378,11 +1665,7 @@ mod tests {
         );
         assert!(matches!(pre.phase, PreFirePhase::Batching { timer } if timer == tid(2)));
         assert_eq!(pre.deadline, Deadline::Armed(tid(1)));
-        assert_eq!(
-            held(&pre.dirty),
-            [Path::new("/w/c1")],
-            "the move preserves the residual's captured path across origins",
-        );
+        assert_eq!(held(&pre.named.files), [Path::new("/w/c1")]);
     }
 
     /// An empty residual is a misuse — the restart would have no seed and would mask a caller that
@@ -1390,8 +1673,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "empty residual")]
     fn into_pre_fire_residual_empty_residual_trips_assert() {
-        let _ = rebasing_post(BurstIntent::Standard, PathSet::new()).into_pre_fire_residual(
-            PathSet::new(),
+        let _ = rebasing_post(BurstIntent::Standard, Named::default()).into_pre_fire_residual(
+            Owed::default(),
             tid(1),
             tid(2),
             std::time::Instant::now(),
@@ -1416,10 +1699,8 @@ mod tests {
     /// the move so the restarted Standard burst keeps folding; the restarts above thread `false`.
     #[test]
     fn into_pre_fire_residual_threads_fold_latched() {
-        let residual = path_set(&["/w/c1"]);
-
-        let pre = rebasing_post(BurstIntent::Standard, residual).into_pre_fire_residual(
-            PathSet::new(),
+        let pre = rebasing_post(BurstIntent::Standard, files_said(&["c1"])).into_pre_fire_residual(
+            Owed::default(),
             tid(1),
             tid(2),
             std::time::Instant::now(),
@@ -1431,25 +1712,300 @@ mod tests {
         );
     }
 
-    /// The fire-tail restart begins from the caller's drained standing obligation: parked paths merge
-    /// *under* the residual, so the restarted burst's first verify obligates over both the
-    /// final-window-race events and any evidence a prior non-consuming terminal parked.
+    /// The fire-tail restart begins from the caller's drained standing obligation: the restarted
+    /// burst owes what an earlier burst parked, beside what the residual tells it.
     #[test]
-    fn into_pre_fire_residual_unions_parked_under_residual() {
-        let parked = path_set(&["/w/c1"]);
-        let residual = path_set(&["/w/c2"]);
+    fn into_pre_fire_residual_owes_what_was_parked() {
+        let parked = Owed::Paths(path_set(&["/w/c1"]));
 
-        let pre = rebasing_post(BurstIntent::Standard, residual).into_pre_fire_residual(
+        let pre = rebasing_post(BurstIntent::Standard, files_said(&["c2"])).into_pre_fire_residual(
             parked,
             tid(1),
             tid(2),
             std::time::Instant::now(),
             false,
         );
-        assert_eq!(
-            held(&pre.dirty),
-            [Path::new("/w/c1"), Path::new("/w/c2")],
-            "the restarted burst's provenance unions the parked set with the residual",
+        assert!(
+            matches!(&pre.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c1")]),
+            "the restarted burst owes the parked path: {:?}",
+            pre.owed,
         );
+        assert_eq!(held(&pre.named.files), [Path::new("/w/c2")], "and is told the residual");
+    }
+
+    /// [`super::reopens`]' table, row by row, over the diffs `diff_dir_pair` makes of two listings
+    /// of `/w`.
+    mod reopens {
+        use super::super::{Named, Noted, Reopened, Unsettled, reopens};
+        use crate::diff::Diff;
+        use crate::fs_id::FsIdentity;
+        use crate::snapshot::EntryKind;
+        use crate::snapshot::tree::{
+            ChildEntry, DirChild, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot, diff_dir_pair,
+        };
+        use crate::sub::ClassSet;
+        use compact_str::CompactString;
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::time::UNIX_EPOCH;
+
+        /// A file of identity `inode`, `size` bytes long.
+        fn file(inode: u64, size: u64) -> ChildEntry {
+            ChildEntry::Leaf(LeafEntry::synthetic(
+                EntryKind::File,
+                size,
+                UNIX_EPOCH,
+                FsIdentity::synthetic(inode, 0),
+            ))
+        }
+
+        /// A read directory of identity `inode` listing `children`.
+        fn dir(inode: u64, children: &[(&str, ChildEntry)]) -> ChildEntry {
+            ChildEntry::Dir(DirChild::Covered(listing(inode, children)))
+        }
+
+        fn listing(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
+            Arc::new(DirSnapshot::new(
+                DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
+                0,
+                children
+                    .iter()
+                    .map(|(name, child)| (CompactString::new(name), child.clone()))
+                    .collect(),
+            ))
+        }
+
+        /// The path of `rel` under `/w`; the empty `rel` is `/w`.
+        fn at(rel: &str) -> Arc<Path> {
+            Arc::from(Path::new("/w").join(rel).as_path())
+        }
+
+        /// What `reopens` makes of `/w` read as `prior` and then as `answer`, the walk told `told`,
+        /// on a shape whose proof holds `proof`.
+        fn sorted_on(
+            proof: ClassSet, prior: &[(&str, ChildEntry)], answer: &[(&str, ChildEntry)],
+            told: impl IntoIterator<Item = Noted>,
+        ) -> Option<Reopened> {
+            let (prior, answer) = (listing(1, prior), listing(1, answer));
+            let diff = diff_dir_pair(&prior, &answer);
+            let mut heard = Named::default();
+            for noted in told {
+                heard.note(noted);
+            }
+            reopens(
+                &diff,
+                Path::new("/w"),
+                Some(&TreeSnapshot::Dir(prior)),
+                &TreeSnapshot::Dir(answer),
+                [&heard, &Named::default()],
+                proof,
+            )
+        }
+
+        fn sorted(
+            prior: &[(&str, ChildEntry)], answer: &[(&str, ChildEntry)],
+            told: impl IntoIterator<Item = Noted>,
+        ) -> Option<Reopened> {
+            sorted_on(ClassSet::SUBTREE_CHANGES, prior, answer, told)
+        }
+
+        fn by_an_event() -> Reopened {
+            Reopened { by: Unsettled::Event, owed: super::PathSet::new() }
+        }
+
+        fn by_a_surprise(owed: &[&str]) -> Reopened {
+            Reopened { by: Unsettled::Surprise, owed: owed.iter().map(|rel| at(rel)).collect() }
+        }
+
+        /// A known file's bytes moved: an event at it announces the change; a listing's event does
+        /// not, and the file is owed.
+        #[test]
+        fn a_modified_file_is_announced_by_its_own_event() {
+            let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
+            assert_eq!(sorted(&before, &after, [Noted::File(at("f"))]), None);
+            assert_eq!(
+                sorted(&before, &after, [Noted::Listing(at(""))]),
+                Some(by_a_surprise(&["f"]))
+            );
+        }
+
+        /// A known file's bytes moved at a name whose object left: the kernel gave the old number
+        /// to what took the name, seen for the first time.
+        #[test]
+        fn a_modified_file_whose_name_was_left_is_first_seen() {
+            let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
+            assert_eq!(sorted(&before, &after, [Noted::Gone(at("f"))]), Some(by_an_event()));
+        }
+
+        /// A known entry gone: its own departure, or its directory's event, announces it; another
+        /// directory's event does not, and its own directory is owed.
+        #[test]
+        fn a_deleted_entry_is_announced_by_its_departure_or_its_directory() {
+            let (before, after) = ([("d", dir(3, &[("f", file(2, 1))]))], [("d", dir(3, &[]))]);
+            assert_eq!(sorted(&before, &after, [Noted::Gone(at("d/f"))]), None);
+            assert_eq!(sorted(&before, &after, [Noted::Listing(at("d"))]), None);
+            assert_eq!(
+                sorted(&before, &after, [Noted::Listing(at(""))]),
+                Some(by_a_surprise(&["d"]))
+            );
+        }
+
+        /// A known entry under another name: its own departure announces both halves; otherwise each
+        /// directory needs its own event, and one that had none is owed.
+        #[test]
+        fn a_renamed_entry_is_announced_by_its_departure_or_both_directories() {
+            let before = [("a", dir(3, &[("f", file(2, 1))])), ("b", dir(4, &[]))];
+            let after = [("a", dir(3, &[])), ("b", dir(4, &[("f", file(2, 1))]))];
+            assert_eq!(sorted(&before, &after, [Noted::Gone(at("a/f"))]), None);
+            let both = [Noted::Listing(at("a")), Noted::Listing(at("b"))];
+            assert_eq!(sorted(&before, &after, both), None);
+            assert_eq!(
+                sorted(&before, &after, [Noted::Listing(at("a"))]),
+                Some(by_a_surprise(&["b"]))
+            );
+        }
+
+        /// A renamed file whose bytes moved too: an event at the file, under either name, announces
+        /// the bytes; its departure does not, and its new name is owed.
+        #[test]
+        fn a_renamed_file_that_grew_is_announced_at_either_name() {
+            let (before, after) = ([("f.part", file(2, 1))], [("f", file(2, 5))]);
+            let left = || Noted::Gone(at("f.part"));
+            assert_eq!(sorted(&before, &after, [left(), Noted::File(at("f.part"))]), None);
+            assert_eq!(sorted(&before, &after, [left(), Noted::File(at("f"))]), None);
+            assert_eq!(sorted(&before, &after, [left()]), Some(by_a_surprise(&["f"])));
+        }
+
+        /// An entry seen for the first time always reopens: by an event where its directory's event,
+        /// or a departure at its own name, announces it; by a surprise, its directory owed, where
+        /// nothing did.
+        #[test]
+        fn a_first_seen_entry_always_reopens() {
+            let (before, after) = ([("d", dir(3, &[]))], [("d", dir(3, &[("f", file(2, 1))]))]);
+            assert_eq!(sorted(&before, &after, [Noted::Listing(at("d"))]), Some(by_an_event()));
+            assert_eq!(sorted(&before, &after, [Noted::Gone(at("d/f"))]), Some(by_an_event()));
+            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&["d"])));
+        }
+
+        /// What a directory held went, came or moved with it: a directory gone, first seen or renamed
+        /// is sorted as itself alone.
+        #[test]
+        fn a_directory_carries_what_it_held() {
+            let held = || dir(3, &[("f", file(2, 1)), ("s", dir(4, &[("g", file(5, 1))]))]);
+            assert_eq!(sorted(&[("d", held())], &[], [Noted::Gone(at("d"))]), None);
+            assert_eq!(
+                sorted(&[], &[("d", held())], [Noted::Listing(at(""))]),
+                Some(by_an_event())
+            );
+            assert_eq!(sorted(&[("d", held())], &[("e", held())], [Noted::Gone(at("d"))]), None);
+        }
+
+        /// A directory moved out of a renamed one is no longer what that one carried: it is sorted
+        /// alone, by its own departure or both its directories' events.
+        #[test]
+        fn a_directory_moved_out_of_a_renamed_one_is_sorted_alone() {
+            let before =
+                [("d", dir(3, &[("s", dir(4, &[("g", file(5, 1))]))])), ("x", dir(6, &[]))];
+            let after = [("e", dir(3, &[])), ("x", dir(6, &[("s", dir(4, &[("g", file(5, 1))]))]))];
+            let renamed = || Noted::Gone(at("d"));
+            assert_eq!(sorted(&before, &after, [renamed(), Noted::Gone(at("d/s"))]), None);
+            assert_eq!(sorted(&before, &after, [renamed()]), Some(by_a_surprise(&["d", "x"])));
+        }
+
+        /// A renamed directory's watch reports under its old name until a commit claims the new: an
+        /// event heard there announces what arrived in it, and a departure heard there what left.
+        #[test]
+        fn a_renamed_directory_is_heard_under_its_old_name() {
+            let before = [("d", dir(3, &[("f", file(2, 1))]))];
+            let added = [("e", dir(3, &[("f", file(2, 1)), ("g", file(7, 1))]))];
+            let renamed = || Noted::Gone(at("d"));
+            assert_eq!(
+                sorted(&before, &added, [renamed(), Noted::Listing(at("d"))]),
+                Some(by_an_event())
+            );
+            assert_eq!(sorted(&before, &added, [renamed()]), Some(by_a_surprise(&["e"])));
+
+            let replaced = [("e", dir(3, &[("f", file(9, 1))]))];
+            let left = [renamed(), Noted::Gone(at("d/f"))];
+            assert_eq!(sorted(&before, &replaced, left), Some(by_an_event()));
+        }
+
+        /// A rename into a directory first seen is half that directory's: nothing watched where it
+        /// arrived, so only its departure is sorted — at the walk's root and below it alike. Into a
+        /// directory the view held, both halves are sorted.
+        #[test]
+        fn a_rename_into_a_first_seen_directory_sorts_its_departure_alone() {
+            let (before, after) = ([("f", file(2, 1))], [("n", dir(3, &[("f", file(2, 1))]))]);
+            assert_eq!(sorted(&before, &after, [Noted::Listing(at(""))]), Some(by_an_event()));
+            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&[""])));
+
+            let before = [("d", dir(4, &[("f", file(2, 1))]))];
+            let after = [("d", dir(4, &[("n", dir(3, &[("f", file(2, 1))]))]))];
+            assert_eq!(sorted(&before, &after, [Noted::Listing(at("d"))]), Some(by_an_event()));
+
+            let before = [("f", file(2, 1)), ("n", dir(3, &[]))];
+            let after = [("n", dir(3, &[("f", file(2, 1))]))];
+            assert_eq!(
+                sorted(&before, &after, [Noted::Listing(at(""))]),
+                Some(by_a_surprise(&["n"]))
+            );
+        }
+
+        /// A rename out of a directory gone is sorted whole: that directory's watch held until it
+        /// went.
+        #[test]
+        fn a_rename_out_of_a_gone_directory_is_sorted_whole() {
+            let before = [("d", dir(3, &[("f", file(2, 1))])), ("x", dir(4, &[]))];
+            let after = [("x", dir(4, &[("f", file(2, 1))]))];
+            let (gone, joined) = (|| Noted::Gone(at("d")), || Noted::Listing(at("x")));
+            assert_eq!(sorted(&before, &after, [gone(), Noted::Listing(at("d")), joined()]), None);
+            assert_eq!(sorted(&before, &after, [gone(), joined()]), Some(by_a_surprise(&["d"])));
+        }
+
+        /// A renamed directory carries only what kept its name under it: an entry renamed inside
+        /// it, or moved into it from elsewhere, is sorted, its new directory heard under its old
+        /// name.
+        #[test]
+        fn the_carry_holds_only_what_kept_its_name_under_the_renamed_directory() {
+            let renamed = || Noted::Gone(at("d"));
+            let before = [("d", dir(3, &[("a", file(2, 1))]))];
+            let after = [("e", dir(3, &[("b", file(2, 1))]))];
+            assert_eq!(sorted(&before, &after, [renamed(), Noted::Listing(at("d"))]), None);
+            assert_eq!(sorted(&before, &after, [renamed()]), Some(by_a_surprise(&["d", "e"])));
+
+            let before = [("d", dir(3, &[])), ("f", file(2, 1))];
+            let after = [("e", dir(3, &[("f", file(2, 1))]))];
+            let left = || Noted::Listing(at(""));
+            assert_eq!(sorted(&before, &after, [renamed(), left(), Noted::Listing(at("d"))]), None);
+            assert_eq!(sorted(&before, &after, [renamed(), left()]), Some(by_a_surprise(&["e"])));
+        }
+
+        /// A difference in a class the shape's proof does not hold is none: a matched file that grows
+        /// moves nothing of a match set.
+        #[test]
+        fn a_match_sets_proof_holds_no_files_bytes() {
+            let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
+            assert_eq!(sorted_on(ClassSet::MEMBERSHIP_CHANGES, &before, &after, []), None);
+            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&["f"])));
+        }
+
+        /// Over no view every entry is seen for the first time and none could have been announced:
+        /// the window reopens as an event's, owing nothing; a first read that shows nothing reopens
+        /// nothing.
+        #[test]
+        fn a_read_over_no_view_reopens_by_an_event() {
+            let over_none = |answer: Arc<DirSnapshot>| {
+                reopens(
+                    &Diff::all_created(&answer),
+                    Path::new("/w"),
+                    None,
+                    &TreeSnapshot::Dir(answer),
+                    [&Named::default(), &Named::default()],
+                    ClassSet::SUBTREE_CHANGES,
+                )
+            };
+            assert_eq!(over_none(listing(1, &[("f", file(2, 1))])), Some(by_an_event()));
+            assert_eq!(over_none(listing(1, &[])), None);
+        }
     }
 }

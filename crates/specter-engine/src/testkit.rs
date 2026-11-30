@@ -5,19 +5,18 @@
 //! and the inline unit tests (`src/*_tests.rs`) — touching no `pub(crate)` internals, it crosses no
 //! access wall that would force two divergent copies of every driver.
 //!
-//! Discipline: every fn drives the engine and returns *all* the `StepOutput`s it produced.
-//! Assertions, topology, and the scenario timeline stay at the call site — the harness drives, the
-//! test proves.
+//! Discipline: a fn drives the engine and returns what its caller reads next; it asserts only what
+//! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
+//! test's claim stay at the call site — the harness drives, the test proves.
 
 use crate::Engine;
 use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed};
 use specter_core::{
     ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
-    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp,
-    ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole,
-    SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams,
-    SubtreeScan, TimerId, TimerKind,
+    PostFirePhase, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
+    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId, TimerKind,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,14 +29,11 @@ pub const SETTLE: Duration = Duration::from_millis(100);
 pub const MAX_SETTLE: Duration = Duration::from_secs(6);
 /// The empty event mask (a Profile that bursts only from its own anchor).
 ///
-/// Events-incomplete — `events_witness_quiescence == false`, so fire-bearing bursts owe the verdict
-/// floor's N=2 hash-equality channel. Tests that drive a single Authoritative sample to Stable must
-/// opt into a CONTENT-containing mask (e.g. [`DEFAULT_EVENTS`]) instead.
+/// No watch speaks for the subtree, so every closing read reads it whole, and a change no event
+/// announced is a surprise its window reopens for.
 pub const NO_EVENTS: ClassSet = ClassSet::EMPTY;
-/// Production-realistic `EffectScope::SubtreeRoot` events mask.
-///
-/// CONTENT in the mask sets `events_witness_quiescence == true`, so a single Authoritative sample
-/// closes the verdict floor's hash-equality obligation (witness = `EventsReliable`).
+/// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
+/// so a closing read reads the chains of what its burst was told and owes.
 pub const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 
 /// Blanket-drain every timer due at `at`, stepping each.
@@ -90,12 +86,10 @@ pub fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
 /// setup's sibling Profiles untouched.
 #[must_use]
 pub fn batching_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Batching { timer }, .. }),
-            _,
-        ) => *timer,
-        other => panic!("expected {pid:?} in Active(PreFire(Batching)), got {other:?}"),
+    let p = e.profiles().get(pid).unwrap();
+    match p.pre_fire_burst().map(|pre| &pre.phase) {
+        Some(PreFirePhase::Batching { timer }) => *timer,
+        _ => panic!("expected {pid:?} in Active(PreFire(Batching)), got {:?}", p.state()),
     }
 }
 
@@ -103,14 +97,13 @@ pub fn batching_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
 /// the burst's bound deterministically.
 #[must_use]
 pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst { deadline: Deadline::Armed(timer), .. }),
-            _,
-        ) => *timer,
-        other => {
-            panic!("expected {pid:?} in Active(PreFire) with its deadline armed, got {other:?}")
-        }
+    let p = e.profiles().get(pid).unwrap();
+    match p.pre_fire_burst().map(|pre| pre.deadline) {
+        Some(Deadline::Armed(timer)) => timer,
+        _ => panic!(
+            "expected {pid:?} in Active(PreFire) with its deadline armed, got {:?}",
+            p.state()
+        ),
     }
 }
 
@@ -118,15 +111,10 @@ pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
 /// post-fire sibling of [`batching_settle_id`].
 #[must_use]
 pub fn post_fire_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst {
-                phase: PostFirePhase::Settling { settle_timer },
-                ..
-            }),
-            _,
-        ) => *settle_timer,
-        other => panic!("expected {pid:?} in Active(PostFire(Settling)), got {other:?}"),
+    let p = e.profiles().get(pid).unwrap();
+    match p.post_fire_burst().map(|post| &post.phase) {
+        Some(PostFirePhase::Settling { settle_timer }) => *settle_timer,
+        _ => panic!("expected {pid:?} in Active(PostFire(Settling)), got {:?}", p.state()),
     }
 }
 
@@ -226,7 +214,7 @@ pub fn attach_seeded(
 /// Fixture defaults: `MAX_SETTLE`, the default (unbounded) [`SubtreeScan`], name `"build"`. A test
 /// needing a bounded scan or a different `max_settle` reaches for [`attach`] directly. The helper
 /// exists because the `STRUCTURE`-only mask is the canonical regression scenario (the `scp`
-/// user-reported bug) — every Layer-C inventory test starts here.
+/// user-reported bug): a file written in place is announced by nothing, and found by a read.
 #[must_use]
 pub fn attach_structure_only(
     e: &mut Engine, anchor: ResourceId, now: Instant,
@@ -245,41 +233,32 @@ pub fn attach_structure_only(
             .get(pid)
             .expect("attach_structure_only just attached")
             .events_witness_quiescence(),
-        "attach_structure_only must produce an events-incomplete Profile",
+        "attach_structure_only must produce a Profile no watch speaks for whole",
     );
     (sid, pid)
 }
 
-/// Drive a Standard burst from `start_event` through its retry loop to a fire.
+/// Drive a Standard burst from `start_event` to a fire, answering each read with the next of
+/// `responses`, and return the output of the read that fired.
 ///
-/// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now` — the
-/// canonical opening event for the events-incomplete `STRUCTURE`-only target the helper is named
-/// after; it also opens a burst on any wider mask that contains `STRUCTURE` (the anchor's
-/// class-filter bypass is sufficient for narrower masks the helper might be reused against). Then
-/// runs one `Batching → window's close → Verifying → response` cycle per element of `responses`,
-/// returning the first cycle's [`StepOutput`] that carries effects.
+/// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now`; it
+/// opens a burst on any mask that holds `structure`, and the anchor's class-filter bypass opens one
+/// on a narrower mask. Each read is the window's close, `SETTLE * 2` after the last: well past the
+/// timer's instant, without reaching the deadline at `now + MAX_SETTLE`.
 ///
-/// Each cycle advances time by `SETTLE * 2` — well past the freshly-armed timer's expiry at the
-/// window's close, without reaching the deadline at `now + MAX_SETTLE`.
-///
-/// For an events-reliable burst `responses.len() == 1` is the canonical shape: its first answer meets
-/// its window closed. For an events-incomplete fire-bearing burst two consecutive samples must agree
-/// on the response hash before the window may close, so the canonical shape is the three-sample
-/// slow-writer pattern `[s1, s2, s2]` — `read1` reopens the window, `read2 ≠ read1` reopens it by a
-/// surprise, then `read3 = read2` fires. The loop reads only the StepOutput's effects, so both shapes
-/// converge through it.
+/// A read that shows what the window reopens for — an entry for the first time, a change no event
+/// announced — is followed by another, so the canonical shapes are `[s, s]` for an arrival and `[s1,
+/// s2, s2]` for a writer no event announces: `s1` reopens, `s2` reopens by a surprise, and the
+/// agreeing `s2` fires.
 ///
 /// Panics if `responses` is empty or the loop exhausts the slice without firing — the test author
-/// chose the sample sequence, so a non-fire is a test setup bug.
+/// chose the sequence, so a non-fire is a test setup bug.
 #[must_use]
-pub fn drive_standard_n2_until_stable(
+pub fn drive_standard_until_fired(
     e: &mut Engine, pid: ProfileId, start_event: ResourceId, responses: &[Arc<DirSnapshot>],
     now: Instant,
 ) -> StepOutput {
-    assert!(
-        !responses.is_empty(),
-        "drive_standard_n2_until_stable needs at least one verify-sample snapshot",
-    );
+    assert!(!responses.is_empty(), "drive_standard_until_fired needs at least one read's answer");
 
     let event = FsEvent::Changed(ClassSet::STRUCTURE);
     let _ = e.step(Input::FsEvent { resource: start_event, event }, now);
@@ -301,10 +280,7 @@ pub fn drive_standard_n2_until_stable(
             return out;
         }
     }
-    panic!(
-        "drive_standard_n2_until_stable: {} sample(s) exhausted without firing",
-        responses.len()
-    );
+    panic!("drive_standard_until_fired: {} answer(s) exhausted without firing", responses.len());
 }
 
 /// Assert `pid` is in cold-arm `Active(PreFire(Verifying))` and read its in-flight probe correlation.
@@ -335,8 +311,7 @@ pub fn assert_seed_verifying(
 /// answering the cold walk probe with `make_outcome()`.
 ///
 /// The cold-arm Seed burst pins on the first `Authoritative` response: a `SilentPin` consequence
-/// does not owe quiescence proof, so the witness is
-/// [`specter_core::QuiescenceWitness::EventsReliable`] and the fold reaches
+/// owes no quiescence proof, so its answer is not sorted, its window is closed, and the fold reaches
 /// `Stable(StableReason::Natural)`; dispatch then commits the `SilentPin` (a fresh Seed with no
 /// activity) and the burst finishes to Idle. The cold-arm Verifying-first contract puts the probe
 /// in flight at burst construction — no Batching settle to drain on the way in.
@@ -378,11 +353,9 @@ pub fn seed_to_idle(
 /// The pre-fire verify dispatch outcome for `pid`: the response [`StepOutput`] and the [`Instant`]
 /// the response stepped at.
 ///
-/// Single-sample shape: under the verdict floor's `EventsReliable` witness one Authoritative response
-/// folds to `Stable`, so this struct carries exactly one [`StepOutput`]. Tests driving an
-/// events-incomplete N=2 retry loop chain two [`verify`] calls (first sample → re-Batch; second
-/// sample → Stable) or reach for [`drive_standard_n2_until_stable`] when the intermediate state is
-/// uninteresting.
+/// One read's outcome: a read whose window stays closed fires or pins in it; one whose commit reopens
+/// the window rests, and a test chains a second [`verify`] after draining the window's close, or
+/// reaches for [`drive_standard_until_fired`] when the intermediate state is uninteresting.
 #[derive(Debug)]
 pub struct Verify {
     pub out: StepOutput,
@@ -396,12 +369,11 @@ pub struct Verify {
 /// `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window past
 /// `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE` ceiling.
 ///
-/// The response is folded by [`specter_core::quiescence_verdict`]. For an events-reliable Profile
-/// or a non-fire-bearing burst (cold Seed → `SilentPin`) the single Authoritative sample meets its
-/// window closed and the dispatch fires or pins inline. For an events-incomplete fire-bearing burst
-/// the first sample (carrier `prior = None`) reopens the window, folds to
-/// [`specter_core::QuiescenceVerdict::Retry`], and the helper returns the re-Batch step; the caller
-/// drains the freshly-armed timer and calls [`verify`] again for the second sample.
+/// The response is folded by [`specter_core::quiescence_verdict`]. An answer whose commit reopens
+/// nothing — or a burst that owes no proof (cold Seed → `SilentPin`) — meets its window closed, and
+/// the dispatch fires or pins inline. One that shows what the window reopens for (an entry for the
+/// first time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`],
+/// and the helper returns that step; the caller drains the window's close and calls [`verify`] again.
 #[must_use]
 pub fn verify_with(
     e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
@@ -424,6 +396,46 @@ pub fn verify_with(
 #[must_use]
 pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant) -> Verify {
     verify_with(e, pid, || proven(Arc::clone(snap)), start)
+}
+
+/// Answer `pid`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
+/// parks — and return the concluding read's outcome.
+///
+/// Each read is the window's close, drained `SETTLE * 2` after the last where no read is in flight;
+/// a read that shows what the window reopens for (an entry for the first time, a read over no view)
+/// is followed by another, as the burst takes it.
+///
+/// Panics where a few reads do not conclude it: the test chose the answers, so a burst that keeps
+/// reopening is a setup bug.
+#[must_use]
+pub fn conclude_with(
+    e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
+) -> Verify {
+    let mut at = start;
+    for _ in 0..4 {
+        if e.pending_probe_for(pid).is_none() {
+            at += SETTLE * 2;
+            drain_due(e, at);
+        }
+        let correlation = e.pending_probe_for(pid).expect("a read in flight at the window's close");
+        let out = e.step(
+            Input::ProbeResponse(ProbeResponse {
+                owner: pid,
+                correlation,
+                outcome: make_outcome(),
+            }),
+            at,
+        );
+        let rested = matches!(
+            e.profiles().get(pid).map(specter_core::Profile::state),
+            Some(ProfileState::Active(ActiveBurst::PreFire(pre), _))
+                if matches!(pre.phase, PreFirePhase::Batching { .. })
+        );
+        if !rested {
+            return Verify { out, at };
+        }
+    }
+    panic!("conclude_with: {pid:?}'s burst kept reopening");
 }
 
 /// The clean post-fire rebase to Idle for `pid`.
@@ -499,13 +511,13 @@ pub fn respond_anchor_file(e: &mut Engine, pid: ProfileId, inode: u64, at: Insta
 
 /// Drive one full Standard fire cycle on a File anchor.
 ///
-/// A `content` change at `anchor` → settle drain → the verify sample (`AnchorOk`, `inode`) fires
-/// exactly one Effect → `EffectComplete(Ok)` → the rebase sample (same `inode`) commits → Idle.
-/// Returns the instant the cycle rests at.
+/// A `content` change at `anchor` → the window's close → a read (`AnchorOk`, `inode`) → the read a
+/// `settle` on fires exactly one Effect → `EffectComplete(Ok)` → the rebase (same `inode`) commits
+/// → Idle. Returns the instant the cycle rests at.
 ///
-/// Single-sample shape: the Sub must attach with an events-witnessing mask (CONTENT present, e.g.
-/// [`DEFAULT_EVENTS`]) so both verdicts fold `EventsReliable`, and `inode` should differ from the
-/// baseline's so B1 dedup never suppresses the fire.
+/// `inode` should differ from the baseline's so B1 dedup never suppresses the fire. Another object
+/// under the anchor's name is a change its own event did not announce, so the first read reopens
+/// the window and the second, finding nothing new, fires.
 #[must_use]
 pub fn fire_standard_once(
     e: &mut Engine, sid: SubId, anchor: ResourceId, inode: u64, now: Instant,
@@ -514,6 +526,10 @@ pub fn fire_standard_once(
     let _ = e
         .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let at = now + SETTLE * 2;
+    drain_due(e, at);
+    let out = respond_anchor_file(e, pid, inode, at);
+    assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
+    let at = at + SETTLE * 2;
     drain_due(e, at);
     let out = respond_anchor_file(e, pid, inode, at);
     assert_eq!(out.effects().len(), 1, "standard burst fires one effect");

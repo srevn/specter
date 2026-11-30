@@ -15,8 +15,8 @@ fn c01_a_quiet_command() {
     triggered(DEFAULT).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        2304 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -41,8 +41,8 @@ fn c03_the_command_makes_a_file() {
     triggered(DEFAULT).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        2304 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        3306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -74,10 +74,10 @@ fn c04_an_append_across_the_exit() {
         .pins(
             "
             4 idle
-            2002 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
-            5004 idle
-            7804 #2 held {big.bin=20 trigger.txt=1} diff m:[big.bin]
-            8106 idle
+            3004 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
+            6006 idle
+            8806 #2 held {big.bin=20 trigger.txt=1} diff m:[big.bin]
+            9108 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -93,10 +93,10 @@ fn c04_a_delete_after_the_exit() {
         .pins(
             "
             4 idle
-            2002 #1 held {trig=1 victim.txt=1} diff c:[trig]
-            2304 idle
-            3704 #2 held {trig=1} diff d:[victim.txt]
-            4006 idle
+            3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
+            3306 idle
+            4706 #2 held {trig=1} diff d:[victim.txt]
+            5008 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -114,8 +114,8 @@ fn c05_a_delete_after_the_exit_structure_only() {
             4 idle
             3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
             3306 idle
-            5708 #2 held {trig=1} diff d:[victim.txt]
-            6010 idle
+            4706 #2 held {trig=1} diff d:[victim.txt]
+            5008 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -198,8 +198,8 @@ fn c07_a_create_the_exits_walk_reads() {
     triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
         "
         4 idle
-        2002 #1 held {a=1 trig=1} diff c:[trig]
-        3306 idle
+        3004 #1 held {a=1 trig=1} diff c:[trig]
+        4308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -218,8 +218,8 @@ fn c07_a_delete_the_exits_walk_does_not_read_structure_only() {
             4 idle
             3004 #1 held {trig=1 victim.txt=1} diff c:[trig]
             3306 idle
-            6311 #2 held {trig=1} diff d:[victim.txt]
-            6613 idle
+            5309 #2 held {trig=1} diff d:[victim.txt]
+            5611 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -238,10 +238,10 @@ fn c08_a_writer_left_behind() {
         .pins(
             "
             4 idle
-            2002 #1 held {a=1 log=1 trig=1} diff c:[trig]
-            2304 idle
-            4404 #2 held {a=1 log=5 out=1 trig=1} diff m:[log]
-            4706 idle
+            3004 #1 held {a=1 log=1 trig=1} diff c:[trig]
+            3306 idle
+            5406 #2 held {a=1 log=5 out=1 trig=1} diff m:[log]
+            5708 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -298,10 +298,10 @@ fn c11_a_failed_run_then_a_change() {
         .pins(
             "
             4 idle
-            2002 #1 held {a=1 trig=1} diff c:[trig]
-            2304 idle
-            7002 #2 held {a=1 new=1 out=1 trig=1} diff c:[new]
-            7304 idle
+            3004 #1 held {a=1 trig=1} diff c:[trig]
+            3306 idle
+            8004 #2 held {a=1 new=1 out=1 trig=1} diff c:[new]
+            8306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -320,8 +320,8 @@ fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
             4 idle
             3004 #1 held {prime.txt=1} diff c:[prime.txt]
             3306 idle
-            9404 #2 held {prime.txt=1} diff ∅
-            9706 idle
+            8402 #2 held {prime.txt=1} diff ∅
+            8704 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -393,10 +393,10 @@ fn c13_an_inner_watchs_tail_under_an_outer() {
         "
         4 w idle
         6 in idle
-        2002 in #1 held {b=1 trig=1} diff c:[trig]
-        2304 in idle
-        3104 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
-        3406 w idle
+        3004 in #1 held {b=1 trig=1} diff c:[trig]
+        3306 in idle
+        5108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
+        5410 w idle
         end w: idle; view = disk; reference = disk
         end in: idle; view = disk; reference = disk
         ",

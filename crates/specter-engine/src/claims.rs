@@ -346,11 +346,10 @@ mod tests {
     /// verdict to pinned `Idle`, committing `snap` as `current` + `baseline`.
     ///
     /// The cold-arm Seed burst pins on the first `Authoritative` sample: a cold-Seed `SilentPin`
-    /// consequence does not owe quiescence proof, so the witness is
-    /// [`QuiescenceWitness::EventsReliable`] and the fold folds to `Stable(StableReason::Natural)`;
-    /// dispatch reaches `SilentPin` (no fired Subs, no drift) and finishes to Idle. The cold-arm
-    /// Verifying-first contract puts the probe in flight at burst construction, so this helper
-    /// answers it directly — no settle expiry step.
+    /// consequence owes no quiescence proof, so its answer is not sorted, its window is closed, and
+    /// the fold folds to `Stable(StableReason::Natural)`; dispatch reaches `SilentPin` (no fired
+    /// Subs, no drift) and finishes to Idle. The cold-arm Verifying-first contract puts the probe
+    /// in flight at burst construction, so this helper answers it directly — no settle expiry step.
     fn drive_fresh_seed_to_idle(
         e: &mut Engine, pid: ProfileId, snap: Arc<DirSnapshot>, t0: Instant,
     ) {
@@ -719,8 +718,8 @@ mod tests {
             );
             let b_path = e.tree().path_of(b_id).expect("b path resolves");
             assert!(
-                pre.dirty.iter().any(|path| *path == b_path),
-                "note tracked b's path in dirty (the obligation basis)",
+                pre.named.chains().any(|path| path == b_path),
+                "the burst is told b's path, a chain its closing read reads",
             );
         }
 

@@ -52,8 +52,8 @@ pub fn dir_snap(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
 /// A synthetic file `LeafEntry` for [`anchor_ok`] / File-anchored quiescence proofs.
 ///
 /// The leaf analogue of [`dir_snap`]'s per-child construction (`size = 0`, `mtime = UNIX_EPOCH`,
-/// `device = 0`; only `kind` and `inode` identify it). Two equal-arg calls hash equal, so paired
-/// samples through the verdict floor's hash channel agree by construction.
+/// `device = 0`; only `kind` and `inode` identify it). Two equal-arg calls hash equal, so two reads
+/// of one leaf agree by construction.
 #[must_use]
 pub fn file_leaf(kind: EntryKind, inode: u64) -> LeafEntry {
     LeafEntry::synthetic(kind, 0, UNIX_EPOCH, FsIdentity::synthetic(inode, 0))
@@ -131,8 +131,8 @@ fn listing_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
     ))
 }
 
-/// The [`PathSet`] of `paths` — the canonical fixture for a burst's noted paths, their LCA and
-/// `pre_fire_target`.
+/// The [`PathSet`] of `paths` — the canonical fixture for a set of paths a burst reads, their LCA
+/// and the root a walk over them takes.
 ///
 /// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
 /// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
@@ -170,8 +170,7 @@ pub const fn segment_observed(kind: Option<EntryKind>) -> ProbeOutcome {
 /// An `AnchorOk` outcome — a File/Symlink anchor's `lstat` result.
 ///
 /// Completes the success-outcome trio with [`proven`] (`SubtreeProven`) and [`segment_observed`]
-/// (`SegmentObserved`); pair with [`file_leaf`] for a File-anchored quiescence sample (hash-channel
-/// pair when the carrier is engaged).
+/// (`SegmentObserved`); pair with [`file_leaf`] for a File-anchored read.
 #[must_use]
 pub const fn anchor_ok(leaf: LeafEntry) -> ProbeOutcome {
     ProbeOutcome::AnchorOk(leaf)

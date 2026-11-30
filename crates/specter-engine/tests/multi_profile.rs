@@ -9,9 +9,9 @@
 use specter_core::testkit::{dir_snap, empty_program};
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ClassSet, EffectCompletion, EffectScope, EntryKind,
-    FsEvent, Input, OverflowScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
-    ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
+    FsEvent, Input, OverflowScope, PostFirePhase, PreFirePhase, ProbeOp, ProbeOutcome,
+    ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
+    SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -19,6 +19,7 @@ use specter_engine::testkit::{
     reconfirm_probed, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -95,9 +96,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     let child_snap = dir_snap(&[("bar", EntryKind::File, 9)]);
 
     // Parent: recursive @ /src, NO_EVENTS — must NOT receive descendant events (the test's later
-    // residual-absorb step drives only the child). events_witness_quiescence == false on this mask,
-    // so the parent's Standard verify owes the N=2 hash-equality channel: two consecutive
-    // Authoritative samples must agree. Driven inline below.
+    // residual-absorb step drives only the child). No watch speaks for its subtree, so every closing
+    // read reads it whole. Driven inline below.
     let out_p = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "parent".into(),
@@ -152,28 +152,19 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     let parent_is_draining = |eng: &Engine| {
         matches!(
             eng.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Draining),
         )
     };
 
     // Parent verifies and stabilises while the child is still mid-Standard-burst → `Draining` (gated
-    // by the covered child). The parent is on a NO_EVENTS mask, so its Standard verify owes the N=2
-    // hash channel: first sample → Retry (re-Batching, prior=None); second sample (settle-spaced,
-    // same hash) → Stable; the gate then diverts it to Draining because
-    // `has_active_standard_descendant` is true.
+    // by the covered child): its whole read shows nothing changed, which reopens nothing, and the
+    // gate diverts it to Draining because `has_active_standard_descendant` is true.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child gates the parent before the parent stabilises",
     );
-    let v_p_first = verify(&mut e, pid_parent, &dir_snap(&[]), t2);
-    // First sample re-batches; expire the freshly-armed settle timer to advance back to Verifying
-    // for the second sample.
-    let parent_parked_at = v_p_first.at + SETTLE * 2;
-    drain_due(&mut e, parent_parked_at);
-    let v_p = verify(&mut e, pid_parent, &dir_snap(&[]), parent_parked_at);
+    let v_p = verify(&mut e, pid_parent, &dir_snap(&[]), t2);
     let parent_parked_at = v_p.at;
     assert!(
         !reconfirm_probed(&v_p.out, pid_parent),
@@ -218,10 +209,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     assert!(
         matches!(
             e.profiles().get(pid_child).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-                _,
-            ),
+            ProfileState::Active(ActiveBurst::PostFire(post), _)
+                if matches!(post.phase, PostFirePhase::Rebasing(_)),
         ),
         "child entered Active(PostFire(Rebasing)) directly on EffectComplete (probe-first)",
     );
@@ -258,10 +247,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     assert!(
         matches!(
             e.profiles().get(pid_child).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Batching { .. }, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Batching { .. }),
         ),
         "child restarted a fresh debounced burst from the residual",
     );
@@ -315,10 +302,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Verifying { .. }, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. }),
         ),
         "the parent's due timer took its reconfirm read",
     );
@@ -365,10 +350,8 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     assert!(
         matches!(
             e.profiles().get(parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                _
-            )
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Draining)
         ),
         "the running child holds the parent in Draining",
     );
@@ -468,10 +451,8 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Draining),
         ),
         "parent enters Draining",
     );
@@ -547,10 +528,8 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Verifying { .. }, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. }),
         ),
         "parent is not stranded — released, its due timer took the read",
     );
@@ -677,10 +656,8 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     assert!(
         matches!(
             e.profiles().get(pid_a).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Draining),
         ),
         "A enters Draining (gated through the intermediate B)",
     );
@@ -735,10 +712,8 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     assert!(
         matches!(
             e.profiles().get(pid_a).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Verifying { .. }, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. }),
         ),
         "A is not stranded — the sweep released it, and its due timer took the read",
     );
@@ -749,9 +724,9 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
 fn co_located_profiles_independently_record_shared_resource_obligation() {
     // Two config_hash-distinct Profiles share one Resource /src. A single FsEvent on the shared
     // resource fans to *every* covering Profile (on_fs_event iterates the covering set), and each
-    // Profile records the resource's path in its *own* dirty provenance (the obligation basis). There
-    // is no per-resource global filter that one Profile's in-flight burst could use to blind another
-    // — the property that keeps a co-resident Profile's probe from mtime-skipping a genuinely changed
+    // Profile is told the resource's path on its *own* (its closing read's chain). There is no
+    // per-resource global filter that one Profile's in-flight burst could use to blind another —
+    // the property that keeps a co-resident Profile's probe from mtime-skipping a genuinely changed
     // directory.
     let mut e = Engine::new();
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
@@ -819,15 +794,10 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
             other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
         };
-        assert!(
-            pre.dirty.iter().any(|path| *path == r_path),
-            "{pid:?} independently recorded the shared resource's path in \
-             its own provenance (the obligation basis)",
-        );
         assert_eq!(
-            pre.dirty.lca().as_ref(),
-            Some(&r_path),
-            "{pid:?}: the lone recorded path is the component-LCA",
+            pre.named.chains().collect::<Vec<_>>(),
+            [Arc::clone(&r_path)],
+            "{pid:?} is told the shared resource's path on its own: its closing read's one chain",
         );
     }
 
@@ -842,11 +812,9 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
         };
         assert!(
-            pre.dirty.iter().any(|path| *path == r_path),
-            "{pid:?} still records the shared resource's path in its own \
-             provenance after a mid-burst event (its own \
-             ProofObligation::Chains basis) — no global filter poisons a \
-             co-resident Profile",
+            pre.named.chains().any(|path| path == r_path),
+            "{pid:?} is still told the shared resource's path after a mid-burst event — no global \
+             filter poisons a co-resident Profile",
         );
     }
 }
@@ -946,26 +914,19 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // Parent stabilises while the child still gates it → Draining. The parent is on a NO_EVENTS mask,
-    // so its Standard verify owes the N=2 hash channel: first sample → Retry (prior=None,
-    // re-batches); second sample (settle-spaced, same hash) → Stable; the child still being mid-burst
-    // routes the parent through `transition_to_draining` instead of firing.
+    // Parent stabilises while the child still gates it → Draining: its whole read shows nothing
+    // changed, which reopens nothing, and the child still being mid-burst routes the parent through
+    // `transition_to_draining` instead of firing.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child gates the parent before the parent stabilises",
     );
-    let v_first = verify(&mut e, pid_parent, &dir_snap(&[]), t2);
-    let parked_at = v_first.at + SETTLE * 2;
-    drain_due(&mut e, parked_at);
-    let v = verify(&mut e, pid_parent, &dir_snap(&[]), parked_at);
-    let parked_at = v.at;
+    let parked_at = verify(&mut e, pid_parent, &dir_snap(&[]), t2).at;
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Draining),
         ),
         "fixture: parent parked in Draining",
     );
@@ -1023,14 +984,9 @@ fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Standard,
-                    ..
-                }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Standard,
         ),
         "Draining ancestor reconfirms as Standard — NOT reseeded to Seed",
     );
@@ -1047,10 +1003,8 @@ fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
     assert!(
         matches!(
             e.profiles().get(pid_child).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { intent: BurstIntent::Seed, .. }),
-                _
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if pre.intent == BurstIntent::Seed,
         ),
         "non-Draining descendant still reseeded (exclusion is Draining-only)",
     );
@@ -1080,14 +1034,9 @@ fn resource_overflow_excludes_draining_ancestor_keeps_reconfirm() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Standard,
-                    ..
-                }),
-                BurstFinish::ReturnToIdle
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Standard,
         ),
         "in-scope Draining ancestor reconfirms as Standard — NOT reseeded",
     );
@@ -1114,10 +1063,8 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                BurstFinish::Reap { .. }
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::Reap { .. })
+                if matches!(pre.phase, PreFirePhase::Draining),
         ),
         "fixture: ancestor is Draining with a deferred Reap directive",
     );
@@ -1139,14 +1086,9 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Standard,
-                    ..
-                }),
-                BurstFinish::Reap { .. }
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::Reap { .. })
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Standard,
         ),
         "ancestor reconfirms as Standard with the Reap directive preserved",
     );

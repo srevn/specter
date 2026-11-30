@@ -434,6 +434,12 @@ impl Tree {
         self.unbound.iter().filter_map(|(&r, &why)| (why == Unbound::Departed).then_some(r))
     }
 
+    /// The claimed slots whose watch is not taken to be on the object under their name, whatever
+    /// the reason: no watch speaks for what such a slot's entry does.
+    pub fn unbound(&self) -> impl Iterator<Item = ResourceId> + '_ {
+        self.unbound.keys().copied()
+    }
+
     /// The claimed slots whose watch is taken to be on the object under their name.
     pub fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.nodes.iter().filter_map(|(r, slot)| {

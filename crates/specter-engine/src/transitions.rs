@@ -7,7 +7,7 @@
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
-use crate::graft::{ensure_descendant, graft, lookup_descendant};
+use crate::graft::{Committed, ensure_descendant, graft, lookup_descendant};
 use crate::path::empty_path;
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::watch::reask_watch;
@@ -16,11 +16,12 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
     Deadline, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff,
-    Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Noted,
-    OverflowScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId,
-    ProfileState, ProofAuthority, QuiescenceVerdict, QuiescenceWitness, Reaction, ResourceId,
-    ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRegistryDiff, TimerId,
-    TimerKind, Tree, TreeSnapshot, Unsettled, diff_leaf, quiescence_verdict,
+    Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
+    NonEmptyPathSet, Noted, OverflowScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
+    QuiescenceVerdict, Reaction, Reopened, ResourceId, ResourceKind, Run, StableReason, StepOutput,
+    SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot, Unsettled,
+    diff_leaf, quiescence_verdict, reopens,
 };
 use std::cell::LazyCell;
 use std::collections::BTreeSet;
@@ -331,8 +332,11 @@ impl Engine {
                         match self
                             .certify_probe_response(profile_id, target, proof, forced, now, out)
                         {
-                            CertifiedResponse::Proceed { authority, .. } => {
-                                self.dispatch_rebase_ok(profile_id, authority, forced, now, out);
+                            CertifiedResponse::Read(_) => {
+                                self.dispatch_rebase_read(profile_id, forced, now, out);
+                            }
+                            CertifiedResponse::Unread(denied) => {
+                                self.dispatch_rebase_unread(profile_id, &denied, forced, now, out);
                             }
                             CertifiedResponse::Vanished => {
                                 self.dispatch_rebase_vanished(profile_id, out);
@@ -394,13 +398,10 @@ impl Engine {
     ///   is `reached` goes on over what was read: [`Engine::narrate_denied`] names each directory
     ///   it went on without, and the certificate lowers to `Authoritative`. A [`Denial::Hole`]
     ///   shape's stays unread.
-    /// - **Commit.** An answer that read all it was sent for is the view from its arrival, before
-    ///   it is judged ([`Engine::commit`] at `target`, the walk's root), so the watch set follows
-    ///   the tree at the pace of reads; one the walker could not fully read changes nothing, and
-    ///   reopens nothing.
-    /// - **Witness.** How the commit reopens the burst's window: by the hash channel, which engages
-    ///   iff the burst owes a proof and the events cannot witness one, and whose carrier
-    ///   ([`specter_core::Profile::advance_certified_sample`]) samples committed answers alone.
+    /// - **Read, or not.** An answer that read all it was sent for is the view from its arrival,
+    ///   before it is judged ([`Engine::commit`] at `target`, the walk's root), so the watch set
+    ///   follows the tree at the pace of reads, and its diff is sorted ([`Self::reopened`]); one
+    ///   the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
         &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, reached: bool,
@@ -417,7 +418,9 @@ impl Engine {
             ProofOutcome::Failed(failure) => return CertifiedResponse::Failed(failure),
         };
 
-        let Some(ctx) = self.fold_context(profile_id) else {
+        let Some((denial, prior_kind)) =
+            self.profiles.get(profile_id).map(|p| (p.config().denial(), p.kind()))
+        else {
             debug_assert!(
                 false,
                 "certify_probe_response: absent Profile {profile_id:?} — \
@@ -433,7 +436,7 @@ impl Engine {
             TreeSnapshot::Dir(_) => ResourceKind::Dir,
             TreeSnapshot::File(_) => ResourceKind::File,
         };
-        if let Some(prior_kind) = ctx.prior_kind
+        if let Some(prior_kind) = prior_kind
             && prior_kind != response_kind
         {
             debug_assert!(
@@ -452,114 +455,95 @@ impl Engine {
 
         // At its ceiling a bounded proof goes on over what was read, naming what it went on without
         // before the pass that follows.
-        let authority = match (authority, ctx.denial) {
+        let authority = match (authority, denial) {
             (ProofAuthority::Undischarged { denied }, Denial::Bound) if reached => {
                 self.narrate_denied(profile_id, &denied, out);
                 ProofAuthority::Authoritative
             }
             (authority, _) => authority,
         };
-
-        // A read that could not be taken asks for a read, not for quiet.
-        if let ProofAuthority::Undischarged { .. } = authority {
-            return CertifiedResponse::Proceed { authority, reopened: None };
+        if let ProofAuthority::Undischarged { denied } = authority {
+            return CertifiedResponse::Unread(denied);
         }
 
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst parks what it was told, for the next
         // to re-prove.
-        let response = snap.hash();
-        if self.commit(profile_id, target, snap, out).is_none() {
-            debug_assert!(
-                false,
-                "certify_probe_response: the view could not take an answer at its walk's root \
-                 (profile = {profile_id:?}, target = {target:?})",
-            );
-            self.finish_verdict_terminal(profile_id, EvidenceDisposition::ParkResidue, now, out);
-            return CertifiedResponse::Degraded;
-        }
-
-        // The emission-time twin of this test is `Profile::event_chains_prove_quiescence`: where
-        // the events cannot witness, every sample is an anchor-rooted whole-subtree read, so an
-        // engaged channel compares two full fresh reads of the proof object by shared source.
-        let witness = if ctx.owes_proof && !ctx.events_witness {
-            let prior = self
-                .profiles
-                .get_mut(profile_id)
-                .expect("certify_probe_response: the commit found the Profile")
-                .advance_certified_sample(response);
-            QuiescenceWitness::HashChannel { prior, response }
-        } else {
-            QuiescenceWitness::EventsReliable
-        };
-        CertifiedResponse::Proceed { authority, reopened: witness.reopened() }
-    }
-
-    /// One immutable Profile resolution into the [`FoldContext`] the verdict fold consumes. `None`
-    /// iff the Profile is absent (a gate breach — the floor is reached only on `Active(Verifying |
-    /// Rebasing)`); the caller degrades to `Degraded`. Holds no borrow on return (every field is
-    /// `Copy`), so the caller is free to take the `&mut self` re-fetch for the cat-(b) advance or
-    /// the anchor-loss finalize afterward.
-    fn fold_context(&self, profile_id: ProfileId) -> Option<FoldContext> {
-        let profile = self.profiles.get(profile_id)?;
-        Some(FoldContext {
-            events_witness: profile.events_witness_quiescence(),
-            denial: profile.config().denial(),
-            prior_kind: profile.kind(),
-            owes_proof: self.owes_proof_from(profile, profile_id),
-        })
-    }
-
-    /// Whether the burst's consequence at the verdict floor requires a tree-quiescence proof
-    /// (Contract B — "fire when the tree settles") rather than mere baseline establishment (Contract
-    /// A — the cold-Seed `SilentPin` path, which records a reference freely).
-    ///
-    /// Returns `false` for the cold-Seed quiet case — a `Seed`-intent `PreFire` burst with
-    /// `dirty.is_empty()` AND no prior fires on the Profile — and for every `PostFire` (Rebase): a
-    /// cut of the post-command tree proves nothing, and the rebase concludes on its first fully read
-    /// answer. Every other reachable shape — Standard (any), Seed with witnessed activity, recovery
-    /// Seed (`any_fired`) — owes a quiescence proof.
-    ///
-    /// **Composed.** Reads `profile.state()` (intent + `dirty.is_empty()`) and
-    /// `SubRegistry::any_fired`. The predicate spans two stores, so it lives on `Engine` rather than
-    /// as a `Profile` method, taking the already-resolved `&Profile` from [`Self::fold_context`]
-    /// (no redundant `get`) plus its `profile_id` for the `subs` lookup.
-    ///
-    /// **Conservative for recovery Seed.** `any_fired = true` Seed bursts with `dirty.is_empty()`
-    /// are marked proof-owing even though [`Self::classify_consequence`] may, past the commit,
-    /// resolve them to `SilentPin` (no drift). The drift discriminant is computed only over the
-    /// committed answer, so the floor must commit conservatively. Cost: one extra settle window
-    /// before pinning if drift was absent on a structure-only recovery Seed; no fire missed.
-    ///
-    /// **Non-`Active` defaults to `true`.** A non-`Active` state at the verdict floor cannot occur
-    /// — `fold_context` already proved Profile presence, and the floor is reached only through the
-    /// `profile_probe_gate` ⇒ `take_owner_probe` dispatch on `Active(Verifying | Rebasing)`. The
-    /// fall-through arm `debug_assert!(false)` to surface a contract violation in dev/CI and degrades
-    /// to the proof-owing default in release, preserving the fire-safety invariant rather than
-    /// silently bypassing it.
-    #[must_use]
-    fn owes_proof_from(&self, profile: &Profile, profile_id: ProfileId) -> bool {
-        match profile.state() {
-            ProfileState::Active(ActiveBurst::PostFire(_), _) => false,
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => match pre.intent {
-                BurstIntent::Standard => true,
-                BurstIntent::Seed => {
-                    // Cold Seed (no activity, never fired) ⇒ `SilentPin` (Contract A); any other
-                    // Seed ⇒ fire-bearing (`FreshSeedFire` / `RecoveryFire`) ⇒ Contract B.
-                    !pre.dirty.is_empty() || self.subs.any_fired(profile_id)
-                }
-            },
-            ProfileState::Idle | ProfileState::Parked | ProfileState::Pending(_) => {
+        match self.commit(profile_id, target, snap, out) {
+            Some(committed) => {
+                CertifiedResponse::Read(self.reopened(profile_id, target, &committed))
+            }
+            None => {
                 debug_assert!(
                     false,
-                    "owes_proof_from: non-Active Profile {profile_id:?} reached the \
-                     verdict floor (profile_probe_gate dispatches only on Active(Verifying | \
-                     Rebasing))",
+                    "certify_probe_response: the view could not take an answer at its walk's root \
+                     (profile = {profile_id:?}, target = {target:?})",
                 );
-                true
+                self.finish_verdict_terminal(
+                    profile_id,
+                    EvidenceDisposition::ParkResidue,
+                    now,
+                    out,
+                );
+                CertifiedResponse::Degraded
             }
         }
+    }
+
+    /// Whether the pre-fire burst `pre`'s consequence requires a tree-quiescence proof (Contract B
+    /// — "fire when the tree settles") rather than mere baseline establishment (Contract A — the
+    /// cold-Seed `SilentPin` path, which records a reference freely). A burst that owes none is not
+    /// sorted: a cold Seed's first answer shows everything for the first time, and must still pin
+    /// on it.
+    ///
+    /// Returns `false` only for the cold-Seed quiet case: a `Seed`-intent burst nothing asked for
+    /// quiet AND no prior fires on the Profile. Every other shape — Standard (any), Seed with
+    /// witnessed activity, recovery Seed (`any_fired`) — owes a quiescence proof.
+    ///
+    /// **Composed.** Reads the burst's window and `SubRegistry::any_fired`: the predicate spans two
+    /// stores, so it lives on `Engine` rather than as a burst method.
+    ///
+    /// **Conservative for recovery Seed.** `any_fired = true` Seed bursts nothing asked for quiet
+    /// are marked proof-owing even though [`Self::classify_consequence`] may, past the commit,
+    /// resolve them to `SilentPin` (no drift). The drift discriminant is computed only over the
+    /// committed answer, so the floor must commit conservatively.
+    #[must_use]
+    fn owes_proof_from(&self, pre: &PreFireBurst, profile_id: ProfileId) -> bool {
+        match pre.intent {
+            BurstIntent::Standard => true,
+            // Cold Seed (nothing asked for quiet, never fired) ⇒ `SilentPin` (Contract A); any other
+            // Seed ⇒ fire-bearing (`FreshSeedFire` / `RecoveryFire`) ⇒ Contract B.
+            BurstIntent::Seed => pre.opened.is_some() || self.subs.any_fired(profile_id),
+        }
+    }
+
+    /// What `committed`, the answer of `profile_id`'s walk rooted at `target`, reopens the burst's
+    /// window for ([`reopens`]), against what the walk covered and what was noted while it ran.
+    /// Nothing where the burst owes no proof ([`Self::owes_proof_from`]), and nothing past its fire:
+    /// a rebase's cut proves nothing.
+    fn reopened(
+        &self, profile_id: ProfileId, target: ResourceId, committed: &Committed,
+    ) -> Option<Reopened> {
+        let p = self.profiles.get(profile_id)?;
+        let pre = p.pre_fire_burst().filter(|pre| self.owes_proof_from(pre, profile_id))?;
+        let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
+            return None;
+        };
+        // The commit has just reached `target`, so its path resolves; a miss reopens the window
+        // rather than conclude over a diff nothing sorted.
+        let Some(base) = self.tree.path_of(target) else {
+            debug_assert!(false, "reopened: the commit's root {target:?} resolves no path");
+            return Some(Reopened { by: Unsettled::Event, owed: PathSet::new() });
+        };
+        reopens(
+            &committed.diff,
+            &base,
+            committed.prior.as_ref(),
+            &committed.answer,
+            [covers, &pre.named],
+            p.config().quiescence_witness_classes(),
+        )
     }
 
     /// The single Verifying-phase choke: certify the response through
@@ -568,19 +552,22 @@ impl Engine {
     /// routine owns only the pre-fire consequence. `target` is where the walk was rooted and `sent`
     /// when, both read off its `Verifying` phase by the gate.
     ///
-    /// `Proceed` ⇒ [`Self::dispatch_pre_fire_ok`], one router for both intents (`intent` only selects
-    /// the consequence split and labels the diagnostics). `Vanished` / `Failed` ⇒ their pre-fire
-    /// cleanups, which part a root below the anchor from the anchor itself (the Rebase arm maps the
-    /// same two variants to its own). `Degraded` ⇒ nothing: the certifier already resolved the
-    /// terminal.
+    /// `Read` ⇒ [`Self::dispatch_pre_fire_read`], `Unread` ⇒ [`Self::dispatch_pre_fire_unread`],
+    /// one router each for both intents (`intent` only selects the consequence split and labels the
+    /// diagnostics). `Vanished` / `Failed` ⇒ their pre-fire cleanups, which part a root below the
+    /// anchor from the anchor itself (the Rebase arm maps the same variants to its own). `Degraded`
+    /// ⇒ nothing: the certifier already resolved the terminal.
     fn dispatch_burst_outcome(
         &mut self, profile_id: ProfileId, intent: BurstIntent, target: ResourceId, sent: Instant,
         proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
         let reached = self.deadline_reached(profile_id);
         match self.certify_probe_response(profile_id, target, proof, reached, now, out) {
-            CertifiedResponse::Proceed { authority, reopened } => {
-                self.dispatch_pre_fire_ok(profile_id, &authority, reopened, sent, intent, now, out);
+            CertifiedResponse::Read(reopened) => {
+                self.dispatch_pre_fire_read(profile_id, reopened, sent, intent, now, out);
+            }
+            CertifiedResponse::Unread(denied) => {
+                self.dispatch_pre_fire_unread(profile_id, denied, sent, intent, now, out);
             }
             CertifiedResponse::Vanished => {
                 self.dispatch_pre_fire_vanished(profile_id, target, intent, now, out);
@@ -594,25 +581,30 @@ impl Engine {
 
     /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `profile_id`'s
     /// view: a directory's through [`graft`], which brings the claims under `target` to it; a file
-    /// anchor's leaf in place ([`specter_core::Profile::install_file_current`]). Returns the diff
-    /// it applied, read at `target` — for a file anchor, of its two leaves, or the leaf alone where
-    /// the view held none; `None` where the splice could not reach `target`, which changes nothing.
+    /// anchor's leaf in place ([`specter_core::Profile::install_file_current`]), its diff of the
+    /// two leaves, or of the leaf alone where the view held none. Returns what it committed; `None`
+    /// where the splice could not reach `target`, which changes nothing.
     ///
     /// The answer's kind is the Profile's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
     pub(crate) fn commit(
         &mut self, profile_id: ProfileId, target: ResourceId, answer: TreeSnapshot,
         out: &mut StepOutput,
-    ) -> Option<Diff> {
+    ) -> Option<Committed> {
         match answer {
             TreeSnapshot::Dir(listing) => {
                 graft(profile_id, target, &listing, &mut self.tree, &mut self.profiles, out)
             }
             TreeSnapshot::File(leaf) => {
                 let p = self.profiles.get_mut(profile_id)?;
-                let applied = diff_leaf(p.current_file(), &leaf);
-                p.install_file_current(leaf);
-                Some(applied)
+                let prior = p.current_file().cloned();
+                let diff = diff_leaf(prior.as_ref(), &leaf);
+                p.install_file_current(leaf.clone());
+                Some(Committed {
+                    diff,
+                    prior: prior.map(TreeSnapshot::File),
+                    answer: TreeSnapshot::File(leaf),
+                })
             }
         }
     }
@@ -1039,15 +1031,13 @@ impl Engine {
 
     /// Note what `noted` says for `profile_id`'s next read, as what the Profile is doing takes it:
     /// at rest a burst opens on it — Seed if no baseline yet, Standard if one is established;
-    /// pre-fire `Active` notes it ([`Self::note`]: into `dirty`, its window opened, a walk in flight
+    /// pre-fire `Active` is told it ([`Self::note`]: named, its window opened, a walk in flight
     /// kept); post-fire `Active` (`Awaiting`, `Rebasing` or `Settling`) defers it via
     /// `absorb_event_into_fire_tail`. Each caller narrates its own cause, by where the entry went.
     ///
-    /// A burst holds what it was told by the chain a walk reads afresh for each note
-    /// ([`Noted::chain`]): a departure enters as the listing that held the entry. Post-fire it goes
-    /// into the fire-tail residual: the next `WholeSubtree` rebase read re-observes it by
-    /// construction, and a non-empty residual restarts a fresh Standard burst instead of finishing
-    /// to Idle — the post-command self-trigger guard.
+    /// Post-fire it goes into the fire-tail residual: the next `WholeSubtree` rebase read re-observes
+    /// it by construction, and a non-empty residual restarts a fresh Standard burst instead of
+    /// finishing to Idle — the post-command self-trigger guard.
     ///
     /// The "no baseline → Seed" branch handles the degenerate post-`Vanished` Idle state
     /// (`current.is_none()`): a Standard burst with no baseline cannot dispatch a stability verdict.
@@ -1057,7 +1047,6 @@ impl Engine {
         let Some(p) = self.profiles.get(profile_id) else {
             return Driven::Dropped;
         };
-        let chain = noted.chain();
         match p.state() {
             ProfileState::Idle => {
                 // The fork's real question is "do I have a trustworthy *settled baseline* to debounce
@@ -1071,7 +1060,7 @@ impl Engine {
                 // — "is the anchor absent ⇒ loss-recovery candidate?" — and correctly stays
                 // `current_is_some()`.)
                 if p.baseline_is_some() {
-                    self.start_standard_burst(profile_id, &chain, now, out);
+                    self.start_standard_burst(profile_id, noted.clone(), now, out);
                 } else {
                     // Thread what was said into the Seed's provenance so an isolated post-recovery
                     // change (Idle+!baseline reached via the `Abandon` ceiling terminal) is witnessed
@@ -1084,7 +1073,7 @@ impl Engine {
             // residual belongs to `PostFireBurst` alone, and the helper owns the mutation in
             // `burst.rs` so `transitions.rs` never reaches for burst internals.
             ProfileState::Active(ActiveBurst::PostFire(_), _) => {
-                self.absorb_event_into_fire_tail(profile_id, &chain, now, out);
+                self.absorb_event_into_fire_tail(profile_id, noted, now, out);
                 Driven::Folded
             }
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
@@ -1524,12 +1513,45 @@ impl Engine {
         }
     }
 
-    /// (pre-fire, Ok) — take a walk's answer into the burst, its certificate `authority`: where it
-    /// read all it was sent for, [`Engine::walked`], its commit having reopened the window by
-    /// `reopened`; where it could not, [`Engine::unwalked`]. Then fold the certificate over the
-    /// burst's deadline and the window the walk, `sent` then, met ([`quiescence_verdict`]), and act
-    /// on the verdict — one router for both intents, `intent` selecting the [`Consequence`] split
-    /// and labelling the diagnostics:
+    /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
+    /// reopened the window by `reopened`: the walk is [`Engine::walked`], and the verdict follows
+    /// ([`Self::dispatch_pre_fire_verdict`]).
+    fn dispatch_pre_fire_read(
+        &mut self, profile_id: ProfileId, reopened: Option<Reopened>, sent: Instant,
+        intent: BurstIntent, now: Instant, out: &mut StepOutput,
+    ) {
+        self.walked(profile_id, reopened, now);
+        self.dispatch_pre_fire_verdict(
+            profile_id,
+            &ProofAuthority::Authoritative,
+            sent,
+            intent,
+            now,
+            out,
+        );
+    }
+
+    /// (pre-fire, unread) — the walk had cause to read `denied` and could not, so nothing is
+    /// committed: the walk is [`Engine::unwalked`], and the verdict follows
+    /// ([`Self::dispatch_pre_fire_verdict`]).
+    fn dispatch_pre_fire_unread(
+        &mut self, profile_id: ProfileId, denied: NonEmptyPathSet, sent: Instant,
+        intent: BurstIntent, now: Instant, out: &mut StepOutput,
+    ) {
+        self.unwalked(profile_id, denied.iter(), now, out);
+        self.dispatch_pre_fire_verdict(
+            profile_id,
+            &ProofAuthority::Undischarged { denied },
+            sent,
+            intent,
+            now,
+            out,
+        );
+    }
+
+    /// Fold a walk's certificate `authority` over the burst's deadline and the window the walk,
+    /// `sent` then, met ([`quiescence_verdict`]), and act on the verdict — one router for both
+    /// intents, `intent` selecting the [`Consequence`] split and labelling the diagnostics:
     ///
     /// - [`QuiescenceVerdict::Stable`] — [`Engine::fire_or_seal`] fires or seals over the view the
     ///   answer was committed to. A run the deadline forced rides `forced` on its Effect, so only a
@@ -1543,16 +1565,10 @@ impl Engine {
     ///   directory, and the burst finishes: its walk read nothing into the view. Its evidence parks
     ///   rather than re-batching against a region that stays unreadable, and the next burst re-proves
     ///   it.
-    fn dispatch_pre_fire_ok(
-        &mut self, profile_id: ProfileId, authority: &ProofAuthority, reopened: Option<Unsettled>,
-        sent: Instant, intent: BurstIntent, now: Instant, out: &mut StepOutput,
+    fn dispatch_pre_fire_verdict(
+        &mut self, profile_id: ProfileId, authority: &ProofAuthority, sent: Instant,
+        intent: BurstIntent, now: Instant, out: &mut StepOutput,
     ) {
-        match authority {
-            ProofAuthority::Authoritative => self.walked(profile_id, reopened, now),
-            ProofAuthority::Undischarged { denied } => {
-                self.unwalked(profile_id, denied.iter(), now, out);
-            }
-        }
         let (Some(pre), Some(settle)) = (
             self.profiles.get(profile_id).and_then(Profile::pre_fire_burst),
             self.settle_floor(profile_id),
@@ -1635,15 +1651,15 @@ impl Engine {
     }
 
     /// Whether this Seed-Ok must fire a *first* time: a fresh, never-fired Profile that **witnessed
-    /// activity** during the Seed window (`!dirty.is_empty()`). The discriminant for the three
+    /// activity** — something asked its burst for quiet (`opened`). The discriminant for the three
     /// disjoint Seed-Ok consequences, split on the `any_fired` axis (and, for `!any_fired`, the
     /// witnessed-activity axis):
     ///
-    /// 1. `!any_fired && !dirty.is_empty()` ⇒ **true** — a fresh Seed that saw events. Specter's
+    /// 1. `!any_fired && opened.is_some()` ⇒ **true** — a fresh Seed that saw events. Specter's
     ///    contract ("fire when the tree settles") owes a fire; the consequence is
     ///    [`Consequence::FreshSeedFire`] (no baseline yet ⇒ the fire's diff is `None`, and the
     ///    post-command rebase establishes the baseline).
-    /// 2. `!any_fired && dirty.is_empty()` ⇒ false — a fresh Seed over a static tree (a daemon
+    /// 2. `!any_fired && opened.is_none()` ⇒ false — a fresh Seed over a static tree (a daemon
     ///    restart; Specter persists no baseline). Restart-safe silent [`Consequence::SilentPin`].
     /// 3. `any_fired` ⇒ false — a recovery Seed: [`Consequence::RecoveryFire`]
     ///    ([`Self::seed_drift_observed`] re-fires the drifted Subs from the survival witness) or,
@@ -1659,7 +1675,7 @@ impl Engine {
         self.profiles
             .get(profile_id)
             .and_then(specter_core::Profile::pre_fire_burst)
-            .is_some_and(|pre| !pre.dirty.is_empty())
+            .is_some_and(|pre| pre.opened.is_some())
     }
 
     /// Emit Effects for `mode`, seal the survival witness for the recovery consequence, then settle
@@ -1760,8 +1776,8 @@ impl Engine {
     ///   anchor slot's) next event, an overflow, or a re-attach.
     /// - [`ProbeFailure::Denied`] at a root below the anchor — a directory the walk had cause to
     ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
-    ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_ok`]). It says nothing
-    ///   of the anchor, and tearing the anchor down would discard a healthy baseline.
+    ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_unread`]). It says
+    ///   nothing of the anchor, and tearing the anchor down would discard a healthy baseline.
     /// - [`ProbeFailure::Transient`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
@@ -1778,8 +1794,9 @@ impl Engine {
         };
         match (failure, self.tree.path_of(target)) {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
-                let authority = ProofAuthority::certify(BTreeSet::from([root]));
-                self.dispatch_pre_fire_ok(profile_id, &authority, None, sent, intent, now, out);
+                let denied = NonEmptyPathSet::new(BTreeSet::from([root]))
+                    .expect("a set of one path is not empty");
+                self.dispatch_pre_fire_unread(profile_id, denied, sent, intent, now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
@@ -1811,72 +1828,56 @@ impl Engine {
         }
     }
 
-    /// (Rebase, Ok) — the post-fire consequence of a rebase's certificate, read against its ceiling
-    /// (`forced`, [`specter_core::CeilingState::Reached`]): a cut of the post-command tree proves
-    /// nothing, so the rebase concludes on its first answer that read all it was sent for, on every
-    /// mask.
-    ///
-    /// - **Read** — rebase `baseline := current`, the post-command tree the answer was committed
-    ///   to. One read at the ceiling is narrated, because no Effect records it:
-    ///   [`Diagnostic::RebaseCeilingForced`], its `observed_change` `false`. Then a
-    ///   [`BurstFinish::ReturnToIdle`] burst with a final-window residual restarts from it, so a
-    ///   change in that window is not lost, whatever the burst's origin; any other finishes.
-    /// - **Unread at the ceiling** — [`Diagnostic::RebaseCeilingUnreadable`], and the baseline is
-    ///   never rebased blind: it stays, and the residual parks rather than restarting into the region
-    ///   the walk could not read. A recovery's baseline is safe to keep: the recovery fire already
-    ///   sealed its witness into a snapshot, so the next event routes Standard.
-    /// - **Unread** — the next read, a settle window later ([`Engine::transition_to_settling`]); a
-    ///   zombie burst, which has no consumer for the baseline the read would settle, finishes
-    ///   instead.
-    fn dispatch_rebase_ok(
-        &mut self, profile_id: ProfileId, authority: ProofAuthority, forced: bool, now: Instant,
+    /// (Rebase, read) — the rebase read all it was sent for: a cut of the post-command tree proves
+    /// nothing, so it concludes, on every mask. Rebase `baseline := current`, the post-command tree
+    /// the answer was committed to. One read at the ceiling (`forced`,
+    /// [`specter_core::CeilingState::Reached`]) is narrated, because no Effect records it:
+    /// [`Diagnostic::RebaseCeilingForced`], its `observed_change` `false`. Then a
+    /// [`BurstFinish::ReturnToIdle`] burst with a final-window residual restarts from it, so a change
+    /// in that window is not lost, whatever the burst's origin; any other finishes.
+    fn dispatch_rebase_read(
+        &mut self, profile_id: ProfileId, forced: bool, now: Instant, out: &mut StepOutput,
+    ) {
+        if let Some(p) = self.profiles.get_mut(profile_id) {
+            p.rebase_baseline();
+        }
+        // Narrated before the exit, so the stream names the ceiling ahead of any restart it produces.
+        if forced {
+            let intent = self.rebase_burst_intent(profile_id);
+            out.diagnostics.push(Diagnostic::RebaseCeilingForced {
+                profile: profile_id,
+                intent,
+                observed_change: false,
+            });
+        }
+        // The ceiling bounds the rebase loop, not the restart: a restarted burst is settle-debounced
+        // and deadline-bounded, so it cannot livelock.
+        self.finish_verdict_terminal(profile_id, EvidenceDisposition::Restart, now, out);
+    }
+
+    /// (Rebase, unread) — the rebase had cause to read `denied` and could not, so nothing is
+    /// committed. At its ceiling: [`Diagnostic::RebaseCeilingUnreadable`], and the baseline is never
+    /// rebased blind — it stays, and the residual parks rather than restarting into the region the
+    /// walk could not read (a recovery's baseline is safe to keep: the recovery fire already sealed
+    /// its witness into a snapshot, so the next event routes Standard). Before it: the next read, a
+    /// settle window later ([`Engine::transition_to_settling`]); a zombie burst, which has no
+    /// consumer for the baseline the read would settle, finishes instead.
+    fn dispatch_rebase_unread(
+        &mut self, profile_id: ProfileId, denied: &NonEmptyPathSet, forced: bool, now: Instant,
         out: &mut StepOutput,
     ) {
-        match authority {
-            ProofAuthority::Authoritative => {
-                if let Some(p) = self.profiles.get_mut(profile_id) {
-                    p.rebase_baseline();
-                }
-                // Narrated before the exit, so the stream names the ceiling ahead of any restart it
-                // produces.
-                if forced {
-                    let intent = self.rebase_burst_intent(profile_id);
-                    out.diagnostics.push(Diagnostic::RebaseCeilingForced {
-                        profile: profile_id,
-                        intent,
-                        observed_change: false,
-                    });
-                }
-                // The ceiling bounds the rebase loop, not the restart: a restarted burst is
-                // settle-debounced and deadline-bounded, so it cannot livelock.
-                self.finish_verdict_terminal(profile_id, EvidenceDisposition::Restart, now, out);
-            }
-            ProofAuthority::Undischarged { denied } if forced => {
-                let intent = self.rebase_burst_intent(profile_id);
-                out.diagnostics.push(Diagnostic::RebaseCeilingUnreadable {
-                    profile: profile_id,
-                    first_unread: Arc::clone(denied.first()),
-                    intent,
-                });
-                self.finish_verdict_terminal(
-                    profile_id,
-                    EvidenceDisposition::ParkResidue,
-                    now,
-                    out,
-                );
-            }
-            ProofAuthority::Undischarged { .. } => {
-                if self.burst_is_zombie(profile_id) {
-                    self.finish_verdict_terminal(
-                        profile_id,
-                        EvidenceDisposition::Discard,
-                        now,
-                        out,
-                    );
-                } else {
-                    self.transition_to_settling(profile_id, now, out);
-                }
-            }
+        if forced {
+            let intent = self.rebase_burst_intent(profile_id);
+            out.diagnostics.push(Diagnostic::RebaseCeilingUnreadable {
+                profile: profile_id,
+                first_unread: Arc::clone(denied.first()),
+                intent,
+            });
+            self.finish_verdict_terminal(profile_id, EvidenceDisposition::ParkResidue, now, out);
+        } else if self.burst_is_zombie(profile_id) {
+            self.finish_verdict_terminal(profile_id, EvidenceDisposition::Discard, now, out);
+        } else {
+            self.transition_to_settling(profile_id, now, out);
         }
     }
 
@@ -2089,9 +2090,10 @@ impl Engine {
     /// `handle_burst_deadline` reaches its deadline, then drives [`Engine::transition_to_rebasing`]
     /// for the final walk.
     ///
-    /// The next rebase response answers `forced` ([`Engine::dispatch_rebase_ok`]): one that read
-    /// rebases on the first walk, one that could not surfaces `RebaseCeilingUnreadable` and parks.
-    /// No ceiling timer is armed — the loop has no second sample to bound against.
+    /// The next rebase response answers `forced`: one that read rebases on the first walk
+    /// ([`Engine::dispatch_rebase_read`]), one that could not surfaces `RebaseCeilingUnreadable`
+    /// and parks ([`Engine::dispatch_rebase_unread`]). No ceiling timer is armed — the loop has no
+    /// second sample to bound against.
     ///
     /// Late `EffectComplete` arrivals (after this transition) land in
     /// [`Diagnostic::EffectCompleteOutsideAwaiting`].
@@ -2653,14 +2655,13 @@ fn stable_file_targets<'a>(
 /// The certifier accepts a typed `ProofOutcome` (a proof-route probe resolves to exactly `AnchorOk`
 /// / `SubtreeProven` / `Vanished` / `Failed`; the structural `SegmentObserved` shape is parsed out
 /// at the demux seam, so it is unrepresentable here), then performs the operation common to the
-/// Verifying choke and the post-fire Rebase arm — lower the outcome, guard kind agreement, commit
-/// an answer that read all it was sent for, take its hash witness — and yields this result. The
-/// callers own the consequence: Verifying moves the burst and folds the certificate; Rebase matches
-/// it against its ceiling.
+/// Verifying choke and the post-fire Rebase arm — lower the outcome, guard kind agreement, and part
+/// an answer that read from one that could not, committing and sorting the first — and yields this
+/// result.
 ///
-/// - `Proceed`: lowered and kind-agreed, its answer committed where `authority` is `Authoritative`;
-///   `reopened` is how that commit reopens the burst's window, and `None` for an answer the walker
-///   could not fully read, which is committed nowhere.
+/// - `Read`: the walk read all it was sent for, its answer is committed, and what the commit reopened
+///   the burst's window for ([`Engine::reopened`]).
+/// - `Unread`: the walk had cause to read these directories and could not; nothing is committed.
 /// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
 ///   to its own per-route cleanup.
 /// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Three
@@ -2680,15 +2681,17 @@ fn stable_file_targets<'a>(
 /// violations gracefully, not to handle a reachable fault.
 #[derive(Debug)]
 enum CertifiedResponse {
-    Proceed { authority: ProofAuthority, reopened: Option<Unsettled> },
+    Read(Option<Reopened>),
+    Unread(NonEmptyPathSet),
     Vanished,
     Failed(ProbeFailure),
     Degraded,
 }
 
-/// What happens to a concluding burst's evidence store — pre-fire `dirty` or post-fire
-/// `final_window_residual` — at a verdict terminal. Threaded into [`Engine::finish_verdict_terminal`]
-/// by the dispatch arms; the disposition is the arm's static knowledge of *why* the proof concluded:
+/// What happens to a concluding burst's evidence store — what the pre-fire burst was told and owes,
+/// or the post-fire `final_window_residual` — at a verdict terminal. Threaded into
+/// [`Engine::finish_verdict_terminal`] by the dispatch arms; the disposition is the arm's static
+/// knowledge of *why* the proof concluded:
 ///
 /// - `Restart` — a rebase that settled. The evidence's question was answered (the walk certified
 ///   and committed), but a non-empty final-window residual witnessed the genuine final-round-trip
@@ -2704,21 +2707,6 @@ enum EvidenceDisposition {
     Restart,
     ParkResidue,
     Discard,
-}
-
-/// The Profile bits [`Engine::certify_probe_response`] consumes, read in one immutable resolution
-/// ([`Engine::fold_context`]) before any `&mut` re-fetch. All `Copy`: the context holds no borrow
-/// on the Profile.
-struct FoldContext {
-    /// [`specter_core::Profile::events_witness_quiescence`].
-    events_witness: bool,
-    /// What a directory the walk could not read means to the shape
-    /// ([`specter_core::ScanConfig::denial`]).
-    denial: Denial,
-    /// The Profile's kind; `None` before its first classification.
-    prior_kind: Option<ResourceKind>,
-    /// Whether the burst's consequence needs a quiescence proof ([`Engine::owes_proof_from`]).
-    owes_proof: bool,
 }
 
 /// Pass-1 routing class for [`Engine::on_effect_complete`]: which way to route once

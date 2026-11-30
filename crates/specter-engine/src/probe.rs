@@ -24,18 +24,18 @@
 //! 3. **Request emission.** [`Engine::emit_owner_probe`] is the sole [`ProbeOp::Probe`] construction
 //!    site — one choke that resolves the owner's state *once*, reads the correlation **back off the
 //!    armed slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no
-//!    second copy of the correlation can diverge), materializes the per-carrier proof obligation
-//!    (the pre-fire Standard burst's `dirty` captured paths as `Chains`; `WholeSubtree` for Seed
-//!    and the post-fire Rebase, neither of which has a trustworthy prior to skip against), and
-//!    renders the kind-dispatched wire. Every read is immutable: the choke is a pure `&self`
-//!    state→wire projection (like Descent), with no accumulator drain — the fire-tail residual reset
-//!    is owned by `transition_to_rebasing`, not the emission path. It reads engine state, so it homes
-//!    here without the SRP compromise the prior stateless `emit_*` constructors carried. Read-back
-//!    and the launch sites' loud arm are **co-required**, not redundant: read-back guarantees no
-//!    orphaned correlation reaches the wire; the loud arm guarantees an arm-guard miss is a crash,
-//!    not a silent no-probe wedge. Neither subsumes the other. The gate (item 2) is the response-side
-//!    twin — same one-resolution shape, disjoint concern (route demux vs. wire emission), so emission
-//!    never depends on the response-shaped route enum.
+//!    second copy of the correlation can diverge), takes the proof obligation the pre-fire
+//!    `Verifying` phase holds (`WholeSubtree` for the post-fire Rebase, which has no trustworthy
+//!    prior to skip against), and renders the kind-dispatched wire. Every read is immutable: the
+//!    choke is a pure `&self` state→wire projection (like Descent), with no accumulator drain — the
+//!    fire-tail residual reset is owned by `transition_to_rebasing`, not the emission path. It reads
+//!    engine state, so it homes here without the SRP compromise the prior stateless `emit_*`
+//!    constructors carried. Read-back and the launch sites' loud arm are **co-required**, not
+//!    redundant: read-back guarantees no orphaned correlation reaches the wire; the loud arm
+//!    guarantees an arm-guard miss is a crash, not a silent no-probe wedge. Neither subsumes the
+//!    other. The gate (item 2) is the response-side twin — same one-resolution shape, disjoint
+//!    concern (route demux vs. wire emission), so emission never depends on the response-shaped route
+//!    enum.
 //! 4. **Consume-once tripwire.** [`DispatchLedger`] (debug builds only) records the high-water
 //!    correlation dispatched per owner. The structural laws (arm-once on the core slot, disarm-once
 //!    via [`Engine::take_owner_probe`]) make a double-dispatch unconstructable; the ledger is the
@@ -45,10 +45,10 @@ use crate::Engine;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
-    ActiveBurst, BurstIntent, CeilingState, DirSnapshot, EntryKind, LeafEntry, NonEmptyPathSet,
-    PathSet, PostFirePhase, PreFirePhase, ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome,
-    ProbeRequest, Profile, ProfileId, ProfileState, ProofAuthority, ProofObligation, ResourceId,
-    ResourceKind, StepOutput, subtree_at_dir,
+    ActiveBurst, BurstIntent, CeilingState, DirSnapshot, EntryKind, LeafEntry, PostFirePhase,
+    PreFirePhase, ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile,
+    ProfileId, ProfileState, ProofAuthority, ProofObligation, ResourceId, ResourceKind, StepOutput,
+    subtree_at_dir,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -424,23 +424,13 @@ impl Engine {
     ///    armed-iff-emitted property), and resolve the target from the same match.
     /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
     ///    head segment; Verify / Rebase kind-dispatch — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
-    ///    with the Profile's `(config, config_hash)`, `baseline_subtree`, and the per-carrier
-    ///    [`specter_core::ProofObligation`], keyed on
-    ///    [`specter_core::Profile::event_chains_prove_quiescence`]: an events-complete Standard burst
-    ///    ⇒ `Chains` over the [`specter_core::NonEmptyPathSet`] from the persisting `dirty`'s
-    ///    captured paths (degrading to `WholeSubtree` when the projection is empty — production never
-    ///    reaches that arm but the type wrapper makes a silently-chainless `Chains` unrepresentable);
-    ///    Seed, events-incomplete Standard, and Rebase ⇒ `WholeSubtree` — no trustworthy prior, or
-    ///    a stream that cannot witness in-place writes — built lazily, never for a File anchor. The
-    ///    kind rule lives here exactly once, so the prior positional constructors' fan-out dissolves
-    ///    into struct literals.
+    ///    with the Profile's `(config, config_hash)`, `baseline_subtree`, and the proof obligation:
+    ///    the one the `Verifying` phase holds, built with its root when the walk was sent; the
+    ///    Rebase's `WholeSubtree` — the command just wrote the tree, so nothing may be skipped.
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
-        // `Copy` carrier classification: which carrier, and — for the pre-fire carrier — the target +
-        // `intent` + a `Copy` borrow of the `dirty` provenance, all read off state. `&PathSet` is
-        // `Copy` (every `&T` is), so the obligation *source* rides the carrier directly; the
-        // obligation itself is still built lazily in the render pass's `Subtree` arm, because
-        // collecting the chains allocates and a `File` anchor never builds one. The borrow is tied
-        // to the stable `&Profile` (`p`), so it stays valid for the whole resolution.
+        // `Copy` carrier classification: which carrier, and — for the pre-fire carrier — its root
+        // and a borrow of the obligation the phase holds, all read off state. The borrow is tied to
+        // the stable `&Profile` (`p`), so it stays valid for the whole resolution.
         #[derive(Clone, Copy)]
         enum Carrier<'a> {
             /// Profile `Pending` — the `Descent` wire is the prefix path plus the awaited head
@@ -449,17 +439,9 @@ impl Engine {
             /// — every head mutation re-arms with a fresh correlation. No proof obligation (a
             /// structural query is not a quiescence observation).
             Descent { prefix: ResourceId, segment: &'a CompactString },
-            /// Profile `Verifying`. `target` = the variant payload's `target` (the live id
-            /// `pre_fire_target` resolved, immutable for the Verifying variant's lifetime), `intent`
-            /// feeds the obligation predicate ([`Profile::event_chains_prove_quiescence`] — the same
-            /// rule that resolved the target, so the two cannot diverge), and `dirty` is a `Copy`
-            /// borrow of the burst's [`PathSet`] — the obligation source for the chains arm.
-            /// Events-complete Standard ⇒ `Chains` from `dirty`'s captured paths, read in the render
-            /// pass (collecting them allocates, so the obligation stays lazy — never built for a
-            /// `File` anchor); Seed and events-incomplete Standard ⇒ `WholeSubtree` (no trustworthy
-            /// prior, or a stream that cannot witness in-place writes). The *persisting* `dirty`
-            /// outlives this probe across re-batching, so the borrow is sound for the resolution.
-            PreFire { target: ResourceId, intent: BurstIntent, dirty: &'a PathSet },
+            /// Profile `Verifying`: the walk's root and what it must read afresh, one value the phase
+            /// holds ([`crate::burst::pre_fire_walk`]).
+            PreFire { target: ResourceId, obligation: &'a ProofObligation },
             /// Profile `Rebasing` — target is the anchor, the obligation unconditionally
             /// `WholeSubtree` (the command just mutated the tree, so there is no trustworthy prior
             /// to mtime-skip against, exactly as Seed). No accumulator drain — the fire-tail residual
@@ -473,11 +455,11 @@ impl Engine {
         // Read the correlation BACK off the armed slot via the *same* pub projection
         // `pending_probe_for` reads (`probe_correlation` is `pub(crate)` to `core`; the engine never
         // reaches past the state surface into a carrier's private slot). `?` on an empty slot ⇒
-        // `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — target /
-        // `intent` / the `dirty` borrow — independently of the correlation just read. A `Some`
-        // correlation *implies* a probe-bearing carrier (Batching / Draining / Awaiting / Settling
-        // / Idle hold no slot), so those arms are structurally dead when the read-back succeeded;
-        // they fold to `None` exactly as the response gate's twin arms do.
+        // `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — its root
+        // and obligation — independently of the correlation just read. A `Some` correlation *implies*
+        // a probe-bearing carrier (Batching / Draining / Awaiting / Settling / Idle hold no slot),
+        // so those arms are structurally dead when the read-back succeeded; they fold to `None`
+        // exactly as the response gate's twin arms do.
         let correlation = p.state().probe_correlation()?;
         let carrier = match p.state() {
             ProfileState::Pending(d) => Carrier::Descent {
@@ -485,8 +467,8 @@ impl Engine {
                 segment: d.remaining_components().head(),
             },
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-                PreFirePhase::Verifying { target, .. } => {
-                    Carrier::PreFire { target: *target, intent: pre.intent, dirty: &pre.dirty }
+                PreFirePhase::Verifying { target, obligation, .. } => {
+                    Carrier::PreFire { target: *target, obligation }
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
@@ -535,30 +517,9 @@ impl Engine {
                         // chains-only skip would certify a false quiet). Nothing under the anchor
                         // may be skipped until freshly read.
                         Carrier::Rebase => ProofObligation::WholeSubtree,
-                        // Pre-fire: keyed on the same predicate that resolved the probe target
-                        // (`pre_fire_target`), so target and obligation cannot diverge. The chains
-                        // arm — events-complete Standard — re-proves the event-dirty root→leaf
-                        // chains, the captured paths off the carrier's `Copy` borrow of the
-                        // *persisting* `dirty` (the burst outlives this probe across re-batching).
-                        // Every captured path is at-or-under `target` by construction (the target
-                        // is the captured paths' LCA), so no subtree filter is needed.
-                        // `NonEmptyPathSet::new` rejects an empty projection — degrade to
-                        // `WholeSubtree` so the walker proves the whole subtree rather than silently
-                        // certifying Authoritative against a chain-less obligation. Production never
-                        // reaches the `None` arm (a Standard burst notes its trigger), but the type
-                        // wrapper makes the silent-skip failure mode structurally unrepresentable
-                        // regardless. The `WholeSubtree` arm covers the two emission-equivalent
-                        // epistemic states: Seed (no trusted prior) and events-incomplete Standard
-                        // (the stream cannot witness in-place writes, so a chains walk would clone
-                        // exactly the frames the hash-channel samples must freshly observe).
-                        Carrier::PreFire { intent, dirty, .. } => {
-                            if p.event_chains_prove_quiescence(intent) {
-                                NonEmptyPathSet::new(dirty.iter().map(Arc::clone).collect())
-                                    .map_or(ProofObligation::WholeSubtree, ProofObligation::Chains)
-                            } else {
-                                ProofObligation::WholeSubtree
-                            }
-                        }
+                        // Pre-fire: the obligation the phase holds, built with its root, so the two
+                        // cannot diverge.
+                        Carrier::PreFire { obligation, .. } => obligation.clone(),
                         // Descent emits ProbeRequest::Descent in the outer arm and never reaches
                         // the Subtree obligation builder.
                         Carrier::Descent { .. } => unreachable!(
@@ -567,9 +528,9 @@ impl Engine {
                         ),
                     };
                     // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
-                    // (Seed / Rebase / a dirty-LCA that resolved to the anchor) reuse `target_path`
-                    // — a refcount bump, not a second tree walk; otherwise resolve the anchor's own
-                    // path. `target` is at-or-under `anchor` by `pre_fire_target`'s covered-LCA
+                    // (a whole read / Rebase / chains whose LCA resolved to the anchor) reuse
+                    // `target_path` — a refcount bump, not a second tree walk; otherwise resolve
+                    // the anchor's own path. `target` is at-or-under `anchor` by `pre_fire_walk`'s
                     // resolution, so the walker's `strip_prefix(anchor_path)` is total over the
                     // subtree it reads.
                     let anchor_path = if target == anchor {

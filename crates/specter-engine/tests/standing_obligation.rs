@@ -1,9 +1,9 @@
 //! Standing-obligation lifecycle integration. Evidence a non-consuming verdict terminal parks
 //! (`Abandon` — the bounded ceiling hit on a persistently unreadable chain) survives the burst that
-//! witnessed it and rides the next burst's proof obligation, so the formerly-dirty region cannot
-//! mtime-skip against the stale baseline once the obstruction heals — the
-//! loud-once-then-silent-forever miss is closed. Recovery rides the next in-mask signal, never a
-//! poll: the park preserves the terminal's stop-burning-probes intent.
+//! witnessed it and rides the next burst's proof obligation, so the region it named cannot mtime-skip
+//! against the stale baseline once the obstruction heals — the loud-once-then-silent-forever miss
+//! is closed. Recovery rides the next in-mask signal, never a poll: the park preserves the terminal's
+//! stop-burning-probes intent.
 
 use compact_str::CompactString;
 use specter_core::testkit::{
@@ -15,7 +15,7 @@ use specter_core::{
     ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{anchor_dir, drain_due, pid_of, seed_to_idle};
+use specter_engine::testkit::{Verify, anchor_dir, conclude_with, drain_due, pid_of, seed_to_idle};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -39,9 +39,9 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     let file_b = e.tree_mut().ensure_child(r, "b", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(file_b, ResourceKind::File);
 
-    // CONTENT mask: events-complete for a `Subtree` shape, so a single Authoritative sample closes
-    // the verdict floor and the heal-side probe ships a `Chains` obligation (the parked chain is
-    // visible on the wire, not folded into a `WholeSubtree`).
+    // A mask that hears both classes of a subtree's proof, so the heal-side closing read ships a
+    // `Chains` obligation (the parked chain is visible on the wire, not folded into a
+    // `WholeSubtree`).
     let now = Instant::now();
     let snap = dir_snap(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
     let req = SubAttachRequest::for_anchor(
@@ -52,7 +52,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
         SETTLE,
         empty_program(),
         EffectScope::SubtreeRoot,
-        ClassSet::CONTENT,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
     );
     let out = e.step(Input::AttachSub(req), now);
     let sid = first_attached_sub(&out).expect("attach succeeded");
@@ -128,13 +128,13 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     );
 
     // The obstruction heals silently. A later, unrelated in-mask event at `b` opens a fresh burst;
-    // the constructor drains the parked set into its provenance.
+    // the constructor drains what was parked into what it owes.
     let t3 = t2 + Duration::from_secs(5);
     let _ =
         e.step(Input::FsEvent { resource: file_b, event: FsEvent::Changed(ClassSet::CONTENT) }, t3);
 
-    // The fresh burst's verify must obligate over the parked chain: dirty = {a (parked), b
-    // (trigger)}, so the emitted probe's `Chains` covers `/src/a` — the walker cannot mtime-skip
+    // The fresh burst's closing read must read the parked chain: it owes `a` (parked) and is told
+    // `b` (trigger), so the emitted probe's `Chains` covers `/src/a` — the walker cannot mtime-skip
     // the formerly-unreadable region.
     let t4 = t3 + SETTLE * 2;
     let mut probe_req: Option<ProbeRequest> = None;
@@ -159,7 +159,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
                     );
                 }
                 ProofObligation::WholeSubtree => {
-                    panic!("events-complete Standard burst ships Chains, not WholeSubtree")
+                    panic!("a closing read over a mask that hears both classes reads chains")
                 }
             }
             correlation
@@ -168,16 +168,21 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     };
 
     // The fresh Authoritative read observes the change the abandoned burst witnessed (a's identity
-    // differs from the stale baseline) — the originally-witnessed change fires.
+    // differs from the stale baseline). What an earlier burst was told is this one's to read, not
+    // its announcement: the change is a surprise, the window reopens, and the read a `settle` on
+    // fires the originally-witnessed change.
     let healed = dir_snap(&[("a", EntryKind::File, 9), ("b", EntryKind::File, 2)]);
-    let fire_out = e.step(
+    let reopened = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: corr,
-            outcome: proven(healed),
+            outcome: proven(Arc::clone(&healed)),
         }),
         t4,
     );
+    assert!(reopened.effects().is_empty(), "a change no event of this burst announced reopens");
+    let Verify { out: fire_out, .. } =
+        conclude_with(&mut e, pid, || proven(Arc::clone(&healed)), t4);
     assert!(
         !fire_out.effects().is_empty(),
         "the originally-witnessed change fires once the obstruction heals",

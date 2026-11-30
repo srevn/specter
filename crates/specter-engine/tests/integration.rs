@@ -28,10 +28,9 @@ use std::time::{Duration, Instant};
 const SETTLE: Duration = Duration::from_millis(100);
 const MAX_SETTLE: Duration = Duration::from_secs(6);
 const NO_EVENTS: ClassSet = ClassSet::EMPTY;
-/// Production-realistic `EffectScope::SubtreeRoot` events mask — CONTENT in the mask sets
-/// `events_witness_quiescence == true`, so a single Authoritative sample closes the verdict floor's
-/// hash-equality obligation. Tests that drive the N=2 hash channel directly opt into `NO_EVENTS`
-/// (or a CONTENT-free mask) inline.
+/// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
+/// so a closing read reads the chains of what its burst was told. Tests whose reads must be whole
+/// opt into `NO_EVENTS` (or a mask that misses a class) inline.
 const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 
 fn cfg_recursive() -> SubtreeScan {

@@ -349,34 +349,26 @@ impl ClassSet {
     /// granularity; metadata is part of "this file's state changed".
     pub const DEFAULT_PER_FILE: Self = Self(0b110);
 
-    /// Classes whose subscription suffices to witness in-place writes over a settle window — the
-    /// semantic mask the verdict floor reads via [`crate::Profile::events_witness_quiescence`] to
-    /// decide whether `EventsReliable` or the Layer-C hash channel folds the quiescence verdict.
+    /// The classes a subtree's proof object holds: its entries' coming and going (`structure`) and
+    /// their files' bytes (`content`) — what a closing read must hear announced to stand on a watch,
+    /// for the shape whose proof is a content hash (`ScanConfig::Subtree`). A mask without both is
+    /// read whole at every close ([`crate::Profile::events_witness_quiescence`]).
     ///
-    /// Today reduces to [`Self::CONTENT`]: CONTENT events fire for in-place writes — the only change
-    /// kind that can span the settle window invisibly. STRUCTURE and METADATA are point events
-    /// (atomic creates/renames; chmod/touch) and never bridge a gap. Adding STREAM / SPARSE_GROW /
-    /// XATTR to the witness vocabulary is a one-line decision here.
-    ///
-    /// **Kernel-event-vocabulary assumption.** The criterion assumes the kernel surfaces every
-    /// in-place write as a CONTENT-class event at the write boundary (`NOTE_WRITE` / `NOTE_EXTEND`
-    /// on kqueue, `IN_MODIFY` / `IN_CLOSE_WRITE` on inotify). `mmap`-driven writes via dirty-page
+    /// **Kernel-event-vocabulary assumption.** An in-place write is announced only where the kernel
+    /// surfaces it as a `content` event at the write boundary (`NOTE_WRITE` / `NOTE_EXTEND` on
+    /// kqueue, `IN_MODIFY` / `IN_CLOSE_WRITE` on inotify). `mmap`-driven writes via dirty-page
     /// flushes, async-I/O completions, and `splice(2)` zero-copy paths may not satisfy this on every
-    /// supported platform. Workloads with such writers should subscribe to a mask that does *not*
-    /// cover [`Self::IN_PLACE_WRITES`] (e.g. `STRUCTURE` only), forcing the hash-channel safety net.
+    /// supported platform; what such a writer moves is still found by a read, as a change nothing
+    /// announced.
     ///
-    /// **Even the hash channel proves lstat-identity quiescence, not byte quiescence**: a walk's
-    /// `leaf_hash` folds `(kind, size, mtime, fs_id)`, so a same-size in-place write landing inside
-    /// one mtime-granularity window is invisible to any walk — an inherent platform limit, not a
-    /// mask choice.
-    pub const IN_PLACE_WRITES: Self = Self::CONTENT;
+    /// **A read compares lstat identity, not bytes**: a walk's `leaf_hash` folds `(kind, size, mtime,
+    /// fs_id)`, so a same-size in-place write landing inside one mtime-granularity window is
+    /// invisible to any walk — an inherent platform limit, not a mask choice.
+    pub const SUBTREE_CHANGES: Self = Self(0b011);
 
-    /// Classes whose subscription suffices to witness *membership* quiescence over a settle window
-    /// — the criterion for scan shapes whose proof object is a match set (`ScanConfig::MatchChain`)
-    /// rather than a subtree content hash. Membership changes (entries appearing / vanishing /
-    /// renaming at chain positions) are all STRUCTURE point events; no in-place-write analog can
-    /// span the window invisibly, so a STRUCTURE-covering mask folds the verdict via `EventsReliable`
-    /// — N=1, no hash-channel ride.
+    /// The classes a match set's proof object holds: its members' coming and going at chain positions
+    /// (`structure`), for the shape whose proof is a match set (`ScanConfig::MatchChain`). A matched
+    /// file's bytes are no part of it.
     ///
     /// **HAZARD — an "equal hash ⇒ skip reconcile" shortcut has two obstructions.** The load-bearing
     /// one is registry-delta starvation: a discovery template can join its Profile with no tree event
@@ -388,9 +380,8 @@ impl ClassSet {
     /// first pass; a gate needs its own record of which templates a pass has reconciled. The second
     /// obstruction is hash noise: a matched *file* terminus still folds `{mtime, size, leaf_hash}`
     /// into the pruned snapshot hash, so an unwatched in-place append moves the hash without an event
-    /// — under this witness the hash is never consulted for the verdict and reconciliation depends
-    /// only on names and kinds, so the drift is cosmetic baseline noise, but it keeps "equal hash"
-    /// needlessly strict until terminus leaves fold identity-only.
+    /// — reconciliation depends only on names and kinds, so the drift is cosmetic baseline noise,
+    /// but it keeps "equal hash" needlessly strict until terminus leaves fold identity-only.
     pub const MEMBERSHIP_CHANGES: Self = Self::STRUCTURE;
 
     /// True iff every bit in `other` is set in `self` AND `other` is non-empty.

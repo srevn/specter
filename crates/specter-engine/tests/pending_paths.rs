@@ -6,7 +6,7 @@
 //! drive re-probes but never write the witness, so sibling churn at a shared prefix can't fire a
 //! Sub whose anchor sat unchanged on disk.
 
-use specter_core::testkit::{dir_snap, empty_program};
+use specter_core::testkit::{anchor_ok, dir_snap, empty_program, file_leaf};
 use specter_core::{
     ActiveBurst, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, FsEvent, Input,
     ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
@@ -14,8 +14,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, NO_EVENTS, SETTLE, complete_effect_to_rebasing, descent_advance, drain_due,
-    fire_standard_once, first_probe_correlation, pre_place_dir, respond_anchor_file, seed_to_idle,
+    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, complete_effect_to_rebasing, conclude_with,
+    descent_advance, drain_due, fire_standard_once, first_probe_correlation, pre_place_dir,
+    respond_anchor_file, seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -160,10 +161,10 @@ fn pending_path_witnessed_appearance_fires() {
         "triggered Seed opens Batching-first — no cold walk in flight",
     );
 
-    // Settle expiry -> Verifying -> the Authoritative sample classifies FreshSeedFire.
-    let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let out = respond_anchor_file(&mut e, pid, 1, t2);
+    // The window's close reads over no view, which reopens it; the read a `settle` on classifies
+    // FreshSeedFire.
+    let Verify { out, at: t2 } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert_eq!(out.effects().len(), 1, "the witnessed appearance fires once it settles");
     assert!(e.subs().get(sid).unwrap().has_fired());
 
@@ -255,10 +256,10 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         "triggered Seed opens Batching-first — the latch preserved the witness through the wedge",
     );
 
-    // Settle expiry → Verifying → the Authoritative sample classifies FreshSeedFire.
-    let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let out = respond_anchor_file(&mut e, pid, 1, t2);
+    // The window's close reads over no view, which reopens it; the read a `settle` on classifies
+    // FreshSeedFire.
+    let Verify { out, .. } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert_eq!(
         out.effects().len(),
         1,
@@ -391,9 +392,10 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(e.pending_probe_for(pid).is_none(), "triggered Seed opens Batching-first");
 
-    let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let out = respond_anchor_file(&mut e, pid, 4, t2);
+    // The window's close reads over no view, which reopens it; the read a `settle` on classifies
+    // FreshSeedFire.
+    let Verify { out, .. } =
+        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t1);
     assert_eq!(
         out.effects().len(),
         1,

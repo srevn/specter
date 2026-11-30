@@ -6,7 +6,7 @@
 //! `attach`/`detach` are the only mutators of either index.
 
 use crate::burst::{
-    ActiveBurst, AwaitVerdict, BurstIntent, PathSet, PostFireBurst, PostFirePhase, PreFireBurst,
+    ActiveBurst, AwaitVerdict, BurstIntent, Owed, PostFireBurst, PostFirePhase, PreFireBurst,
     PreFirePhase, TimerKind,
 };
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
@@ -275,27 +275,15 @@ impl ProfileState {
         }
     }
 
-    /// Delegate to the active burst's `last_certified_hash` carrier; `Idle` / `Parked` / `Pending`
-    /// own none and fold to `None` (the "no carrier exists to advance" shape). Same layered,
-    /// wildcard-free delegation as [`Self::note_effect_completion`].
-    #[must_use]
-    pub const fn advance_certified_sample(&mut self, hash: u128) -> Option<u128> {
-        match self {
-            Self::Active(burst, _) => burst.advance_certified_sample(hash),
-            Self::Idle | Self::Parked | Self::Pending(_) => None,
-        }
-    }
-
     /// Take the live burst's evidence store — the state layer of the park cascade
     /// ([`Profile::park_burst_evidence`]). `Active ⇒` delegate to [`ActiveBurst::take_evidence`];
     /// `Idle | Parked | Pending ⇒` an empty take (no burst, no evidence — the "nothing to park"
-    /// shape, mirroring [`Self::advance_certified_sample`]'s `None` fold). Wildcard-free, same
-    /// layered shape as the other burst-carrier delegates.
+    /// shape). Wildcard-free, same layered shape as the other burst-carrier delegates.
     #[must_use]
-    pub(crate) fn take_burst_evidence(&mut self) -> PathSet {
+    pub(crate) fn take_burst_evidence(&mut self) -> Owed {
         match self {
             Self::Active(burst, _) => burst.take_evidence(),
-            Self::Idle | Self::Parked | Self::Pending(_) => PathSet::new(),
+            Self::Idle | Self::Parked | Self::Pending(_) => Owed::default(),
         }
     }
 
@@ -304,7 +292,7 @@ impl ProfileState {
     /// [`ActiveBurst::latch_fold`] (itself a PreFire-set / PostFire-no-op); `Idle | Parked | Pending
     /// ⇒` no-op — there is no burst whose terminal consequence the window could override, so an arm
     /// in those states only sets the window for the *next* burst's birth consult. Wildcard-free,
-    /// same layered shape as [`Self::advance_certified_sample`].
+    /// same layered shape as [`Self::note_effect_completion`].
     pub const fn latch_fold(&mut self) {
         match self {
             Self::Active(burst, _) => burst.latch_fold(),
@@ -1239,25 +1227,24 @@ pub struct Profile {
     /// reset when a config-hash change rebuilds the Profile). Bumped by [`Self::note_absorb_fold`];
     /// read via [`Self::absorb_count`] and projected per-Sub at the `show` boundary.
     absorb_count: u64,
-    /// Paths that owe a fresh read before the next fire — burst evidence a non-consuming verdict
-    /// terminal (`Abandon`, a ceiling-forced transient probe failure) parked, surviving the burst
-    /// that witnessed them. Without the park, the terminal's evidence dies with the burst and the
-    /// formerly-dirty region mtime-skips against the stale baseline on every later burst: loud once
-    /// at the terminal, then silent forever. Written by [`Self::park_burst_evidence`] (consecutive
-    /// parks union), drained by [`Self::take_standing_obligation`] at every pre-fire burst birth —
-    /// the next burst's obligation then covers the parked chains (the dirty-LCA widens over them;
-    /// an events-incomplete or Seed burst reads `WholeSubtree` and consumes them structurally). Parks
-    /// pair with burst finishes and every constructor drains, so the set is non-empty only between
-    /// a parking terminal and the next burst construction. Outlives anchor loss deliberately: the
-    /// parked paths testify to witnessed-but-unfired activity, so they rightly make the recovery
-    /// Seed proof-owing and first-fire-owing.
+    /// What owes a fresh read before the next fire — what a verdict terminal that read nothing
+    /// (`Abandon`, a ceiling-forced transient probe failure) parked of its burst, surviving the burst
+    /// that was told it. Without the park, the terminal's evidence dies with the burst and the region
+    /// it named mtime-skips against the stale baseline on every later burst: loud once at the
+    /// terminal, then silent forever. Written by [`Self::park_burst_evidence`] (consecutive parks
+    /// union), drained by [`Self::take_standing_obligation`] at every pre-fire burst birth, which
+    /// owes it: every closing read of the next burst reads it, and what that burst is told of it
+    /// again is its own announcement. Parks pair with burst finishes and every constructor drains,
+    /// so it is non-empty only between a parking terminal and the next burst construction. Outlives
+    /// anchor loss deliberately: what was parked testifies to witnessed-but-unfired activity, so it
+    /// rightly asks the recovery Seed for quiet and makes it first-fire-owing.
     ///
     /// **Recovery rides the next signal, never a poll.** A parked residue still never fires if no
     /// in-mask event ever arrives again — parking converts "lost forever" into "lost until the next
     /// signal". That is the deliberate trade: it is event-driven (no probe drumbeat against a
     /// permanently unreadable region), it preserves the terminal's stop-burning-probes intent, and
     /// it is the architecture's existing posture for [`ProfileState::Parked`] Profiles.
-    standing_obligation: PathSet,
+    standing_obligation: Owed,
 }
 
 impl Profile {
@@ -1310,7 +1297,7 @@ impl Profile {
             },
             absorb: None,
             absorb_count: 0,
-            standing_obligation: PathSet::new(),
+            standing_obligation: Owed::default(),
         }
     }
 
@@ -1706,56 +1693,15 @@ impl Profile {
         self.cfg.has_per_file_fds
     }
 
-    /// True iff settle-window silence is a sufficient quiescence witness for this Profile — the
-    /// events mask covers the classes its scan shape requires
-    /// ([`ScanConfig::quiescence_witness_classes`]). The criterion is shape-owned: the shape
-    /// determines the proof object (subtree content hash vs match set), the proof object determines
-    /// which change classes could cross a settle window invisibly, and the per-class rationale (with
-    /// the kernel-event-vocabulary assumption) lives at the [`ClassSet`] constants. This method is
-    /// the composition of the two frozen identity halves and holds no shape knowledge itself.
-    ///
-    /// `false` signals that fire-bearing bursts require the hash-equality witness across two
-    /// consecutive Authoritative samples — the Layer-C safety net for events-incomplete masks.
-    /// Invariant for the Profile's lifetime (both inputs fold into `config_hash`).
-    ///
-    /// See also `Engine::owes_proof_from` — the orthogonal predicate selecting *which* bursts owe a
-    /// proof. The two compose at the witness-selection join inside `Engine::certify_probe_response`.
-    /// The emission-time consumer is [`Self::event_chains_prove_quiescence`] — the probe target and
-    /// obligation reach this primitive only through it, never directly. Not `const`: reads the shape
+    /// True iff the events mask announces every class the shape's proof object holds
+    /// ([`ScanConfig::quiescence_witness_classes`]): a watch speaks for each entry it is on. Where
+    /// it does not, no watch speaks for the whole subtree — every leaf, without `content`; every
+    /// listing, without `structure` — and every closing read reads it whole. The composition of the
+    /// two frozen identity halves; it holds no shape knowledge itself. Not `const`: reads the shape
     /// through [`Self::config`]'s `Arc` deref.
     #[must_use]
     pub fn events_witness_quiescence(&self) -> bool {
         self.events().contains(self.config().quiescence_witness_classes())
-    }
-
-    /// True iff the event-dirty chains alone can carry this burst's quiescence proof: the burst
-    /// re-verifies against a trusted prior ([`BurstIntent::Standard`]) AND the event stream names
-    /// every change class that could move the proof object invisibly
-    /// ([`Self::events_witness_quiescence`]). `false` ⇒ the probe must be anchor-rooted and
-    /// `WholeSubtree`-obligated: no region may be skipped against the baseline, because either no
-    /// trusted prior exists (Seed) or the stream cannot witness in-place writes — the two
-    /// emission-equivalent reasons for a full fresh read.
-    ///
-    /// The emission-time twin of the verdict floor's witness selection
-    /// (`Engine::certify_probe_response`, which engages the hash channel iff the burst owes proof
-    /// AND `!events_witness_quiescence()`). Sharing this one source is what makes "hash channel
-    /// engaged ⇒ both samples were full fresh anchor-rooted reads of the proof object" hold by
-    /// construction: a `Chains`-obligated sample would `Arc`-clone every off-chain frame with an
-    /// unchanged mtime from the stale baseline, so two such samples agree *by construction* on
-    /// exactly the regions an events-incomplete mask cannot witness — the channel would certify a
-    /// tree that demonstrably changed. The two halves are individually necessary: a chains-scoped
-    /// frame leaves out-of-LCA regions out of frame, and an anchor-rooted `Chains` walk still skips
-    /// off-chain frames.
-    ///
-    /// Exactly two consumers — the pre-fire probe-target rule (`pre_fire_target`) and the emission
-    /// choke's obligation arm (`Engine::probe_emission_request`); they key the LCA-vs-anchor and
-    /// `Chains`-vs-`WholeSubtree` decisions on the same call, so target and obligation cannot
-    /// diverge. The verdict floor deliberately does *not* consume this predicate: its question
-    /// (`owes_proof && !events_witness`) differs — an events-complete triggered Seed walks
-    /// `WholeSubtree` yet folds `EventsReliable`.
-    #[must_use]
-    pub fn event_chains_prove_quiescence(&self, intent: BurstIntent) -> bool {
-        matches!(intent, BurstIntent::Standard) && self.events_witness_quiescence()
     }
 
     /// The substitution-side projection of `ScanConfig.exclude` (source strings, builder-canonical
@@ -1986,40 +1932,24 @@ impl Profile {
         self.state.note_effect_completion(correlation)
     }
 
-    /// The single in-life mutator of the pre-fire `last_certified_hash` carrier — cat-(b) cascade
-    /// entry, pure delegation through the state machine; a post-fire burst and the non-Active states
-    /// fold to `None` ([`ActiveBurst::advance_certified_sample`]).
-    ///
-    /// **Authoritative-only contract** sits at the caller (the verdict choke in
-    /// `certify_probe_response`): only call after extracting a `ProofAuthority::Authoritative`
-    /// response hash. The returned prior is the [`crate::QuiescenceWitness::HashChannel`] `prior`
-    /// input. Callable regardless of the verdict outcome ([`crate::QuiescenceVerdict::Stable`] or
-    /// [`crate::QuiescenceVerdict::Retry`]) — the carrier tracks the last walker-certified sample,
-    /// not the last fire-eligible one.
-    #[must_use]
-    pub const fn advance_certified_sample(&mut self, hash: u128) -> Option<u128> {
-        self.state.advance_certified_sample(hash)
-    }
-
-    /// Park the live burst's evidence — pre-fire `dirty` or post-fire `final_window_residual` — in
-    /// the standing obligation, unioned onto what is already parked; outside an active burst there
-    /// is none. The cat-(b) edge of the verdict terminals that read nothing (`Abandon`, a
-    /// ceiling-forced transient probe failure): the next pre-fire burst drains it
-    /// ([`Self::take_standing_obligation`]) and re-proves it.
+    /// Park what the live burst was told and owes in the standing obligation, unioned onto what is
+    /// already parked; outside an active burst there is none. The cat-(b) edge of the verdict
+    /// terminals that read nothing (`Abandon`, a ceiling-forced transient probe failure): the next
+    /// pre-fire burst drains it ([`Self::take_standing_obligation`]) and re-proves it.
     pub fn park_burst_evidence(&mut self) {
         let evidence = self.state.take_burst_evidence();
-        self.standing_obligation.extend(evidence);
+        self.standing_obligation.union(evidence);
     }
 
     /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth
-    /// (`start_standard_burst`, `start_seed_burst`, the fire-tail residual restart), which unions
-    /// the result into the newborn burst's `dirty` with its own trigger. Draining into a Seed is a
-    /// semantic feature, not defensive padding: the parked paths are the witnessed-activity testimony
-    /// that makes a post-loss recovery Seed proof-owing (`owes_proof_from` reads `!dirty.is_empty()`)
-    /// and a never-fired one first-fire-owing (`seed_owes_first_fire`) — a genuinely cold attach
-    /// has no parked evidence by construction (fresh Profile), so restart-safe silence is preserved.
+    /// (`start_standard_burst`, `start_seed_burst`, the fire-tail residual restart), whose burst
+    /// owes it. Draining into a Seed is a semantic feature, not defensive padding: what was parked
+    /// is the witnessed-activity testimony that opens a post-loss recovery Seed's window at its
+    /// birth, so it owes a proof and, never fired, a first fire (`owes_proof_from`,
+    /// `seed_owes_first_fire`) — a genuinely cold attach has nothing parked by construction (fresh
+    /// Profile), so restart-safe silence is preserved.
     #[must_use]
-    pub fn take_standing_obligation(&mut self) -> PathSet {
+    pub fn take_standing_obligation(&mut self) -> Owed {
         std::mem::take(&mut self.standing_obligation)
     }
 
@@ -2421,58 +2351,29 @@ mod tests {
         assert!(!p.has_per_file_fds());
     }
 
-    /// For the `Subtree` shape, [`Profile::events_witness_quiescence`] is true iff the mask covers
-    /// [`ClassSet::IN_PLACE_WRITES`]. Masks lacking the in-place-writes vocabulary cannot witness
-    /// an in-place write over a settle window, so settle-window silence does not prove quiescence
-    /// on those masks. The predicate is the (per-Profile) gate on whether the verdict floor's
-    /// settle-natural fire path is sound; events-incomplete Profiles need the hash-equality channel.
-    /// (The shape dispatch — a `MatchChain` Profile under the identical masks — is pinned by
-    /// [`events_witness_quiescence_dispatches_on_scan_shape`].)
+    /// For the `Subtree` shape, [`Profile::events_witness_quiescence`] is true iff the mask holds
+    /// both classes of [`ClassSet::SUBTREE_CHANGES`]: a mask that misses either leaves no watch to
+    /// speak for the whole subtree. (The shape dispatch — a `MatchChain` Profile under the identical
+    /// masks — is pinned by [`events_witness_quiescence_dispatches_on_scan_shape`].)
     #[test]
-    fn events_witness_quiescence_tracks_in_place_writes_mask() {
+    fn events_witness_quiescence_tracks_subtree_changes_mask() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
+        let witnesses =
+            |events| mk_profile(r, cfg(), MAX_SETTLE, events, None).events_witness_quiescence();
 
-        let empty = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::EMPTY, None);
-        assert!(
-            !empty.events_witness_quiescence(),
-            "an empty events mask catches nothing — silence proves nothing",
-        );
-
-        let structure = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE, None);
-        assert!(
-            !structure.events_witness_quiescence(),
-            "STRUCTURE alone misses IN_PLACE_WRITES (the scp regression)",
-        );
-
-        let metadata = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
-        assert!(
-            !metadata.events_witness_quiescence(),
-            "METADATA alone drops IN_PLACE_WRITES at the per-Profile class filter",
-        );
-
-        let in_place = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::IN_PLACE_WRITES, None);
-        assert!(
-            in_place.events_witness_quiescence(),
-            "IN_PLACE_WRITES subscribes to in-place writes — settle-silence proves quiescence",
-        );
-
-        let structure_and_in_place =
-            mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE | ClassSet::IN_PLACE_WRITES, None);
-        assert!(structure_and_in_place.events_witness_quiescence());
-
-        let structure_and_metadata =
-            mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE | ClassSet::METADATA, None);
-        assert!(
-            !structure_and_metadata.events_witness_quiescence(),
-            "the predicate is the IN_PLACE_WRITES mask: without it, no settle-natural fire",
-        );
+        assert!(!witnesses(ClassSet::EMPTY), "an empty events mask catches nothing");
+        assert!(!witnesses(ClassSet::STRUCTURE), "without content, no watch speaks for a leaf");
+        assert!(!witnesses(ClassSet::CONTENT), "without structure, no watch speaks for a listing");
+        assert!(!witnesses(ClassSet::CONTENT | ClassSet::METADATA), "the per-file default");
+        assert!(!witnesses(ClassSet::STRUCTURE | ClassSet::METADATA));
+        assert!(witnesses(ClassSet::SUBTREE_CHANGES));
+        assert!(witnesses(ClassSet::SUBTREE_CHANGES | ClassSet::METADATA));
     }
 
-    /// The witness criterion is shape-owned: a `MatchChain` Profile's proof object is the match set,
-    /// whose changes are all STRUCTURE point events — so the STRUCTURE-only mask that fails the
-    /// `Subtree` witness (the sibling test above) is a chain's whole mask, and its silence witnesses
-    /// the set: discovery bursts fold via `EventsReliable` (N=1), never the two-sample hash channel.
+    /// The criterion is shape-owned: a `MatchChain` Profile's proof object is the match set, whose
+    /// changes are all `structure` — so the STRUCTURE-only mask that fails the `Subtree` criterion
+    /// (the sibling test above) is a chain's whole mask, and every watch on it speaks for the set.
     #[test]
     fn events_witness_quiescence_dispatches_on_scan_shape() {
         let mut tree = Tree::new();
@@ -2481,7 +2382,7 @@ mod tests {
         let chain = Profile::new(r, ProfileIdentity::discovery(Arc::new(pattern)), None);
         assert!(
             chain.events_witness_quiescence(),
-            "STRUCTURE covers MEMBERSHIP_CHANGES — settle-silence witnesses the match set",
+            "STRUCTURE covers MEMBERSHIP_CHANGES — every watch speaks for the match set",
         );
     }
 
@@ -2866,10 +2767,11 @@ mod tests {
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
-        ActiveBurst, AwaitVerdict, BurstIntent, PathSet, PostFireBurst, PostFirePhase,
-        PreFireBurst, PreFirePhase, Run, TimerKind,
+        ActiveBurst, AwaitVerdict, BurstIntent, Named, Noted, Owed, PathSet, PostFireBurst,
+        PostFirePhase, PreFireBurst, PreFirePhase, Run, TimerKind,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
+    use crate::op::ProofObligation;
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -2906,7 +2808,16 @@ mod tests {
 
     fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
         let born = Instant::now();
-        PreFireBurst::new(deadline, phase, BurstIntent::Standard, PathSet::new(), None, born, false)
+        PreFireBurst::new(
+            deadline,
+            phase,
+            BurstIntent::Standard,
+            Named::default(),
+            Owed::default(),
+            None,
+            born,
+            false,
+        )
     }
 
     /// ProfileState::Idle owns no timers.
@@ -2949,7 +2860,7 @@ mod tests {
     #[test]
     fn profile_state_timer_token_active_delegates_to_burst() {
         let state = ProfileState::Active(
-            ActiveBurst::PreFire(batching_burst(tid(11), tid(12))),
+            ActiveBurst::PreFire(Box::new(batching_burst(tid(11), tid(12)))),
             BurstFinish::ReturnToIdle,
         );
         assert_eq!(state.timer_token(TimerKind::Settle), Some(tid(11)));
@@ -2965,14 +2876,14 @@ mod tests {
 
         // Active PreFire Draining — true.
         let draining = ProfileState::Active(
-            ActiveBurst::PreFire(unit_pre(PreFirePhase::Draining, tid(1))),
+            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, tid(1)))),
             BurstFinish::ReturnToIdle,
         );
         assert!(draining.is_draining());
 
         // BurstFinish doesn't influence the predicate.
         let draining_reap = ProfileState::Active(
-            ActiveBurst::PreFire(unit_pre(PreFirePhase::Draining, tid(1))),
+            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, tid(1)))),
             BurstFinish::Reap { settle: SETTLE },
         );
         assert!(draining_reap.is_draining());
@@ -2987,42 +2898,44 @@ mod tests {
                 DescentWitness::Unobserved,
             )),
             ProfileState::Active(
-                ActiveBurst::PreFire(unit_pre(
+                ActiveBurst::PreFire(Box::new(unit_pre(
                     PreFirePhase::Verifying {
                         slot: ProbeSlot::empty(),
                         target: r,
+                        covers: Named::default(),
+                        obligation: ProofObligation::WholeSubtree,
                         sent: Instant::now(),
                     },
                     tid(1),
-                )),
+                ))),
                 BurstFinish::ReturnToIdle,
             ),
             ProfileState::Active(
-                ActiveBurst::PreFire(batching_burst(tid(1), tid(2))),
+                ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
                 BurstFinish::ReturnToIdle,
             ),
             ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst::new(
+                ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) },
-                    PathSet::new(),
-                )),
+                    Named::default(),
+                ))),
                 BurstFinish::ReturnToIdle,
             ),
             ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst::new(
+                ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Rebasing(ProbeSlot::empty()),
-                    PathSet::new(),
-                )),
+                    Named::default(),
+                ))),
                 BurstFinish::ReturnToIdle,
             ),
             ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst::new(
+                ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Settling { settle_timer: tid(4) },
-                    PathSet::new(),
-                )),
+                    Named::default(),
+                ))),
                 BurstFinish::ReturnToIdle,
             ),
         ] {
@@ -3046,7 +2959,7 @@ mod tests {
 
         assert!(ProfileState::Idle.descent_state().is_none());
         let active = ProfileState::Active(
-            ActiveBurst::PreFire(batching_burst(tid(1), tid(2))),
+            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
             BurstFinish::ReturnToIdle,
         );
         assert!(active.descent_state().is_none());
@@ -3121,7 +3034,7 @@ mod tests {
         assert_eq!(ProfileState::Idle.probe_correlation(), None);
         assert_eq!(ProfileState::Idle.take_probe(), None);
         let mut active = ProfileState::Active(
-            ActiveBurst::PreFire(batching_burst(tid(1), tid(2))),
+            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
             BurstFinish::ReturnToIdle,
         );
         assert_eq!(active.probe_correlation(), None);
@@ -3147,18 +3060,18 @@ mod tests {
 
     fn active_prefire() -> ProfileState {
         ProfileState::Active(
-            ActiveBurst::PreFire(batching_burst(tid(1), tid(2))),
+            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
             BurstFinish::ReturnToIdle,
         )
     }
 
     fn active_postfire() -> ProfileState {
         ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst::new(
+            ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 BurstIntent::Standard,
                 PostFirePhase::Rebasing(ProbeSlot::empty()),
-                PathSet::new(),
-            )),
+                Named::default(),
+            ))),
             BurstFinish::ReturnToIdle,
         )
     }
@@ -3167,7 +3080,7 @@ mod tests {
         PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            PathSet::new(),
+            Named::default(),
         )
     }
 
@@ -3187,55 +3100,82 @@ mod tests {
         assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
 
         p.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(awaiting_post(run(1, 2))),
+            ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 2)))),
             BurstFinish::ReturnToIdle,
         ));
         assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Decremented);
         assert_eq!(p.note_effect_completion(c(2)), AwaitVerdict::LastReached);
     }
 
-    fn rebasing_post(intent: BurstIntent, residual: PathSet) -> PostFireBurst {
+    fn rebasing_post(intent: BurstIntent, residual: Named) -> PostFireBurst {
         PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
-    /// The standing-obligation park edge takes whichever evidence carrier is live — pre-fire `dirty`
-    /// or post-fire `final_window_residual` — empties it, and unions consecutive parks. The drain
-    /// ([`Profile::take_standing_obligation`]) empties the set. Engine integration covers the
-    /// terminal routing; this pins the cat-(b) cascade's own contract.
+    /// The standing-obligation park edge takes what the live burst was told and owes as one
+    /// obligation — pre-fire, what it was told, what a walk in flight covers and what it owes;
+    /// post-fire, its fire-tail residual — empties it, and unions consecutive parks, where the whole
+    /// subtree absorbs every path. The drain ([`Profile::take_standing_obligation`]) empties it.
+    /// Engine integration covers the terminal routing; this pins the cat-(b) cascade's own contract.
     #[test]
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let at = |path: &str| -> Arc<Path> { Arc::from(Path::new(path)) };
 
-        // Pre-fire park takes `dirty`, leaving the burst's store empty.
-        let mut pre = batching_burst(tid(1), tid(2));
-        pre.dirty.insert(Arc::from(Path::new("/w/c1")));
+        // Pre-fire: a departure is owed at the listing that held it.
+        let mut covers = Named::default();
+        covers.note(Noted::File(at("/w/c3")));
+        let mut pre = unit_pre(
+            PreFirePhase::Verifying {
+                slot: ProbeSlot::empty(),
+                target: r,
+                covers,
+                obligation: ProofObligation::WholeSubtree,
+                sent: Instant::now(),
+            },
+            tid(2),
+        );
+        pre.named.note(Noted::Gone(at("/w/d/x")));
+        pre.owed = Owed::Paths(path_set(&["/w/c0"]));
         let _ = p.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(pre),
+            ActiveBurst::PreFire(Box::new(pre)),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
-        assert!(p.pre_fire_burst().unwrap().dirty.is_empty(), "the park empties the live carrier");
+        let parked = p.pre_fire_burst().expect("still PreFire");
+        assert!(parked.named.is_empty() && parked.owed.is_empty(), "the park empties the burst");
 
-        // Post-fire park takes the residual and unions it onto the parked set.
-        let post = rebasing_post(BurstIntent::Standard, path_set(&["/w/c2"]));
+        // Post-fire: the residual, unioned onto what is parked.
+        let mut residual = Named::default();
+        residual.note(Noted::File(at("/w/c2")));
         let _ = p.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(post),
+            ActiveBurst::PostFire(Box::new(rebasing_post(BurstIntent::Standard, residual))),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
-
         let drained = p.take_standing_obligation();
-        assert_eq!(
-            held(&drained),
-            [Path::new("/w/c1"), Path::new("/w/c2")],
-            "consecutive parks union",
+        assert!(
+            matches!(&drained, Owed::Paths(paths) if held(paths) == [
+                Path::new("/w/c0"), Path::new("/w/c2"), Path::new("/w/c3"), Path::new("/w/d"),
+            ]),
+            "consecutive parks union: {drained:?}",
         );
         assert!(
             p.take_standing_obligation().is_empty(),
             "the drain empties the standing obligation",
         );
+
+        // A burst owing the whole subtree parks it, absorbing every path parked beside it.
+        let mut seed = batching_burst(tid(1), tid(2));
+        seed.owed = Owed::Whole;
+        seed.named.note(Noted::File(at("/w/c4")));
+        let _ = p.transition_state(ProfileState::Active(
+            ActiveBurst::PreFire(Box::new(seed)),
+            BurstFinish::ReturnToIdle,
+        ));
+        p.park_burst_evidence();
+        assert!(matches!(p.take_standing_obligation(), Owed::Whole), "the whole subtree absorbs");
     }
 
     /// A park on a non-Active state takes nothing — there is no burst, hence no evidence carrier;
@@ -3265,7 +3205,7 @@ mod tests {
 
         // Active(PreFire): latch flips the read.
         let mut prefire = ProfileState::Active(
-            ActiveBurst::PreFire(batching_burst(tid(1), tid(2))),
+            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
             BurstFinish::ReturnToIdle,
         );
         assert!(!prefire.burst_fold_latched(), "fresh PreFire reads unlatched");
@@ -3274,7 +3214,7 @@ mod tests {
 
         // Active(PostFire): no latch field — latch is a no-op.
         let mut postfire = ProfileState::Active(
-            ActiveBurst::PostFire(rebasing_post(BurstIntent::Standard, PathSet::new())),
+            ActiveBurst::PostFire(Box::new(rebasing_post(BurstIntent::Standard, Named::default()))),
             BurstFinish::ReturnToIdle,
         );
         postfire.latch_fold();
@@ -3705,9 +3645,9 @@ mod tests {
 
         p.transition_state(active_postfire());
         let post = p.post_fire_burst_mut().expect("PostFire carries the payload");
-        post.final_window_residual.insert(Arc::from(Path::new("/w/anchor")));
+        post.final_window_residual.note(Noted::File(Arc::from(Path::new("/w/anchor"))));
         assert_eq!(
-            held(&p.post_fire_burst_mut().expect("still PostFire").final_window_residual),
+            held(&p.post_fire_burst_mut().expect("still PostFire").final_window_residual.files),
             [Path::new("/w/anchor")],
             "mutation through the projection persists",
         );

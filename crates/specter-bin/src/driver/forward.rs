@@ -454,8 +454,9 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             retries,
             "forced ceiling reached after reads that each found the tree moved with no event \
              between them: the proof object is moving via change classes outside the \
-             profile's subscribed `events` mask (e.g. in-place writes under events=STRUCTURE); \
-             committed the freshest observation anyway — widen `events` to the classes that \
+             profile's subscribed `events` mask (e.g. in-place writes under events=STRUCTURE), \
+             or on an entry whose watch the kernel refused; committed the freshest observation \
+             anyway — where the mask misses a class, widen `events` to the classes that \
              actually move the tree",
         ),
         Diagnostic::SensorOverflow { scope } => tracing::warn!(

@@ -21,15 +21,15 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
     Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
-    FsEvent, FsIdentity, Input, LeafEntry, Opened, OverflowScope, PostFireBurst, PostFirePhase,
-    PreFireBurst, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId,
-    ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput,
-    SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled,
+    FsEvent, FsIdentity, Input, LeafEntry, Opened, OverflowScope, PostFirePhase, PreFirePhase,
+    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
+    SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    anchor_dir, attach_structure_only, complete_effect_to_rebasing, drain_due,
-    first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
+    Verify, anchor_dir, attach_structure_only, complete_effect_to_rebasing, conclude_with,
+    drain_due, first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -287,9 +287,9 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
 fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     // Drive a Standard burst through the post-fire loop. An FsEvent absorbed during the Rebasing
     // round-trip (between the Awaiting → Rebasing transition and the Authoritative response) is the
-    // genuine final-window residual — `transition_to_rebasing` clears `dirty` at the loop entry, so
-    // only the Rebasing round-trip's absorbs survive to the Authoritative verdict. A non-empty
-    // residual there restarts a fresh debounced Standard burst seeded from the residual via a typed
+    // genuine final-window residual — `transition_to_rebasing` clears it at the loop entry, so only
+    // the Rebasing round-trip's absorbs survive to the Authoritative verdict. A non-empty residual
+    // there restarts a fresh debounced Standard burst seeded from the residual via a typed
     // PostFire→PreFire move that preserves the watched anchor — no refcount edge changes (no
     // Unwatch/re-Watch flicker).
     //
@@ -310,16 +310,14 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly. `transition_to_rebasing`
-    // clears `dirty` at the loop entry and arms the rebase probe, so the WholeSubtree probe is
+    // clears the residual at the loop entry and arms the rebase probe, so the WholeSubtree probe is
     // already in flight in this step's output.
     let rebasing_at = seed_done + Duration::from_millis(20);
     let rearm_out =
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-            BurstFinish::ReturnToIdle,
-        ) => {}
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Rebasing(_)) => {}
         other => panic!("EffectComplete::Ok must go probe-first to Rebasing; got {other:?}"),
     }
     let rebase_corr = first_probe_correlation(&rearm_out)
@@ -356,33 +354,22 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         t_restart,
     );
 
-    // A fresh debounced Standard burst is armed, carrying the residual as `dirty` provenance — the
-    // LCA basis and the source of the mtime-skip-defeating obligation. ReturnToIdle is preserved
-    // across the typed move.
+    // A fresh debounced Standard burst is armed, told the residual — what its closing read reads
+    // and roots at. ReturnToIdle is preserved across the typed move.
     let child_path = Arc::clone(e.tree().get(child).unwrap().path());
     match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst {
-                phase: PreFirePhase::Batching { .. },
-                intent: BurstIntent::Standard,
-                deadline: Deadline::Armed(_),
-                dirty,
-                opened,
-                ..
-            }),
-            BurstFinish::ReturnToIdle,
-        ) => {
-            assert!(
-                dirty.iter().any(|path| *path == child_path),
-                "residual seeds the next probe's obligation chains",
+        ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+            if matches!(pre.phase, PreFirePhase::Batching { .. })
+                && pre.intent == BurstIntent::Standard
+                && matches!(pre.deadline, Deadline::Armed(_)) =>
+        {
+            assert_eq!(
+                pre.named.chains().collect::<Vec<_>>(),
+                [child_path],
+                "the restarted burst is told the residual alone: its closing read's one chain",
             );
             assert_eq!(
-                dirty.lca(),
-                Some(child_path),
-                "the lone residual resource is the component-LCA basis",
-            );
-            assert_eq!(
-                *opened,
+                pre.opened,
                 Some(Opened { at: t_restart, by: Unsettled::Event }),
                 "its window opens at the rebase-response instant",
             );
@@ -416,8 +403,8 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
     // restarted burst then fires the absorbed change.
     //
     // The seed snapshot carries a `Covered` child Dir (not `dir_snap`'s `Uncovered` shape): the
-    // restarted burst's verify targets the dirty-LCA — the child — and the response graft must splice
-    // through the baseline's child hop.
+    // restarted burst's verify targets the LCA of what it was told — the child — and the response
+    // graft must splice through the baseline's child hop.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let child =
@@ -476,18 +463,13 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
     );
     let child_path = Arc::clone(e.tree().get(child).unwrap().path());
     match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst {
-                phase: PreFirePhase::Batching { .. },
-                intent: BurstIntent::Standard,
-                dirty,
-                ..
-            }),
-            BurstFinish::ReturnToIdle,
-        ) => {
+        ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+            if matches!(pre.phase, PreFirePhase::Batching { .. })
+                && pre.intent == BurstIntent::Standard =>
+        {
             assert!(
-                dirty.iter().any(|path| *path == child_path),
-                "the residual seeds the restarted burst's obligation chains",
+                pre.named.chains().any(|path| path == child_path),
+                "the restarted burst is told the residual, its closing read's chains",
             );
         }
         other => {
@@ -499,21 +481,12 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
         "restart re-enters Batching, emits no probe — settle-debounced, no livelock",
     );
 
-    // The restarted burst fires the absorbed change: the settle expiry drives the verify at the
-    // dirty-LCA (the child), and the fresh read observes the changed subtree (a different file
-    // identity than the rebased baseline), so the Stable verdict fires rather than dedup-suppressing.
-    let t_settle = t_term + SETTLE * 2;
-    let _ = drain_due(&mut e, t_settle);
-    let restart_corr =
-        e.pending_probe_for(pid).expect("restarted burst's settle expiry drives Verifying");
-    let fire_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: restart_corr,
-            outcome: proven(dir_snap(&[("f", EntryKind::File, 11)])),
-        }),
-        t_settle,
-    );
+    // The restarted burst fires the absorbed change: its window's close reads at the child, where
+    // the fresh read observes the changed subtree (a different file identity than the rebased
+    // baseline) — an entry seen for the first time, which reopens the window — and the read a
+    // `settle` on fires rather than dedup-suppressing.
+    let Verify { out: fire_out, .. } =
+        conclude_with(&mut e, pid, || proven(dir_snap(&[("f", EntryKind::File, 11)])), t_term);
     assert!(!fire_out.effects().is_empty(), "the restarted burst fires the absorbed change");
 }
 
@@ -568,10 +541,8 @@ fn fire_cycle_gate_deadline_force_transitions_to_rebasing() {
     );
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-            BurstFinish::ReturnToIdle
-        ),
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Rebasing(_)),
     ));
     let rebase_emitted = combined
         .probe_ops()
@@ -668,10 +639,8 @@ fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
     }
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-            BurstFinish::ReturnToIdle
-        ),
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Rebasing(_)),
     ));
 
     // Late EffectComplete::Ok arrives in Rebasing → diagnoses.
@@ -690,10 +659,8 @@ fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
     // Phase unchanged (still Rebasing).
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-            BurstFinish::ReturnToIdle
-        ),
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Rebasing(_)),
     ));
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -759,10 +726,8 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-            BurstFinish::ReturnToIdle
-        ),
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Rebasing(_)),
     ));
 
     // Anchor terminal event during Rebasing.
@@ -783,7 +748,8 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 
 #[test]
 fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
-    // Run 1 is out when an overflow reseeds the Profile; the reseed finds the tree moved on and fires
+    // Run 1 is out when an overflow reseeds the Profile; the reseed finds the tree moved on — a
+    // change the overflow lost the event of, so its window reopens — and the read a `settle` on fires
     // run 2 on the same key, which the actuator holds behind run 1's child. Run 1's completion then
     // names an Effect run 2 did not emit: it counts for nothing, and run 2 waits for its own.
     let mut e = Engine::new();
@@ -796,26 +762,22 @@ fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
     assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
     let overflow_at = seed_done + SETTLE * 8;
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, overflow_at);
-    let correlation = e.pending_probe_for(pid).expect("the reseed's walk is out");
-    let run_2 = e.step(
-        Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(tree(3)) }),
-        overflow_at + Duration::from_millis(1),
-    );
+    assert!(e.pending_probe_for(pid).is_some(), "the reseed's walk is out");
+    let Verify { out: run_2, at: fired_at } =
+        conclude_with(&mut e, pid, || proven(tree(3)), overflow_at);
     assert_eq!(run_2.effects().len(), 1, "the reseed's drift fires run 2");
     let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
 
     let late = e.step(
         Input::EffectComplete(EffectCompletion::of(earlier, EffectOutcome::Ok)),
-        overflow_at + Duration::from_millis(2),
+        fired_at + Duration::from_millis(1),
     );
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Awaiting { .. }, .. }),
-                BurstFinish::ReturnToIdle,
-            )
+            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+                if matches!(post.phase, PostFirePhase::Awaiting { .. })
         ),
         "run 2 still awaits its own Effect",
     );
@@ -829,14 +791,12 @@ fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
         "the earlier run's completion is narrated, naming its Effect",
     );
 
-    let _ = complete_effect_to_rebasing(&mut e, own, overflow_at + Duration::from_millis(3));
+    let _ = complete_effect_to_rebasing(&mut e, own, fired_at + Duration::from_millis(2));
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-                BurstFinish::ReturnToIdle,
-            )
+            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+                if matches!(post.phase, PostFirePhase::Rebasing(_))
         ),
         "run 2's own completion ends it",
     );
@@ -845,14 +805,12 @@ fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
 
 #[test]
 fn fire_cycle_fresh_seed_skips_awaiting() {
-    // Covers the **no-activity** fresh Seed: a fresh attach with NO FsEvents injected. With an empty
-    // `dirty` provenance, `seed_owes_first_fire` is false and `seed_drift_observed` is false
-    // (never-fired) ⇒ `classify_consequence` yields the silent `SilentPin` ⇒ finish_to_idle directly,
-    // no Awaiting tail. Probe 1 (Retry, prior None) re-batches into PreFire(Batching); probe 2
-    // (Stable, hash-equal) pins straight to Idle. The witnessed-activity case (a fresh Seed that
-    // *did* see events fires one Effect and *does* enter Awaiting) is covered by the
-    // `fresh_seed_fires::*` reproduction tests — this test deliberately exercises only the silent-pin
-    // path.
+    // Covers the **no-activity** fresh Seed: a fresh attach with NO FsEvents injected. With nothing
+    // asking its burst for quiet, `seed_owes_first_fire` is false and `seed_drift_observed` is false
+    // (never-fired) ⇒ `classify_consequence` yields the silent `SilentPin` ⇒ finish_to_idle directly
+    // on its one read, no Awaiting tail. The witnessed-activity case (a fresh Seed that *did* see
+    // events fires one Effect and *does* enter Awaiting) is covered by the `fresh_seed_fires::*`
+    // reproduction tests — this test deliberately exercises only the silent-pin path.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -865,7 +823,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     );
 
     let snap = dir_snap(&[]);
-    // The cold-arm Seed burst pins on the first Authoritative sample: dispatch reaches `SilentPin`
+    // The cold-arm Seed burst pins on the first Authoritative read: dispatch reaches `SilentPin`
     // (no fired Subs, no drift) and finishes to Idle. A fresh Seed never fires an Effect and never
     // lands in a post-fire Awaiting tail.
     let corr = e
@@ -947,10 +905,8 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     );
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PostFire(PostFireBurst { phase: PostFirePhase::Rebasing(_), .. }),
-            BurstFinish::ReturnToIdle
-        ),
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Rebasing(_)),
     ));
     assert!(
         first_probe_correlation(&rebase_out).is_some(),
@@ -1150,8 +1106,8 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         seed_done + Duration::from_millis(15),
     );
     // Effect completes — probe-first: Awaiting → Rebasing directly. The absorbed edit is cleared
-    // from `dirty` at the Rebasing entry (`reset_residual`); the WholeSubtree rebase walk re-observes
-    // it regardless via the post-edit response below.
+    // from the residual at the Rebasing entry (`reset_residual`); the WholeSubtree rebase walk
+    // re-observes it regardless via the post-edit response below.
     let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read carries the post-edit snapshot (the user's edit changed the directory; the
@@ -1400,15 +1356,13 @@ fn fire_cycle_perfile_refires_on_real_change_not_gated_by_fire_history() {
 
 /// The user-reported scp regression, reduced to its Standard-burst shape. A structure-only Profile
 /// attached to a Dir; scp creates the destination file (a `structure` change at the anchor) then
-/// streams data into it across many settle windows. Pre-Layer-C the verdict's `Stable(Natural)`
-/// folded to `Stable` on the first sample regardless of mask, firing seconds into a multi-minute
-/// transfer (kernel-silent without tree-quiescent — no per-file FDs wired, no `CONTENT` subscription
-/// to catch `NOTE_WRITE`).
+/// streams data into it across many settle windows, kernel-silent without being tree-quiescent: no
+/// per-file FDs wired, no `CONTENT` subscription to catch `NOTE_WRITE`.
 ///
-/// Layer-C: the hash channel is active (events-incomplete + fire-bearing burst), so the carrier holds
-/// the fire until two consecutive samples observe equal `dir_hash`. Two settle-spaced still-moving
-/// samples (`size = 10` → `size = 4096`) fold to `Retry`; the third sample (file stabilised) closes
-/// `Stable` and the burst fires exactly once.
+/// Every read that finds the file first seen or moved reopens the window: the first shows it for
+/// the first time, the second shows it grown, which no event announced (`size = 10` → `size = 4096`)
+/// — both fold to `Retry`; the third read (file stabilised) shows nothing new, closes `Stable`, and
+/// the burst fires exactly once.
 #[test]
 fn scp_into_structure_only_does_not_fire_during_growing_file() {
     let mut e = Engine::new();
@@ -1416,8 +1370,8 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
     let now = Instant::now();
     let (_sid, pid) = attach_structure_only(&mut e, r, now);
 
-    // Cold-Seed bypass: an empty-dir baseline pins on one Authoritative sample (no events, no fires
-    // ⇒ `owes_proof_from` is false ⇒ `EventsReliable` witness even on a structure-only mask).
+    // Cold-Seed bypass: an empty-dir baseline pins on one Authoritative read (no events, no fires ⇒
+    // `owes_proof_from` is false ⇒ its answer is not sorted, even on a structure-only mask).
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Open the Standard burst — the `scp` create at the anchor.
@@ -1427,17 +1381,17 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
         burst_start,
     );
 
-    // Two settle-spaced still-moving samples (file growing in place). The carrier observes two
-    // distinct hashes; both fold to Retry. **No fire** — the regression-guarded contract.
+    // Two settle-spaced still-moving reads (file growing in place): first seen, then grown with no
+    // event; both fold to Retry. **No fire** — the regression-guarded contract.
     let s1 = sized_file_snap("scp.bin", EntryKind::File, 21, 10);
     let s2 = sized_file_snap("scp.bin", EntryKind::File, 21, 4096);
     assert_ne!(
         s1.dir_hash(),
         s2.dir_hash(),
-        "the growing-leaf samples must hash distinctly so the carrier observes disagreement",
+        "the growing-leaf answers must differ so a read finds the file moved",
     );
     let mut at = burst_start;
-    for sample in [&s1, &s2] {
+    for read in [&s1, &s2] {
         at += SETTLE * 2;
         drain_due(&mut e, at);
         let corr = e.pending_probe_for(pid).expect("Verifying probe in flight after settle expiry");
@@ -1445,21 +1399,17 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
                 correlation: corr,
-                outcome: proven(Arc::clone(sample)),
+                outcome: proven(Arc::clone(read)),
             }),
             at,
         );
-        assert!(
-            out.effects().is_empty(),
-            "Layer-C hash channel holds the fire — a still-moving sample must NOT fire",
-        );
+        assert!(out.effects().is_empty(), "a read that finds the file still moving must NOT fire");
     }
 
-    // Third sample: the file is now stable. carrier prior == response ⇒ Stable ⇒ fire.
+    // Third read: the file is now stable. Nothing new ⇒ Stable ⇒ fire.
     at += SETTLE * 2;
     drain_due(&mut e, at);
-    let corr =
-        e.pending_probe_for(pid).expect("Verifying probe in flight for the stabilised sample");
+    let corr = e.pending_probe_for(pid).expect("Verifying probe in flight for the stabilised read");
     let stable_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -1471,6 +1421,6 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
     assert_eq!(
         stable_out.effects().len(),
         1,
-        "the third sample (carrier prior == response) fires exactly one Effect",
+        "the third read (nothing new) fires exactly one Effect",
     );
 }

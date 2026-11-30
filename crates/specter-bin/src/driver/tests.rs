@@ -1838,7 +1838,9 @@ fn read_file(inode: u64) -> EntryStat {
 
 /// A watch at a pre-placed `/w`, seeded, then fired by an event: its Profile, the fire's output not
 /// yet forwarded, and the fire's instant, which its gate's deadline follows by four `max_settle`.
-/// The fire's read holds `a` as its verify found it, and so does the bind of `a`'s watch.
+/// The event's read shows `a` replaced, an entry seen for the first time, so its window reopens and
+/// the read a `settle` on fires; the first read's commit binds `a`'s watch, which finds `a` as that
+/// read did.
 fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
     rig.driver.reactor.watcher_mut().serve("/w/a", read_file(2));
     let engine = &mut rig.driver.engine;
@@ -1854,12 +1856,17 @@ fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
         Instant::now(),
     );
     let _ = engine.step(
-        Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
+        Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         seeded,
     );
+    let replaced = dir_snap(&[("a", EntryKind::File, 2)]);
     let _ = drain_due(engine, seeded + SETTLE * 2);
-    let Verify { out, at } =
-        verify(engine, pid, &dir_snap(&[("a", EntryKind::File, 2)]), seeded + SETTLE * 2);
+    let first = verify(engine, pid, &replaced, seeded + SETTLE * 2);
+    assert!(first.out.effects().is_empty(), "a first-seen entry reopens the window");
+    assert_eq!(rig.driver.forward(first.out, first.at), ControlFlow::Continue(()));
+    let engine = &mut rig.driver.engine;
+    let _ = drain_due(engine, first.at + SETTLE * 2);
+    let Verify { out, at } = verify(engine, pid, &replaced, first.at + SETTLE * 2);
     assert_eq!(out.effects().len(), 1, "the watch fires");
     (pid, out, at)
 }

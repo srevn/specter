@@ -1,10 +1,10 @@
 //! Fresh-attach Seed-with-activity fire contract.
 //!
-//! A fresh-attach **Seed** burst that witnessed filesystem activity (its `PreFireBurst.dirty`
-//! provenance, populated by `note`, is non-empty) fires its Sub's command on the stable verdict,
-//! routing through the same Standard stable consequence — including the Draining gate when a covered
-//! Standard descendant is mid-burst. For a `SubtreeRoot` Sub it fires **exactly one** Effect,
-//! establishes a baseline, then behaves as a Standard burst thereafter.
+//! A fresh-attach **Seed** burst that witnessed filesystem activity (something `note`d asked its
+//! burst for quiet, `PreFireBurst::opened`) fires its Sub's command on the stable verdict, routing
+//! through the same Standard stable consequence — including the Draining gate when a covered Standard
+//! descendant is mid-burst. For a `SubtreeRoot` Sub it fires **exactly one** Effect, establishes a
+//! baseline, then behaves as a Standard burst thereafter.
 //!
 //! A fresh Seed that witnessed **no** activity pins its baseline silently (restart-safe: Specter
 //! persists no baseline, so a daemon restart over a static tree must not re-fire); a recovery Seed
@@ -14,9 +14,9 @@ use compact_str::CompactString;
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, DedupKey, DirMeta, DirSnapshot,
-    EntryKind, FsEvent, FsIdentity, Input, LeafEntry, PreFireBurst, PreFirePhase, ProbeCorrelation,
-    ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubtreeScan, TimerKind,
+    EntryKind, FsEvent, FsIdentity, Input, LeafEntry, PreFirePhase, ProbeCorrelation, ProbeOp,
+    ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind,
+    ResourceRole, StepOutput, SubAttachAnchor, SubtreeScan, TimerKind,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -29,15 +29,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const SETTLE: Duration = Duration::from_millis(100);
 const MAX_SETTLE: Duration = Duration::from_secs(6);
-/// Production-realistic `EffectScope::SubtreeRoot` events mask — CONTENT in the mask sets
-/// `events_witness_quiescence == true`, so a single Authoritative sample closes the verdict floor's
-/// hash-equality channel.
+/// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
+/// so a closing read reads the chains of what its burst was told.
 const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 
 /// Single-file directory snapshot with an explicit `size` so two snapshots over the same name + inode
-/// hash distinctly when the leaf grows in place — the canonical scp / in-place-write shape the N=2
-/// hash channel exists to catch. `dir_snap` bakes `size = 0` and offers no override, so this distinct
-/// sized fixture stays file-local; the growing-leaf test is the sole consumer here.
+/// differ when the leaf grows in place — the canonical scp / in-place-write shape a read finds though
+/// no event announces it. `dir_snap` bakes `size = 0` and offers no override, so this distinct sized
+/// fixture stays file-local; the growing-leaf test is the sole consumer here.
 fn dir_snap_sized_file(name: &str, inode: u64, size: u64) -> Arc<DirSnapshot> {
     let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
     map.insert(
@@ -56,15 +55,13 @@ fn dir_snap_sized_file(name: &str, inode: u64, size: u64) -> Arc<DirSnapshot> {
 /// timer to advance Batching → Verifying (emits the Seed probe); if already in cold-arm Verifying,
 /// deliver the response directly. Returns the response `StepOutput`.
 fn seed_cycle(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant) -> StepOutput {
-    // Cold-arm Verifying-first: the first Seed sample is delivered directly to the construct-armed
-    // slot — no Batching to expire. A Batching re-entry (e.g. after a `QuiescenceVerdict::Retry`)
-    // needs the settle-timer expiry to advance back to Verifying.
+    // Cold-arm Verifying-first: the first Seed read is answered directly to the construct-armed slot
+    // — no Batching to expire. A Batching re-entry (e.g. after a `QuiescenceVerdict::Retry`) needs
+    // the settle-timer expiry to advance back to Verifying.
     if !matches!(
         e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Verifying { .. }, .. }),
-            _,
-        )
+        ProfileState::Active(ActiveBurst::PreFire(pre), _)
+            if matches!(pre.phase, PreFirePhase::Verifying { .. })
     ) {
         let settle_id = batching_settle_id(e, pid);
         e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: settle_id }, at);
@@ -88,9 +85,9 @@ fn drive_standard_fire_once(
     e: &mut Engine, pid: ProfileId, r: ResourceId, snap_new: &Arc<DirSnapshot>, t0: Instant,
 ) {
     e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
-    // The verify response against the seed baseline fires directly on its first Authoritative sample.
-    // The drain loop is defensive in case the first response routes through a
-    // `QuiescenceVerdict::Retry`.
+    // The verify response against the seed baseline fires on the read that shows nothing new: a first
+    // answer whose commit reopens the window routes through a `QuiescenceVerdict::Retry`, and the
+    // drain loop takes the next read.
     let mut t = t0;
     let mut stable_out: Option<StepOutput> = None;
     for _ in 0..8 {
@@ -135,19 +132,19 @@ fn drive_standard_fire_once(
     );
 }
 
-/// The cold-Seed bypass — Layer-B's cold-attach latency win preserved on the worst-case mask. A
-/// `STRUCTURE`-only Profile fails `events_witness_quiescence`, so any *fire-bearing* burst on it
-/// owes the hash channel. But a cold Seed (no events, never fired) does NOT owe a quiescence proof
-/// — `owes_proof_from` projects to `false` on `(BurstIntent::Seed, dirty.is_empty(), !any_fired)`,
-/// and `certify_probe_response` skips the hash channel entirely (witness = `EventsReliable`). The
-/// single Authoritative response folds to `Stable(Natural)` and the burst finishes in one sample,
-/// exactly as on an events-reliable Profile.
+/// The cold-Seed bypass — the cold-attach latency win preserved on the worst-case mask. A
+/// `STRUCTURE`-only Profile fails `events_witness_quiescence`, so every closing read of a
+/// *fire-bearing* burst on it reads the whole subtree and a change no event announced reopens its
+/// window. But a cold Seed (no events, never fired) does NOT owe a quiescence proof —
+/// `owes_proof_from` projects to `false` on `(BurstIntent::Seed, opened.is_none(), !any_fired)`,
+/// and its first answer, which shows every entry for the first time, is not sorted. The single
+/// Authoritative response folds to `Stable(Natural)` and the burst finishes in one read.
 ///
 /// Pins the regression guard for the cold-attach latency win: a structure-only Profile must not
-/// accidentally engage the hash channel for cold-Seed quiet (no extra settle window, no carrier
-/// loop). [`seed_to_idle`] asserts internally that one Authoritative sample pins to Idle.
+/// reopen a cold Seed's window on what its first read shows (no extra settle window).
+/// [`seed_to_idle`] asserts internally that one Authoritative read pins to Idle.
 #[test]
-fn cold_seed_on_structure_only_pins_in_one_sample_without_loop() {
+fn cold_seed_on_structure_only_pins_on_one_read() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -155,15 +152,15 @@ fn cold_seed_on_structure_only_pins_in_one_sample_without_loop() {
     assert!(
         !e.profiles().get(pid).unwrap().events_witness_quiescence(),
         "fixture sanity: structure-only Profile fails events_witness_quiescence \
-         (so the hash channel would engage for fire-bearing bursts)",
+         (so a fire-bearing burst's closing reads read the whole subtree)",
     );
 
     let snap = dir_snap(&[]);
     let done = seed_to_idle(&mut e, pid, &snap, now);
-    assert_eq!(done, now + SETTLE, "cold-Seed bypass: one Authoritative sample (no retry loop)");
+    assert_eq!(done, now + SETTLE, "cold-Seed bypass: one Authoritative read (no retry loop)");
     assert!(
         e.profiles().get(pid).unwrap().baseline_is_some(),
-        "cold-Seed bypass establishes the baseline on the first sample",
+        "cold-Seed bypass establishes the baseline on the first read",
     );
 }
 
@@ -189,21 +186,16 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     assert!(!e.profiles().get(pid).unwrap().baseline_is_some(), "fresh attach has no baseline yet");
 
     // Witness real activity: an anchor content change inside the cold walk. Anchor events bypass
-    // the class filter, so it is noted, the trigger in `dirty`, and the walk is kept.
+    // the class filter, so it is noted, its window opened, and the walk is kept.
     let act_at = now + Duration::from_millis(1);
     let act_out =
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, act_at);
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Seed,
-                    ..
-                }),
-                _
-            )
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Seed
         ),
         "anchor event inside the cold walk keeps it in flight",
     );
@@ -212,7 +204,7 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     let rested = seed_cycle(&mut e, pid, &snap, act_at);
     assert!(rested.effects().is_empty(), "the window the walk met is open: no fire yet");
 
-    // The read at the window's close fires: `seed_owes_first_fire` reads `!dirty.is_empty()`, routing
+    // The read at the window's close fires: `seed_owes_first_fire` reads the opened window, routing
     // the fresh-with-activity Seed through `FreshSeedFire`.
     let t1 = act_at + SETTLE;
     let stable_out = seed_cycle(&mut e, pid, &snap, t1);
@@ -249,22 +241,21 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     drive_standard_fire_once(&mut e, pid, r, &snap_changed, t1 + SETTLE * 4);
 }
 
-/// Growing-leaf scp variant of the fresh-with-activity contract on an events-incomplete
-/// (`STRUCTURE`-only) Profile: the same fresh-Seed witnessed-activity path, except in-place writes
-/// between samples make the first two reads hash distinctly. The verdict floor's hash channel holds
-/// the fire until the leaf stabilises, then fires exactly one Effect — the user-reported scp
-/// regression scenario, reduced to its Seed-with-activity shape.
+/// Growing-leaf scp variant of the fresh-with-activity contract on a `STRUCTURE`-only Profile: the
+/// same fresh-Seed witnessed-activity path, except in-place writes between reads make the first two
+/// differ. Each read that finds the leaf moved reopens the window, holding the fire until the leaf
+/// stabilises, then fires exactly one Effect — the user-reported scp regression scenario, reduced
+/// to its Seed-with-activity shape.
 ///
 /// `attach_structure_only` gives a `STRUCTURE`-only mask: in-place `CONTENT` writes are invisible
 /// (no per-file FDs wired, and the per-Profile class filter drops descendant CONTENT events even if
-/// they arrived), so settle-window silence is **not** a quiescence witness — the burst owes the
-/// hash-equality channel for fire-bearing consequences. Anchor events bypass the class filter, so a
-/// single anchor `content` change inside the cold walk is noted with the walk kept, `dirty` non-empty
-/// — a Seed whose `owes_proof_from` is `true`.
+/// they arrived), so no event announces them and a read that finds one is a surprise. Anchor events
+/// bypass the class filter, so a single anchor `content` change inside the cold walk is noted with
+/// the walk kept and its window opened — a Seed whose `owes_proof_from` is `true`.
 ///
-/// The three settle-spaced samples, the kept cold walk the first: read1=S1 (prior None ⇒ the window
-/// reopens, carrier := hash(S1)), read2=S2 ≠ S1 (a surprise, carrier := hash(S2)), read3=S2 (prior
-/// hash(S2) ⇒ the window stays closed ⇒ fire).
+/// The three settle-spaced reads, the kept cold walk the first: read1=S1 (over no view ⇒ the window
+/// reopens), read2=S2 ≠ S1 (the leaf moved, a surprise), read3=S2 (nothing new ⇒ the window stays
+/// closed ⇒ fire).
 #[test]
 fn fresh_seed_with_activity_growing_leaf_fires_one() {
     let mut e = Engine::new();
@@ -272,7 +263,7 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     let now = Instant::now();
     let (sid, pid) = attach_structure_only(&mut e, r, now);
 
-    // Anchor event inside the cold walk: bypasses the class filter, is noted with `dirty` non-empty
+    // Anchor event inside the cold walk: bypasses the class filter, is noted with its window opened
     // (the Seed owes a quiescence proof), and keeps the walk in flight.
     e.step(
         Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
@@ -281,14 +272,9 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Seed,
-                    ..
-                }),
-                _
-            )
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Seed
         ),
         "anchor event inside the cold walk keeps it in flight",
     );
@@ -298,19 +284,16 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     assert_ne!(
         s1.dir_hash(),
         s2.dir_hash(),
-        "the growing-leaf samples must hash distinctly so the carrier observes disagreement",
+        "the growing-leaf answers must differ so a read finds the leaf moved",
     );
 
-    // Two samples that reopen the window (still moving — no fire); the third concludes. Each answer
+    // Two reads that reopen the window (still moving — no fire); the third concludes. Each answer
     // rests the burst a `settle` past it, so the next `seed_cycle`, a `SETTLE` on, takes its read.
     let mut at = now + Duration::from_millis(1);
     for read in [&s1, &s2] {
         at += SETTLE;
         let out = seed_cycle(&mut e, pid, read, at);
-        assert!(
-            out.effects().is_empty(),
-            "no fire before the carrier observes two consecutive equal samples (still moving)",
-        );
+        assert!(out.effects().is_empty(), "no fire while a read still finds the leaf moved");
     }
     at += SETTLE;
     let stable_out = seed_cycle(&mut e, pid, &s2, at);
@@ -318,7 +301,7 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     assert_eq!(
         stable_out.effects().len(),
         1,
-        "the third sample (carrier prior == response) fires exactly one Effect at the stable verdict",
+        "the third read (nothing new) fires exactly one Effect at the stable verdict",
     );
     assert!(
         matches!(stable_out.effects()[0].key(), DedupKey::Subtree { sub, .. } if sub == sid),
@@ -385,8 +368,8 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
         "the forced ceiling terminal never establishes a baseline (no rebase_baseline)",
     );
 
-    // A single FsEvent: Idle + !baseline ⇒ `start_seed_burst` (a fresh Seed). The trigger is recorded
-    // in `dirty`, so this fresh-with-activity Seed fires one Effect at its stable verdict.
+    // A single FsEvent: Idle + !baseline ⇒ `start_seed_burst` (a fresh Seed). The trigger opens its
+    // window, so this fresh-with-activity Seed fires one Effect at its stable verdict.
     let trigger_at = now + MAX_SETTLE + Duration::from_millis(3);
     let trig_out = e.step(
         Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
@@ -396,21 +379,18 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Batching { .. },
-                    intent: BurstIntent::Seed,
-                    ..
-                }),
-                _
-            )
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Batching { .. })
+                    && pre.intent == BurstIntent::Seed
         ),
         "the single event re-opened a fresh Seed burst (Idle + !baseline → start_seed_burst)",
     );
 
-    // settle expiry → Verifying → Authoritative response → fire. Single sample.
+    // The Seed's first read is over no view, which reopens its window; the read a `settle` on fires.
     let snap = dir_snap(&[("post.rs", EntryKind::File, 31)]);
-    let stable_out = seed_cycle(&mut e, pid, &snap, trigger_at + SETTLE);
+    let rested = seed_cycle(&mut e, pid, &snap, trigger_at + SETTLE);
+    assert!(rested.effects().is_empty(), "a read over no view reopens the window");
+    let stable_out = seed_cycle(&mut e, pid, &snap, trigger_at + SETTLE * 3);
 
     assert_eq!(
         stable_out.effects().len(),
@@ -462,8 +442,8 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         now,
     );
 
-    // Drive the child's Seed to a pinned Idle baseline (a single Authoritative sample pins →
-    // SilentPin → Idle).
+    // Drive the child's Seed to a pinned Idle baseline (a single Authoritative read pins → SilentPin
+    // → Idle).
     let child_at = now + SETTLE;
     let _ = seed_cycle(&mut e, pid_child, &child_snap, child_at);
     assert!(
@@ -502,14 +482,9 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(PreFireBurst {
-                    phase: PreFirePhase::Verifying { .. },
-                    intent: BurstIntent::Seed,
-                    ..
-                }),
-                _
-            )
+            ProfileState::Active(ActiveBurst::PreFire(pre), _)
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
+                    && pre.intent == BurstIntent::Seed
         ),
         "parent witnessed activity inside its kept cold walk",
     );
@@ -545,10 +520,8 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
     // terminal signal rather than a state-machine panic here.
     let parent_entered_draining = matches!(
         e.profiles().get(pid_parent).unwrap().state(),
-        ProfileState::Active(
-            ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-            BurstFinish::ReturnToIdle
-        )
+        ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+            if matches!(pre.phase, PreFirePhase::Draining)
     );
 
     // Finish the child's Standard burst, then drive the parent's release, and its reconfirm read,
@@ -656,7 +629,7 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
 
         // The child reached Idle at `(p2 + SETTLE + 2ms) + SETTLE` (the rebase loop's terminal step);
         // the parent's reconfirm read was sent at `p2 + SETTLE * 3`. Answer it there. With the gate
-        // lifted and `dirty` still carrying the witnessed `/src` event, the reconfirm's stable
+        // lifted and the burst still told of the witnessed `/src` event, the reconfirm's stable
         // verdict must fire exactly one Effect.
         let reconfirm_out = e.step(
             Input::ProbeResponse(ProbeResponse {
