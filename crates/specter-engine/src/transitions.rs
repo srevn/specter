@@ -1057,14 +1057,11 @@ impl Engine {
     /// kept); post-fire `Active` (`Awaiting`, `Rebasing` or `Settling`) defers it via
     /// `absorb_event_into_fire_tail`. Each caller narrates its own cause, by where the entry went.
     ///
-    /// A burst holds what it was told as one set of paths, each the chain a walk reads afresh for
-    /// it ([`Noted::chain`]): a departure enters as the listing that held the entry. Pre-fire,
-    /// `dirty` is the single accumulator — its chains both derive the probe scope (their
-    /// component-LCA, resolved to a live id) and are projected to the `Chains` proof obligation at
-    /// the emission choke. The post-fire absorb notes the chain into the post-fire `dirty` (the
-    /// fire-tail residual): the next `WholeSubtree` rebase read re-observes it by construction (that
-    /// obligation never mtime-skips), and a non-empty residual restarts a fresh Standard burst
-    /// instead of finishing to Idle — the post-command self-trigger guard.
+    /// A burst holds what it was told by the chain a walk reads afresh for each note
+    /// ([`Noted::chain`]): a departure enters as the listing that held the entry. Post-fire it goes
+    /// into the fire-tail residual: the next `WholeSubtree` rebase read re-observes it by
+    /// construction, and a non-empty residual restarts a fresh Standard burst instead of finishing
+    /// to Idle — the post-command self-trigger guard.
     ///
     /// The "no baseline → Seed" branch handles the degenerate post-`Vanished` Idle state
     /// (`current.is_none()`): a Standard burst with no baseline cannot dispatch a stability verdict.
