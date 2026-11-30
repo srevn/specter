@@ -613,6 +613,19 @@ pub fn minted_subs_of(e: &Engine, template: SubId) -> BTreeMap<ResourceId, SubId
         .collect()
 }
 
+/// Step every timer due at `at`: where the last walk the steps emit is rooted, where one does — a
+/// burst's verify, its settle timer expired.
+#[must_use]
+pub fn verify_walk(e: &mut Engine, at: Instant) -> Option<PathBuf> {
+    let mut walked = None;
+    while let Some(due) = e.pop_expired(at) {
+        let out =
+            e.step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
+        walked = last_probe_path(&out).or(walked);
+    }
+    walked
+}
+
 /// The latest outstanding probe target-path in emission order.
 #[must_use]
 pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {

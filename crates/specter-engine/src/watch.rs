@@ -454,7 +454,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
-        descent_advance, last_probe_path, pre_place_dir, respond_anchor_file,
+        descent_advance, pre_place_dir, respond_anchor_file, verify_walk,
     };
     use specter_core::testkit::{MockSensor, covered_at, dir_snap, dir_snap_nested, file_leaf};
     use specter_core::{
@@ -494,17 +494,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// The settle timer of `pid`'s burst expires: the walk its verify emits.
-    fn verify_walk(e: &mut Engine, at: Instant) -> Option<PathBuf> {
-        let mut walked = None;
-        while let Some(due) = e.pop_expired(at) {
-            let out = e
-                .step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
-            walked = last_probe_path(&out).or(walked);
-        }
-        walked
     }
 
     /// The compare tells an entry as read from one moved since and from another object under its

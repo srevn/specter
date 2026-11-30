@@ -3463,6 +3463,97 @@ fn structure_only_profile_has_per_file_fds_false() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
+// ---------- A walk whose root is below the anchor ----------
+
+/// A watch at `/w` whose view lists `d/e/f`, its burst opened by a write at `f`, and the walk its
+/// verify roots at `f`'s listing, `w/d/e`: the watch's Profile, and the instant the walk is in
+/// flight.
+fn walking_below_the_anchor(e: &mut Engine) -> (specter_core::ProfileId, Instant) {
+    use specter_core::testkit::{covered_at, dir_snap_nested, file_leaf};
+    let w = crate::testkit::pre_place_dir(e, &["w"]);
+    let f = ChildEntry::Leaf(file_leaf(EntryKind::File, 4));
+    let listing = dir_snap_nested(&[("d", covered_at(2, &[("e", covered_at(3, &[("f", f)]))]))]);
+    let (_, pid, at) = crate::testkit::attach_seeded(
+        e,
+        "w",
+        SubAttachAnchor::Resource(w),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        &listing,
+        Instant::now(),
+    );
+    let f = ["d", "e", "f"]
+        .into_iter()
+        .fold(w, |slot, name| e.tree.lookup(Some(slot), name).expect("the view lists d/e/f"));
+    let _ = e.step(Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
+    let walking = at + SETTLE * 2;
+    let walked = crate::testkit::verify_walk(e, walking);
+    assert_eq!(walked.as_deref(), Some(std::path::Path::new("/w/d/e")), "rooted at f's listing");
+    (pid, walking)
+}
+
+/// Answer `pid`'s walk in flight with `outcome`.
+fn answer_walk(
+    e: &mut Engine, pid: specter_core::ProfileId, outcome: ProbeOutcome, at: Instant,
+) -> StepOutput {
+    let correlation = e.pending_probe_for(pid).expect("a walk in flight");
+    e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+}
+
+/// A walk whose root below the anchor is gone — an `rm -rf` racing it — reads again at the listing
+/// that held the root, and climbs no further than the removal reached: at depth two, then at depth
+/// one, the anchor standing throughout, its claim never released, nothing narrated.
+#[test]
+fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
+    let mut e = Engine::new();
+    let (pid, mut at) = walking_below_the_anchor(&mut e);
+    for listing in ["/w/d", "/w"] {
+        let out = answer_walk(&mut e, pid, ProbeOutcome::Vanished, at);
+        assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
+        assert!(
+            !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
+            "a root below the anchor narrates nothing: {:?}",
+            out.diagnostics,
+        );
+        at += SETTLE * 2;
+        let walked = crate::testkit::verify_walk(&mut e, at);
+        assert_eq!(walked.as_deref(), Some(std::path::Path::new(listing)));
+    }
+    assert!(e.profiles.get(pid).is_some_and(|p| p.anchor_claim() == AnchorClaim::Held));
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// A walk whose root below the anchor may not be read retries a window later, as a walk short of a
+/// resource does, and at its deadline sets the burst's evidence aside: the watch neither parks nor
+/// lets a claim go.
+#[test]
+fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() {
+    let mut e = Engine::new();
+    let (pid, at) = walking_below_the_anchor(&mut e);
+    let denied = || ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+
+    let out = answer_walk(&mut e, pid, denied(), at);
+    assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
+    assert!(out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeFailed { .. })));
+    let walked = crate::testkit::verify_walk(&mut e, at + SETTLE * 2);
+    assert_eq!(walked.as_deref(), Some(std::path::Path::new("/w/d/e")), "the same root, again");
+
+    let deadline = at + MAX_SETTLE;
+    let _ = answer_walk(&mut e, pid, denied(), at + SETTLE * 2);
+    let walked = crate::testkit::verify_walk(&mut e, deadline);
+    assert_eq!(
+        walked.as_deref(),
+        Some(std::path::Path::new("/w/d/e")),
+        "in flight at the deadline"
+    );
+    let out = answer_walk(&mut e, pid, denied(), deadline);
+    assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
+    let p = e.profiles.get(pid).expect("the watch's Profile");
+    assert!(matches!(p.state(), ProfileState::Idle), "set aside, not parked: {:?}", p.state());
+    assert_eq!(p.anchor_claim(), AnchorClaim::Held);
+}
+
 // ---------- Anchor-loss kind-cache invalidation ----------
 //
 // Per-origin assertions that every anchor-loss dispatch path through `Engine::discard_anchor_state`
@@ -5750,6 +5841,7 @@ fn dispatch_quiescence_ok_stable_forced_emits_diagnostic_only_when_disagreed() {
         let mut out = StepOutput::default();
         e.dispatch_quiescence_ok(
             pid,
+            anchor,
             TreeSnapshot::Dir(snap),
             QuiescenceVerdict::Stable(StableReason::Forced { hash_channel_disagreed: disagreed }),
             BurstIntent::Standard,
@@ -5805,6 +5897,7 @@ fn dispatch_quiescence_ok_abandon_emits_unreadable_and_finishes() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(snap),
         QuiescenceVerdict::Abandon { first_unread: Arc::clone(&unread) },
         BurstIntent::Standard,
@@ -5933,6 +6026,7 @@ fn seed_recovery_seal_consumes_survival_witness() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(rebased),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
@@ -5988,6 +6082,7 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(regrafted),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
@@ -6077,6 +6172,7 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(recovered),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
@@ -6132,6 +6228,7 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(recovered),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
@@ -6189,6 +6286,7 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(recovered),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
@@ -6417,6 +6515,7 @@ fn fire_history_is_per_sub_detach_drops_it_no_purge() {
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
+        anchor,
         TreeSnapshot::Dir(regrafted),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,

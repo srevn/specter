@@ -45,15 +45,15 @@ pub enum ActiveBurst {
     PostFire(PostFireBurst),
 }
 
-/// What an event, or a bind's finding, says of an entry.
+/// What an event, or a bind's or a walk's finding, says of an entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Noted {
     /// A directory's entry list moved.
     Listing(Arc<Path>),
     /// A file changed.
     File(Arc<Path>),
-    /// An entry left its name: its object was removed or renamed, or a bind found another there, or
-    /// none.
+    /// An entry left its name: its object was removed or renamed, a bind found another there or none,
+    /// or a walk found none at its root.
     Gone(Arc<Path>),
 }
 

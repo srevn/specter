@@ -570,29 +570,37 @@ impl Engine {
     /// The single Verifying-phase choke: certify the response through
     /// [`Self::certify_probe_response`], then fan the result out per [`BurstIntent`]. The certifier
     /// owns the lower→kind-check→fold spine (shared with the Rebase arm); this routine owns only
-    /// the pre-fire consequence.
+    /// the pre-fire consequence, each of whose arms reads where the walk was rooted
+    /// ([`Self::verifying_probe_target`]).
     ///
     /// `Proceed` ⇒ the verdict feeds the single intent-agnostic [`Self::dispatch_quiescence_ok`]
     /// router (`intent` only selects the consequence split, not a forked path — the certified-sample
     /// machinery is intent-agnostic). `Vanished` / `Failed` ⇒ the shared pre-fire helper, threaded
     /// the burst's `intent` for the diagnostic (the route split lives at the callers, not in the
-    /// certifier: a vanished anchor's cleanup is route-specific, and the Rebase arm maps the same
-    /// two variants to its own helpers). `Degraded` ⇒ nothing — the certifier already resolved the
+    /// certifier: a vanished root's cleanup is route-specific, and the Rebase arm maps the same two
+    /// variants to its own helpers). `Degraded` ⇒ nothing — the certifier already resolved the
     /// terminal: its kind-mismatch producer emitted the diagnostic and tore the burst down; its
     /// absent-Profile producer found nothing to tear down.
     fn dispatch_burst_outcome(
         &mut self, profile_id: ProfileId, intent: BurstIntent, forced: bool, proof: ProofOutcome,
         now: Instant, out: &mut StepOutput,
     ) {
+        let Some(target) = self.verifying_probe_target(profile_id) else {
+            return;
+        };
         match self.certify_probe_response(profile_id, proof, forced, out) {
             CertifiedResponse::Proceed { snapshot, verdict } => {
-                self.dispatch_quiescence_ok(profile_id, snapshot, verdict, intent, now, out);
+                self.dispatch_quiescence_ok(
+                    profile_id, target, snapshot, verdict, intent, now, out,
+                );
             }
             CertifiedResponse::Vanished => {
-                self.dispatch_pre_fire_vanished(profile_id, intent, out);
+                self.dispatch_pre_fire_vanished(profile_id, target, intent, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_pre_fire_failed(profile_id, intent, failure, forced, now, out);
+                self.dispatch_pre_fire_failed(
+                    profile_id, target, intent, failure, forced, now, out,
+                );
             }
             CertifiedResponse::Degraded => {}
         }
@@ -1606,16 +1614,9 @@ impl Engine {
     ///   the dedup / Seed baseline. Its evidence parks rather than re-batching against a region that
     ///   stays unreadable, and the next burst re-proves it.
     fn dispatch_quiescence_ok(
-        &mut self, profile_id: ProfileId, snapshot: TreeSnapshot, verdict: QuiescenceVerdict,
-        intent: BurstIntent, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, snapshot: TreeSnapshot,
+        verdict: QuiescenceVerdict, intent: BurstIntent, now: Instant, out: &mut StepOutput,
     ) {
-        // Profile-presence guard + the snapshot-commit target read back off the in-flight Verifying
-        // probe (the latest emitted probe target). The covered-descendant fire-gate lives at the
-        // single gate site ([`Engine::gated_fire`]), short-circuited by `forced`.
-        let Some(target) = self.verifying_probe_target(profile_id) else {
-            return;
-        };
-
         match verdict {
             QuiescenceVerdict::Stable(StableReason::Natural) => {
                 self.fire_or_seal(profile_id, snapshot, target, false, intent, now, out);
@@ -1726,9 +1727,9 @@ impl Engine {
             .is_some_and(|pre| !pre.dirty.is_empty())
     }
 
-    /// Read back the in-flight Verifying probe's `target` — the pre-fire snapshot-commit resource —
-    /// plus the Profile-presence guard. The shared up-front read for
-    /// [`Engine::dispatch_quiescence_ok`].
+    /// Read back the in-flight Verifying probe's `target` — where the walk was rooted, and where
+    /// its answer commits — plus the Profile-presence guard. The up-front read of
+    /// [`Engine::dispatch_burst_outcome`], whose three consequences each take it.
     ///
     /// This is the **read-back twin** of the standalone target rule
     /// [`crate::burst::pre_fire_target`], not a second computation of it: that function *computes*
@@ -1742,9 +1743,8 @@ impl Engine {
     /// only on the structurally-unreachable absent-Profile path (the caller arms then return).
     ///
     /// Both fall-through arms `debug_assert!(false)` to surface a dispatch-contract violation in
-    /// dev/CI and degrade silently in release: `dispatch_quiescence_ok` is reached only after
-    /// [`Self::certify_probe_response`]'s entry guard proved the Profile present, and after
-    /// `profile_probe_gate` proved its state is `Active(PreFire(Verifying))`.
+    /// dev/CI and degrade silently in release: `dispatch_burst_outcome` is reached only after
+    /// `profile_probe_gate` proved the Profile present and `Active(PreFire(Verifying))`.
     ///
     /// The covered-descendant fire-gate is **not** read here. It is a fire-only concern, so it lives
     /// at the single gate site ([`Engine::gated_fire`]) — evaluated fresh from the live tree only
@@ -1756,7 +1756,7 @@ impl Engine {
             debug_assert!(
                 false,
                 "verifying_probe_target: absent Profile {profile_id:?} — \
-                 certify_probe_response's entry guard proves presence at this depth",
+                 profile_probe_gate proves presence at this depth",
             );
             return None;
         };
@@ -1764,7 +1764,7 @@ impl Engine {
             debug_assert!(
                 false,
                 "verifying_probe_target: non-PreFire Profile {profile_id:?} \
-                 reached dispatch_quiescence_ok (profile_probe_gate dispatches \
+                 reached dispatch_burst_outcome (profile_probe_gate dispatches \
                  Verifying only on Active(PreFire))",
             );
             return Some(p.resource());
@@ -1775,7 +1775,7 @@ impl Engine {
                 debug_assert!(
                     false,
                     "verifying_probe_target: non-Verifying pre-fire phase on \
-                     Profile {profile_id:?} reached dispatch_quiescence_ok \
+                     Profile {profile_id:?} reached dispatch_burst_outcome \
                      (profile_probe_gate dispatches Verifying only on \
                      PreFirePhase::Verifying)",
                 );
@@ -1827,66 +1827,75 @@ impl Engine {
         }
     }
 
-    /// (pre-fire, Vanished) — for both [`BurstIntent`]s. Treats a vanished probe root as an
-    /// anchor-disappearance signal: routes through [`Self::finalize_anchor_lost_and_descend`], whose
-    /// discard releases the anchor's `watch_demand` contribution so the trichotomy invariant in
-    /// `reap_profile` — `!(Pending && AnchorClaim::Held)` — holds when the wrapper re-enters descent
-    /// within this same step.
+    /// (pre-fire, Vanished) — the walk found nothing at `target`, its root.
     ///
-    /// A Standard probe targets the dirty-LCA — possibly a *descendant*, not the anchor — so
-    /// `Vanished` there means "the probed subtree root is gone", which an `rm -rf` racing the walk
-    /// produces at a descendant while the anchor itself survives. The descend wrapper resolves the
-    /// ambiguity in one hop instead of trusting either reading: the witnessed descent re-probes the
-    /// anchor's parent; a surviving anchor re-materializes into a triggered Seed (the `rm` *was* a
-    /// change — the fire is owed), a genuinely-gone anchor parks as an honest `Pending` until it
-    /// reappears.
+    /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there — the anchor
+    /// is gone, for either [`BurstIntent`]: [`Diagnostic::ProbeVanished`], then
+    /// [`Self::finalize_anchor_lost_and_descend`], whose discard releases the anchor's `watch_demand`
+    /// contribution so the trichotomy invariant in `reap_profile` — `!(Pending && AnchorClaim::Held)`
+    /// — holds when the wrapper re-enters descent within this same step. Recovery does not depend
+    /// on the anchor's FD: the kqueue registration auto-detached on the inode disappearing, and the
+    /// wrapper's witnessed descent re-acquires it at materialization (`dispatch_descent_ok`'s anchor
+    /// arm re-bumps `anchor.watch_demand` with the Profile's mask).
     ///
-    /// Recovery does not depend on the anchor's FD: the kqueue registration auto-detached on the
-    /// inode disappearing, and the wrapper's witnessed descent re-acquires it at materialization
-    /// (`dispatch_descent_ok`'s anchor arm re-bumps `anchor.watch_demand` with the Profile's mask).
-    ///
-    /// `intent` only selects the [`Diagnostic::ProbeVanished`] payload — the consequence is identical
-    /// for both. Standard bursts always run on materialized Profiles (`drive_burst` routes
-    /// baseline-less `FsEvent`s to Seed instead), so the guard is effectively unconditional in v1 —
-    /// kept for robustness against future routing changes.
+    /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
+    /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
+    /// the walk read, noted as one is ([`Self::drive_burst`]) and narrated by nothing: the next walk
+    /// reads the listing that held the root, one level up, and a root that goes on vanishing climbs
+    /// to the anchor in at most its depth. No claim is released. The Profile's claim on the root
+    /// holds its slot, so its path resolves; where it does not, the walk degrades to the anchor's
+    /// loss, whose descent ends.
     fn dispatch_pre_fire_vanished(
-        &mut self, profile_id: ProfileId, intent: BurstIntent, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, intent: BurstIntent, now: Instant,
+        out: &mut StepOutput,
     ) {
-        if self.profiles.get(profile_id).is_none() {
+        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
+        };
+        match self.tree.path_of(target) {
+            Some(root) if target != anchor => {
+                self.drive_burst(profile_id, &Noted::Gone(root), now, out);
+            }
+            _ => {
+                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
+                out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id, intent });
+                self.finalize_anchor_lost_and_descend(profile_id, out);
+            }
         }
-        out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id, intent });
-        self.finalize_anchor_lost_and_descend(profile_id, out);
     }
 
     /// (pre-fire, Failed) — the two [`ProbeFailure`] classes say different things and take different
     /// consequences, for either intent:
     ///
-    /// - [`ProbeFailure::Denied`] — the root refused its `lstat`, or could be read neither whole
-    ///   nor from an earlier listing, or the prober faulted. The anchor's identity is in question:
-    ///   [`Self::finalize_anchor_lost_and_park`], not the descend wrapper, since an anchor that still
-    ///   exists would probe and fail in a tight loop. The park's recovery
+    /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
+    ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
+    ///   question: [`Self::finalize_anchor_lost_and_park`], not the descend wrapper, since an anchor
+    ///   that still exists would probe and fail in a tight loop. The park's recovery
     ///   ([`Self::start_pending_recovery`]) is the parent's (or a co-claimed anchor slot's) next
     ///   event, an overflow, or a re-attach.
-    /// - [`ProbeFailure::Transient`] — the walk observed nothing and says nothing of the anchor,
-    ///   and tearing the anchor down would discard a healthy baseline exactly when the daemon is
-    ///   busiest. It takes an unread walk's consequence instead: another window while the
-    ///   `BurstDeadline` holds ([`Self::retry_drives_batching`]), then its evidence parks for the
-    ///   next burst; the anchor watch and the baseline stay.
+    /// - [`ProbeFailure::Denied`] at a root below the anchor, and [`ProbeFailure::Transient`] — a
+    ///   directory the walk may not read, or want of a resource: the walk observed nothing and says
+    ///   nothing of the anchor, and tearing the anchor down would discard a healthy baseline. It
+    ///   takes an unread walk's consequence instead: another window while the `BurstDeadline` holds
+    ///   ([`Self::retry_drives_batching`]), then its evidence parks for the next burst; the anchor
+    ///   watch and the baseline stay, and no claim is released.
     ///
-    /// [`Diagnostic::ProbeFailed`] is emitted on every window, retry included: pressure is the
-    /// daemon's own health signal, bounded by the ceiling, and silence would hide it.
+    /// [`Diagnostic::ProbeFailed`] is emitted on every window, retry included: pressure, or a
+    /// directory the daemon may not read, is its own health signal, bounded by the ceiling, and
+    /// silence would hide it.
     fn dispatch_pre_fire_failed(
-        &mut self, profile_id: ProfileId, intent: BurstIntent, failure: ProbeFailure, forced: bool,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, intent: BurstIntent,
+        failure: ProbeFailure, forced: bool, now: Instant, out: &mut StepOutput,
     ) {
-        if self.profiles.get(profile_id).is_none() {
+        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
-        }
+        };
         out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, intent, failure });
         match failure {
-            ProbeFailure::Denied { .. } => self.finalize_anchor_lost_and_park(profile_id, out),
-            ProbeFailure::Transient { .. } if forced => {
+            ProbeFailure::Denied { .. } if target == anchor => {
+                self.finalize_anchor_lost_and_park(profile_id, out);
+            }
+            ProbeFailure::Denied { .. } | ProbeFailure::Transient { .. } if forced => {
                 self.finish_verdict_terminal(
                     profile_id,
                     EvidenceDisposition::ParkResidue,
@@ -1896,7 +1905,7 @@ impl Engine {
             }
             // A failed probe observed nothing — `observed_motion = false` holds the mask-blindspot
             // streak (FD pressure must not masquerade as motion).
-            ProbeFailure::Transient { .. } => {
+            ProbeFailure::Denied { .. } | ProbeFailure::Transient { .. } => {
                 self.retry_drives_batching(profile_id, false, now, out);
             }
         }
@@ -2783,8 +2792,8 @@ fn stable_file_targets<'a>(
 /// rebase-loop table. One verdict-construction site at the floor, two routes preserved.
 ///
 /// - `Proceed`: lowered, kind-agreed, verdict folded — the caller acts on `(snapshot, verdict)`.
-/// - `Vanished` / `Failed`: anchor disappeared / I/O error at the probe root; the caller routes to
-///   its own per-route cleanup (the certifier is route-agnostic — folding a non-snapshot is
+/// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
+///   to its own per-route cleanup (the certifier is route-agnostic — folding a non-snapshot is
 ///   meaningless).
 /// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Two producers,
 ///   both contract-violation degrades: a kind mismatch (the certifier emitted

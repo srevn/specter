@@ -188,15 +188,17 @@ pub enum Diagnostic {
     /// lifecycle diagnostics ([`Self::SubAttached`] on success, [`Self::AttachPathInvalid`] /
     /// [`Self::AttachResourceStale`] on failure) independently.
     ConfigDiffRebindFallbackAttach { name: CompactString },
-    /// Probe returned `Vanished` during a `Seed` or `Standard` burst. The Engine's response differs
-    /// by intent; the variant preserves the intent for log readability.
+    /// A `Seed` or `Standard` burst's walk found nothing at the Profile's anchor, which is lost:
+    /// the Profile descends to find it again. A walk rooted below the anchor that finds its root
+    /// gone narrates nothing: the burst reads the listing that held it. The variant preserves the
+    /// intent for log readability.
     ProbeVanished { profile: ProfileId, intent: BurstIntent },
     /// Probe returned [`crate::op::ProbeOutcome::Failed`]. The engine forks on the typed
-    /// [`ProbeFailure`]: `Denied` tears the anchor watch down (like `Vanished`), `Transient` (FD
-    /// pressure) retries the window and finishes only when the deadline forces — so a `Transient`
-    /// diagnostic can recur across a burst's retry windows, each one an honest pressure signal
-    /// bounded by the ceiling. The variant preserves the routing target + intent; operator-visible
-    /// errno reads off `failure.errno()` at the IPC seam.
+    /// [`ProbeFailure`]: `Denied` at the anchor tears the anchor watch down (like `Vanished`);
+    /// `Denied` at a root below it and `Transient` (FD pressure) retry the window and finish only
+    /// when the deadline forces — so the diagnostic can recur across a burst's retry windows, each
+    /// one an honest signal bounded by the ceiling. The variant preserves the routing target +
+    /// intent; operator-visible errno reads off `failure.errno()` at the IPC seam.
     ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
     /// `FsEvent` arrived for a covered descendant whose class (a departure's by the slot's kind) is
     /// not in the covering Profile's `events_union`. The user opted out of this class via
