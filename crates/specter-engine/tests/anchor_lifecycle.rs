@@ -2,9 +2,9 @@
 //!
 //! An *observed* loss — an anchor terminal event, or probe `Vanished` — re-enters pending descent
 //! at the `watch_root_parent` inside the loss step itself, `witnessed = true`. The descent
-//! re-classifies the anchor from the parent listing and materialises into a *triggered* Seed
-//! (Batching-first), whose stable verdict owes the recovery fire: `RecoveryFire` for a fired Sub
-//! (survival-witness drift), `FreshSeedFire` for a never-fired one (the loss-entry latch). The
+//! re-classifies the anchor from the parent listing and materialises into a Seed told the appearance,
+//! its read at its birth, whose stable verdict owes the recovery fire: `RecoveryFire` for a fired
+//! Sub (survival-witness drift), `FreshSeedFire` for a never-fired one (the loss-entry latch). The
 //! replace family pins the consequences: atomic replaces re-fire with post-replace content, save
 //! storms debounce to one fire per settle window, repeated terminals loop finalize → descend → Seed
 //! safely, a descendant-LCA `Vanished` resolves a live anchor in one hop, and a delete-then-write
@@ -77,8 +77,8 @@ fn place_file_anchor(e: &mut Engine) -> (ResourceId, ResourceId) {
 /// One atomic-replace cycle against a single-Profile file watch: the anchor terminal re-enters
 /// descent (witnessed) inside the loss step; the rename's parent STRUCTURE notification is absorbed
 /// by the in-flight descent (I5); the descent finds the replacement (`inode`) and materialises into
-/// a triggered Seed — Batching-first — whose settle expiry surfaces the verify probe. Returns (the
-/// recovery verdict's step, instant after).
+/// a Seed told the appearance, its read sent at its birth. Returns (the recovery verdict's step,
+/// instant after).
 fn replace_cycle(
     e: &mut Engine, pid: ProfileId, parent: ResourceId, inode: u64, now: Instant,
 ) -> (StepOutput, Instant) {
@@ -101,13 +101,10 @@ fn replace_cycle(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t2,
     );
-    // Descent finds the replacement file -> materialize -> triggered Seed (Batching-first).
+    // Descent finds the replacement file -> materialize -> a Seed told the appearance.
     let out = descent_advance(e, pid, Some(EntryKind::File), t2);
     assert!(out.effects().is_empty(), "descent itself never fires");
-    assert!(
-        e.pending_probe_for(pid).is_none(),
-        "triggered Seed opens Batching-first — no cold walk in flight",
-    );
+    assert!(e.pending_probe_for(pid).is_some(), "the Seed's read leaves with the materialization");
     // The Seed's first read is over no view, which reopens its window; the read a `settle` on folds
     // the recovery verdict.
     let Verify { out: verdict, at } =
@@ -139,31 +136,24 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     let t_q = Instant::now();
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
-    assert!(
-        first_probe_correlation(&out_q).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
     let _ = seed_to_idle_with(&mut e, pid_q, || anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
     assert_eq!(e.profiles().get(pid_q).unwrap().kind(), Some(ResourceKind::File));
 
-    // P next — Active(PreFire(Seed Batching)) right after attach (no probe yet). Attach strictly
-    // after Q's two settle windows.
+    // P next, its Seed's read in flight from the attach. Attach strictly after Q's two settle
+    // windows.
     let t_p = t_q + SETTLE * 3;
     let (_sid_p, pid_p, out_p) = attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
-    assert!(
-        first_probe_correlation(&out_p).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&out_p).is_some(), "a Seed reads at its birth");
     // `Profile.kind` is pinned at construction from the anchor's classified kind, independent of
-    // the Batching-first Seed.
+    // the Seed.
     assert_eq!(e.profiles().get(pid_p).unwrap().kind(), Some(ResourceKind::File));
     // Both Profiles claim the anchor → watch_demand = 2 (each claim is installed at attach by
     // `seed_at_anchor`, before the Seed).
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 2);
 
-    // Expire P's first settle window → first Seed probe, then drive it to Vanished.
-    // discard_anchor_state clears P.kind, P.current, P.baseline, P.anchor_claim. Vanished terminates
-    // the Seed on its first response.
+    // Answer P's first read Vanished. discard_anchor_state clears P.kind, P.current, P.baseline,
+    // P.anchor_claim. Vanished terminates the Seed on its first response.
     let (p_corr, p_at) = assert_seed_verifying(&mut e, pid_p, t_p);
     e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -187,8 +177,9 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
 
     // Answer the loss step's descent probe: the segment re-classifies the anchor from the live
     // filesystem — `log` is a Dir now. Materialization re-reads kind from the segment, so the stale
-    // `Some(File)` cannot leak into the recovery probe's shape; the witnessed descent opens a
-    // triggered Seed (Batching-first, no cold walk).
+    // `Some(File)` cannot leak into the recovery probe's shape: the witnessed descent opens a Seed
+    // told the appearance, whose read leaves with the materialization through the Subtree arm, where
+    // a stale `Some(File)` would have emitted a `ProbeRequest::AnchorFile`.
     let mat_at = p_at + SETTLE;
     let mat_out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), mat_at);
     assert_eq!(
@@ -196,26 +187,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
         Some(ResourceKind::Dir),
         "kind re-classified from the parent's directory listing",
     );
-    assert_eq!(
-        count_probes(&mat_out),
-        0,
-        "witnessed descent materializes into a triggered Seed — Batching-first",
-    );
-
-    // Expire the recovery Seed's settle window → the recovery Seed probe materializes. The
-    // freshly-observed Dir routes it through the Subtree arm; a stale `Some(File)` would have emitted
-    // a `ProbeRequest::AnchorFile`.
-    let probe_at = mat_at + SETTLE;
-    let mut p_probe_out = None;
-    while let Some(en) = e.pop_expired(probe_at) {
-        let o =
-            e.step(Input::TimerExpired { profile: en.profile, kind: en.kind, id: en.id }, probe_at);
-        if first_probe_request(&o).is_some() {
-            p_probe_out = Some(o);
-        }
-    }
-    let p_probe_out = p_probe_out.expect("recovery Seed probe after settle expiry");
-    let p_probe = p_probe_out
+    let p_probe = mat_out
         .probe_ops()
         .iter()
         .find_map(|op| match op {
@@ -246,25 +218,18 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     let t_q = Instant::now();
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
-    assert!(
-        first_probe_correlation(&out_q).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
     let _ = seed_to_idle(&mut e, pid_q, &dir_snap(&[]), t_q);
 
-    // P attaches strictly after Q's two settle windows; Batching-first (no probe at attach).
-    // `Profile.kind` is pinned at construction from the anchor's classified kind, independent of
-    // the Seed shape.
+    // P attaches strictly after Q's two settle windows. `Profile.kind` is pinned at construction
+    // from the anchor's classified kind, independent of the Seed's read.
     let t_p = t_q + SETTLE * 3;
     let (_sid_p, pid_p, out_p) = attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
-    assert!(
-        first_probe_correlation(&out_p).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&out_p).is_some(), "a Seed reads at its birth");
     assert_eq!(e.profiles().get(pid_p).unwrap().kind(), Some(ResourceKind::Dir));
 
-    // Expire P's first settle window → first Seed probe; drive it to Vanished. The loss step clears
-    // P.kind and re-enters descent at the parent.
+    // Answer P's first read Vanished. The loss step clears P.kind and re-enters descent at the
+    // parent.
     let (p_corr, p_at) = assert_seed_verifying(&mut e, pid_p, t_p);
     e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -277,8 +242,10 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     assert!(e.profiles().get(pid_p).unwrap().kind().is_none());
     assert!(matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)));
 
-    // The descent probe re-classifies the anchor: `build` is a File now. Materialization opens the
-    // triggered Seed Batching-first.
+    // The descent probe re-classifies the anchor: `build` is a File now. Materialization opens a
+    // Seed told the appearance, whose read leaves with it. The bound: P's recovery emits exactly
+    // one anchor probe, and the freshly-observed File routes it through the cheap `AnchorFile` lstat
+    // shape.
     let mat_at = p_at + SETTLE;
     let mat_out = descent_advance(&mut e, pid_p, Some(EntryKind::File), mat_at);
     assert_eq!(
@@ -286,28 +253,8 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
         Some(ResourceKind::File),
         "kind re-classified from the descent probe's segment answer",
     );
-    assert_eq!(count_probes(&mat_out), 0, "triggered Seed: Batching-first");
-
-    // Expire the recovery Seed's settle window. The bound: P's recovery emits exactly one anchor
-    // probe, and the freshly-observed File routes it through the cheap `AnchorFile` lstat shape.
-    let probe_at = mat_at + SETTLE;
-    let mut settle_out = None;
-    while let Some(en) = e.pop_expired(probe_at) {
-        let o =
-            e.step(Input::TimerExpired { profile: en.profile, kind: en.kind, id: en.id }, probe_at);
-        if first_probe_request(&o).is_some() {
-            settle_out = Some(o);
-        }
-    }
-    let settle_out = settle_out.expect("recovery Seed probe after settle expiry");
-    let p_probe_count = mat_out
-        .probe_ops()
-        .iter()
-        .chain(settle_out.probe_ops().iter())
-        .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid_p))
-        .count();
-    assert_eq!(p_probe_count, 1, "exactly one anchor probe emitted for P during recovery");
-    let p_probe = first_probe_request(&settle_out).expect("recovery probe emitted");
+    assert_eq!(count_probes(&mat_out), 1, "exactly one anchor probe emitted for P during recovery");
+    let p_probe = first_probe_request(&mat_out).expect("recovery probe emitted");
     assert!(
         matches!(p_probe, ProbeRequest::AnchorFile { .. }),
         "Dir→File recovery probes the freshly-observed File shape; got {p_probe:?}",
@@ -522,8 +469,8 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
         "descendant-LCA Vanished re-enters descent rather than parking a dead watch",
     );
 
-    // The descent probe shows the anchor alive: re-materialize -> triggered Seed, a look at once
-    // and its closing read a settle on -> the rm's change fires once settled.
+    // The descent probe shows the anchor alive: re-materialize -> a Seed told the appearance, its
+    // read at its birth and its closing read a settle on -> the rm's change fires once settled.
     let out = descent_advance(&mut e, pid, Some(EntryKind::Dir), t2);
     assert!(out.effects().is_empty());
     let Verify { out, .. } = conclude_with(&mut e, pid, || proven(dir_snap(&[])), t2);
@@ -537,8 +484,8 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
 }
 
 /// Save storm: N replace cycles inside one settle window debounce to exactly one fire — each terminal
-/// lands during the previous cycle's Seed Batching, loops finalize → descend → Seed, and only the
-/// last save's Seed survives its settle window.
+/// lands while the previous cycle's Seed reads, loops finalize → descend → Seed, and only the last
+/// save's Seed survives its settle window.
 #[test]
 fn replace_storm_within_settle_window_fires_once() {
     let mut e = Engine::new();
@@ -563,7 +510,7 @@ fn replace_storm_within_settle_window_fires_once() {
         );
         let out = descent_advance(&mut e, pid, Some(EntryKind::File), t);
         fired_during_storm += out.effects().len();
-        assert!(e.pending_probe_for(pid).is_none(), "each cycle re-opens Batching");
+        assert!(e.pending_probe_for(pid).is_some(), "each cycle's Seed reads at its birth");
     }
     assert_eq!(fired_during_storm, 0, "nothing fires inside the storm");
 
@@ -590,14 +537,13 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
         attach_at(&mut e, "mid-verify", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
     let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
-    // First replace: descend, materialize (inode 2), drain the settle window -> Verifying with an
+    // First replace: descend, materialize (inode 2) -> the Seed's read in flight from its birth, an
     // armed probe slot.
     let t1 = t0 + SETTLE;
     let _ =
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
     let stale_corr = e.pending_probe_for(pid).expect("recovery Seed verify probe in flight");
 
     // Second terminal lands mid-Verifying: cancel the armed slot, re-enter descent with a fresh
@@ -673,8 +619,8 @@ fn delete_then_write_parks_narrated_then_recovers() {
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
     assert!(e.pending_probe_for(pid).is_none(), "parked descent awaits the next event");
 
-    // The write lands: the parent notification re-probes; the advancing response materialises the
-    // triggered Seed (Batching-first) without narrating a park.
+    // The write lands: the parent notification re-probes; the advancing response materialises a Seed
+    // told the appearance, its read at its birth, without narrating a park.
     let t2 = t1 + Duration::from_millis(5);
     let _ = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -688,7 +634,7 @@ fn delete_then_write_parks_narrated_then_recovers() {
             .any(|d| matches!(d, Diagnostic::PendingPathAwaitingSegment { .. })),
         "an advancing response never narrates a park",
     );
-    assert!(e.pending_probe_for(pid).is_none(), "triggered Seed opens Batching-first");
+    assert!(e.pending_probe_for(pid).is_some(), "the Seed's read leaves with the materialization");
 
     // The latch persisted through the park: the recovery owes — and fires — the save's fire.
     let Verify { out, .. } =

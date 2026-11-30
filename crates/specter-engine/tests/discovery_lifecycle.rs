@@ -66,10 +66,10 @@ fn burst_and_respond(
 /// walk, verify, re-sample, rebase) with a byte-identical kind-appropriate sample (File anchors
 /// `AnchorOk`, Dir anchors an empty subtree), completes any fired effect, and advances the clock a
 /// settle window when the burst waits on a timer. Under the EMPTY mask `discovery_req` mints under,
-/// a read is sorted against what no event announced, so a burst concludes on two equal reads. An
-/// enumeration mint's cold Seed pins on its single sample without a clock advance; an appearance
-/// mint opens triggered (Batching-first, no probe in flight at mint time), so the loop drains its
-/// settle window, then fires and rebases. Returns the instant the Profile rests at Idle.
+/// a read is sorted against what no event announced, so a burst concludes on two equal reads. Every
+/// mint's Seed reads at its birth: an enumeration's, cold, pins on its single sample without a clock
+/// advance; an appearance's opens its window, so the loop drains the window's close, then fires and
+/// rebases. Returns the instant the Profile rests at Idle.
 fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: Instant) -> Instant {
     let pid = pid_of(e, mid);
     // A descent whose prefix departed has rewound: every segment above the terminus is a directory.
@@ -107,14 +107,18 @@ fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: In
 }
 
 /// Drive every freshly-minted Profile's first-enumeration cold Seed to Idle so later timeline drains
-/// never collide with minted-burst timers. Probe-less minted Profiles are skipped, so the pass never
-/// advances the clock — an enumeration mint's cold Seed pins on its single in-flight sample.
-/// Appearance mints (Batching-first, no probe at mint time) are deliberately *not* converged here:
-/// a test that needs one settled drives it through `settle_minted` at its own timeline position.
+/// never collide with minted-burst timers. The pass never advances the clock — an enumeration mint's
+/// cold Seed pins on its single in-flight sample. Appearance mints, whose Seed opened its window,
+/// are deliberately *not* converged here: a test that needs one settled drives it through
+/// `settle_minted` at its own timeline position.
 fn settle_minted_seeds(e: &mut Engine, template: SubId, at: Instant) {
     let minted: Vec<SubId> = minted_subs_of(e, template).into_values().collect();
     for mid in minted {
-        if e.pending_probe_for(pid_of(e, mid)).is_some() {
+        if e.profiles()
+            .get(pid_of(e, mid))
+            .and_then(Profile::pre_fire_burst)
+            .is_some_and(|pre| pre.opened.is_none())
+        {
             let _ = settle_minted(e, mid, None, at);
         }
     }
@@ -236,9 +240,9 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 /// The safe-delivery idiom (`mv staging/app /srv/app`, then quiet): a terminus that appears
 /// atomically under a live watch mints a Sub that owes — and fires — its first reaction. The
 /// discovery Profile witnessed the STRUCTURE event *and* certified the set delta against an
-/// enumeration this template already completed, so the mint rides a triggered Seed (Batching-first)
-/// into `FreshSeedFire`; no further event ever reaches the minted anchor — the appearance witness
-/// alone carries the fire.
+/// enumeration this template already completed, so the mint's Seed is told the appearance, which
+/// carries it into `FreshSeedFire`; no further event ever reaches the minted anchor — the appearance
+/// witness alone carries the fire.
 #[test]
 fn witnessed_appearance_mints_sub_that_fires() {
     let mut e = Engine::new();
@@ -339,12 +343,15 @@ fn opened_branch_mints_cold_beside_appearances() {
         ],
         "the opened branch is an enumeration; a new and a replaced branch are appearances",
     );
-    let probing = |segments: &[&str]| {
-        e.pending_probe_for(pid_of(&e, minted_under(&e, sid, srv, segments))).is_some()
+    let opened = |segments: &[&str]| {
+        e.profiles()
+            .get(pid_of(&e, minted_under(&e, sid, srv, segments)))
+            .and_then(Profile::pre_fire_burst)
+            .is_some_and(|pre| pre.opened.is_some())
     };
-    assert!(probing(&["b", "log"]), "a cold Seed probes at once");
-    assert!(!probing(&["c", "log"]), "an appearance's Seed batches first");
-    assert!(!probing(&["d", "log"]), "an appearance's Seed batches first");
+    assert!(!opened(&["b", "log"]), "an enumeration's Seed is cold");
+    assert!(opened(&["c", "log"]), "an appearance opens its Seed's window");
+    assert!(opened(&["d", "log"]), "an appearance opens its Seed's window");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -1123,13 +1130,12 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     let t3 = t2 + Duration::from_millis(1);
     let _ =
         e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
-    // The minted descent finds the replacement (a fire-worthy change) and materializes into a
-    // triggered Seed, Batching-first.
+    // The minted descent finds the replacement (a fire-worthy change) and materializes into a Seed
+    // told the appearance, its read in flight from its birth.
     let out = descent_advance(&mut e, minted_pid, Some(EntryKind::File), t3);
     assert!(out.effects().is_empty(), "descent itself never fires");
 
-    // Both settle windows expire in one drain: the discovery burst and the minted Seed go Verifying
-    // together.
+    // The discovery burst's window closes, and it reads.
     let t4 = t3 + SETTLE * 2;
     drain_due(&mut e, t4);
     let out = respond(&mut e, dpid, &dir_snap(&[("x.log", EntryKind::File, 7)]), t4);
@@ -1420,10 +1426,9 @@ fn prefix_rm_rf_recovery_preserves_minted_sub_without_per_file_warning() {
         e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2),
     );
     outs.push(descent_advance(&mut e, pid, Some(EntryKind::Dir), t2));
-    // The witnessed loss re-entry materializes into a triggered Seed — Batching-first; drain the
-    // settle window to surface the verify probe.
+    // The witnessed loss re-entry materializes into a Seed told the appearance, its read in flight
+    // from its birth.
     let t3 = t2 + SETTLE * 2;
-    drain_due(&mut e, t3);
     let recovered = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 9)]), t3);
     assert!(
         minted_paths(&recovered).is_empty(),
@@ -2354,24 +2359,10 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     let a3 = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
     assert_eq!(
         last_probe_path(&a3),
-        None,
-        "anchor materialised into a triggered Seed — Batching-first, no cold walk",
-    );
-    // The ladder's last rung surfaces at settle expiry: the recovery Seed probes the subtree.
-    let t2 = t1 + SETTLE * 2;
-    let mut rung = None;
-    while let Some(en) = e.pop_expired(t2) {
-        let o = e.step(Input::TimerExpired { profile: en.profile, kind: en.kind, id: en.id }, t2);
-        if last_probe_path(&o).is_some() {
-            rung = Some(o);
-        }
-    }
-    let rung = rung.expect("recovery Seed probe after settle expiry");
-    assert_eq!(
-        last_probe_path(&rung),
         Some("/a/b/c".into()),
-        "anchor materialised — recovery Seed probes the subtree",
+        "anchor materialised — the recovery Seed probes the subtree at its birth",
     );
+    let t2 = t1 + SETTLE * 2;
     let recovered = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 5)]), t2);
     assert!(
         minted_paths(&recovered).is_empty(),
@@ -2416,10 +2407,8 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
             at,
         );
         let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), at);
-        // Witnessed loss re-entry ⇒ triggered Seed, Batching-first: drain the settle window to
-        // surface the verify probe.
+        // Witnessed loss re-entry ⇒ a Seed told the appearance, its read in flight from its birth.
         at += SETTLE * 2;
-        drain_due(&mut e, at);
         let recovered = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 20 + cycle)]), at);
         assert!(
             minted_paths(&recovered).is_empty(),

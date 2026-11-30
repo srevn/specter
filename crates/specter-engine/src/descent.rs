@@ -50,9 +50,9 @@
 //!    appearing.
 //!    - `SegmentObserved { kind: Some(_) }`, a file or a directory at the anchor: materialize — set
 //!      its kind, transition Pending → Idle, run the tail every anchor that goes live runs (promote
-//!      to `User`, the anchor's and parent's claims, a Seed burst — cold, or Batching-first triggered
-//!      when the descent's witnessed-appearance latch is set), then drop the prefix's claim. A
-//!      directory short of it: advance descent one segment.
+//!      to `User`, the anchor's and parent's claims, a Seed burst told the appearance when the
+//!      descent's witnessed-appearance latch is set), then drop the prefix's claim. A directory short
+//!      of it: advance descent one segment.
 //!    - Any other `SegmentObserved` — the segment absent, a symlink or a special file, or short of
 //!      the anchor anything but a directory: the prefix is healthy and the segment not there yet —
 //!      record the absence observation and park awaiting the next event (an anchor's name holding a
@@ -942,7 +942,7 @@ mod tests {
         ActionProgram, AnchorClaim, ClassSet, ContribKey, Departure, DescentState, DescentWitness,
         Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
         ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId,
-        ResourceKind, ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+        ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
         UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
@@ -1239,10 +1239,12 @@ mod tests {
                 Instant::now(),
             );
             let _ = descent_advance(&mut e, pid, Some(EntryKind::File), Instant::now());
-            assert_eq!(
-                e.profiles().get(pid).map(|p| p.state().label()),
-                Some(StateLabel::Batching),
-                "{kind:?}: the file's Seed batches against its appearance",
+            assert!(
+                e.profiles()
+                    .get(pid)
+                    .and_then(specter_core::Profile::pre_fire_burst)
+                    .is_some_and(|pre| pre.opened.is_some()),
+                "{kind:?}: the file's appearance opens its Seed's window",
             );
             let _ = e.cancel_all_in_flight_probes();
         }

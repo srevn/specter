@@ -865,24 +865,24 @@ impl Engine {
     /// The sensor dropped notes over `scope` (inotify's `IN_Q_OVERFLOW`), and a watch's departure
     /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
     /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
-    /// takes its route ([`Self::on_watch_response`]). Every Profile in scope is reseeded, so its
-    /// post-probe Seed-Ok (`dispatch_pre_fire_read`) re-establishes baseline against disk reality
-    /// and runs drift detection. Active-mode drift (`baseline.hash() != current.hash()`) fires once
-    /// for every SubtreeRoot Sub on the Profile that has fired, then rebases.
+    /// takes its route ([`Self::on_watch_response`]). No Profile in scope stands on its view after
+    /// it: a draining burst is owed the whole subtree, and every other is reseeded, so a whole read
+    /// re-establishes its baseline against the disk and runs drift detection. Active-mode drift
+    /// (`baseline.hash() != current.hash()`) fires once for every SubtreeRoot Sub on the Profile
+    /// that has fired, then rebases.
     ///
     /// # Per-Profile dispatch
     ///
-    /// Each in-scope Profile is reseeded according to its current state:
-    ///
-    /// - **`Idle`** — direct [`Engine::start_seed_burst`]. The Profile's `current` is preserved as
-    ///   the seed probe's `baseline_subtree` for mtime-skip; the response (`dispatch_pre_fire_read`)
-    ///   rebases or fires-on-drift.
-    /// - **`Active(_)`** — abandon the in-flight burst via [`Engine::finish_burst_to_idle`] (which
-    ///   cancels any pending probe and runs the Draining-sweep reconfirm cascade), then start a fresh
-    ///   seed burst. What the Standard burst was told and owes is discarded — the seed re-baselines
-    ///   against the post-overflow tree, which strictly dominates whatever the Standard burst was
-    ///   tracking. `reap_pending` Profiles reaped inside `finish_burst_to_idle` skip the seed (no
-    ///   Profile to seed).
+    /// - **`Idle`** — [`Engine::start_seed_burst`], whose read at its birth is the whole subtree;
+    ///   its answer rebases or fires on drift.
+    /// - **`Active(_)`, draining** — kept: it has concluded, and holds its fire back until its
+    ///   covered descendants settle. The overflow owes it the whole subtree
+    ///   ([`Engine::owe_whole_subtree`]), so the closing read its release takes is a whole read.
+    /// - **`Active(_)`, any other** — its walk in flight disarmed, the burst is finished
+    ///   ([`Engine::finish_burst_to_idle`], whose sweep may release a draining ancestor) and a Seed
+    ///   started over it: what the burst was told and owes is discarded, and the Seed's whole read
+    ///   reads the post-overflow tree. `reap_pending` Profiles reaped inside `finish_burst_to_idle`
+    ///   skip the seed (no Profile to seed).
     /// - **`Pending(_)`** — the anchor doesn't yet exist and the Profile holds no baseline to
     ///   drift-test, so there is nothing to re-Seed; instead the descent re-probes via
     ///   [`Engine::on_descent_event`]. A disarmed descent (awaiting an `IN_CREATE` for the next path
@@ -920,20 +920,21 @@ impl Engine {
         // its entry.
         let bound: Vec<ResourceId> = self.tree.bound().filter(|&r| in_scope(r)).collect();
 
-        // Snapshot the in-scope ProfileId set BEFORE any mutation. The loop below transitions
-        // Profiles through Idle and re-into Active(Seed); a fresh `iter()` mid-loop would observe
-        // the partial transitions and could double-handle a Profile.
+        // The in-scope Profiles, taken before any mutation: the reseed below moves Profiles through
+        // Idle and back into a Seed, and a fresh `iter()` mid-loop would see them half moved.
         //
-        // Exclude the snapshot-time `Draining` Profiles. A `Draining` Profile holds a verified-stable
-        // `current` plus a descendant-driven, deadline-bounded reconfirm; a Seed re-walk is no
-        // fresher (it mtime-skips against that same `current`) and tearing it down to a Seed discards
-        // both the verified snapshot and the "ancestor fires once after the gating descendant
-        // settles" relationship. The exclusion has to be at snapshot time, not an iteration-time
-        // phase guard on the Active arm: a prior iteration's `finish_burst_to_idle` Draining sweep
-        // can release an in-scope Draining ancestor to `Batching`, on a timer already due, before
-        // the loop reaches it, so by iteration time it is no longer Draining and the guard would
-        // never fire. Removing it from the snapshot also keeps that release: the loop never reseeds
-        // the ancestor over the read its due timer takes.
+        // A draining burst is kept, not reseeded: it has concluded, and a Seed over it would discard
+        // the fire it holds back until its covered descendants settle. Its closing read is coming,
+        // and is owed the whole subtree. The two sets part here, not by a phase guard in the loop:
+        // a prior iteration's `finish_burst_to_idle` sweep can release a draining ancestor to
+        // `Batching`, on a timer already due, before the loop reaches it, and the loop would then
+        // reseed it over the read that timer takes.
+        let draining: SmallVec<[ProfileId; 2]> = self
+            .profiles
+            .iter()
+            .filter(|(_, p)| in_scope(p.resource()) && p.state().is_draining())
+            .map(|(pid, _)| pid)
+            .collect();
         let profiles_to_reseed: SmallVec<[ProfileId; 8]> = self
             .profiles
             .iter()
@@ -943,6 +944,9 @@ impl Engine {
 
         for r in bound {
             reask_watch(&mut self.tree, r, out);
+        }
+        for pid in draining {
+            self.owe_whole_subtree(pid);
         }
         for pid in profiles_to_reseed {
             // The Profile may have been reaped between snapshot and this iteration via a prior

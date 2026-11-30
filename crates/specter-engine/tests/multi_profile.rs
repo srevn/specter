@@ -9,9 +9,10 @@
 use specter_core::testkit::{dir_snap, empty_program, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ClassSet, EffectCompletion, EffectScope, EntryKind,
-    FsEvent, Input, OverflowScope, PostFirePhase, PreFirePhase, ProbeOp, ProbeOutcome,
-    ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
+    FsEvent, Input, OverflowScope, Owed, PostFirePhase, PreFirePhase, ProbeOp, ProbeOutcome,
+    ProbeRequest, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ProofObligation,
+    ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan,
+    WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -821,7 +822,9 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
 
 /// Fixture for the sensor-overflow × Draining-ancestor scenarios. A recursive parent Profile `A` at
 /// `/src` is parked in `Draining`, gated by its covered child Profile `D` at `/src/child` which is
-/// mid-Standard-burst (its Verify probe still in flight).
+/// mid-Standard-burst (its Verify probe still in flight). `A`'s mask speaks for its whole subtree,
+/// so its closing reads read the chains of what it was told, not the whole subtree, until it owes
+/// that.
 struct DrainingFixture {
     e: Engine,
     src: ResourceId,
@@ -881,7 +884,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
             SETTLE,
             empty_program(),
             EffectScope::SubtreeRoot,
-            NO_EVENTS,
+            DEFAULT_EVENTS,
         )),
         now,
     );
@@ -904,8 +907,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     );
 
     // Child Standard burst from its own anchor `child_dir`; parent Standard burst from its own anchor
-    // `src`. A NO_EVENTS Profile only bursts from an event at its own anchor, so the two events stay
-    // isolated. The Seed drives pushed the clock past `now`; rebase the Standard timeline past them.
+    // `src`. The Seed drives pushed the clock past `now`; rebase the Standard timeline past them.
     let t1 = parent_seed_done + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: child_dir, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
@@ -939,7 +941,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
 }
 
 #[test]
-fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
+fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtree() {
     // Overflow-with-Draining-ancestor regression. A Global sensor overflow lands while `A` is
     // `Draining` and its covered child `D` is mid-burst, with `D` iterating before `A`. The overflow
     // loop processes `D` first: `finish_burst_to_idle(D)`'s Draining sweep releases `A` to
@@ -947,13 +949,21 @@ fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
     // reaches `A` (now `Batching`, so an iteration-time phase guard never sees `Draining`), tears
     // it down, and reseeds it — discarding `A`'s verified-stable `current` and the descendant-driven
     // reconfirm. The snapshot-time exclusion removes `A` from the loop entirely, so its due timer
-    // takes the single reconfirm read.
+    // takes the single reconfirm read — and the overflow, which put `A`'s view in doubt, owes that
+    // read the whole subtree.
     let DrainingFixture { mut e, pid_parent, pid_child, parked_at, .. } =
         draining_parent_gated_by_child();
 
     assert!(
         e.profiles().get(pid_parent).unwrap().current().is_some(),
         "fixture: Draining ancestor holds a verified-stable `current`",
+    );
+    assert!(
+        e.profiles()
+            .get(pid_parent)
+            .and_then(specter_core::Profile::pre_fire_burst)
+            .is_some_and(|pre| matches!(pre.owed, Owed::Paths(_))),
+        "fixture: before the overflow, the ancestor's reconfirm owes the chains it was told",
     );
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
@@ -974,8 +984,13 @@ fn global_overflow_excludes_draining_ancestor_keeps_reconfirm() {
         "exactly one probe op for the Draining ancestor (≤1-per-owner)",
     );
     assert!(
-        matches!(parent_ops[0], ProbeOp::Probe { .. }),
-        "the single ancestor op is the reconfirm Probe, not a Cancel",
+        matches!(
+            parent_ops[0],
+            ProbeOp::Probe {
+                request: ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. }
+            }
+        ),
+        "the single ancestor op is the reconfirm Probe, reading the whole subtree",
     );
 
     // DISCRIMINATOR. Post-fix `A` stays on the descendant-driven Standard reconfirm the sweep armed.

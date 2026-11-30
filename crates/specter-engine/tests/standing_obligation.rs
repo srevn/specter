@@ -10,9 +10,9 @@ use specter_core::testkit::{
     denied, dir_snap, dir_snap_nested, empty_program, first_attached_sub, leaf, proven,
 };
 use specter_core::{
-    ClassSet, Diagnostic, EffectScope, EntryKind, FsEvent, Input, ProbeOp, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProfileState, ProofAuthority, ProofObligation, ResourceKind,
-    ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+    ClassSet, Diagnostic, EffectScope, EntryKind, FsEvent, Input, OverflowScope, ProbeOp,
+    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileState, ProofAuthority, ProofObligation,
+    ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{Verify, anchor_dir, conclude_with, drain_due, pid_of, seed_to_idle};
@@ -187,4 +187,61 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
         !fire_out.effects().is_empty(),
         "the originally-witnessed change fires once the obstruction heals",
     );
+}
+
+/// Evidence an abandoned burst parked testifies to a change no run answered: the Seed born over it —
+/// here an overflow's reseed — is asked for quiet by it, so a Sub that never fired is owed its first
+/// fire, where a Seed nothing asked for quiet would pin the change silently.
+#[test]
+fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
+    let mut e = Engine::new();
+    let r = anchor_dir(&mut e, "src");
+    let file_a = e.tree_mut().ensure_child(r, "a", ResourceRole::User).expect("test live parent");
+    e.tree_mut().set_kind(file_a, ResourceKind::File);
+
+    let now = Instant::now();
+    let snap = dir_snap(&[("a", EntryKind::File, 1)]);
+    let req = SubAttachRequest::for_anchor(
+        CompactString::new("test"),
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        MAX_SETTLE,
+        SETTLE,
+        empty_program(),
+        EffectScope::SubtreeRoot,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
+    );
+    let out = e.step(Input::AttachSub(req), now);
+    let pid = pid_of(&e, first_attached_sub(&out).expect("attach succeeded"));
+    let seed_done = seed_to_idle(&mut e, pid, &snap, now);
+
+    // A change at `a`, whose every read meets a directory it may not read, abandons at its deadline
+    // and parks what it was told.
+    let t0 = seed_done + Duration::from_millis(10);
+    let _ =
+        e.step(Input::FsEvent { resource: file_a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
+    let locked: Arc<Path> = Arc::from(Path::new("/src/locked"));
+    let undischarged = || ProbeOutcome::SubtreeProven {
+        snapshot: dir_snap_nested(&[("a", leaf(EntryKind::File, 1)), ("locked", denied(3))]),
+        authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&locked)])),
+    };
+    let t1 = t0 + MAX_SETTLE + Duration::from_secs(1);
+    let _ = drain_due(&mut e, t1);
+    let corr = e.pending_probe_for(pid).expect("the deadline's closing read in flight");
+    let _ = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation: corr,
+            outcome: undischarged(),
+        }),
+        t1,
+    );
+    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "abandoned");
+
+    // An overflow reseeds the Profile over what was parked: the Seed concludes on its second read,
+    // and owes the Sub that never fired its first fire.
+    let t2 = t1 + Duration::from_secs(1);
+    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&snap)), t2);
+    assert_eq!(out.effects().len(), 1, "the parked evidence owes the never-fired Sub its fire");
 }

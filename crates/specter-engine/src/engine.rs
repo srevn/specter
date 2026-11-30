@@ -426,16 +426,12 @@ impl Engine {
     /// 2. Install the anchor claim ([`Self::install_anchor_claim`]) and the watch-root parent claim
     ///    ([`Self::install_watch_root_parent_claim`] — a recovery descent's outlived the loss, so
     ///    that install adds nothing).
-    /// 3. Start the Seed burst, selected by `witness`. `Cold` opens the cold arm (`Verifying` at
-    ///    construction). `Appeared` is drained into its two readers, one per kind of reaction: every
-    ///    template on the Profile closes its enumeration ([`Self::prefix_appeared`]), and the
-    ///    appearance is the trigger, noted as what it is at the anchor — a directory's listing moved,
-    ///    a file changed — so the Seed opens `Batching`-first and a firing Sub's stable verdict owes
-    ///    the first fire. The trigger's only job is opening the Seed's window, which
-    ///    `seed_owes_first_fire` reads — every Seed reads the anchor whole regardless. The settle
-    ///    window debounces only what the anchor's own watch delivers — a file's writes, a directory's
-    ///    direct entries; below a directory nothing is watched until the first read's commit binds
-    ///    it.
+    /// 3. Start the Seed burst, which reads the anchor whole at its birth
+    ///    ([`Self::start_seed_burst`]). `Appeared` is drained into its two readers, one per kind of
+    ///    reaction: every template on the Profile closes its enumeration ([`Self::prefix_appeared`]),
+    ///    and the appearance is the Seed's trigger, noted as what it is at the anchor — a directory's
+    ///    listing moved, a file changed — so its window opens and a firing Sub's stable verdict owes
+    ///    the first fire. `Cold` tells the Seed nothing.
     ///
     /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
     /// — around this call.

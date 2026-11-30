@@ -320,7 +320,8 @@ pub struct PreFireBurst {
     pub named: Named,
     /// What every closing read of this burst reads beyond [`Self::named`]: all its walks covered,
     /// what a commit showed that no event announced, what an earlier burst parked, and the whole
-    /// subtree where the view it was born over is not to be stood on. It only grows.
+    /// subtree where its view is not to be stood on — none yet, or one in doubt from its birth or
+    /// since an overflow. It only grows.
     pub owed: Owed,
     /// The directories this burst's walks had cause to read and could not, since a closing read last
     /// read all it was sent for: each is named once, as it joins. A look leaves it: it is not sent

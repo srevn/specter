@@ -10,13 +10,13 @@ use specter_core::testkit::{anchor_ok, dir_snap, empty_program, file_leaf};
 use specter_core::{
     ActiveBurst, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, FsEvent, Input,
     ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubAttachRequest, SubtreeScan,
+    SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, complete_effect_to_rebasing, conclude_with,
-    descent_advance, drain_due, fire_standard_once, first_probe_correlation, pre_place_dir,
-    respond_anchor_file, seed_to_idle,
+    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, burst_deadline_id, complete_effect_to_rebasing,
+    conclude_with, descent_advance, drain_due, fire_standard_once, first_probe_correlation,
+    pre_place_dir, respond_anchor_file, seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -147,8 +147,8 @@ fn pending_path_witnessed_appearance_fires() {
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
     // The file appears: the parent STRUCTURE event re-probes; the response finds the segment the
-    // prior probe observed absent — the appearance witness — and materializes the anchor into a
-    // TRIGGERED Seed: Batching-first, no probe until the settle window expires.
+    // prior probe observed absent — the appearance witness — and materializes the anchor into a Seed
+    // told the appearance, whose read leaves with the materialization.
     let t1 = now + Duration::from_millis(50);
     let _ = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -156,16 +156,19 @@ fn pending_path_witnessed_appearance_fires() {
     );
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
-    assert!(
-        e.pending_probe_for(pid).is_none(),
-        "triggered Seed opens Batching-first — no cold walk in flight",
-    );
 
-    // The window's close reads over no view, which reopens it; the read a `settle` on classifies
-    // FreshSeedFire.
-    let Verify { out, at: t2 } =
-        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
-    assert_eq!(out.effects().len(), 1, "the witnessed appearance fires once it settles");
+    // That read is over no view, which reopens the window at its commit; the closing read a `settle`
+    // on, the burst's second, classifies FreshSeedFire.
+    let rested = respond_anchor_file(&mut e, pid, 1, t1);
+    assert!(rested.effects().is_empty(), "a read over no view reopens the window");
+    let t2 = t1 + SETTLE;
+    drain_due(&mut e, t2);
+    let out = respond_anchor_file(&mut e, pid, 1, t2);
+    assert_eq!(
+        out.effects().len(),
+        1,
+        "the witnessed appearance fires on its second read, a settle after its first",
+    );
     assert!(e.subs().get(sid).unwrap().has_fired());
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
@@ -178,6 +181,55 @@ fn pending_path_witnessed_appearance_fires() {
     let anchor = e.profiles().get(pid).unwrap().resource();
     let _ = fire_standard_once(&mut e, sid, anchor, 2, t2 + SETTLE);
     let _ = e.cancel_all_in_flight_probes();
+}
+
+/// The deadline falls while a witnessed appearance's Seed takes its read at its birth: that read is
+/// a closing read, so its answer is the burst's last, and the run it forces inside the window the
+/// appearance opened is the appearance's — forced, and no change the mask could not see.
+#[test]
+fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
+    let mut e = Engine::new();
+    let parent = pre_place_dir(&mut e, &["watch"]);
+    let now = Instant::now();
+    let req = SubAttachRequest::for_anchor(
+        "pending".into(),
+        SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
+        SubtreeScan::builder().build(),
+        MAX_SETTLE,
+        SETTLE,
+        empty_program(),
+        EffectScope::SubtreeRoot,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
+    );
+    let out = e.step(Input::AttachSub(req), now);
+    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
+    let pid = e.subs().get(sid).unwrap().profile();
+    let _ = descent_advance(&mut e, pid, None, now);
+    let _ = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        now,
+    );
+    let _ = descent_advance(&mut e, pid, Some(EntryKind::File), now);
+    let first_read = e.pending_probe_for(pid).expect("the Seed's read leaves with the appearance");
+
+    let at = now + MAX_SETTLE;
+    let deadline = burst_deadline_id(&e, pid);
+    let _ = e.step(
+        Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
+        at,
+    );
+    assert_eq!(e.pending_probe_for(pid), Some(first_read), "the read in flight is kept");
+    let out = respond_anchor_file(&mut e, pid, 1, at);
+    assert_eq!(out.effects().len(), 1, "the first read's answer is the burst's last");
+    assert!(out.effects()[0].forced, "the deadline cut the appearance's window short");
+    assert!(
+        !out.diagnostics.iter().any(|d| matches!(
+            d,
+            Diagnostic::QuiescenceCeilingForcedDespiteChange { .. }
+                | Diagnostic::ChangeOutsideEventMask { .. }
+        )),
+        "the run is the appearance's, not a change the mask could not see",
+    );
 }
 
 /// The W1 wedge, closed: a prefix event that *races* the in-flight descent probe — arriving before
@@ -248,16 +300,19 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
     );
 
     // The repay probe observes the now-present file → the absence→presence pair latches the
-    // appearance witness → TRIGGERED Seed (Batching-first, no cold walk in flight).
+    // appearance witness → a Seed told the appearance, its window opened at its birth.
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
-        e.pending_probe_for(pid).is_none(),
-        "triggered Seed opens Batching-first — the latch preserved the witness through the wedge",
+        e.profiles()
+            .get(pid)
+            .and_then(specter_core::Profile::pre_fire_burst)
+            .is_some_and(|pre| pre.opened.is_some()),
+        "the latch preserved the witness through the wedge",
     );
 
-    // The window's close reads over no view, which reopens it; the read a `settle` on classifies
-    // FreshSeedFire.
+    // Its read at its birth is over no view, which reopens the window; the read a `settle` on
+    // classifies FreshSeedFire.
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert_eq!(
@@ -386,14 +441,13 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     );
 
     // The path re-completes: `a` recreated, then `b` lands. The found-after-absent pair latches the
-    // appearance witness, so the terminus opens a TRIGGERED Seed — Batching-first.
+    // appearance witness, so the terminus opens a Seed told the appearance.
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
-    assert!(e.pending_probe_for(pid).is_none(), "triggered Seed opens Batching-first");
 
-    // The window's close reads over no view, which reopens it; the read a `settle` on classifies
-    // FreshSeedFire.
+    // Its read at its birth is over no view, which reopens the window; the read a `settle` on
+    // classifies FreshSeedFire.
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t1);
     assert_eq!(

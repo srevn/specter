@@ -34,9 +34,10 @@ impl Engine {
     /// **Pairs with [`Self::require_active_post_fire`] / [`Self::require_idle`]** — these three cover
     /// every phase writer with a typed entry precondition. `finish_burst_to_idle` is intentionally
     /// idempotent (handles Idle / Pending as silent no-op) and bypasses the gate, as do the
-    /// single-field writers [`Self::reach_deadline`], [`Self::walked`] and [`Self::unwalked`]: their
-    /// callers — a referenced timer's expiry, a probe response the gate routed — already proved the
-    /// state, so a routing diagnostic there would be spurious; they silently no-op instead.
+    /// single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`], [`Self::walked`]
+    /// and [`Self::unwalked`]: their callers — a referenced timer's expiry, an overflow's snapshot,
+    /// a probe response the gate routed — already proved the state, so a routing diagnostic there
+    /// would be spurious; they silently no-op instead.
     fn require_active_pre_fire(
         &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
     ) -> bool {
@@ -112,54 +113,30 @@ impl Engine {
 
     /// Start a Seed burst: a burst born over a view its reads may not stand on — none yet (an attach,
     /// a recovery) or one an overflow or a template's join has put in doubt — so it owes every
-    /// closing read the whole subtree ([`Owed::Whole`]), whatever its trigger. Its window is opened
-    /// at its birth where something asked it for quiet: a trigger, or evidence an earlier burst
-    /// parked. It is born resting by the rule every burst is ([`PreFireBurst::new`]).
+    /// closing read the whole subtree ([`Owed::Whole`]), and takes the first at its birth: silence
+    /// before that read proves nothing, so a `settle` spent waiting for it is a wait no reader needs.
+    /// It is born resting by the rule every burst is ([`PreFireBurst::new`]), and the read goes over
+    /// that rest, as a reached deadline's does. Its window opens at its birth where something asked
+    /// it for quiet — a trigger, or evidence an earlier burst parked — and nothing about its reads
+    /// forks on that.
     ///
-    /// The `trigger` discriminator is **load-bearing for the first read**: the cold path (`trigger =
-    /// None`) reads at once; the triggered path (`trigger = Some(_)`) rests as a
-    /// [`Self::start_standard_burst`] does — a look at once where its trigger is a listing's, and a
-    /// look over no view reads the whole subtree ([`pre_fire_walk`]); its window's close otherwise.
+    /// - **`None`** — the engine decided the Seed, with no kernel signal behind it. Nothing asks it
+    ///   for quiet unless an earlier burst parked evidence, so its first fully read answer meets
+    ///   the window closed, and a Profile that never fired pins on it silently
+    ///   (`seed_owes_first_fire`).
+    /// - **`Some(noted)`** — kernel activity stands behind it: an event reached a Profile at rest
+    ///   with no baseline, or its anchor was seen appearing ([`Self::seed_at_anchor`]). The first
+    ///   read covers the trigger, so what it shows under it is announced; the window, open from the
+    ///   birth, holds the conclusion for a closing read a `settle` on, and owes
+    ///   `seed_owes_first_fire` the fire it witnesses.
     ///
-    /// - **`None` ⇔ cold** (no witnessed kernel activity). The Seed was decided by the engine — a
-    ///   fresh attach, an *unwitnessed* descent terminus, or an overflow re-seed — with no kernel
-    ///   signal vouching for a change. Nothing asked the burst for quiet unless an earlier burst
-    ///   parked evidence, so on a fresh Profile `seed_owes_first_fire` projects to `false` ⇒ the
-    ///   first fully read answer pins the baseline silently, and a `settle` spent before that read
-    ///   would amortise nothing: the cold path sends its closing read at once, over its first rest,
-    ///   as a reached deadline does.
-    /// - **`Some(noted)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed:
-    ///   a driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the post-recovery
-    ///   isolated change reached via the `Abandon` ceiling terminal), or an anchor went live under
-    ///   an observed appearance of its own — a discovery mint classified as one, or a descent whose
-    ///   witnessed-activity latch was set (`seed_at_anchor` notes the appearance at the anchor).
-    ///   The trigger is named, and its window, opened, owes `seed_owes_first_fire` the fire it
-    ///   witnesses.
+    /// Its deadline bounds that window and a first read that runs past `max_settle` (slow disk, NFS)
+    /// alike: reached while the first read is in flight, its answer is the burst's last, and a run
+    /// it forces inside the window a trigger opened is narrated as the event's, not as a change the
+    /// mask could not see.
     ///
-    /// **The deadline arms in both arms**: it bounds a triggered Seed's window and a cold walk that
-    /// runs past `max_settle` (slow disk, NFS) alike — reached while that walk is in flight, its
-    /// answer is the burst's last.
-    ///
-    /// **An event during the cold walk** is noted ([`Self::note`]): the walk is kept, and its answer
-    /// meets the window the event opened, so the burst rests until that window closes and reads
-    /// again.
-    ///
-    /// **Callers.** Three unconditionally-cold sites, one witness-selected site, one
-    /// unconditionally-triggered site:
-    /// - `on_sensor_overflow` Idle path — reseed every Profile in the overflow scope (cold).
-    /// - `on_sensor_overflow` Active path — after `finish_burst_to_idle` flushes the in-flight burst
-    ///   (cold).
-    /// - `attach_sub_inner`'s template join-reseed — a discovery template joining an Idle discovery
-    ///   Profile drives one fresh certified walk (cold; the joiner's mints enter by its own miss,
-    ///   never by this burst's intent).
-    /// - [`Self::seed_at_anchor`] — the tail every anchor that goes live runs (a fresh attach whose
-    ///   anchor is on disk, a descent's terminus), selected by its [`crate::engine::SeedWitness`]:
-    ///   an observed appearance of the anchor — a discovery mint classified as one, a descent whose
-    ///   latch is set — is the trigger; every other anchor seeds cold.
-    /// - `drive_burst`'s Idle + `!baseline_is_some()` branch — unconditionally triggered.
-    ///
-    /// `EffectComplete::Ok` does NOT call this helper; post-Effect rebase routes through
-    /// `transition_to_rebasing`.
+    /// An event during a read is noted ([`Self::note`]): the read is kept, and its answer meets the
+    /// window the event opened, so the burst rests until that window closes and reads again.
     pub(crate) fn start_seed_burst(
         &mut self, profile_id: ProfileId, trigger: Option<Noted>, now: Instant,
         out: &mut StepOutput,
@@ -202,13 +179,12 @@ impl Engine {
             .profiles
             .get_mut(profile_id)
             .map_or_else(Owed::default, Profile::take_standing_obligation);
-        let opened = (trigger.is_some() || !parked.is_empty())
-            .then_some(Opened { at: now, by: Unsettled::Event });
-        let cold = trigger.is_none();
         let mut named = Named::default();
         if let Some(trigger) = trigger {
             named.note(trigger);
         }
+        let opened = (!named.is_empty() || !parked.is_empty())
+            .then_some(Opened { at: now, by: Unsettled::Event });
 
         self.profiles.transition_state(
             profile_id,
@@ -230,11 +206,8 @@ impl Engine {
             ),
         );
 
-        // A cold Seed's closing read goes at once, over the rest it was born to, whose timer drops
-        // unread.
-        if cold {
-            self.transition_to_verifying(profile_id, Reach::Close, now, out);
-        }
+        // Its closing read goes at once, over the rest it was born to, whose timer drops unread.
+        self.transition_to_verifying(profile_id, Reach::Close, now, out);
     }
 
     /// Start a Standard burst: its window opened at `now` by what `trigger` says, which it is told,
@@ -431,6 +404,14 @@ impl Engine {
     pub(crate) fn reach_deadline(&mut self, profile_id: ProfileId) {
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
             pre.deadline = Deadline::Reached;
+        }
+    }
+
+    /// The burst may no longer stand on its view: every later closing read of it reads the whole
+    /// subtree ([`Owed::Whole`]). Field write only — the caller decides when that read is taken.
+    pub(crate) fn owe_whole_subtree(&mut self, profile_id: ProfileId) {
+        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
+            pre.owed = Owed::Whole;
         }
     }
 

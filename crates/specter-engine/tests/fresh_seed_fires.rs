@@ -52,11 +52,11 @@ fn dir_snap_sized_file(name: &str, inode: u64, size: u64) -> Arc<DirSnapshot> {
 }
 
 /// Deliver one Seed probe response for `pid`: if the burst is in Batching, expire its own settle
-/// timer to advance Batching → Verifying (emits the Seed probe); if already in cold-arm Verifying,
-/// deliver the response directly. Returns the response `StepOutput`.
+/// timer to advance Batching → Verifying (emits the Seed probe); if already in Verifying, deliver
+/// the response directly. Returns the response `StepOutput`.
 fn seed_cycle(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant) -> StepOutput {
-    // Cold-arm Verifying-first: the first Seed read is answered directly to the construct-armed slot
-    // — no Batching to expire. A Batching re-entry (e.g. after a `QuiescenceVerdict::Retry`) needs
+    // A Seed reads at its birth: its first read is answered directly to the construct-armed slot —
+    // no Batching to expire. A Batching re-entry (e.g. after a `QuiescenceVerdict::Retry`) needs
     // the settle-timer expiry to advance back to Verifying.
     if !matches!(
         e.profiles().get(pid).unwrap().state(),
@@ -380,10 +380,11 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
         matches!(
             e.profiles().get(pid).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                if matches!(pre.phase, PreFirePhase::Batching { .. })
+                if matches!(pre.phase, PreFirePhase::Verifying { .. })
                     && pre.intent == BurstIntent::Seed
         ),
-        "the single event re-opened a fresh Seed burst (Idle + !baseline → start_seed_burst)",
+        "the single event re-opened a fresh Seed burst, reading at its birth (Idle + !baseline → \
+         start_seed_burst)",
     );
 
     // The Seed's first read is over no view, which reopens its window; the read a `settle` on fires.
