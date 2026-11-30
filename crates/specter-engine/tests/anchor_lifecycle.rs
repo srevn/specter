@@ -522,21 +522,11 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
         "descendant-LCA Vanished re-enters descent rather than parking a dead watch",
     );
 
-    // The descent probe shows the anchor alive: re-materialize -> triggered Seed -> the rm's
-    // change fires once settled.
+    // The descent probe shows the anchor alive: re-materialize -> triggered Seed, a look at once
+    // and its closing read a settle on -> the rm's change fires once settled.
     let out = descent_advance(&mut e, pid, Some(EntryKind::Dir), t2);
     assert!(out.effects().is_empty());
-    let t3 = t2 + SETTLE * 2;
-    drain_due(&mut e, t3);
-    let corr = e.pending_probe_for(pid).expect("Seed verify in flight");
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(dir_snap(&[])),
-        }),
-        t3,
-    );
+    let Verify { out, .. } = conclude_with(&mut e, pid, || proven(dir_snap(&[])), t2);
     assert_eq!(
         out.effects().len(),
         1,

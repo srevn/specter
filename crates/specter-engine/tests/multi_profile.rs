@@ -6,7 +6,7 @@
 //! when no covered descendant remains in an Active Standard burst, robust under mid-burst topology
 //! moves (interpose / reap) and across a fire-tail residual restart.
 
-use specter_core::testkit::{dir_snap, empty_program};
+use specter_core::testkit::{dir_snap, empty_program, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, BurstIntent, ClassSet, EffectCompletion, EffectScope, EntryKind,
     FsEvent, Input, OverflowScope, PostFirePhase, PreFirePhase, ProbeOp, ProbeOutcome,
@@ -15,8 +15,8 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, drain_due, rebase_post_fire_to_idle,
-    reconfirm_probed, seed_to_idle, step_reconfirm, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, drain_due,
+    rebase_post_fire_to_idle, reconfirm_probed, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -341,10 +341,12 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     let child = attach(&mut e, "child", foo);
     let child_seeded = seed_to_idle(&mut e, child, &dir_snap(&[]), parent_seeded);
 
-    // One change at `foo` opens both bursts; the parent's read concludes while the child's is in
-    // flight, so the gate holds the parent in `Draining`.
+    // One change at `foo` opens both bursts, each with a look at once; the parent's closing read
+    // concludes while the child's look is in flight, so the gate holds the parent in `Draining`.
     let opened = child_seeded + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) }, opened);
+    drain_due(&mut e, opened);
+    let _ = answer_walk(&mut e, parent, proven(dir_snap(&[])), opened);
     drain_due(&mut e, opened + SETTLE * 2);
     let _ = verify(&mut e, parent, &dir_snap(&[]), opened + SETTLE * 2);
     assert!(

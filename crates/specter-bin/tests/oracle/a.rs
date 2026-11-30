@@ -77,8 +77,8 @@ fn a05_a_directory_created_and_filled_past_settle() {
     creates(w(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
         "
         4 idle
-        9002 #1 forced held {d/{f01..f30=1}} diff c:[d,d/f01..d/f30]
-        9304 idle
+        8004 #1 held {d/{f01..f30=1}} diff c:[d,d/f01..d/f30]
+        8306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -89,16 +89,16 @@ fn a06_a_file_created_and_filled_structure_only() {
     created_and_filled(STRUCTURE).run().pins(
         "
         4 idle
-        8014 #1 held {newfile.bin=30} diff c:[newfile.bin]
-        8316 idle
+        8016 #1 held {newfile.bin=30} diff c:[newfile.bin]
+        8318 idle
         end: idle; view = disk; reference = disk
         ",
     );
 }
 
-/// A6, E13: ten bytes a file, from 1100. `d/` is the view from the 2002 read, so each file made in
-/// it is heard: the window closes at 7900, whose read shows the files for the first time, and the
-/// read a `settle` on concludes.
+/// A6, E13: ten bytes a file, from 1100. `d/` is the view from the look at 1000, so each file made
+/// in it is heard and read by a look as it lands: the last's commit, at 6902, reopens the window,
+/// and the read a `settle` on concludes.
 #[test]
 fn a06_a_directory_created_and_filled_structure_only() {
     w(STRUCTURE)
@@ -109,8 +109,8 @@ fn a06_a_directory_created_and_filled_structure_only() {
         .pins(
             "
             4 idle
-            8904 #1 held {d/{f00..f29=10}} diff c:[d,d/f00..d/f29]
-            9206 idle
+            7904 #1 held {d/{f00..f29=10}} diff c:[d,d/f00..d/f29]
+            8206 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -126,8 +126,8 @@ fn a07_a_temporary_filled_and_renamed_over_its_target() {
         .pins(
             "
             4 idle
-            3004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
-            3306 idle
+            2004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            2306 idle
             10802 #2 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
             11104 idle
             end: idle; view = disk; reference = disk
@@ -153,8 +153,8 @@ fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
         4 idle
         2002 #1 held {.target.tmp=6 target.txt=10} view {target.txt=10} diff ∅
         2304 idle
-        8804 #2 held {target.txt=30} diff c:[target.txt] d:[target.txt]
-        9106 idle
+        7804 #2 held {target.txt=30} diff c:[target.txt] d:[target.txt]
+        8106 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -188,13 +188,13 @@ fn a08_an_entry_outside_the_scope_the_last_run_failed() {
         .pins(
             "
             4 idle
-            3004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
-            3306 idle
-            5806 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
+            2004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            2306 idle
+            4806 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
             target.txt=10} diff ∅
-            6108 idle
-            12608 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
-            12910 idle
+            5108 idle
+            10608 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
+            10910 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -246,15 +246,15 @@ fn a10_an_append_inside_the_verifying_walk() {
         );
 }
 
-/// The walk sent at 2000 reads `b` and is kept: its answer shows `a` and `b` for the first time,
-/// and the read a `settle` after it concludes.
+/// `b` lands at 2001, a millisecond before the window's close: its event rests the burst for a look
+/// at once, whose answer shows `b` for the first time, and the read a `settle` after it concludes.
 #[test]
-fn a10_a_create_inside_the_verifying_walk_structure_only() {
+fn a10_a_create_just_before_the_close_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
         "
         4 idle
-        3004 #1 held {a=1 b=1} diff c:[a,b]
-        3306 idle
+        3005 #1 held {a=1 b=1} diff c:[a,b]
+        3307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -266,8 +266,8 @@ fn a11_a_single_create_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/x", 1)).run().pins(
         "
         4 idle
-        3004 #1 held {x=1} diff c:[x]
-        3306 idle
+        2004 #1 held {x=1} diff c:[x]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );

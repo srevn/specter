@@ -6,12 +6,17 @@ use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, ContribKey, Deadline,
     Diagnostic, DirSnapshot, Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase,
     PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation,
-    ReapTrigger, Reopened, ResourceId, ResourceKind, Run, StepOutput, TimerId, TimerKind, Tree,
-    Unsettled,
+    Reach, ReapTrigger, Reopened, ResourceId, Run, StepOutput, TimerId, TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+
+/// How many times what a look cost the burst rests before its next look. A rest of `k` times the
+/// last look's cost holds a burst's looks to `1 / (1 + k)` of one worker whatever a look costs; a
+/// ceiling on the rest would shorten it exactly where a look is long against `settle`, which is where
+/// that share would then be lost.
+const LOOK_REST: u32 = 20;
 
 impl Engine {
     /// Precondition gate for the Active(PreFire(_)) burst helpers. Returns `true` iff `profile_id`
@@ -109,19 +114,20 @@ impl Engine {
     /// a recovery) or one an overflow or a template's join has put in doubt — so it owes every
     /// closing read the whole subtree ([`Owed::Whole`]), whatever its trigger. Its window is opened
     /// at its birth where something asked it for quiet: a trigger, or evidence an earlier burst
-    /// parked.
+    /// parked. It is born resting by the rule every burst is ([`PreFireBurst::new`]).
     ///
-    /// The `trigger` discriminator is **load-bearing for phase choice**: the cold path (`trigger =
-    /// None`) reads at once (`Verifying`-at-construction); the triggered path (`trigger = Some(_)`)
-    /// opens in `Batching`, its window opened by the trigger, exactly like
-    /// [`Self::start_standard_burst`].
+    /// The `trigger` discriminator is **load-bearing for the first read**: the cold path (`trigger =
+    /// None`) reads at once; the triggered path (`trigger = Some(_)`) rests as a
+    /// [`Self::start_standard_burst`] does — a look at once where its trigger is a listing's, and a
+    /// look over no view reads the whole subtree ([`pre_fire_walk`]); its window's close otherwise.
     ///
     /// - **`None` ⇔ cold** (no witnessed kernel activity). The Seed was decided by the engine — a
     ///   fresh attach, an *unwitnessed* descent terminus, or an overflow re-seed — with no kernel
     ///   signal vouching for a change. Nothing asked the burst for quiet unless an earlier burst
     ///   parked evidence, so on a fresh Profile `seed_owes_first_fire` projects to `false` ⇒ the
     ///   first fully read answer pins the baseline silently, and a `settle` spent before that read
-    ///   would amortise nothing: the cold path reads at once.
+    ///   would amortise nothing: the cold path sends its closing read at once, over its first rest,
+    ///   as a reached deadline does.
     /// - **`Some(noted)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed:
     ///   a driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the post-recovery
     ///   isolated change reached via the `Abandon` ceiling terminal), or an anchor went live under
@@ -178,7 +184,6 @@ impl Engine {
         else {
             return;
         };
-        let resource = p.resource();
         let max_settle = p.max_settle();
         // Birth consult, on the borrow already in hand: a Seed burst born under a live `absorb`
         // window freezes the fold latch. A would-be first-fire / recovery-drift fire then folds; a
@@ -186,11 +191,6 @@ impl Engine {
         // first genuinely fireable burst.
         let fold_latched = p.absorb_window_live(now);
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
-
-        // The cold path's emission lives *after* state install (the emission choke reads the
-        // correlation back off the armed slot); this flag captures the path choice before the match
-        // moves `trigger` into the Batching arm.
-        let emit_cold_walk = trigger.is_none();
 
         // Every pre-fire burst birth begins from the drained standing obligation — a semantic feature
         // on the Seed path, not defensive padding: what was parked testifies to witnessed-but-unfired
@@ -204,49 +204,25 @@ impl Engine {
             .map_or_else(Owed::default, Profile::take_standing_obligation);
         let opened = (trigger.is_some() || !parked.is_empty())
             .then_some(Opened { at: now, by: Unsettled::Event });
-
+        let cold = trigger.is_none();
         let mut named = Named::default();
-        let phase = match trigger {
-            None => {
-                // Cold attach / reseed: the `Verifying` slot is construct-armed inside the phase
-                // variant. I5 holds by representability: no prior phase means no slot could hold a
-                // competing correlation. A Seed owes the whole subtree, read at its anchor.
-                debug_assert!(
-                    self.pending_probe_for(profile_id).is_none(),
-                    "I5: cold-Seed start with a probe already in flight \
-                     for profile {profile_id:?}"
-                );
-                let correlation = self.mint_probe_correlation();
-                PreFirePhase::Verifying {
-                    slot: ProbeSlot::armed(correlation),
-                    target: resource,
-                    covers: Named::default(),
-                    obligation: ProofObligation::WholeSubtree,
-                    sent: now,
-                }
-            }
-            Some(trigger) => {
-                // Triggered re-Seed: Batching-first, its window opened by the trigger at `now`, the
-                // trigger named. Shape mirrors `start_standard_burst` exactly.
-                named.note(trigger);
-                PreFirePhase::Batching {
-                    timer: self.timers.schedule(now + settle, profile_id, TimerKind::Settle),
-                }
-            }
-        };
+        if let Some(trigger) = trigger {
+            named.note(trigger);
+        }
 
         self.profiles.transition_state(
             profile_id,
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     deadline,
-                    phase,
                     BurstIntent::Seed,
                     named,
                     Owed::Whole,
                     opened,
                     now,
                     fold_latched,
+                    settle,
+                    |at| self.timers.schedule(at, profile_id, TimerKind::Settle),
                 ))),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
                 // `mark_active_for_reap`.
@@ -254,18 +230,18 @@ impl Engine {
             ),
         );
 
-        // Cold-path emission AFTER state install. The choke (`emit_owner_probe →
-        // probe_emission_request`) resolves the owner's state, reads the correlation back off the
-        // armed `Verifying` slot, and ships the wire the phase holds. Triggered Seeds do NOT emit
-        // here — their window's close is their read.
-        if emit_cold_walk {
-            self.emit_owner_probe(profile_id, out);
+        // A cold Seed's closing read goes at once, over the rest it was born to, whose timer drops
+        // unread.
+        if cold {
+            self.transition_to_verifying(profile_id, Reach::Close, now, out);
         }
     }
 
     /// Start a Standard burst: its window opened at `now` by what `trigger` says, which it is told,
-    /// a timer armed at its close, and its deadline. No Probe — that is taken when the window closes.
-    /// No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh query
+    /// its deadline, and its first rest ([`PreFireBurst::new`]): a look at once where the trigger
+    /// is a listing's or a departure, its window's close otherwise. No walk is sent here: a look
+    /// starts by its timer, popped after the drain that named it, so it covers every listing that
+    /// drain named. No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh query
     /// ([`crate::coverage::has_active_standard_descendant`]) over the live tree, so a burst start
     /// contributes nothing to maintain.
     pub(crate) fn start_standard_burst(
@@ -284,8 +260,6 @@ impl Engine {
         // Birth consult, on the borrow already in hand: a Standard burst born under a live `absorb`
         // window freezes the fold latch, so its eventual fire folds into the baseline instead.
         let fold_latched = p.absorb_window_live(now);
-
-        let timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Every pre-fire burst birth begins from the drained standing obligation: what a prior
@@ -303,15 +277,14 @@ impl Engine {
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     deadline,
-                    // Standard bursts are Batching-first; no probe is in flight at construction, so
-                    // the variant carries no target. The window's close takes the read.
-                    PreFirePhase::Batching { timer },
                     BurstIntent::Standard,
                     named,
                     owed,
                     Some(Opened { at: now, by: Unsettled::Event }),
                     now,
                     fold_latched,
+                    settle,
+                    |at| self.timers.schedule(at, profile_id, TimerKind::Settle),
                 ))),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
                 // `mark_active_for_reap`.
@@ -323,14 +296,18 @@ impl Engine {
     /// `noted` was said in a pre-fire burst — by an event, a bind's finding, or a walk that found
     /// its root gone. The burst is told it, and the window opens at `now`, by an event, which breaks
     /// the surprise streak: the kernel spoke. A walk in flight is kept, and its answer meets the
-    /// window open. A burst in `Batching` keeps its timer, which re-arms at its pop where the
-    /// window's close moved; one in `Draining` rests again ([`Self::transition_to_batching`]).
+    /// window open. A burst resting for its close rests again where a look now comes first, and one
+    /// in `Draining` rests again ([`Self::transition_to_batching`]); otherwise a resting burst keeps
+    /// its timer, which re-arms at its pop where the window's close moved.
     pub(crate) fn note(
         &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::Note, out) {
             return;
         }
+        let Some(settle) = self.settle_floor(profile_id) else {
+            return;
+        };
         let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
         else {
             return;
@@ -338,16 +315,24 @@ impl Engine {
         pre.named.note(noted.clone());
         pre.opened = Some(Opened { at: now, by: Unsettled::Event });
         pre.surprised = 0;
-        if matches!(pre.phase, PreFirePhase::Draining) {
+        let rests_again = match pre.phase {
+            PreFirePhase::Batching { reach: Reach::Close, .. } => pre.rest(settle).0 == Reach::Look,
+            PreFirePhase::Draining => true,
+            PreFirePhase::Batching { reach: Reach::Look, .. } | PreFirePhase::Verifying { .. } => {
+                false
+            }
+        };
+        if rests_again {
             self.transition_to_batching(profile_id, out);
         }
     }
 
-    /// The burst holds no walk: it rests until its next read, on a `Settle` timer armed at its
-    /// window's close, its pace allowing ([`PreFireBurst::close_at`]). The one writer of `Batching`
-    /// after a burst's birth, so a resting burst's timer is always armed at an instant the burst
-    /// holds; one armed at an instant already past pops in the tick that armed it or the next, and
-    /// nothing here reads the clock.
+    /// The burst holds no walk: it rests for the read it takes next, on a `Settle` timer armed where
+    /// that read is due ([`PreFireBurst::rest`]) — a look, its pace allowing, where one is owed
+    /// before the window's close; the closing read at the close otherwise. The one writer of
+    /// `Batching` after a burst's birth, which rests by the same rule ([`PreFireBurst::new`]), so a
+    /// resting burst's timer is always armed at an instant the burst holds; one armed at an instant
+    /// already past pops in the tick that armed it or the next, and nothing here reads the clock.
     ///
     /// No walk is in flight when it is called: a `Verifying` slot reaching the phase overwrite armed
     /// would orphan its correlation.
@@ -362,24 +347,25 @@ impl Engine {
         let Some(settle) = self.settle_floor(profile_id) else {
             return;
         };
-        let Some(at) = self
+        let Some((reach, at)) = self
             .profiles
             .get(profile_id)
             .and_then(Profile::pre_fire_burst)
-            .map(|pre| pre.close_at(settle))
+            .map(|pre| pre.rest(settle))
         else {
             return;
         };
         let timer = self.timers.schedule(at, profile_id, TimerKind::Settle);
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
-            pre.phase = PreFirePhase::Batching { timer };
+            pre.phase = PreFirePhase::Batching { reach, timer };
         }
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
     /// every later closing read, with what its commit showed that no event announced; the window
-    /// reopens at `now` where the commit asked, by `reopened` — a surprise counts toward the streak
-    /// — and `unread` clears, so a directory that closes again is named again.
+    /// reopens at `now` where the commit asked, by `reopened` — a surprise counts toward the streak.
+    /// A look holds the burst's next read [`LOOK_REST`] times what it cost, from its answer; a
+    /// closing read clears `unread`, so a directory that closes again is named again.
     pub(crate) fn walked(
         &mut self, profile_id: ProfileId, reopened: Option<Reopened>, now: Instant,
     ) {
@@ -387,10 +373,20 @@ impl Engine {
         else {
             return;
         };
-        if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
+        if let PreFirePhase::Verifying { reach, covers, sent, .. } = &mut pre.phase {
             pre.owed.owe(std::mem::take(covers).chains());
+            match reach {
+                // The engine's own measure of what the look cost, emission to answer: under a busy
+                // pool it counts the wait for a worker too.
+                Reach::Look => {
+                    pre.next_read =
+                        now + now.saturating_duration_since(*sent).saturating_mul(LOOK_REST);
+                }
+                // A closing read was sent for every directory the burst could not read: they are
+                // its own chains, which an unread walk gave back to `named`.
+                Reach::Close => pre.unread = PathSet::new(),
+            }
         }
-        pre.unread = PathSet::new();
         if let Some(Reopened { by, owed }) = reopened {
             pre.owed.owe(owed);
             pre.opened = Some(Opened { at: now, by });
@@ -430,28 +426,31 @@ impl Engine {
         pre.next_read = now + settle;
     }
 
-    /// The burst's deadline is reached: its next answer that read is its last. Field write only —
-    /// the caller decides whether to read now.
+    /// The burst's deadline is reached: its next closing read's answer that read is its last. Field
+    /// write only — the caller decides whether to read now.
     pub(crate) fn reach_deadline(&mut self, profile_id: ProfileId) {
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
             pre.deadline = Deadline::Reached;
         }
     }
 
-    /// Phase: `Batching` (or `Draining`) → `Verifying`, the closing read sent at `now`. Mints a fresh
-    /// correlation; emits `ProbeOp::Probe`.
+    /// Phase: `Batching` (or `Draining`) → `Verifying`, a walk of `reach` sent at `now`. Mints a
+    /// fresh correlation; emits `ProbeOp::Probe`.
     ///
-    /// **The resting timer.** The `Batching → Verifying` arm runs once its timer popped at the
-    /// window's close, consumed by `pop_expired` upstream. The deadline's arm — from `Batching` or
-    /// `Draining` — leaves any resting timer in the heap, where it lazy-drops.
+    /// **The resting timer.** The `Batching → Verifying` arm runs once its timer popped where the
+    /// read is due, consumed by `pop_expired` upstream. A closing read sent at once — the deadline's
+    /// from `Batching` or `Draining`, a cold Seed's over its first rest — leaves the resting timer
+    /// in the heap, where it lazy-drops.
     ///
-    /// **What it reads.** Everything the burst was told since its last walk, all it owes, and what
-    /// no watch speaks for ([`PreFireBurst::closing_read`], [`Self::unwatched`]): one value, built
-    /// once, from which the walk's root and its obligation follow ([`pre_fire_walk`]). The walk
-    /// covers what the burst was told — `named` moves onto the phase — and what is noted while it
-    /// runs is named again ([`Self::note`]).
+    /// **What it reads.** A look, the listings it takes of what the burst was told and those that
+    /// held what left ([`PreFireBurst::look`]); a closing read, everything the burst was told since
+    /// its last walk, all it owes, and what no watch speaks for ([`PreFireBurst::closing_read`],
+    /// [`Self::unwatched`]): one value, built once, from which the walk's root and its obligation
+    /// follow ([`pre_fire_walk`]). The walk covers what it takes of `named`
+    /// ([`specter_core::Named::take`]), and what is noted while it runs is named again
+    /// ([`Self::note`]).
     pub(crate) fn transition_to_verifying(
-        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToVerifying, out) {
             return;
@@ -469,10 +468,14 @@ impl Engine {
         // The read is *loud*: `require_active_pre_fire` proved `Active(PreFire)` and nothing mutates
         // profile state between the gate and here, so a `None` is a broken state machine, not a
         // silent no-probe wedge.
-        let unwatched = self.unwatched(profile_id);
         let tree = &self.tree;
         let Some((target, obligation)) = self.profiles.get(profile_id).and_then(|p| {
-            p.pre_fire_burst().map(|pre| pre_fire_walk(p, pre.closing_read(unwatched), tree))
+            let pre = p.pre_fire_burst()?;
+            let read = match reach {
+                Reach::Look => pre.look(),
+                Reach::Close => pre.closing_read(|| self.unwatched(profile_id)),
+            };
+            Some(pre_fire_walk(p, read, tree))
         }) else {
             unreachable!(
                 "transition_to_verifying: Profile {profile_id:?} not \
@@ -493,12 +496,13 @@ impl Engine {
                  Active(PreFire) after require_active_pre_fire proved it"
             );
         };
-        // One write: the armed slot, what the walk covers and reads, and its send instant ship as a
-        // single variant payload, so a half-written `Verifying` is unconstructable.
+        // One write: the read it is, the armed slot, what the walk covers and reads, and its send
+        // instant ship as a single variant payload, so a half-written `Verifying` is unconstructable.
         pre.phase = PreFirePhase::Verifying {
+            reach,
             slot: ProbeSlot::armed(correlation),
             target,
-            covers: std::mem::take(&mut pre.named),
+            covers: pre.named.take(reach),
             obligation,
             sent: now,
         };
@@ -1092,14 +1096,12 @@ impl Engine {
             .get_mut(profile_id)
             .map_or_else(Owed::default, Profile::take_standing_obligation);
 
-        // The two engine timers a fresh Standard burst arms (`start_standard_burst`): its window's
-        // close and its deadline.
-        let timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
+        // Its deadline, and its first rest, which it is born to as a fresh `start_standard_burst` is.
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Typed restart move PostFire → PreFire — the inverse of `transition_to_awaiting`'s fire
         // move. `into_pre_fire_residual` consumes the post-fire burst by value, so the transform
-        // primitive `map_state` extracts the prior and installs the fresh `Batching` pre-fire result
+        // primitive `map_state` extracts the prior and installs the fresh resting pre-fire result
         // in one reconcile — no swap-to-Idle-then-reinstall dance. `finish` (ReturnToIdle by the
         // caller's gate) rides across unchanged, preserving a mid-tail `mark_active_for_reap`. The
         // non-PostFire arm is post-gate-impossible: it `debug_assert`s loudly and degrades by
@@ -1110,9 +1112,10 @@ impl Engine {
                     ActiveBurst::PreFire(Box::new(post.into_pre_fire_residual(
                         parked,
                         deadline,
-                        timer,
                         now,
                         fold_latched,
+                        settle,
+                        |at| self.timers.schedule(at, profile_id, TimerKind::Settle),
                     ))),
                     finish,
                 ),
@@ -1166,9 +1169,11 @@ fn listed_ancestor(
 /// Where a pre-fire walk sent to read `read` roots, and what it must read afresh there — one value,
 /// so the two cannot diverge:
 ///
-/// - A file anchor, or the whole subtree owed → the anchor, `WholeSubtree`. kqueue per-file FDs
-///   surface events at the file directly, and the walker's [`specter_core::ProbeRequest::AnchorFile`]
-///   arm lstat's the leaf, the whole of what the anchor is.
+/// - The whole subtree owed, or no listing to stand on → the anchor, `WholeSubtree`. A file anchor's
+///   view is a leaf: kqueue per-file FDs surface events at the file directly, and the walker's
+///   [`specter_core::ProbeRequest::AnchorFile`] arm lstat's it, the whole of what the anchor is. A
+///   walk sent over no view — a Seed's, before its first fully read answer — has nothing to root at
+///   or to skip against, so it reads the whole subtree, and says so.
 /// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
 ///   the Profile's `current` lists as read ([`listed_ancestor`]). Graftability is read where it is
 ///   defined: the response splices into `current` at the root, which takes a read listing at every
@@ -1176,29 +1181,14 @@ fn listed_ancestor(
 ///   so a slot reaped mid-burst cannot collapse the scope below where something was named; the
 ///   descent moves the root only up from it, so no chain is clipped.
 ///
-/// Two should-nevers, each `debug_assert!`ed: an empty read — a burst names something at its birth
-/// or owes the whole subtree, and what it owes only grows — degrades to the whole subtree; no listing
-/// — a burst reads paths only over a settled view — roots at the anchor, where the walk has no prior
-/// to skip against and reads every chain.
+/// One should-never, `debug_assert!`ed: an empty read — a burst names something at its birth or owes
+/// the whole subtree, and what it owes only grows — degrades to the whole subtree.
 pub(crate) fn pre_fire_walk(p: &Profile, read: Owed, tree: &Tree) -> (ResourceId, ProofObligation) {
     let anchor = p.resource();
-    let paths = match read {
-        Owed::Paths(paths) if !matches!(p.kind(), Some(ResourceKind::File)) => paths,
-        Owed::Paths(_) | Owed::Whole => return (anchor, ProofObligation::WholeSubtree),
+    let (Owed::Paths(paths), Some(listing)) = (read, p.current_dir()) else {
+        return (anchor, ProofObligation::WholeSubtree);
     };
-    let root = match (paths.lca(), p.current_dir()) {
-        (Some(lca), Some(listing)) => listed_ancestor(anchor, listing, &lca, tree),
-        (Some(_), None) => {
-            debug_assert!(
-                false,
-                "pre_fire_walk: paths to read with no listing for anchor {anchor:?} — a burst \
-                 reads paths only over a settled view; rooting at the anchor, where the walk has no \
-                 prior and reads every chain",
-            );
-            anchor
-        }
-        (None, _) => anchor,
-    };
+    let root = paths.lca().map_or(anchor, |lca| listed_ancestor(anchor, listing, &lca, tree));
     match NonEmptyPathSet::new(paths.into()) {
         Some(chains) => (root, ProofObligation::Chains(chains)),
         None => {
@@ -1223,15 +1213,20 @@ mod tests {
         clippy::too_many_lines
     )]
 
+    use super::LOOK_REST;
     use crate::Engine;
-    use specter_core::testkit::{covered, denied, dir_snap, dir_snap_nested, empty_program};
-    use specter_core::{
-        ActiveBurst, BurstIntent, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind, Input,
-        Noted, Opened, PreFirePhase, ProbeOp, ProbeRequest, Profile, ProfileIdentity, ProfileState,
-        ProofObligation, Reopened, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
-        SubParams, SubtreeScan, TimerKind, Unsettled,
+    use specter_core::testkit::{
+        covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
     };
-    use std::time::{Duration, Instant};
+    use specter_core::{
+        ActiveBurst, BurstIntent, ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope,
+        EntryKind, FsIdentity, Input, LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure,
+        ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileIdentity, ProfileState,
+        ProofAuthority, ProofObligation, Reach, Reopened, ResourceKind, ResourceRole, SpawnSpec,
+        StepOutput, Sub, SubParams, SubtreeScan, TimerKind, Unsettled,
+    };
+    use std::collections::BTreeSet;
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
     const SETTLE: Duration = Duration::from_millis(100);
     const MAX_SETTLE: Duration = Duration::from_secs(6);
@@ -1293,7 +1288,8 @@ mod tests {
     fn start_seed_burst_cold_arm_verifying_and_emits_probe() {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
-        e.start_seed_burst(pid, None, Instant::now(), &mut out);
+        let now = Instant::now();
+        e.start_seed_burst(pid, None, now, &mut out);
 
         // Cold-arm contract: Verifying at construction, ProbeSlot armed. Told nothing, owing the
         // whole subtree, and no window: nothing asked the burst for quiet.
@@ -1308,8 +1304,8 @@ mod tests {
         assert!(matches!(burst.owed, Owed::Whole), "a Seed owes the whole subtree");
         assert_eq!(burst.opened, None, "nothing asked a cold Seed for quiet");
 
-        // The deadline alone: the cold path, Verifying at construction, arms no settle timer.
-        assert_eq!(take_timers(&mut e), [TimerKind::BurstDeadline]);
+        // Its deadline is the one timer it holds: the rest it was born to drops unread.
+        assert_eq!(e.next_deadline(), Some(now + MAX_SETTLE));
 
         // Probe emitted at construction.
         assert_eq!(out.probe_ops().len(), 1);
@@ -1330,11 +1326,11 @@ mod tests {
             _ => panic!("expected Active"),
         };
         assert_eq!(burst.intent, BurstIntent::Standard);
-        assert!(matches!(burst.phase, PreFirePhase::Batching { .. }));
+        assert!(matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }));
 
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
-        // No probe yet: the window's close takes the read.
+        // No probe yet: the look starts by its timer, after the drain that named it.
         assert!(out.probe_ops().is_empty());
     }
 
@@ -1347,7 +1343,7 @@ mod tests {
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, Instant::now(), &mut out);
+        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
 
         match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => {
@@ -1377,7 +1373,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
-        e.transition_to_verifying(pid, Instant::now(), &mut out);
+        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
 
         let projected = e.pending_probe_for(pid).expect("a verify probe is in flight");
 
@@ -1407,7 +1403,7 @@ mod tests {
         let (rp, t0) = (rpath(&e, r), Instant::now());
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), t0, &mut out);
         let sent = t0 + SETTLE;
-        e.transition_to_verifying(pid, sent, &mut out);
+        e.transition_to_verifying(pid, Reach::Close, sent, &mut out);
         // The response path disarms the slot before it takes the answer.
         let _ = e.take_owner_probe(pid);
         let _ = take_timers(&mut e);
@@ -1424,6 +1420,169 @@ mod tests {
         );
     }
 
+    /// One look takes the listings and the departures its drain named, leaving the files to the
+    /// closing read: what is noted while the burst rests for it arms nothing more. Its answer rests
+    /// the burst [`LOOK_REST`] times what the look cost, counted from the answer.
+    #[test]
+    fn a_look_takes_its_drains_listings_and_rests_twenty_times_its_cost() {
+        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
+        let (t0, mut out) = (Instant::now(), StepOutput::default());
+        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), t0, &mut out);
+        e.note(pid, &Noted::File(Arc::from(rp.join("f"))), t0, &mut out);
+        e.note(pid, &Noted::Gone(Arc::from(bp.join("x"))), t0, &mut out);
+        assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
+
+        let look = crate::testkit::batching_settle_id(&e, pid);
+        let out =
+            e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
+        match probe_request(&out) {
+            ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
+                let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
+                assert_eq!(read, [&*ap, &*bp], "the listing, and the one that held what left");
+            }
+            other => panic!("a look reads chains; got {other:?}"),
+        }
+
+        let cost = Duration::from_millis(2);
+        let view = dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(view), t0 + cost);
+        let mut out = StepOutput::default();
+        e.note(pid, &Noted::Listing(Arc::clone(&ap)), t0 + cost, &mut out);
+        assert_eq!(e.next_deadline(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// A look leaves the files to the closing read, which is still told them: a write heard in `a`,
+    /// then a listing's event in `b`, takes a look at `b`, and the closing read that shows the write
+    /// finds it announced and concludes.
+    #[test]
+    fn a_closing_read_after_a_look_is_still_told_the_files() {
+        let file = |size| {
+            let leaf = LeafEntry::synthetic(
+                EntryKind::File,
+                size,
+                UNIX_EPOCH,
+                FsIdentity::synthetic(1, 0),
+            );
+            dir_snap_nested(&[("f", ChildEntry::Leaf(leaf))])
+        };
+        let view =
+            |size| dir_snap_nested(&[("a", covered(file(size))), ("b", covered(dir_snap(&[])))]);
+        let (mut e, pid, root, _) =
+            engine_listing(SubtreeScan::builder().build(), view(0), &["a", "b"]);
+        let rp = rpath(&e, root);
+        let (t0, mut out) = (Instant::now(), StepOutput::default());
+        e.start_standard_burst(pid, Noted::File(Arc::from(rp.join("a/f"))), t0, &mut out);
+        e.note(pid, &Noted::Listing(Arc::from(rp.join("b"))), t0, &mut out);
+        let look = crate::testkit::batching_settle_id(&e, pid);
+        let _ = e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t0);
+
+        crate::testkit::drain_due(&mut e, t0 + SETTLE);
+        let out = crate::testkit::answer_walk(&mut e, pid, proven(view(5)), t0 + SETTLE);
+
+        assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// A look is never the burst's last: one answered past the deadline, showing an entry for the
+    /// first time, fires nothing, and the closing read the reached deadline owes goes at once.
+    #[test]
+    fn a_look_answered_at_a_reached_deadline_is_followed_by_the_closing_read() {
+        let (mut e, pid, _root, a, _b) = engine_with_two_children();
+        let (t0, mut out) = (Instant::now(), StepOutput::default());
+        e.start_standard_burst(pid, Noted::Listing(rpath(&e, a)), t0, &mut out);
+        let look = crate::testkit::batching_settle_id(&e, pid);
+        let _ = e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
+        let reached = t0 + MAX_SETTLE;
+        let deadline = crate::testkit::burst_deadline_id(&e, pid);
+        let _ = e.step(
+            Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
+            reached,
+        );
+
+        let shown = dir_snap(&[("new", EntryKind::File, 1)]);
+        let out = crate::testkit::answer_walk(&mut e, pid, proven(shown), reached);
+
+        assert!(out.effects().is_empty(), "a look's answer concludes nothing");
+        assert!(
+            matches!(
+                e.profiles.get(pid).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
+                Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
+            ),
+            "the deadline's closing read follows at once",
+        );
+        let _ = e.cancel_all_in_flight_probes();
+    }
+
+    /// Nor is a look that could not read: answered unread, or failed for want of a resource, past
+    /// the deadline, it is followed by the closing read at once.
+    #[test]
+    fn a_look_that_could_not_read_at_a_reached_deadline_is_followed_by_the_closing_read() {
+        let denied = BTreeSet::from([Arc::from(Path::new("/root/a/x"))]);
+        let unread = ProbeOutcome::SubtreeProven {
+            snapshot: dir_snap(&[]),
+            authority: ProofAuthority::certify(denied),
+        };
+        let wanting = ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 });
+        for answer in [unread, wanting] {
+            let (mut e, pid, _root, a, _b) = engine_with_two_children();
+            let (t0, mut out) = (Instant::now(), StepOutput::default());
+            e.start_standard_burst(pid, Noted::Listing(rpath(&e, a)), t0, &mut out);
+            let look = crate::testkit::batching_settle_id(&e, pid);
+            let _ =
+                e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
+            let deadline = crate::testkit::burst_deadline_id(&e, pid);
+            let reached = t0 + MAX_SETTLE;
+            let _ = e.step(
+                Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
+                reached,
+            );
+
+            let _ = crate::testkit::answer_walk(&mut e, pid, answer, reached);
+
+            assert!(
+                matches!(
+                    e.profiles.get(pid).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
+                    Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
+                ),
+                "the deadline's closing read follows at once",
+            );
+            let _ = e.cancel_all_in_flight_probes();
+        }
+    }
+
+    /// A look leaves what the burst could not read as it is — it was not sent for it — and a closing
+    /// read that reads all it was sent for clears it, so a directory that closes again is named
+    /// again.
+    #[test]
+    fn only_a_closing_read_clears_what_the_burst_could_not_read() {
+        let (mut e, pid, root, _a, b) = engine_with_two_children();
+        let (rp, bp) = (rpath(&e, root), rpath(&e, b));
+        let (now, mut out) = (Instant::now(), StepOutput::default());
+        let unread = |e: &Engine| {
+            let pre = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+            pre.unread.iter().map(Arc::clone).collect::<Vec<_>>()
+        };
+        e.start_standard_burst(pid, Noted::Listing(rp), now, &mut out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut out);
+        let _ = e.take_owner_probe(pid);
+        e.unwalked(pid, [&bp], now, &mut out);
+        e.transition_to_batching(pid, &mut out);
+
+        e.transition_to_verifying(pid, Reach::Look, now, &mut out);
+        let _ = e.take_owner_probe(pid);
+        e.walked(pid, None, now);
+        assert_eq!(unread(&e), [Arc::clone(&bp)], "a look leaves it");
+
+        e.transition_to_batching(pid, &mut out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut out);
+        let _ = e.take_owner_probe(pid);
+        e.walked(pid, None, now);
+        assert!(unread(&e).is_empty(), "a closing read that read clears it");
+    }
+
     /// C2 backstop: `finish_burst_to_idle` debug-asserts the owner's `ProbeSlot` is already disarmed
     /// at function entry. Reaching it with a *genuinely armed* `Active(PreFire(Verifying))` (the
     /// slot in flight, NOT pre-consumed) must trip the assert loudly rather than silently dropping
@@ -1438,7 +1597,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
-        e.transition_to_verifying(pid, Instant::now(), &mut out);
+        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
         // Genuinely armed: NO `take_owner_probe` pre-consume. This is the whole point — the slot
         // reaches finish_burst_to_idle armed.
         assert!(
@@ -1463,7 +1622,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
-        e.transition_to_verifying(pid, Instant::now(), &mut out);
+        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
         // Mirror the real response path: the Verifying slot is disarmed via `take_owner_probe` before
         // burst-end.
         let _ = e.take_owner_probe(pid);
@@ -1479,22 +1638,22 @@ mod tests {
 
     #[test]
     fn event_storm_during_batching_does_not_amplify_settle() {
-        // A storm of notes during Batching inserts no timer: each moves the window alone, and the
-        // timer's pop re-arms where the window's close moved, otherwise reads. The heap's inserts
-        // are bounded by reads, not by events.
+        // A storm of a file's notes during Batching inserts no timer: each moves the window alone,
+        // and the timer's pop re-arms where the window's close moved, otherwise reads. The heap's
+        // inserts are bounded by reads, not by events.
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
+        let file: Arc<Path> = Arc::from(rpath(&e, r).join("f"));
         let t0 = Instant::now();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), t0, &mut out);
+        e.start_standard_burst(pid, Noted::File(Arc::clone(&file)), t0, &mut out);
 
         // Ten notes at 50 ms intervals during the Standard burst.
         let mut last_event = t0;
         for k in 1..=10 {
             last_event = t0 + Duration::from_millis(50 * k);
             let mut out = StepOutput::default();
-            e.note(pid, &Noted::Listing(Arc::clone(&rp)), last_event, &mut out);
+            e.note(pid, &Noted::File(Arc::clone(&file)), last_event, &mut out);
         }
 
         // ── Invariant 1: the window opened at the latest note.
@@ -1508,7 +1667,7 @@ mod tests {
             "the window opened at the most recent note",
         );
         let initial_settle_timer = match burst.phase {
-            PreFirePhase::Batching { timer } => timer,
+            PreFirePhase::Batching { timer, .. } => timer,
             _ => panic!("expected Batching"),
         };
 
@@ -1534,7 +1693,7 @@ mod tests {
             _ => panic!("expected Active(PreFire) after reschedule"),
         };
         let rescheduled_timer = match phase {
-            PreFirePhase::Batching { timer } => *timer,
+            PreFirePhase::Batching { timer, .. } => *timer,
             PreFirePhase::Verifying { .. } | PreFirePhase::Draining => {
                 panic!("expected Batching after reschedule, got {phase:?}")
             }
@@ -1650,7 +1809,7 @@ mod tests {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, Instant::now(), &mut out);
+        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
 
         assert!(out.probe_ops().is_empty(), "helper bails before any probe-side side effects");
         let saw = out.diagnostics.iter().any(|d| {
@@ -1715,7 +1874,7 @@ mod tests {
         e.profiles.detach(&mut e.tree, pid);
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, Instant::now(), &mut out);
+        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
 
         assert!(
             out.diagnostics.is_empty(),
@@ -1839,19 +1998,6 @@ mod tests {
         // degrades to the whole subtree at the anchor.
         let (e, pid, _root, _a, _b) = engine_with_two_children();
         let _ = root_of(&e, pid, PathSet::new());
-    }
-
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "paths to read with no listing")]
-    fn pre_fire_walk_without_listing_panics_in_debug() {
-        // The twin should-never: paths to read on a Profile that holds no listing. A burst reads
-        // paths only over a settled view, so the arm is a tripwire, not a fallback — a silent one
-        // would let a pin that names the rule pass without reaching it. In release it roots at the
-        // anchor, where the walk has no prior to skip.
-        let (mut e, pid, _root, _a, _b) = engine_with_two_children();
-        let _ = e.profiles.get_mut(pid).unwrap().take_current();
-        let _ = root_of(&e, pid, path_set(&["/root/a"]));
     }
 
     #[test]
@@ -2039,10 +2185,11 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_a_file_anchor_or_the_whole_subtree_reads_the_anchor_whole() {
+    fn pre_fire_walk_the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
         // A file anchor is the whole of what it reads: kqueue per-file FDs surface events at the
         // file directly, and rooting past it would route the probe outside the Profile's coverage.
-        // The whole subtree owed reads the anchor whole, whatever paths a directory anchor names.
+        // The whole subtree owed reads the anchor whole, whatever paths a directory anchor names,
+        // and so does a walk over no view, which has nothing to root at or skip against.
         let (e, pid, _parent, file_anchor) = engine_with_file_anchor();
         let file = e.profiles.get(pid).unwrap();
         for read in [Owed::Paths(path_set(&["/parentdir/main.rs"])), Owed::Whole] {
@@ -2050,9 +2197,13 @@ mod tests {
             assert!(matches!(walk, (r, ProofObligation::WholeSubtree) if r == file_anchor));
         }
 
-        let (e, pid, root, _a, _b) = engine_with_two_children();
+        let (mut e, pid, root, _a, _b) = engine_with_two_children();
         let walk = pre_fire_walk(e.profiles.get(pid).unwrap(), Owed::Whole, &e.tree);
         assert!(matches!(walk, (r, ProofObligation::WholeSubtree) if r == root));
+        let _ = e.profiles.get_mut(pid).unwrap().take_current();
+        let paths = Owed::Paths(path_set(&["/root/a"]));
+        let walk = pre_fire_walk(e.profiles.get(pid).unwrap(), paths, &e.tree);
+        assert!(matches!(walk, (r, ProofObligation::WholeSubtree) if r == root), "over no view");
     }
 
     /// Build an Engine with a File-anchored Profile under a parent dir. `parent/main.rs` (file) is
@@ -2096,7 +2247,7 @@ mod tests {
         e.start_standard_burst(pid, Noted::File(fp), now, &mut start_out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2133,7 +2284,7 @@ mod tests {
         e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
         match probe_request(&probe_out) {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
@@ -2156,7 +2307,7 @@ mod tests {
         let (now, mut out) = (Instant::now(), StepOutput::default());
         e.start_standard_burst(pid, trigger, now, &mut out);
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
         let read = match probe_request(&probe_out) {
             ProbeRequest::Subtree {
                 target_path,
@@ -2181,7 +2332,7 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.transition_to_verifying(pid, now, &mut out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut out);
         let _ = e.take_owner_probe(pid);
         let surprise =
             Reopened { by: Unsettled::Surprise, owed: std::iter::once(Arc::clone(&rp)).collect() };
@@ -2190,7 +2341,7 @@ mod tests {
         e.transition_to_batching(pid, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
         match probe_request(&probe_out) {
             ProbeRequest::Subtree {
                 target_path,
@@ -2244,7 +2395,7 @@ mod tests {
         e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2291,7 +2442,7 @@ mod tests {
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2358,7 +2509,7 @@ mod tests {
         e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()
@@ -2400,7 +2551,7 @@ mod tests {
         e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, now, &mut probe_out);
+        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
         let req = probe_out
             .probe_ops()

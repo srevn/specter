@@ -1124,8 +1124,7 @@ mod tests {
     // never gates, and chain determinism.
 
     use specter_core::{
-        ActiveBurst, BurstFinish, BurstIntent, Named, Owed, PreFireBurst, PreFirePhase,
-        ProfileState, TimerId,
+        ActiveBurst, BurstFinish, BurstIntent, Named, Owed, PreFireBurst, ProfileState, TimerId,
     };
 
     /// A Profile at `r` with `builder`'s config, left `Idle`.
@@ -1148,13 +1147,14 @@ mod tests {
         p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                 TimerId::from(1),
-                PreFirePhase::Batching { timer: TimerId::from(2) },
                 intent,
                 Named::default(),
                 Owed::default(),
                 None,
                 Instant::now(),
                 false,
+                Duration::ZERO,
+                |_| TimerId::from(2),
             ))),
             BurstFinish::ReturnToIdle,
         ));

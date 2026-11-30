@@ -19,9 +19,9 @@ use specter_core::{
     Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
     NonEmptyPathSet, Noted, OverflowScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
     ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    QuiescenceVerdict, Reaction, Reopened, ResourceId, ResourceKind, Run, StableReason, StepOutput,
-    SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot, Unsettled,
-    diff_leaf, quiescence_verdict, reopens,
+    QuiescenceVerdict, Reach, Reaction, Reopened, ResourceId, ResourceKind, Run, StableReason,
+    StepOutput, SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot,
+    Unsettled, diff_leaf, quiescence_verdict, reopens,
 };
 use std::cell::LazyCell;
 use std::collections::BTreeSet;
@@ -309,11 +309,11 @@ impl Engine {
         // accept; an illegal pairing (the `Err` arm) is a walker-contract violation routed to the
         // route-appropriate recovery, unrepresentable past the parse.
         match route {
-            ProfileProbeRoute::Verifying { intent, target, sent } => {
+            ProfileProbeRoute::Verifying { intent, reach, target, sent } => {
                 match ProofOutcome::try_from(response.outcome) {
                     Ok(proof) => {
                         self.dispatch_burst_outcome(
-                            profile_id, intent, target, sent, proof, now, out,
+                            profile_id, intent, reach, target, sent, proof, now, out,
                         );
                     }
                     Err(WalkerContractViolation) => {
@@ -393,17 +393,17 @@ impl Engine {
     ///   than the Profile's is no observation of its anchor: [`Diagnostic::AnchorKindMismatch`],
     ///   the burst torn down through the anchor-loss route, `Degraded`. The walker collapses every
     ///   Dir↔File swap to `Vanished`, so this is a contract floor.
-    /// - **The ceiling cell.** An `Undischarged` answer on a [`Denial::Bound`] shape once the bound
-    ///   is `reached` goes on over what was read: [`Engine::narrate_denied`] names each directory
-    ///   it went on without, and the certificate lowers to `Authoritative`. A [`Denial::Hole`]
-    ///   shape's stays unread.
+    /// - **The ceiling cell.** An `Undischarged` answer on a [`Denial::Bound`] shape that its bound
+    ///   makes the `last` — a closing read's at a reached deadline, a rebase's at its ceiling — goes
+    ///   on over what was read: [`Engine::narrate_denied`] names each directory it went on without,
+    ///   and the certificate lowers to `Authoritative`. A [`Denial::Hole`] shape's stays unread.
     /// - **Read, or not.** An answer that read all it was sent for is the view from its arrival,
     ///   before it is judged ([`Engine::commit`] at `target`, the walk's root), so the watch set
     ///   follows the tree at the pace of reads, and its diff is sorted ([`Self::reopened`]); one
     ///   the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
-        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, reached: bool,
+        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
         now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
         let (snap, authority) = match proof {
@@ -455,7 +455,7 @@ impl Engine {
         // At its ceiling a bounded proof goes on over what was read, naming what it went on without
         // before the pass that follows.
         let authority = match (authority, denial) {
-            (ProofAuthority::Undischarged { denied }, Denial::Bound) if reached => {
+            (ProofAuthority::Undischarged { denied }, Denial::Bound) if last => {
                 self.narrate_denied(profile_id, &denied, out);
                 ProofAuthority::Authoritative
             }
@@ -548,8 +548,9 @@ impl Engine {
     /// The single Verifying-phase choke: certify the response through
     /// [`Self::certify_probe_response`], then hand it to the pre-fire consequence of what it is.
     /// The certifier owns the lower→kind-check→commit spine (shared with the Rebase arm); this
-    /// routine owns only the pre-fire consequence. `target` is where the walk was rooted and `sent`
-    /// when, both read off its `Verifying` phase by the gate.
+    /// routine owns only the pre-fire consequence. `reach` is which read the walk is, `target` where
+    /// it was rooted and `sent` when, all read off its `Verifying` phase by the gate. Only a closing
+    /// read's answer is ever the burst's last, so only its answer is lowered at the bound.
     ///
     /// `Read` ⇒ [`Self::dispatch_pre_fire_read`], `Unread` ⇒ [`Self::dispatch_pre_fire_unread`],
     /// one router each for both intents (`intent` only selects the consequence split and labels the
@@ -557,22 +558,24 @@ impl Engine {
     /// anchor from the anchor itself (the Rebase arm maps the same variants to its own). `Degraded`
     /// ⇒ nothing: the certifier already resolved the terminal.
     fn dispatch_burst_outcome(
-        &mut self, profile_id: ProfileId, intent: BurstIntent, target: ResourceId, sent: Instant,
-        proof: ProofOutcome, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, intent: BurstIntent, reach: Reach, target: ResourceId,
+        sent: Instant, proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
-        let reached = self.deadline_reached(profile_id);
-        match self.certify_probe_response(profile_id, target, proof, reached, now, out) {
+        let last = reach == Reach::Close && self.deadline_reached(profile_id);
+        match self.certify_probe_response(profile_id, target, proof, last, now, out) {
             CertifiedResponse::Read(reopened) => {
-                self.dispatch_pre_fire_read(profile_id, reopened, sent, intent, now, out);
+                self.dispatch_pre_fire_read(profile_id, reopened, reach, sent, intent, now, out);
             }
             CertifiedResponse::Unread(denied) => {
-                self.dispatch_pre_fire_unread(profile_id, denied, sent, intent, now, out);
+                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, intent, now, out);
             }
             CertifiedResponse::Vanished => {
                 self.dispatch_pre_fire_vanished(profile_id, target, intent, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_pre_fire_failed(profile_id, target, sent, intent, failure, now, out);
+                self.dispatch_pre_fire_failed(
+                    profile_id, target, reach, sent, intent, failure, now, out,
+                );
             }
             CertifiedResponse::Degraded => {}
         }
@@ -641,9 +644,9 @@ impl Engine {
         }
     }
 
-    /// A resting burst's timer popped. Where its next read has moved later — a note moved the window
-    /// since the timer was armed — it rests again ([`Engine::transition_to_batching`]); otherwise
-    /// its window has closed, its pace allowing, and it reads ([`Engine::transition_to_verifying`]).
+    /// A resting burst's timer popped: it takes the read it rests for where that read is due
+    /// ([`specter_core::PreFireBurst::rest`]) — a look, or its closing read — and rests again where
+    /// a note moved it later ([`Engine::transition_to_batching`]).
     ///
     /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Profile.state ==
     /// Active(PreFire(_))` and `pre.phase == PreFirePhase::Batching { timer == popped_id }`. The
@@ -661,10 +664,9 @@ impl Engine {
         if !matches!(pre.phase, PreFirePhase::Batching { .. }) {
             return;
         }
-        if now < pre.close_at(settle) {
-            self.transition_to_batching(profile_id, out);
-        } else {
-            self.transition_to_verifying(profile_id, now, out);
+        match pre.rest(settle) {
+            (_, at) if now < at => self.transition_to_batching(profile_id, out),
+            (reach, _) => self.transition_to_verifying(profile_id, reach, now, out),
         }
     }
 
@@ -1513,43 +1515,61 @@ impl Engine {
     }
 
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
-    /// reopened the window by `reopened`: the walk is [`Engine::walked`], and the verdict follows
-    /// ([`Self::dispatch_pre_fire_verdict`]).
+    /// reopened the window by `reopened`: the walk is [`Engine::walked`]; a closing read's verdict
+    /// follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
-        &mut self, profile_id: ProfileId, reopened: Option<Reopened>, sent: Instant,
+        &mut self, profile_id: ProfileId, reopened: Option<Reopened>, reach: Reach, sent: Instant,
         intent: BurstIntent, now: Instant, out: &mut StepOutput,
     ) {
         self.walked(profile_id, reopened, now);
-        self.dispatch_pre_fire_verdict(
-            profile_id,
-            &ProofAuthority::Authoritative,
-            sent,
-            intent,
-            now,
-            out,
-        );
+        match reach {
+            Reach::Look => self.rest_or_close(profile_id, now, out),
+            Reach::Close => self.dispatch_pre_fire_verdict(
+                profile_id,
+                &ProofAuthority::Authoritative,
+                sent,
+                intent,
+                now,
+                out,
+            ),
+        }
     }
 
     /// (pre-fire, unread) — the walk had cause to read `denied` and could not, so nothing is
-    /// committed: the walk is [`Engine::unwalked`], and the verdict follows
-    /// ([`Self::dispatch_pre_fire_verdict`]).
+    /// committed: the walk is [`Engine::unwalked`]; a closing read's verdict follows
+    /// ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_unread(
-        &mut self, profile_id: ProfileId, denied: NonEmptyPathSet, sent: Instant,
+        &mut self, profile_id: ProfileId, denied: NonEmptyPathSet, reach: Reach, sent: Instant,
         intent: BurstIntent, now: Instant, out: &mut StepOutput,
     ) {
         self.unwalked(profile_id, denied.iter(), now, out);
-        self.dispatch_pre_fire_verdict(
-            profile_id,
-            &ProofAuthority::Undischarged { denied },
-            sent,
-            intent,
-            now,
-            out,
-        );
+        match reach {
+            Reach::Look => self.rest_or_close(profile_id, now, out),
+            Reach::Close => self.dispatch_pre_fire_verdict(
+                profile_id,
+                &ProofAuthority::Undischarged { denied },
+                sent,
+                intent,
+                now,
+                out,
+            ),
+        }
     }
 
-    /// Fold a walk's certificate `authority` over the burst's deadline and the window the walk,
-    /// `sent` then, met ([`quiescence_verdict`]), and act on the verdict — one router for both
+    /// The walk in flight answered, and its answer is not the burst's last — a look's, or a walk's
+    /// whose root left its name: the burst rests for the read it takes next
+    /// ([`Engine::transition_to_batching`]), or, its deadline reached, takes its closing read at
+    /// once, whose answer is.
+    fn rest_or_close(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
+        if self.deadline_reached(profile_id) {
+            self.transition_to_verifying(profile_id, Reach::Close, now, out);
+        } else {
+            self.transition_to_batching(profile_id, out);
+        }
+    }
+
+    /// Fold a closing read's certificate `authority` over the burst's deadline and the window the
+    /// read, `sent` then, met ([`quiescence_verdict`]), and act on the verdict — one router for both
     /// intents, `intent` selecting the [`Consequence`] split and labelling the diagnostics:
     ///
     /// - [`QuiescenceVerdict::Stable`] — [`Engine::fire_or_seal`] fires or seals over the view the
@@ -1558,8 +1578,8 @@ impl Engine {
     ///   [`Diagnostic::QuiescenceCeilingForcedDespiteChange`], or
     ///   [`Diagnostic::ChangeOutsideEventMask`] where at least [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`]
     ///   commits since the last event reopened it by a surprise.
-    /// - [`QuiescenceVerdict::Retry`] — the burst rests until its window closes, its pace allowing
-    ///   ([`Engine::transition_to_batching`]).
+    /// - [`QuiescenceVerdict::Retry`] — the burst rests for its next read, a look or its window's
+    ///   close ([`Engine::transition_to_batching`]).
     /// - [`QuiescenceVerdict::Abandon`] — [`Diagnostic::QuiescenceCeilingUnreadable`] names the
     ///   directory, and the burst finishes: its walk read nothing into the view. Its evidence parks
     ///   rather than re-batching against a region that stays unreadable, and the next burst re-proves
@@ -1734,11 +1754,11 @@ impl Engine {
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
     /// the walk read ([`Self::walked`]), noted as one is ([`Self::note`]) and narrated by nothing:
-    /// the next walk reads the listing that held the root, one level up — at once where the deadline
-    /// is reached, a `settle` on otherwise — and a root that goes on vanishing climbs to the anchor
-    /// in at most its depth. No claim is released. The Profile's claim on the root holds its slot,
-    /// so its path resolves; where it does not, the walk degrades to the anchor's loss, whose descent
-    /// ends.
+    /// the next walk reads the listing that held the root, one level up — a look, or the closing
+    /// read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root that goes
+    /// on vanishing climbs to the anchor in at most its depth. No claim is released. The Profile's
+    /// claim on the root holds its slot, so its path resolves; where it does not, the walk degrades
+    /// to the anchor's loss, whose descent ends.
     fn dispatch_pre_fire_vanished(
         &mut self, profile_id: ProfileId, target: ResourceId, intent: BurstIntent, now: Instant,
         out: &mut StepOutput,
@@ -1750,11 +1770,7 @@ impl Engine {
             Some(root) if target != anchor => {
                 self.walked(profile_id, None, now);
                 self.note(profile_id, &Noted::Gone(root), now, out);
-                if self.deadline_reached(profile_id) {
-                    self.transition_to_verifying(profile_id, now, out);
-                } else {
-                    self.transition_to_batching(profile_id, out);
-                }
+                self.rest_or_close(profile_id, now, out);
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
@@ -1780,13 +1796,13 @@ impl Engine {
     /// - [`ProbeFailure::Transient`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
-    ///   ([`Self::unwalked`]): the burst reads again a `settle` on, and parks its evidence once the
-    ///   deadline is reached.
+    ///   ([`Self::unwalked`]): the burst reads again a `settle` on. A closing read's parks the
+    ///   burst's evidence once the deadline is reached; a look's reads on ([`Self::rest_or_close`]).
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
-        &mut self, profile_id: ProfileId, target: ResourceId, sent: Instant, intent: BurstIntent,
-        failure: ProbeFailure, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, reach: Reach, sent: Instant,
+        intent: BurstIntent, failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
         let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
@@ -1795,7 +1811,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
                 let denied = NonEmptyPathSet::new(BTreeSet::from([root]))
                     .expect("a set of one path is not empty");
-                self.dispatch_pre_fire_unread(profile_id, denied, sent, intent, now, out);
+                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, intent, now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
@@ -1813,15 +1829,17 @@ impl Engine {
                     failure,
                 });
                 self.unwalked(profile_id, [], now, out);
-                if self.deadline_reached(profile_id) {
-                    self.finish_verdict_terminal(
-                        profile_id,
-                        EvidenceDisposition::ParkResidue,
-                        now,
-                        out,
-                    );
-                } else {
-                    self.transition_to_batching(profile_id, out);
+                match reach {
+                    Reach::Close if self.deadline_reached(profile_id) => {
+                        self.finish_verdict_terminal(
+                            profile_id,
+                            EvidenceDisposition::ParkResidue,
+                            now,
+                            out,
+                        );
+                    }
+                    Reach::Close => self.transition_to_batching(profile_id, out),
+                    Reach::Look => self.rest_or_close(profile_id, now, out),
                 }
             }
         }
@@ -2058,8 +2076,9 @@ impl Engine {
     }
 
     /// `BurstDeadline` row — the deadline is reached ([`Engine::reach_deadline`]), so the burst's
-    /// next answer that read is its last: from `Batching` or `Draining` it reads at once; in
-    /// `Verifying` the walk in flight is that answer — no event cancels it, so the bound holds
+    /// next closing read's answer that read is its last: from `Batching` or `Draining` it takes that
+    /// read at once; in `Verifying` the walk in flight is kept — no event cancels it — and is that
+    /// read, or a look the closing read follows at once ([`Self::rest_or_close`]), so the bound holds
     /// whatever arrives.
     ///
     /// The caller is reached only through `is_timer_referenced`, which returns false for
@@ -2079,7 +2098,7 @@ impl Engine {
             })
             .unwrap_or(false);
         if needs_verify {
-            self.transition_to_verifying(profile_id, now, out);
+            self.transition_to_verifying(profile_id, Reach::Close, now, out);
         }
     }
 

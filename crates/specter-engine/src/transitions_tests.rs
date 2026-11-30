@@ -27,9 +27,9 @@ use specter_core::{
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
     Named, NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFireBurst,
     PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
-    ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reopened, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
-    SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled, WatchOp,
+    ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened,
+    ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -2836,12 +2836,15 @@ fn engine_with_fast_and_slow_subs()
 #[test]
 fn detach_sub_leaves_the_next_window_to_the_subs_that_remain() {
     // Detach the faster of two Subs: the next window the Profile opens is the slower one's. It opens
-    // at the event, and the walk in flight's answer rests the burst until it closes.
+    // at the event; the walk in flight's answer rests the burst for the listing's look, and the
+    // look's for the window's close.
     let (mut e, pid, fast, _, r) = engine_with_fast_and_slow_subs();
     let _ = e.step(Input::DetachSub(fast), Instant::now());
 
     let t = Instant::now();
     let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+    let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
+    crate::testkit::drain_due(&mut e, t);
     let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
     assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
     let _ = e.cancel_all_in_flight_probes();
@@ -2861,6 +2864,8 @@ fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
 
     let t = Instant::now();
     let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+    let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
+    crate::testkit::drain_due(&mut e, t);
     let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
     assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
     let _ = e.cancel_all_in_flight_probes();
@@ -3554,7 +3559,7 @@ fn drive_to_standard_verifying(
         .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-            PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
+            PreFirePhase::Batching { timer: settle_timer, .. } => *settle_timer,
             _ => panic!("expected Standard Batching"),
         },
         _ => panic!("expected Active"),
@@ -5281,19 +5286,19 @@ fn active_pre_fire_burst(
     now: Instant,
 ) -> ProfileState {
     let deadline = e.timers.schedule(now + MAX_SETTLE, pid, TimerKind::BurstDeadline);
-    ProfileState::Active(
-        ActiveBurst::PreFire(Box::new(PreFireBurst::new(
-            deadline,
-            phase,
-            intent,
-            Named::default(),
-            Owed::default(),
-            None,
-            now,
-            false,
-        ))),
-        BurstFinish::ReturnToIdle,
-    )
+    let mut rested = PreFireBurst::new(
+        deadline,
+        intent,
+        Named::default(),
+        Owed::default(),
+        None,
+        now,
+        false,
+        SETTLE,
+        |at| e.timers.schedule(at, pid, TimerKind::Settle),
+    );
+    rested.phase = phase;
+    ProfileState::Active(ActiveBurst::PreFire(Box::new(rested)), BurstFinish::ReturnToIdle)
 }
 
 /// Construct an `Active(PostFire)` state with the supplied phase / intent. Used by witness-clear
@@ -5401,6 +5406,7 @@ fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
             &mut e,
             pid,
             PreFirePhase::Verifying {
+                reach: Reach::Close,
                 slot: ProbeSlot::empty(),
                 target: anchor,
                 covers: Named::default(),
@@ -5467,6 +5473,7 @@ fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
         &mut e,
         pid,
         PreFirePhase::Verifying {
+            reach: Reach::Close,
             slot: ProbeSlot::empty(),
             target: anchor,
             covers: Named::default(),
@@ -5484,7 +5491,15 @@ fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/sealed"));
     let mut out = StepOutput::default();
     let denied = NonEmptyPathSet::new(BTreeSet::from([Arc::clone(&unread)])).expect("one path");
-    e.dispatch_pre_fire_unread(pid, denied, now, BurstIntent::Standard, now, &mut out);
+    e.dispatch_pre_fire_unread(
+        pid,
+        denied,
+        Reach::Close,
+        now,
+        BurstIntent::Standard,
+        now,
+        &mut out,
+    );
 
     let unreadable: Vec<_> = out
         .diagnostics
@@ -5527,6 +5542,7 @@ fn seed_recovery_seal_consumes_survival_witness() {
         &mut e,
         pid,
         PreFirePhase::Verifying {
+            reach: Reach::Close,
             slot: ProbeSlot::empty(),
             target: anchor,
             covers: Named::default(),
@@ -5589,6 +5605,7 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
         &mut e,
         pid,
         PreFirePhase::Verifying {
+            reach: Reach::Close,
             slot: ProbeSlot::empty(),
             target: anchor,
             covers: Named::default(),
@@ -5688,6 +5705,7 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
         &mut e,
         pid,
         PreFirePhase::Verifying {
+            reach: Reach::Close,
             slot: ProbeSlot::empty(),
             target: anchor,
             covers: Named::default(),
@@ -5751,6 +5769,7 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
         &mut e,
         pid,
         PreFirePhase::Verifying {
+            reach: Reach::Close,
             slot: ProbeSlot::empty(),
             target: anchor,
             covers: Named::default(),
@@ -5818,6 +5837,7 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
         &mut e,
         pid,
         PreFirePhase::Verifying {
+            reach: Reach::Close,
             slot: ProbeSlot::empty(),
             target: anchor,
             covers: Named::default(),
@@ -6416,7 +6436,7 @@ fn residual_restart_under_window_folds() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
             assert_eq!(pre.intent, BurstIntent::Standard, "residual restart is Standard");
             match &pre.phase {
-                PreFirePhase::Batching { timer: settle_timer } => *settle_timer,
+                PreFirePhase::Batching { timer: settle_timer, .. } => *settle_timer,
                 other => panic!("residual restart re-enters Batching; got {other:?}"),
             }
         }

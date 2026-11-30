@@ -21,8 +21,8 @@ fn h01_an_event_inside_a_per_file_watchs_first_read() {
         .pins(
             "
             1006 idle
-            5004 idle
-            8004 idle
+            4004 idle
+            7004 idle
             end: idle; disk {a.txt=1 b.txt=1 c1=1 c2=1}; view = disk; reference unset
             ",
         );
@@ -39,10 +39,10 @@ fn h01_arrivals_after_a_per_file_watchs_first_read() {
         .pins(
             "
             4 idle
-            5004 #1 held {a.txt=1 c1=1} per-file[c1]
-            5306 idle
-            8004 #2 held {a.txt=1 c1=1 c2=1} per-file[c2]
-            8306 idle
+            4004 #1 held {a.txt=1 c1=1} per-file[c1]
+            4306 idle
+            7004 #2 held {a.txt=1 c1=1 c2=1} per-file[c2]
+            7306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -60,12 +60,12 @@ fn h03_a_per_file_watchs_anchor_lost_and_restored() {
         .pins(
             "
             4 idle
-            3004 #1 held {a.txt=1 b=1} per-file[b]
-            3306 idle
+            2004 #1 held {a.txt=1 b=1} per-file[b]
+            2306 idle
             4000 pending
             5504 idle
-            9004 idle
-            12004 idle
+            8004 idle
+            11004 idle
             end: idle; disk {c1=1 c2=1}; view = disk; reference unset
             ",
         );
@@ -87,8 +87,8 @@ fn h02_a_per_file_globs_match_appearing_after_its_first_pass() {
     a_match_appearing(Watch::pattern("w/*").per_file()).run().pins(
         "
         4 w/* idle
-        1304 w/* idle
-        2306 w/*@w/m idle
+        1154 w/* idle
+        2156 w/*@w/m idle
         end w/*: idle; view = disk; reference = disk
         end w/*@w/m: idle; disk {a=1 b=1}; view {}; reference unset
         ",
@@ -100,10 +100,10 @@ fn h02_a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
     a_match_appearing(Watch::pattern("w/*").per_file().events(STRUCTURE)).run().pins(
         "
         4 w/* idle
-        1304 w/* idle
-        2306 w/*@w/m idle
-        5004 w/*@w/m idle
-        8004 w/*@w/m idle
+        1154 w/* idle
+        2156 w/*@w/m idle
+        4004 w/*@w/m idle
+        7004 w/*@w/m idle
         end w/*: idle; view = disk; reference = disk
         end w/*@w/m: idle; disk {a=1 b=1}; view = disk; reference unset
         ",
@@ -146,8 +146,8 @@ fn h04_a_truncation_inside_the_window_then_a_rewrite_structure_only() {
         .pins(
             "
             4 idle
-            4006 #1 held {f.txt=16 trig.txt=1} diff c:[trig.txt] m:[f.txt]
-            4108 idle
+            4008 #1 held {f.txt=16 trig.txt=1} diff c:[trig.txt] m:[f.txt]
+            4110 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -188,9 +188,9 @@ fn h08_an_inner_watchs_first_run_under_an_outer() {
             "
             4 w idle
             1008 in #1 held {b=1 x=1} diff -
+            1009 w #1 held {in/{b=1 x=1}} diff c:[in/x]
             1310 in idle
-            2009 w #1 held {in/{b=1 x=1}} diff c:[in/x]
-            2311 w idle
+            1311 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",
@@ -260,8 +260,8 @@ fn h10_a_rotated_log_under_one_watch() {
         4 idle
         1502 #1 held {app.log=11} diff m:[app.log]
         1804 idle
-        4504 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-        4806 idle
+        4004 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4306 idle
         8702 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
         9004 idle
         end: idle; view = disk; reference = disk
@@ -281,10 +281,10 @@ fn h10_a_rotated_log_under_two_watches_of_two_masks() {
             1502 per #1 held {app.log=11} per-file[app.log]
             1804 w idle
             1804 per idle
-            4504 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-            4504 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
-            4806 w idle
-            4806 per idle
+            4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+            4004 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
+            4306 w idle
+            4306 per idle
             8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
             8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
             9004 w idle
@@ -310,10 +310,10 @@ fn h10_a_rotated_log_under_two_watches_of_one_mask() {
         1502 w2 #1 held {app.log=11} diff m:[app.log]
         1804 w idle
         1804 w2 idle
-        4504 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-        4504 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-        4806 w idle
-        4806 w2 idle
+        4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4004 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4306 w idle
+        4306 w2 idle
         8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
         8702 w2 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
         9004 w idle
@@ -344,13 +344,13 @@ fn h10_a_watched_directory_rebuilt() {
     rebuilt([Watch::at("w/build").named("inner").settle(500)]).run().pins(
         "
         6 idle
-        2004 #1 held {first=0} diff c:[first]
-        2306 idle
+        1504 #1 held {first=0} diff c:[first]
+        1806 idle
         4500 pending
         5004 #2 held {} diff -
         5306 idle
-        10004 #3 held {second=0} diff c:[second]
-        10306 idle
+        9504 #3 held {second=0} diff c:[second]
+        9806 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -367,19 +367,19 @@ fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
         "
         4 outer idle
         6 inner idle
-        2004 inner #1 held {first=0} diff c:[first]
-        2306 inner idle
-        2308 outer #1 held {build/{first=0}} diff c:[build/first]
-        2610 outer idle
+        1504 inner #1 held {first=0} diff c:[first]
+        1806 inner idle
+        1808 outer #1 held {build/{first=0}} diff c:[build/first]
+        2110 outer idle
         4500 inner pending
         5004 inner #2 held {} diff -
+        5004 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
         5306 inner idle
-        5506 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
-        5808 outer idle
-        10004 inner #3 held {second=0} diff c:[second]
-        10306 inner idle
-        10308 outer #3 held {build/{second=0}} diff c:[build/second]
-        10610 outer idle
+        5306 outer idle
+        9504 inner #3 held {second=0} diff c:[second]
+        9806 inner idle
+        9808 outer #3 held {build/{second=0}} diff c:[build/second]
+        10110 outer idle
         end inner: idle; view = disk; reference = disk
         end outer: idle; view = disk; reference = disk
         ",
@@ -434,13 +434,13 @@ fn h10_a_watched_path_made_again_under_its_parent_claim() {
     made_again(true, &[Op::remove_all("x/build")], 7500).run().pins(
         "
         8 idle
-        2004 #1 held {first=0} diff c:[first]
-        2306 idle
+        1504 #1 held {first=0} diff c:[first]
+        1806 idle
         3500 pending
         8004 #2 held {} diff -
         8306 idle
-        11004 #3 held {second=0} diff c:[second]
-        11306 idle
+        10504 #3 held {second=0} diff c:[second]
+        10806 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -452,13 +452,13 @@ fn h10_a_watched_path_made_again_at_once_its_siblings_removed_first() {
     made_again(false, &sibling_first(), 5500).run().pins(
         "
         8 idle
-        2004 #1 held {first=0} diff c:[first]
-        2306 idle
+        1504 #1 held {first=0} diff c:[first]
+        1806 idle
         3500 pending
         6006 #2 held {} diff -
         6308 idle
-        9004 #3 held {second=0} diff c:[second]
-        9306 idle
+        8504 #3 held {second=0} diff c:[second]
+        8806 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -481,13 +481,13 @@ fn h10_a_watched_path_made_again_at_once_its_anchor_removed_first() {
     .pins(
         "
         8 idle
-        2004 #1 held {first=0} diff c:[first]
-        2306 idle
+        1504 #1 held {first=0} diff c:[first]
+        1806 idle
         3500 pending
         6006 #2 held {} diff -
         6308 idle
-        9004 #3 held {second=0} diff c:[second]
-        9306 idle
+        8504 #3 held {second=0} diff c:[second]
+        8806 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -498,13 +498,13 @@ fn h10_a_watched_path_made_again_at_once_by_rm_rf() {
     made_again(false, &[Op::remove_all("x/build")], 5500).run().pins(
         "
         8 idle
-        2004 #1 held {first=0} diff c:[first]
-        2306 idle
+        1504 #1 held {first=0} diff c:[first]
+        1806 idle
         3500 pending
         6006 #2 held {} diff -
         6308 idle
-        9004 #3 held {second=0} diff c:[second]
-        9306 idle
+        8504 #3 held {second=0} diff c:[second]
+        8806 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -516,13 +516,13 @@ fn h10_a_watched_path_made_again_in_two_steps() {
     made_again(false, &sibling_first(), 7500).run().pins(
         "
         8 idle
-        2004 #1 held {first=0} diff c:[first]
-        2306 idle
+        1504 #1 held {first=0} diff c:[first]
+        1806 idle
         3500 pending
         8004 #2 held {} diff -
         8306 idle
-        11004 #3 held {second=0} diff c:[second]
-        11306 idle
+        10504 #3 held {second=0} diff c:[second]
+        10806 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -548,13 +548,13 @@ fn h10_an_inner_anchor_replaced_before_the_outer_commits_it() {
             6 inner idle
             1002 inner pending
             2006 inner #1 held {} diff -
+            2006 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
             2308 inner idle
-            3007 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
-            3309 outer idle
-            6004 inner #2 held {g=1} diff c:[g]
-            6306 inner idle
-            6308 outer #2 held {build/{g=1}} diff c:[build/g]
-            6610 outer idle
+            2308 outer idle
+            5004 inner #2 held {g=1} diff c:[g]
+            5306 inner idle
+            5308 outer #2 held {build/{g=1}} diff c:[build/g]
+            5610 outer idle
             end inner: idle; view = disk; reference = disk
             end outer: idle; view = disk; reference = disk
             ",
@@ -679,8 +679,8 @@ fn a_watched_file_made_again_at_once_per_file() {
     file_made_again(1000).run().pins(
         "
         4 idle
-        3004 #1 held {f=2} per-file[f]
-        3306 idle
+        2004 #1 held {f=2} per-file[f]
+        2306 idle
         6002 #2 held {f=3} per-file[f]
         6304 idle
         end: idle; view = disk; reference = disk
@@ -719,9 +719,9 @@ fn a_watched_directory_made_again_at_once_per_file() {
     directory_made_again(1000).run().pins(
         "
         4 idle
-        3004 idle
-        7004 #1 held {d/{x=1}} per-file[d/x]
-        7306 idle
+        2004 idle
+        6004 #1 held {d/{x=1}} per-file[d/x]
+        6306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -732,9 +732,9 @@ fn a_watched_directory_made_again_in_two_drains_per_file() {
     directory_made_again(1500).run().pins(
         "
         4 idle
-        3504 idle
-        7004 #1 held {d/{x=1}} per-file[d/x]
-        7306 idle
+        2504 idle
+        6004 #1 held {d/{x=1}} per-file[d/x]
+        6306 idle
         end: idle; view = disk; reference = disk
         ",
     );

@@ -2768,7 +2768,7 @@ mod tests {
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
         ActiveBurst, AwaitVerdict, BurstIntent, Named, Noted, Owed, PathSet, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Run, TimerKind,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Run, TimerKind,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
     use crate::op::ProofObligation;
@@ -2802,22 +2802,23 @@ mod tests {
         set.iter().map(AsRef::as_ref).collect()
     }
 
+    /// A Standard burst told nothing, resting for its close on `timer`.
     fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
-        unit_pre(PreFirePhase::Batching { timer }, deadline)
-    }
-
-    fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-        let born = Instant::now();
         PreFireBurst::new(
             deadline,
-            phase,
             BurstIntent::Standard,
             Named::default(),
             Owed::default(),
             None,
-            born,
+            Instant::now(),
             false,
+            Duration::ZERO,
+            |_| timer,
         )
+    }
+
+    fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
+        PreFireBurst { phase, ..batching_burst(deadline, deadline) }
     }
 
     /// ProfileState::Idle owns no timers.
@@ -2900,6 +2901,7 @@ mod tests {
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(unit_pre(
                     PreFirePhase::Verifying {
+                        reach: Reach::Close,
                         slot: ProbeSlot::empty(),
                         target: r,
                         covers: Named::default(),
@@ -3128,6 +3130,7 @@ mod tests {
         covers.note(Noted::File(at("/w/c3")));
         let mut pre = unit_pre(
             PreFirePhase::Verifying {
+                reach: Reach::Close,
                 slot: ProbeSlot::empty(),
                 target: r,
                 covers,

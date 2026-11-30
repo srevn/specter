@@ -88,7 +88,7 @@ pub fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
 pub fn batching_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
     let p = e.profiles().get(pid).unwrap();
     match p.pre_fire_burst().map(|pre| &pre.phase) {
-        Some(PreFirePhase::Batching { timer }) => *timer,
+        Some(PreFirePhase::Batching { timer, .. }) => *timer,
         _ => panic!("expected {pid:?} in Active(PreFire(Batching)), got {:?}", p.state()),
     }
 }
@@ -242,13 +242,14 @@ pub fn attach_structure_only(
 ///
 /// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now`; it
 /// opens a burst on any mask that holds `structure`, and the anchor's class-filter bypass opens one
-/// on a narrower mask. Each read is the window's close, `SETTLE * 2` after the last: well past the
+/// on a narrower mask. Each read is drained `SETTLE * 2` after the last and answered where it is
+/// sent — the first the look the change owes, each later one the window's close: well past the
 /// timer's instant, without reaching the deadline at `now + MAX_SETTLE`.
 ///
 /// A read that shows what the window reopens for — an entry for the first time, a change no event
-/// announced — is followed by another, so the canonical shapes are `[s, s]` for an arrival and `[s1,
-/// s2, s2]` for a writer no event announces: `s1` reopens, `s2` reopens by a surprise, and the
-/// agreeing `s2` fires.
+/// announced — is followed by another, and so is a look, so the canonical shapes are `[s, s]` for
+/// an arrival and `[s1, s2, s2]` for a writer no event announces: `s1` reopens, `s2` reopens by a
+/// surprise, and the agreeing `s2` fires.
 ///
 /// Panics if `responses` is empty or the loop exhausts the slice without firing — the test author
 /// chose the sequence, so a non-fire is a test setup bug.
@@ -367,6 +368,8 @@ pub struct Verify {
 /// `pid` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer driving
 /// `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window past
 /// `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE` ceiling.
+/// A look answered so has cost a `settle`, and rests its burst twenty: answer a look where it was
+/// sent ([`answer_walk`]).
 ///
 /// The response is folded by [`specter_core::quiescence_verdict`]. An answer whose commit reopens
 /// nothing — or a burst that owes no proof (cold Seed → `SilentPin`) — meets its window closed, and
@@ -400,9 +403,10 @@ pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: In
 /// Answer `pid`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
 /// parks — and return the concluding read's outcome.
 ///
-/// Each read is the window's close, drained `SETTLE * 2` after the last where no read is in flight;
-/// a read that shows what the window reopens for (an entry for the first time, a read over no view)
-/// is followed by another, as the burst takes it.
+/// Each read — a look a listing's event or a departure owes, or the window's close — is drained
+/// `SETTLE * 2` after the last where no read is in flight and answered where it is sent; a look,
+/// and a read that shows what the window reopens for (an entry for the first time, a read over no
+/// view), is followed by another, as the burst takes it.
 ///
 /// Panics where a few reads do not conclude it: the test chose the answers, so a burst that keeps
 /// reopening is a setup bug.

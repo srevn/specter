@@ -23,10 +23,11 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach, attach_discovery,
-    attach_discovery_returning, attach_request, complete_effect_to_rebasing, conclude_with,
-    descent_advance, discovery_req, drain_due, fire_standard_once, is_draining, last_probe_path,
-    minted_subs_of, pid_of, pre_place_dir, respond_anchor_file, seed_to_idle, seed_to_idle_with,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_walk, attach, attach_discovery,
+    attach_discovery_returning, attach_request, burst_deadline_id, complete_effect_to_rebasing,
+    conclude_with, descent_advance, discovery_req, drain_due, fire_standard_once, is_draining,
+    last_probe_path, minted_subs_of, pid_of, pre_place_dir, respond_anchor_file, seed_to_idle,
+    seed_to_idle_with,
 };
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -423,6 +424,39 @@ fn walk_denied_to_ceiling(
     panic!("the discovery burst never reached its ceiling");
 }
 
+/// A look is never a pass's last, so the ceiling does not lower its answer: one denied a directory
+/// as the ceiling is reached names nothing, the closing read follows at once, and it names the
+/// directory, once, as it goes on without it.
+#[test]
+fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
+    let mut e = Engine::new();
+    let srv = pre_place_dir(&mut e, &["srv"]);
+    let now = Instant::now();
+    let (_, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+    let _ =
+        e.step(Input::FsEvent { resource: srv, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    drain_due(&mut e, now);
+    let deadline = burst_deadline_id(&e, pid);
+    let _ = e.step(
+        Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
+        now,
+    );
+    let denied_x = || ProbeOutcome::SubtreeProven {
+        snapshot: dir_snap_nested(&[("x", denied(20))]),
+        authority: ProofAuthority::certify(BTreeSet::from([Arc::from(Path::new("/srv/x"))])),
+    };
+    let named = |out: &StepOutput| {
+        out.diagnostics.iter().filter(|d| matches!(d, Diagnostic::DiscoveryDenied { .. })).count()
+    };
+
+    let look = answer_walk(&mut e, pid, denied_x(), now);
+    assert_eq!(named(&look), 0, "a look's answer is not lowered");
+    let close = answer_walk(&mut e, pid, denied_x(), now);
+    assert_eq!(named(&close), 1, "the closing read's is, once");
+    let _ = e.cancel_all_in_flight_probes();
+}
+
 /// A pattern goes on without the directories its walk was denied. Each walk names them; until the
 /// ceiling the burst retries in silence, and at it one `DiscoveryDenied` per template and directory
 /// precedes the pass, which mints what was read, cold, and commits the directories as denied.
@@ -672,7 +706,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         "the identity exemption lets the terminus delete drive the discovery Profile",
     );
 
-    // Settle expiry mints the verify probe; its target is the mid-chain parent, not the vanished
+    // The departure's look is the first walk; its target is the mid-chain parent, not the vanished
     // terminus — the descent stops above the boundary the listing holds.
     let t2 = t1 + SETTLE * 2;
     let mut probe_path = None;
@@ -689,9 +723,13 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         "verify probe targets the deepest directory the snapshot lists",
     );
 
-    // The honest payload at the parent: `log` is gone from its enumeration. Clean graft — membership,
-    // not content, is the proof — and the reconcile reaps the minted Sub.
-    let out = respond(&mut e, pid, &dir_snap(&[]), t2);
+    // The honest payload at the parent: `log` is gone from its enumeration, its own departure
+    // announcing it. The closing read a settle on finds nothing new: clean graft — membership, not
+    // content, is the proof — and the reconcile reaps the minted Sub.
+    let _ = respond(&mut e, pid, &dir_snap(&[]), t2);
+    let t3 = t2 + SETTLE * 2;
+    drain_due(&mut e, t3);
+    let out = respond(&mut e, pid, &dir_snap(&[]), t3);
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SpliceCrossedUncovered { .. })),
         "the clamped target grafts cleanly; got {:?}",
@@ -1592,10 +1630,12 @@ fn forced_ceiling_reconciles_and_seals() {
     let t1 = now + Duration::from_millis(10);
     let _ =
         e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    // Drain at the burst-deadline horizon: the settle expiry fires first (Verifying), then the
-    // deadline is reached (`reach_deadline`) and the walk in flight is the burst's last.
+    // Drain at the burst-deadline horizon: the listing's look goes first (Verifying), then the
+    // deadline is reached (`reach_deadline`); the look's answer is followed at once by the closing
+    // read, the burst's last.
     let horizon = t1 + MAX_SETTLE;
     drain_due(&mut e, horizon);
+    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), horizon);
     let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), horizon);
     assert_eq!(minted_paths(&out).len(), 1, "the deadline's answer reconciles from its commit");
     assert!(
@@ -1631,12 +1671,14 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     let _ = respond(&mut e, disc_pid, &chain, seed_done);
     settle_minted_seeds(&mut e, tpl_sid, seed_done);
 
-    // One event at the discovery anchor opens both bursts (outer covers it recursively); the minted
-    // Profile (deeper) stays Idle. Answer the outer verify first, while discovery is still mid-burst
-    // Verifying.
+    // One event at the discovery anchor opens both bursts (outer covers it recursively), each with
+    // a look at once; the minted Profile (deeper) stays Idle. Answer the outer's look, then its
+    // closing read, while discovery's look is still in flight.
     let t1 = seed_done + Duration::from_millis(10);
     let _ =
         e.step(Input::FsEvent { resource: apps, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    drain_due(&mut e, t1);
+    let _ = respond(&mut e, outer_pid, &dir_snap(&[]), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     assert!(e.pending_probe_for(disc_pid).is_some(), "discovery mid-burst at the outer verdict");
@@ -1675,10 +1717,14 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let a = e.tree().lookup(Some(apps), "a").expect("chain dir");
     let log = e.tree().lookup(Some(a), "log").expect("minted anchor");
 
-    // One event at the minted anchor opens all three bursts (anchor bypass for the minted one).
+    // One event at the minted anchor opens all three bursts (anchor bypass for the minted one), each
+    // with a look at once. Answer the outer's look, then its closing read, while the minted look is
+    // still in flight.
     let t1 = seed_done + Duration::from_millis(10);
     let _ =
         e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    drain_due(&mut e, t1);
+    let _ = respond(&mut e, outer_pid, &dir_snap(&[]), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let minted_pid = pid_of(&e, *minted_subs_of(&e, tpl_sid).values().next().unwrap());

@@ -187,13 +187,39 @@ impl Named {
         self.listings.is_empty() && self.files.is_empty() && self.gone.is_empty()
     }
 
+    /// Whether a look is owed: a listing moved, or an entry left its name.
+    #[must_use]
+    pub fn owes_look(&self) -> bool {
+        !self.listings.is_empty() || !self.gone.is_empty()
+    }
+
+    /// What a walk of `reach` covers, taken: a look the listings that moved and the entries that
+    /// left, a file's last state being the closing read's; a closing read all that was said.
+    #[must_use]
+    pub fn take(&mut self, reach: Reach) -> Self {
+        match reach {
+            Reach::Look => Self {
+                listings: std::mem::take(&mut self.listings),
+                files: PathSet::new(),
+                gone: std::mem::take(&mut self.gone),
+            },
+            Reach::Close => std::mem::take(self),
+        }
+    }
+
     /// The chain a walk reads afresh for each thing said: the listing that moved, the file that
     /// changed, the listing that held what left — its own name holds nothing to read.
     pub fn chains(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
+        self.look_chains().chain(self.files.iter().map(Arc::clone))
+    }
+
+    /// The chains of what a look takes ([`Self::take`]): the listings that moved, and those that
+    /// held what left.
+    fn look_chains(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
         // A departure noted is never the root's: an anchor's is its loss.
         let held =
             self.gone.iter().map(|path| path.parent().map_or_else(|| Arc::clone(path), Arc::from));
-        self.listings.iter().chain(self.files.iter()).map(Arc::clone).chain(held)
+        self.listings.iter().map(Arc::clone).chain(held)
     }
 }
 
@@ -269,39 +295,42 @@ impl FoldLatch {
 
 /// Pre-fire lifecycle — every phase before the fire transition.
 ///
-/// The burst reads when its window closes, a `settle` after what last asked it for quiet
-/// ([`Self::opened`]), and never before its pace allows ([`Self::next_read`]): [`Self::close_at`].
-/// A walk takes what was said since the last was sent ([`Self::named`]) as what it covers, and its
-/// answer is judged against that and what was said while it ran ([`reopens`]); what it covered, read,
-/// is owed every later closing read ([`Self::owed`]). Each answer is folded by [`quiescence_verdict`]
-/// over the burst's [`Self::deadline`] and the [`Window`] the walk met between its send and its
-/// answer ([`Self::window`]) — once the engine has written here what the answer said: a commit that
-/// reopened the window, or a directory a walk could not read.
+/// The burst rests until the read it takes next ([`Self::rest`]): a look, where a listing moved or
+/// an entry left its name and its pace allows ([`Self::next_read`]), before its window closes; its
+/// closing read otherwise, when the window closes a `settle` after what last asked it for quiet
+/// ([`Self::opened`]). A walk takes what it covers of what was said ([`Self::named`]), and its answer
+/// is judged against that and what was said while it ran ([`reopens`]); what it covered, read, is
+/// owed every later closing read ([`Self::owed`]). A closing read's answer is folded by
+/// [`quiescence_verdict`] over the burst's [`Self::deadline`] and the [`Window`] the walk met between
+/// its send and its answer ([`Self::window`]) — once the engine has written here what the answer
+/// said: a commit that reopened the window, or a directory a walk could not read. A look's answer
+/// is never folded.
 ///
 /// Every field but `phase` lives the burst's whole pre-fire life; the typed move to [`PostFireBurst`]
 /// keeps `intent` alone.
 #[derive(Debug)]
 pub struct PreFireBurst {
-    /// The burst's bound. Reached, the next answer that read is the burst's last.
+    /// The burst's bound. Reached, the next answer of a closing read that read is the burst's last.
     pub deadline: Deadline,
     pub phase: PreFirePhase,
     pub intent: BurstIntent,
-    /// What events and findings said since the last walk was sent: its trigger, each later note,
-    /// and what a walk that could not read gave back. Paths, not slots, so a reaped trigger leaves
-    /// its chain.
+    /// What events and findings said that no walk has taken ([`Named::take`]): its trigger, each
+    /// later note, and what a walk that could not read gave back. Paths, not slots, so a reaped
+    /// trigger leaves its chain.
     pub named: Named,
     /// What every closing read of this burst reads beyond [`Self::named`]: all its walks covered,
     /// what a commit showed that no event announced, what an earlier burst parked, and the whole
     /// subtree where the view it was born over is not to be stood on. It only grows.
     pub owed: Owed,
-    /// The directories this burst's walks had cause to read and could not, since one last read all
-    /// it was sent for: each is named once, as it joins.
+    /// The directories this burst's walks had cause to read and could not, since a closing read last
+    /// read all it was sent for: each is named once, as it joins. A look leaves it: it is not sent
+    /// for them.
     pub unread: PathSet,
     /// When the window last opened, and by what: an event, or a commit that reopened it. `None` where
     /// nothing has asked the burst for quiet: its window is closed.
     pub opened: Option<Opened>,
-    /// The earliest instant the burst's next read may start: its birth, or a `settle` after a walk
-    /// that could not read.
+    /// The earliest instant the burst's next read may start: its birth, a look's rest, counted from
+    /// the look's answer, or a `settle` after a walk that could not read.
     pub next_read: Instant,
     /// The commits that reopened the window by a surprise since the burst last noted an event, read
     /// at a forced conclusion for its narration.
@@ -319,46 +348,51 @@ pub struct PreFireBurst {
 
 /// Pre-fire phase discriminator.
 ///
-/// `Batching` holds the timer the burst rests on, `Verifying` the walk in flight — a [`ProbeSlot`]
-/// with what the walk was sent for and when — so a verify in flight without a correlation or a target
-/// is unconstructable and I5 ("at most one outstanding probe") is a representability property of
-/// the single slot. `Draining` holds nothing: its exit is a fresh query over the live tree
-/// ([`crate::ProfileState::in_active_standard_burst`]), swept at every `finish_burst_to_idle`.
+/// `Batching` holds the read the burst rests for and the timer it rests on, `Verifying` the walk in
+/// flight — a [`ProbeSlot`] with what the walk was sent for and when — so a verify in flight without
+/// a correlation or a target is unconstructable and I5 ("at most one outstanding probe") is a
+/// representability property of the single slot. `Draining` holds nothing: its exit is a fresh query
+/// over the live tree ([`crate::ProfileState::in_active_standard_burst`]), swept at every
+/// `finish_burst_to_idle`.
 #[derive(Debug)]
 pub enum PreFirePhase {
-    /// No walk in flight: the burst rests until `timer`, armed at its window's close, its pace
-    /// allowing ([`PreFireBurst::close_at`]).
-    Batching { timer: TimerId },
+    /// No walk in flight: the burst rests for a read of `reach` until `timer`, armed at the instant
+    /// [`PreFireBurst::rest`] gave as it began to rest.
+    Batching { reach: Reach, timer: TimerId },
     /// A walk in flight.
     ///
-    /// `slot` holds the correlation the response must echo; consuming the response disarms it exactly
-    /// once — the structural consume-once guarantee. `target` is the walk's root, where its answer
-    /// is committed, and `obligation` what the walker was told to read afresh: one value, built from
-    /// what the walk reads when it was sent. `covers` is what the walk took of
-    /// [`PreFireBurst::named`]: its answer's announcements, beside what was noted while it ran.
-    /// `sent` is when the walk was sent: an answer meets the window open where anything opened it
-    /// less than a `settle` before then, or since ([`PreFireBurst::window`]).
+    /// `reach` is which read the walk is. `slot` holds the correlation the response must echo;
+    /// consuming the response disarms it exactly once — the structural consume-once guarantee.
+    /// `target` is the walk's root, where its answer is committed, and `obligation` what the walker
+    /// was told to read afresh: one value, built from what the walk reads when it was sent. `covers`
+    /// is what the walk took of [`PreFireBurst::named`]: its answer's announcements, beside what
+    /// was noted while it ran. `sent` is when the walk was sent: an answer meets the window open
+    /// where anything opened it less than a `settle` before then, or since
+    /// ([`PreFireBurst::window`]).
     ///
     /// Constructing the variant *requires* every field, so a verify phase without a correlation or
     /// without a target cannot exist:
     ///
     /// ```compile_fail
     /// use specter_core::{PreFirePhase, ProbeSlot};
-    /// // Missing `target`, `covers`, `obligation` and `sent` — the struct literal is incomplete.
+    /// // Missing `reach`, `target`, `covers`, `obligation` and `sent` — the struct literal is
+    /// // incomplete.
     /// let _ = PreFirePhase::Verifying { slot: ProbeSlot::empty() };
     /// ```
     ///
     /// ```
-    /// use specter_core::{Named, PreFirePhase, ProbeSlot, ProofObligation, ResourceId};
+    /// use specter_core::{Named, PreFirePhase, ProbeSlot, ProofObligation, Reach, ResourceId};
     /// let _ = PreFirePhase::Verifying {
+    ///     reach: Reach::Close,
     ///     slot: ProbeSlot::empty(),
     ///     target: ResourceId::default(),
     ///     covers: Named::default(),
     ///     obligation: ProofObligation::WholeSubtree,
-    ///     sent: std::time::Instant::now(),
+    ///     sent: Instant::now(),
     /// };
     /// ```
     Verifying {
+        reach: Reach,
         slot: ProbeSlot,
         target: ResourceId,
         covers: Named,
@@ -372,6 +406,18 @@ pub enum PreFirePhase {
     /// snapshot. Holding a duplicate `TreeSnapshot` on the variant would only invite drift between
     /// the two references.
     Draining,
+}
+
+/// Which read a pre-fire burst rests for, or has in flight.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Reach {
+    /// What a listing's event or a departure asked for: the listings said to have moved, and no more.
+    /// Its answer is committed and sorted, and never folded: it shows new entries, so they are
+    /// watched and timed, and its "no difference" proves nothing.
+    Look,
+    /// The read a window closes on: all that events said, all that the burst owes, all that no watch
+    /// speaks for. Its answer is folded.
+    Close,
 }
 
 /// Post-fire lifecycle — the run, then the rebase over the *post-command* tree.
@@ -937,7 +983,7 @@ impl PreFireBurst {
     pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match kind {
             TimerKind::Settle => match &self.phase {
-                PreFirePhase::Batching { timer } => Some(*timer),
+                PreFirePhase::Batching { timer, .. } => Some(*timer),
                 PreFirePhase::Verifying { .. } | PreFirePhase::Draining => None,
             },
             TimerKind::BurstDeadline => match self.deadline {
@@ -952,7 +998,9 @@ impl PreFireBurst {
 
     /// Construct a pre-fire burst — the single construction seam: born at `born`, its deadline armed
     /// on the `deadline` timer, told `named`, owing `owed`, its window `opened` by what asked it
-    /// for quiet, if anything did.
+    /// for quiet, if anything did. It rests for its first read by the rule every later rest takes
+    /// ([`Self::rest`], under `settle`), on the timer `arm` schedules at the instant that read is
+    /// due; a burst that reads at its birth sends that read over its first rest.
     ///
     /// Born fresh, always: it may read from its birth (`next_read`), has read nothing unreadable,
     /// and has been surprised by nothing. Those fields take no parameter precisely because *no*
@@ -964,13 +1012,14 @@ impl PreFireBurst {
     /// value like `intent`; its only in-life writer is the reverse-race retro-latch
     /// [`Self::latch_fold`].
     #[must_use]
-    pub const fn new(
-        deadline: TimerId, phase: PreFirePhase, intent: BurstIntent, named: Named, owed: Owed,
-        opened: Option<Opened>, born: Instant, fold_latched: bool,
+    pub fn new(
+        deadline: TimerId, intent: BurstIntent, named: Named, owed: Owed, opened: Option<Opened>,
+        born: Instant, fold_latched: bool, settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
     ) -> Self {
+        let (reach, at) = rest(&named, opened, born, settle);
         Self {
             deadline: Deadline::Armed(deadline),
-            phase,
+            phase: PreFirePhase::Batching { reach, timer: arm(at) },
             intent,
             named,
             owed,
@@ -982,11 +1031,14 @@ impl PreFireBurst {
         }
     }
 
-    /// When the burst's window closes, its pace allowing: a `settle` after it last opened, and never
-    /// before `next_read`; `next_read` alone where nothing has opened it.
+    /// The read the burst rests for, and the instant it is due: a look at [`Self::next_read`], where
+    /// one is owed ([`Named::owes_look`]) and comes before the window's close; the closing read at
+    /// the close otherwise — a `settle` after the window last opened, and never before `next_read`;
+    /// `next_read` itself where nothing has opened it. A look its pace holds past the close is the
+    /// closing read's to take, which reads all that was said.
     #[must_use]
-    pub fn close_at(&self, settle: Duration) -> Instant {
-        self.opened.map_or(self.next_read, |opened| (opened.at + settle).max(self.next_read))
+    pub fn rest(&self, settle: Duration) -> (Reach, Instant) {
+        rest(&self.named, self.opened, self.next_read, settle)
     }
 
     /// The window an answer to the walk `sent` then meets: open, by what last opened it, where that
@@ -1001,16 +1053,26 @@ impl PreFireBurst {
         }
     }
 
-    /// What a closing read sent now reads afresh: every chain [`Self::named`] holds, all the burst
-    /// owes, and `unwatched` — what the view holds that no watch speaks for.
+    /// What a look sent now reads afresh: the chains of what it takes of [`Self::named`], the
+    /// listings that moved and those that held what left.
     #[must_use]
-    pub fn closing_read(&self, unwatched: Owed) -> Owed {
-        let mut read = unwatched;
+    pub fn look(&self) -> Owed {
+        Owed::Paths(self.named.look_chains().collect())
+    }
+
+    /// What a closing read sent now reads afresh: every chain [`Self::named`] holds, all the burst
+    /// owes, and what the view holds that no watch speaks for — asked of `unwatched` only where the
+    /// burst owes less than the whole subtree.
+    #[must_use]
+    pub fn closing_read(&self, unwatched: impl FnOnce() -> Owed) -> Owed {
         match &self.owed {
-            Owed::Paths(owed) => read.owe(owed.iter().map(Arc::clone).chain(self.named.chains())),
-            Owed::Whole => read = Owed::Whole,
+            Owed::Paths(owed) => {
+                let mut read = unwatched();
+                read.owe(owed.iter().map(Arc::clone).chain(self.named.chains()));
+                read
+            }
+            Owed::Whole => Owed::Whole,
         }
-        read
     }
 
     /// Set the fold latch — the retro-latch leaf of the [`ActiveBurst::latch_fold`] cascade. Set-only
@@ -1058,6 +1120,19 @@ impl PreFireBurst {
             PostFirePhase::Awaiting { run, gate_deadline },
             Named::default(),
         )
+    }
+}
+
+/// [`PreFireBurst::rest`]'s rule, over the fields it reads: one body, so a burst is born resting by
+/// it before the burst exists to ask.
+fn rest(
+    named: &Named, opened: Option<Opened>, next_read: Instant, settle: Duration,
+) -> (Reach, Instant) {
+    let close = opened.map_or(next_read, |opened| (opened.at + settle).max(next_read));
+    if named.owes_look() && next_read < close {
+        (Reach::Look, next_read)
+    } else {
+        (Reach::Close, close)
     }
 }
 
@@ -1165,17 +1240,18 @@ impl PostFireBurst {
     ///
     /// The restarted burst's window opens at `now` — the rebase-response instant, not the absorbed
     /// events' (those timestamps are discarded at absorb) — by an event, so it carries a bounded ≤
-    /// one-`settle` extra re-fire latency in exchange for never losing the residual. It lands in
-    /// `Batching` on `timer`, so no probe is in flight; the next `transition_to_verifying` constructs
-    /// a [`PreFirePhase::Verifying`] with a freshly computed target, exactly as in a fresh
-    /// `start_standard_burst`. The post-fire ceiling is dropped by omission; the restarted burst
-    /// arms its own `deadline`, as a fresh `start_standard_burst` does.
+    /// one-`settle` extra re-fire latency in exchange for never losing the residual. It rests for
+    /// its first read as every burst is born to ([`PreFireBurst::new`], on the timer `arm`
+    /// schedules), so no probe is in flight: a look at once where the residual holds a listing that
+    /// moved or an entry that left, its window's close otherwise. The post-fire ceiling is dropped
+    /// by omission; the restarted burst arms its own `deadline`, as a fresh `start_standard_burst`
+    /// does.
     ///
     /// `fold_latched` is **threaded, not dropped** — it is a fresh birth consult (a construction
-    /// param like `deadline` / `timer` / `now`), because the restart *is* the next pre-fire burst's
-    /// birth. This is what lets an operator arm a window during post-fire and have it apply to the
-    /// residual restart that carries the final-window-race events: the caller passes the live
-    /// window's birth consult for the restart instant.
+    /// param like `deadline` / `now`), because the restart *is* the next pre-fire burst's birth.
+    /// This is what lets an operator arm a window during post-fire and have it apply to the residual
+    /// restart that carries the final-window-race events: the caller passes the live window's birth
+    /// consult for the restart instant.
     ///
     /// `parked` is the caller's drained standing obligation
     /// ([`crate::Profile::take_standing_obligation`]) — every pre-fire burst birth begins from the
@@ -1187,7 +1263,8 @@ impl PostFireBurst {
     /// Sole production caller: `restart_burst_from_fire_tail_residual` in `burst.rs`.
     #[must_use]
     pub fn into_pre_fire_residual(
-        self, parked: Owed, deadline: TimerId, timer: TimerId, now: Instant, fold_latched: bool,
+        self, parked: Owed, deadline: TimerId, now: Instant, fold_latched: bool, settle: Duration,
+        arm: impl FnOnce(Instant) -> TimerId,
     ) -> PreFireBurst {
         debug_assert!(
             !self.final_window_residual.is_empty(),
@@ -1196,13 +1273,14 @@ impl PostFireBurst {
         );
         PreFireBurst::new(
             deadline,
-            PreFirePhase::Batching { timer },
             BurstIntent::Standard,
             self.final_window_residual,
             parked,
             Some(Opened { at: now, by: Unsettled::Event }),
             now,
             fold_latched,
+            settle,
+            arm,
         )
     }
 }
@@ -1291,11 +1369,11 @@ pub enum BurstIntent {
 /// Discriminator for a scheduled timer's role within a Burst's lifecycle.
 ///
 /// `Settle` — the timer a pre-fire burst rests on in [`PreFirePhase::Batching`], armed at its next
-/// read ([`PreFireBurst::close_at`]). Expiry reads, or re-arms where the read moved later.
-/// `BurstDeadline` — the burst's bound, armed at its birth and held by [`Deadline::Armed`]. Expiry
-/// reaches the deadline and dispatches by current phase. Once the burst crosses
-/// [`PreFireBurst::into_post_fire`] no field holds it, and a stale fire is filtered out by the
-/// [`PostFireBurst::timer_token`] projection (the engine's stale-drain consumes the projection
+/// read, a look or its closing read ([`PreFireBurst::rest`]). Expiry reads, or re-arms where the
+/// read moved later. `BurstDeadline` — the burst's bound, armed at its birth and held by
+/// [`Deadline::Armed`]. Expiry reaches the deadline and dispatches by current phase. Once the burst
+/// crosses [`PreFireBurst::into_post_fire`] no field holds it, and a stale fire is filtered out by
+/// the [`PostFireBurst::timer_token`] projection (the engine's stale-drain consumes the projection
 /// through [`crate::ProfileState::timer_token`]). `AwaitGateDeadline` — recovery timer armed at
 /// [`PostFirePhase::Awaiting`] entry. Expiry indicates the actuator is taking longer than expected
 /// (likely a hung child); the engine force-transitions to `Rebasing` to re-establish a baseline
@@ -1328,7 +1406,7 @@ pub enum TimerKind {
 mod tests {
     use super::{
         ActiveBurst, AwaitVerdict, BurstIntent, Deadline, Named, Noted, Opened, Owed, PathSet,
-        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Run,
+        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run,
         StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
     };
     use crate::ids::{CorrelationId, TimerId};
@@ -1339,6 +1417,9 @@ mod tests {
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const SETTLE: Duration = Duration::from_millis(100);
 
     fn tid(n: u64) -> TimerId {
         TimerId::from(n)
@@ -1396,22 +1477,23 @@ mod tests {
         assert!(PathSet::new().lca().is_none(), "empty ⇒ None");
     }
 
+    /// A Standard burst told nothing, resting for its close on `timer`.
     fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
-        unit_pre(PreFirePhase::Batching { timer }, deadline)
-    }
-
-    fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-        let born = std::time::Instant::now();
         PreFireBurst::new(
             deadline,
-            phase,
             BurstIntent::Standard,
             Named::default(),
             Owed::default(),
             None,
-            born,
+            Instant::now(),
             false,
+            Duration::ZERO,
+            |_| timer,
         )
+    }
+
+    fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
+        PreFireBurst { phase, ..batching_burst(deadline, deadline) }
     }
 
     /// Settle on Batching returns the carried token.
@@ -1427,10 +1509,11 @@ mod tests {
     fn timer_token_burst_deadline_lives_on_every_prefire_phase_until_reached() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let sent = std::time::Instant::now();
+        let sent = Instant::now();
         for phase in [
-            PreFirePhase::Batching { timer: tid(1) },
+            PreFirePhase::Batching { reach: Reach::Close, timer: tid(1) },
             PreFirePhase::Verifying {
+                reach: Reach::Close,
                 slot: ProbeSlot::empty(),
                 target: r,
                 covers: Named::default(),
@@ -1453,11 +1536,12 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         for phase in [
             PreFirePhase::Verifying {
+                reach: Reach::Close,
                 slot: ProbeSlot::empty(),
                 target: r,
                 covers: Named::default(),
                 obligation: ProofObligation::WholeSubtree,
-                sent: std::time::Instant::now(),
+                sent: Instant::now(),
             },
             PreFirePhase::Draining,
         ] {
@@ -1625,17 +1709,101 @@ mod tests {
         named
     }
 
-    /// The residual seeds the restart: the typed move re-arms a fresh `Batching` Standard burst on
-    /// the engine-minted timers, told what the residual says, so its first closing read reads it.
+    /// A look takes the listings that moved and the entries that left, and leaves the files, whose
+    /// last state is the closing read's; either alone owes it.
+    #[test]
+    fn a_look_takes_the_listings_and_the_departures() {
+        let at = |path: &str| Arc::from(Path::new(path));
+        let mut named = Named::default();
+        named.note(Noted::Listing(at("/w/d")));
+        named.note(Noted::File(at("/w/f")));
+        let mut gone = Named::default();
+        gone.note(Noted::Gone(at("/w/g")));
+        assert!(gone.owes_look(), "a departure owes a look");
+        named.union(gone);
+
+        let looked = named.take(Reach::Look);
+
+        assert_eq!(held(&looked.listings), [Path::new("/w/d")]);
+        assert_eq!(held(&looked.gone), [Path::new("/w/g")]);
+        assert!(looked.files.is_empty(), "a file stays the closing read's");
+        assert_eq!(held(&named.files), [Path::new("/w/f")]);
+        assert!(!named.owes_look(), "no look is owed once one took them");
+    }
+
+    /// [`PreFireBurst::rest`]'s rule, row by row: a look at the pace where one is owed and comes
+    /// before the window's close, and the close otherwise, never before the pace.
+    #[test]
+    fn rest_takes_a_look_where_one_is_owed_before_the_close() {
+        let born = Instant::now();
+        let mut pre = batching_burst(tid(1), tid(2));
+        pre.next_read = born;
+        pre.opened = Some(Opened { at: born, by: Unsettled::Event });
+        assert_eq!(pre.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
+
+        pre.named.note(Noted::Listing(Arc::from(Path::new("/w"))));
+        assert_eq!(pre.rest(SETTLE), (Reach::Look, born), "a look owed, before the close");
+
+        pre.next_read = born + SETTLE * 2;
+        assert_eq!(
+            pre.rest(SETTLE),
+            (Reach::Close, born + SETTLE * 2),
+            "a look the pace holds past the close is the close's, at the pace",
+        );
+    }
+
+    /// A burst is born resting by the rule: told a listing's event, for a look at once.
+    #[test]
+    fn a_burst_told_a_listing_is_born_resting_for_a_look_at_once() {
+        let born = Instant::now();
+        let mut named = Named::default();
+        named.note(Noted::Listing(Arc::from(Path::new("/w"))));
+        let mut armed = None;
+
+        let pre = PreFireBurst::new(
+            tid(1),
+            BurstIntent::Standard,
+            named,
+            Owed::default(),
+            Some(Opened { at: born, by: Unsettled::Event }),
+            born,
+            false,
+            SETTLE,
+            |at| {
+                armed = Some(at);
+                tid(2)
+            },
+        );
+
+        assert!(
+            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Look, timer } if timer == tid(2))
+        );
+        assert_eq!(armed, Some(born));
+    }
+
+    /// The residual seeds the restart: the typed move re-arms a fresh Standard burst on the
+    /// engine-minted timers, told what the residual says, so its first closing read reads it; told
+    /// files alone, it rests for its window's close.
     #[test]
     fn into_pre_fire_residual_seeds_a_fresh_batching_burst() {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
+        let mut armed = None;
 
         let pre = rebasing_post(BurstIntent::Standard, files_said(&["c1", "c2"]))
-            .into_pre_fire_residual(Owed::default(), tid(7), tid(8), now, false);
+            .into_pre_fire_residual(Owed::default(), tid(7), now, false, SETTLE, |at| {
+                armed = Some(at);
+                tid(8)
+            });
 
         assert_eq!(pre.deadline, Deadline::Armed(tid(7)));
-        assert!(matches!(pre.phase, PreFirePhase::Batching { timer } if timer == tid(8)));
+        assert!(
+            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Close, timer } if timer == tid(8))
+        );
+        assert_eq!(
+            armed,
+            Some(now + SETTLE),
+            "the close, a settle after the restart's window opened"
+        );
         assert_eq!(pre.intent, BurstIntent::Standard);
         assert_eq!(
             held(&pre.named.files),
@@ -1654,16 +1822,19 @@ mod tests {
         let pre = rebasing_post(BurstIntent::Seed, files_said(&["c1"])).into_pre_fire_residual(
             Owed::default(),
             tid(1),
-            tid(2),
-            std::time::Instant::now(),
+            Instant::now(),
             false,
+            SETTLE,
+            |_| tid(2),
         );
         assert_eq!(
             pre.intent,
             BurstIntent::Standard,
             "Seed origin is rewritten to Standard — a restarted debounce burst is Standard",
         );
-        assert!(matches!(pre.phase, PreFirePhase::Batching { timer } if timer == tid(2)));
+        assert!(
+            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Close, timer } if timer == tid(2))
+        );
         assert_eq!(pre.deadline, Deadline::Armed(tid(1)));
         assert_eq!(held(&pre.named.files), [Path::new("/w/c1")]);
     }
@@ -1676,9 +1847,10 @@ mod tests {
         let _ = rebasing_post(BurstIntent::Standard, Named::default()).into_pre_fire_residual(
             Owed::default(),
             tid(1),
-            tid(2),
-            std::time::Instant::now(),
+            Instant::now(),
             false,
+            SETTLE,
+            |_| tid(2),
         );
     }
 
@@ -1702,9 +1874,10 @@ mod tests {
         let pre = rebasing_post(BurstIntent::Standard, files_said(&["c1"])).into_pre_fire_residual(
             Owed::default(),
             tid(1),
-            tid(2),
-            std::time::Instant::now(),
+            Instant::now(),
             true,
+            SETTLE,
+            |_| tid(2),
         );
         assert!(
             pre.fold_latched.is_latched(),
@@ -1721,9 +1894,10 @@ mod tests {
         let pre = rebasing_post(BurstIntent::Standard, files_said(&["c2"])).into_pre_fire_residual(
             parked,
             tid(1),
-            tid(2),
-            std::time::Instant::now(),
+            Instant::now(),
             false,
+            SETTLE,
+            |_| tid(2),
         );
         assert!(
             matches!(&pre.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c1")]),

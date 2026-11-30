@@ -24,7 +24,7 @@ use compact_str::CompactString;
 use crossbeam::channel::Sender;
 use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
-use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf};
+use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
     ClassSet, Departure, Diagnostic, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
     ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
@@ -32,8 +32,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, attach, attach_returning, attach_seeded, drain_due,
-    pid_of, pre_place_dir, rebase_post_fire_to_idle, seed_to_idle, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_walk, attach, attach_returning,
+    attach_seeded, drain_due, pid_of, pre_place_dir, rebase_post_fire_to_idle, seed_to_idle,
+    verify,
 };
 use specter_sensor::FsWatcher;
 use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
@@ -1838,9 +1839,9 @@ fn read_file(inode: u64) -> EntryStat {
 
 /// A watch at a pre-placed `/w`, seeded, then fired by an event: its Profile, the fire's output not
 /// yet forwarded, and the fire's instant, which its gate's deadline follows by four `max_settle`.
-/// The event's read shows `a` replaced, an entry seen for the first time, so its window reopens and
-/// the read a `settle` on fires; the first read's commit binds `a`'s watch, which finds `a` as that
-/// read did.
+/// The event's look shows `a` replaced, an entry seen for the first time, so its window reopens and
+/// the closing read a `settle` on fires; the look's commit binds `a`'s watch, which finds `a` as
+/// the look did.
 fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
     rig.driver.reactor.watcher_mut().serve("/w/a", read_file(2));
     let engine = &mut rig.driver.engine;
@@ -1860,13 +1861,13 @@ fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
         seeded,
     );
     let replaced = dir_snap(&[("a", EntryKind::File, 2)]);
-    let _ = drain_due(engine, seeded + SETTLE * 2);
-    let first = verify(engine, pid, &replaced, seeded + SETTLE * 2);
-    assert!(first.out.effects().is_empty(), "a first-seen entry reopens the window");
-    assert_eq!(rig.driver.forward(first.out, first.at), ControlFlow::Continue(()));
+    let _ = drain_due(engine, seeded);
+    let look = answer_walk(engine, pid, proven(Arc::clone(&replaced)), seeded);
+    assert!(look.effects().is_empty(), "a first-seen entry reopens the window");
+    assert_eq!(rig.driver.forward(look, seeded), ControlFlow::Continue(()));
     let engine = &mut rig.driver.engine;
-    let _ = drain_due(engine, first.at + SETTLE * 2);
-    let Verify { out, at } = verify(engine, pid, &replaced, first.at + SETTLE * 2);
+    let _ = drain_due(engine, seeded + SETTLE * 2);
+    let Verify { out, at } = verify(engine, pid, &replaced, seeded + SETTLE * 2);
     assert_eq!(out.effects().len(), 1, "the watch fires");
     (pid, out, at)
 }

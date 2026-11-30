@@ -49,8 +49,9 @@ pub(crate) struct RawWatch {
     /// like `/home/$USER/.config` where the dotfiles ARE the payload.
     #[serde(default)]
     pub hidden: bool,
-    /// Debounce window after the last event. TOML accepts duration strings (`"200ms"`, `"1s"`, `"1m
-    /// 30s"`); omitted ⇒ [`crate::config::DEFAULT_SETTLE`].
+    /// Debounce window after the last change: an event, or an entry a read shows for the first time.
+    /// TOML accepts duration strings (`"200ms"`, `"1s"`, `"1m 30s"`); omitted ⇒
+    /// [`crate::config::DEFAULT_SETTLE`].
     #[serde(default, deserialize_with = "optional_duration")]
     pub settle: Option<Duration>,
     /// Forced-fire deadline after burst start. TOML accepts duration strings (`"1h"`, `"30m"`);

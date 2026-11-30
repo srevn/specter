@@ -331,6 +331,9 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
         Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         post_seed,
     );
+    // The listing's look goes at once, and its answer rests the burst for the window's close.
+    drain_due(&mut e, post_seed);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), post_seed);
     assert_eq!(
         e.next_deadline(),
         Some(post_seed + new_settle),
@@ -805,6 +808,10 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     );
     let _ =
         e.step(Input::FsEvent { resource: x, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    let _ = answer_walk(&mut e, profile, proven(dir_snap(&[])), now);
+    // The listing heard while the first read ran is owed a look, which goes at once; its answer rests
+    // the burst for the window's close.
+    drain_due(&mut e, now);
     let _ = answer_walk(&mut e, profile, proven(dir_snap(&[])), now);
     assert_eq!(
         e.next_deadline(),

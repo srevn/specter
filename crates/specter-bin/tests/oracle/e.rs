@@ -9,8 +9,8 @@ fn e04_a_file_created_whole() {
     w(DEFAULT).at(1000, Op::write("w/new.txt", 11)).run().pins(
         "
         4 idle
-        3004 #1 held {new.txt=11} diff c:[new.txt]
-        3306 idle
+        2004 #1 held {new.txt=11} diff c:[new.txt]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -26,8 +26,8 @@ fn e04_an_atomic_save() {
         .pins(
             "
             4 idle
-            3005 #1 held {target.txt=16} diff c:[target.txt] d:[target.txt]
-            3307 idle
+            2004 #1 held {target.txt=16} diff c:[target.txt] d:[target.txt]
+            2306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -44,9 +44,9 @@ fn e05_an_archive_unpacked_progressively() {
     w(DEFAULT).at(1000, Op::mkdir("w/pkg")).each(1015, 15, entries).run().pins(
         "
         4 idle
-        7804 #1 held {pkg/{d00..d29/{f00..f09=100}}} diff \
+        6960 #1 held {pkg/{d00..d29/{f00..f09=100}}} diff \
         c:[pkg,pkg/d00,pkg/d00/f00..pkg/d00/f09,pkg/d01,pkg/d01/f00..pkg/d01/f09,pkg/d02,pkg/d02/f00..pkg/d02/f09,pkg/d03,pkg/d03/f00..pkg/d03/f09,pkg/d04,pkg/d04/f00..pkg/d04/f09,pkg/d05,pkg/d05/f00..pkg/d05/f09,pkg/d06,pkg/d06/f00..pkg/d06/f09,pkg/d07,pkg/d07/f00..pkg/d07/f09,pkg/d08,pkg/d08/f00..pkg/d08/f09,pkg/d09,pkg/d09/f00..pkg/d09/f09,pkg/d10,pkg/d10/f00..pkg/d10/f09,pkg/d11,pkg/d11/f00..pkg/d11/f09,pkg/d12,pkg/d12/f00..pkg/d12/f09,pkg/d13,pkg/d13/f00..pkg/d13/f09,pkg/d14,pkg/d14/f00..pkg/d14/f09,pkg/d15,pkg/d15/f00..pkg/d15/f09,pkg/d16,pkg/d16/f00..pkg/d16/f09,pkg/d17,pkg/d17/f00..pkg/d17/f09,pkg/d18,pkg/d18/f00..pkg/d18/f09,pkg/d19,pkg/d19/f00..pkg/d19/f09,pkg/d20,pkg/d20/f00..pkg/d20/f09,pkg/d21,pkg/d21/f00..pkg/d21/f09,pkg/d22,pkg/d22/f00..pkg/d22/f09,pkg/d23,pkg/d23/f00..pkg/d23/f09,pkg/d24,pkg/d24/f00..pkg/d24/f09,pkg/d25,pkg/d25/f00..pkg/d25/f09,pkg/d26,pkg/d26/f00..pkg/d26/f09,pkg/d27,pkg/d27/f00..pkg/d27/f09,pkg/d28,pkg/d28/f00..pkg/d28/f09,pkg/d29,pkg/d29/f00..pkg/d29/f09]
-        8106 idle
+        7262 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -63,8 +63,8 @@ fn e06_three_thousand_files_into_one_directory() {
         .pins(
             "
             4 idle
-            6602 #1 held {flat/{f0000..f2999=1}} diff c:[flat/f0000..flat/f2999]
-            6904 idle
+            5616 #1 held {flat/{f0000..f2999=1}} diff c:[flat/f0000..flat/f2999]
+            5918 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -119,8 +119,8 @@ fn e09_a_created_file_whose_watch_is_refused() {
         .pins(
             "
             4 idle
-            5008 #1 held {ro=16} diff c:[ro]
-            5310 idle
+            5010 #1 held {ro=16} diff c:[ro]
+            5312 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -157,8 +157,8 @@ fn e11_a_write_between_the_walks_read_and_the_watch() {
     written_between_the_read_and_the_watch(DEFAULT).run().pins(
         "
         4 idle
-        3004 #1 held {new.bin=2} diff c:[new.bin]
-        3306 idle
+        2004 #1 held {new.bin=2} diff c:[new.bin]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -169,8 +169,8 @@ fn e11_a_write_between_the_walks_read_and_the_watch_structure_only() {
     written_between_the_read_and_the_watch(STRUCTURE).run().pins(
         "
         4 idle
-        4006 #1 held {new.bin=2} diff c:[new.bin]
-        4308 idle
+        3006 #1 held {new.bin=2} diff c:[new.bin]
+        3308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -193,7 +193,8 @@ fn e11_a_write_between_a_cold_seeds_read_and_the_watch() {
         );
 }
 
-/// A second entry two milliseconds after the first.
+/// A second entry two milliseconds after the first, as the first's look reads: its own look waits
+/// the rest the first bought, twenty times what it cost, and the read a `settle` after it concludes.
 #[test]
 fn e14_a_second_entry_inside_the_first_window() {
     w(DEFAULT)
@@ -204,8 +205,8 @@ fn e14_a_second_entry_inside_the_first_window() {
         .pins(
             "
             4 idle
-            3006 #1 held {a=1 x=1 y=1} diff c:[x,y]
-            3308 idle
+            2046 #1 held {a=1 x=1 y=1} diff c:[x,y]
+            2348 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -236,8 +237,8 @@ fn e16_a_move_across_directories_content_only() {
         .pins(
             "
             4 idle
-            2002 #1 held {s1/{} s2/{a=1}} diff r:[s1/a>s2/a]
-            2304 idle
+            3004 #1 held {s1/{} s2/{a=1}} diff r:[s1/a>s2/a]
+            3306 idle
             4902 #2 held {s1/{} s2/{a=4}} diff m:[s2/a]
             5204 idle
             end: idle; view = disk; reference = disk
@@ -340,8 +341,8 @@ fn a_touch_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::touch("w/f.txt")).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
         7304 idle
         end: idle; view = disk; reference = disk
@@ -354,8 +355,8 @@ fn a_touch_of_a_watched_file_under_metadata() {
     after_a_run(Mask::Metadata, Op::touch("w/f.txt")).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
         7304 idle
         end: idle; view = disk; reference = disk
@@ -368,8 +369,8 @@ fn a_touch_of_a_watched_file_under_content_and_metadata() {
     after_a_run(Mask::Both, Op::touch("w/f.txt")).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
         7304 idle
         end: idle; view = disk; reference = disk
@@ -382,8 +383,8 @@ fn a_chmod_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::chmod("w/f.txt", 0o600)).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -394,8 +395,8 @@ fn a_chmod_of_a_watched_file_under_metadata() {
     after_a_run(Mask::Metadata, Op::chmod("w/f.txt", 0o600)).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         7002 idle
         end: idle; view = disk; reference = disk
         ",
@@ -407,8 +408,8 @@ fn a_chmod_of_a_watched_file_under_content_and_metadata() {
     after_a_run(Mask::Both, Op::chmod("w/f.txt", 0o600)).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         7002 idle
         end: idle; view = disk; reference = disk
         ",
@@ -420,8 +421,8 @@ fn a_mapping_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::map("w/f.txt")).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -432,8 +433,8 @@ fn a_mapping_of_a_watched_file_under_metadata() {
     after_a_run(Mask::Metadata, Op::map("w/f.txt")).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -444,8 +445,8 @@ fn a_mapping_of_a_watched_file_under_content_and_metadata() {
     after_a_run(Mask::Both, Op::map("w/f.txt")).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -461,9 +462,12 @@ fn a_second_link_made_and_removed() {
         .pins(
             "
             4 idle
-            3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-            3306 idle
-            9002 idle
+            2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+            2306 idle
+            7004 #2 held {f.txt=4 f2=4 prime.txt=1} diff c:[f2]
+            7306 idle
+            9002 #3 held {f.txt=4 prime.txt=1} diff d:[f2]
+            9304 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -496,8 +500,8 @@ fn a_chmod_of_the_watched_directory_under_metadata() {
     after_a_run(Mask::Metadata, Op::chmod("w", 0o700)).run().pins(
         "
         4 idle
-        3004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
-        3306 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
         end: idle; view = disk; reference = disk
         ",
     );

@@ -19,9 +19,9 @@ fn f04_a_net_zero_change_straddling_the_exits_read() {
     net_zero_around_the_exits_read(2).run().pins(
         "
         4 idle
-        3004 #1 held {a=1 trig=1} diff c:[trig]
-        4308 #2 held {a=1 trig=1} diff d:[tmp]
-        4610 idle
+        2004 #1 held {a=1 trig=1} diff c:[trig]
+        3308 #2 held {a=1 trig=1} diff d:[tmp]
+        3610 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -33,8 +33,8 @@ fn f04_a_net_zero_change_before_the_exits_read() {
     net_zero_around_the_exits_read(1).run().pins(
         "
         4 idle
-        3004 #1 held {a=1 trig=1} diff c:[trig]
-        4308 idle
+        2004 #1 held {a=1 trig=1} diff c:[trig]
+        3308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -52,8 +52,8 @@ fn f06_a_write_after_the_exit_into_a_file_the_run_made() {
         .pins(
             "
             4 idle
-            3004 #1 held {a=1 trig=1} diff c:[trig]
-            3306 idle
+            2004 #1 held {a=1 trig=1} diff c:[trig]
+            2306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -72,9 +72,9 @@ fn f06_a_create_after_the_exit_in_a_directory_the_run_made_structure_only() {
         .pins(
             "
             4 idle
-            3004 #1 held {a=1 trig=1} diff c:[trig]
-            5310 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
-            5612 idle
+            2004 #1 held {a=1 trig=1} diff c:[trig]
+            3310 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
+            3612 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -93,10 +93,10 @@ fn f09_a_failed_per_file_run_then_a_change() {
         .pins(
             "
             4 idle
-            3004 #1 held {a=1 trig=1} per-file[trig]
-            3306 idle
-            8004 #2 held {a=1 new=1 out=1 trig=1} per-file[new]
-            8306 idle
+            2004 #1 held {a=1 trig=1} per-file[trig]
+            2306 idle
+            7004 #2 held {a=1 new=1 out=1 trig=1} per-file[new]
+            7306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -114,8 +114,8 @@ fn f10_a_forced_fire_the_writer_going_on() {
         4 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
         5304 idle
-        9502 #2 forced held {f01..f24=1} diff c:[f16..f24]
-        9804 idle
+        8904 #2 held {f01..f24=1} diff c:[f16..f24]
+        9206 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -129,8 +129,8 @@ fn f10_a_forced_fire_the_writer_going_on_structure_only() {
         4 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
         5304 idle
-        9502 #2 forced held {f01..f24=1} diff c:[f16..f24]
-        9804 idle
+        8904 #2 held {f01..f24=1} diff c:[f16..f24]
+        9206 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -150,8 +150,9 @@ fn f11_an_entry_made_just_after_the_forced_walks_read() {
     );
 }
 
-/// `d/` is unreadable from 1500 to 6000, past the deadline at 5000: no read of the burst is whole,
-/// so `nd/` never enters the view.
+/// `d/` is unreadable from 1500 to 6000, past the deadline at 5000, so the burst's closing reads
+/// are denied and it abandons at 5002. The look at `nd/`'s arrival read before `d/` closed: `nd/`
+/// is in the view and watched, so its write at 7000 runs, with what the abandoned burst named.
 #[test]
 fn f12_a_forced_walk_the_walker_is_denied_structure_only() {
     on(Watch::at("w").events(STRUCTURE).max_settle(4000))
@@ -167,7 +168,9 @@ fn f12_a_forced_walk_the_walker_is_denied_structure_only() {
             "
             4 idle
             5002 idle
-            end: idle; disk {d/{f=1} nd/{inner.txt=1}}; view {d/{f=1}}; reference {d/{f=1}}
+            8004 #1 held {d/{f=1} nd/{inner.txt=1}} diff c:[nd,nd/inner.txt]
+            8306 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -178,10 +181,10 @@ fn f13_the_command_writes_as_it_dies() {
     super::b::hung().at(At::fire(1, 8003), Op::write("w/late", 1)).run().pins(
         "
         4 idle
-        3002 #1 forced held {a=1 trig=1} diff c:[trig]
-        11004 idle
-        13007 #2 forced held {a=1 late=1 trig=1} diff c:[late]
-        13309 idle
+        2004 #1 held {a=1 trig=1} diff c:[trig]
+        10006 idle
+        11011 #2 held {a=1 late=1 trig=1} diff c:[late]
+        11313 idle
         end: idle; view = disk; reference = disk
         ",
     );
