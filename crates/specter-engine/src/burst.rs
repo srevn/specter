@@ -1562,6 +1562,11 @@ mod tests {
         Arc::clone(e.tree.get(id).expect("live resource").path())
     }
 
+    /// The kind of every timer in `e`'s heap, earliest first, each taken off it.
+    fn take_timers(e: &mut Engine) -> Vec<TimerKind> {
+        std::iter::from_fn(|| e.timers.pop_top()).map(|timer| timer.kind).collect()
+    }
+
     #[test]
     fn start_seed_burst_cold_arm_verifying_and_emits_probe() {
         let (mut e, pid) = engine_with_profile();
@@ -1581,9 +1586,8 @@ mod tests {
         assert!(burst.dirty.is_empty(), "cold-Seed dirty starts empty");
         assert!(burst.last_event_time.is_none(), "cold-Seed has no driving event");
 
-        // Heap holds ONLY burst_deadline (no settle_timer on the cold path —
-        // Verifying-at-construction skips Batching).
-        assert_eq!(e.timers.len(), 1);
+        // The deadline alone: the cold path, Verifying at construction, arms no settle timer.
+        assert_eq!(take_timers(&mut e), [TimerKind::BurstDeadline]);
 
         // Probe emitted at construction.
         assert_eq!(out.probe_ops().len(), 1);
@@ -1606,8 +1610,7 @@ mod tests {
         assert_eq!(burst.intent, BurstIntent::Standard);
         assert!(matches!(burst.phase, PreFirePhase::Batching { .. }));
 
-        // Heap holds settle_timer + burst_deadline.
-        assert_eq!(e.timers.len(), 2);
+        assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
         // No probe yet (settle_timer fires first).
         assert!(out.probe_ops().is_empty());
@@ -1839,20 +1842,19 @@ mod tests {
             Some(last_event),
             "last_event_time pinned to most recent FsEvent",
         );
-
-        // ── Invariant 2: only one settle timer for this profile in the heap. The initial timer from
-        // `start_standard_burst` carries through the storm, with no per-event reschedule.
-        let settle_timers: usize = e
-            .timers
-            .iter()
-            .filter(|entry| entry.profile == pid && entry.kind == TimerKind::Settle)
-            .count();
-        assert_eq!(settle_timers, 1, "exactly one settle timer per burst (no per-event reinsert)");
-
         let initial_settle_timer = match burst.phase {
             PreFirePhase::Batching { settle_timer } => settle_timer,
             _ => panic!("expected Batching"),
         };
+
+        // ── Invariant 2: the storm inserted no timer. The heap holds what `start_standard_burst`
+        // armed, one settle timer and the deadline, taken off it here so that what the reschedule
+        // below arms is all it holds.
+        assert_eq!(
+            take_timers(&mut e),
+            [TimerKind::Settle, TimerKind::BurstDeadline],
+            "exactly one settle timer per burst (no per-event reinsert)",
+        );
 
         // ── Invariant 3: on the initial timer's expiry while events are recent (last_event > initial
         // deadline in this contrived unit-test timeline; saturating_duration_since clamps to 0 and
@@ -1881,15 +1883,9 @@ mod tests {
 
         // ── Invariant 4: the rescheduled deadline equals `last_event + settle` — the settle deadline
         // tracks the most recent event regardless of which timer carries it.
-        let rescheduled_deadline = e
-            .timers
-            .iter()
-            .find(|entry| entry.id == rescheduled_timer)
-            .map(|entry| entry.deadline)
-            .expect("rescheduled settle timer present in heap");
         assert_eq!(
-            rescheduled_deadline,
-            last_event + SETTLE,
+            e.next_deadline(),
+            Some(last_event + SETTLE),
             "rescheduled deadline pinned at last_event + settle",
         );
 

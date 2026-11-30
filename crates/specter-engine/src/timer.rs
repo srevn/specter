@@ -41,18 +41,19 @@ impl PartialOrd for TimerEntry {
 /// Min-heap of pending timers.
 ///
 /// Lazy invalidation: a cancelled timer stays in the heap until [`pop_top`](Self::pop_top) returns
-/// it; the engine then validates against the owning Profile's burst and silently drops stale entries.
-/// `O(log n)` removal would force a slot map alongside the heap; the lazy form is cheaper for the
-/// typical "schedule, fire, occasionally cancel" workload.
+/// it; the engine drops it once it is the heap's earliest, due or not, checked against the owning
+/// Profile's burst. `O(log n)` removal would force a slot map alongside the heap; the lazy form is
+/// cheaper for the typical "schedule, fire, occasionally cancel" workload.
 ///
 /// Sizing: live count is at most two per Active Profile — `Batching` holds `Settle` +
 /// `BurstDeadline`; `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` holds
-/// `AwaitGateDeadline` alone; `Rebasing` holds none. Stale entries are bounded by the settle-reuse
+/// `AwaitGateDeadline` alone; `Rebasing` holds the rebase loop's `RebaseCeiling` once it is armed,
+/// and `Settling` its `PostFireSettle` beside it. Stale entries are bounded by the settle-reuse
 /// discipline: at most one per settle reschedule (events during Batching update
 /// `Burst.last_event_time` without re-inserting; the on-expiry handler reschedules at
 /// `last_event_time + settle` only when events arrived since), plus the per-burst orphans from
 /// post-fire transitions (`BurstDeadline` orphans at `Awaiting` entry; `AwaitGateDeadline` orphans
-/// at `Rebasing` entry); all clear lazily at their original deadlines.
+/// at `Rebasing` entry).
 ///
 /// **Visibility.** `pub(crate)` — the heap itself is engine-internal; the bin layer only ever holds
 /// the [`TimerEntry`] returned by [`crate::Engine::pop_expired`]. Demoting the type keeps the engine
@@ -93,30 +94,6 @@ impl TimerHeap {
     pub fn pop_top(&mut self) -> Option<TimerEntry> {
         self.inner.pop().map(|r| r.0)
     }
-
-    /// Iterate every entry currently in the heap, including stale entries that lazy invalidation
-    /// has not yet collected. Order is unspecified (`BinaryHeap` exposes its internal layout, not
-    /// the priority order). Test-only introspection — production code reads the heap through
-    /// [`peek_top`](Self::peek_top) and [`pop_top`](Self::pop_top), which honour the priority order.
-    #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &TimerEntry> {
-        self.inner.iter().map(|r| &r.0)
-    }
-
-    /// Length and emptiness accessors are test-only introspection (asserted against in `#[cfg(test)]`
-    /// siblings to pin steady-state heap sizes); production code reads the heap through
-    /// [`peek_top`](Self::peek_top) and [`pop_top`](Self::pop_top) exclusively.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        self.inner.len()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.inner.is_empty()
-    }
 }
 
 #[cfg(test)]
@@ -136,8 +113,6 @@ mod tests {
         let mut h = TimerHeap::default();
         assert!(h.peek_top().is_none());
         assert!(h.pop_top().is_none());
-        assert_eq!(h.len(), 0);
-        assert!(h.is_empty());
     }
 
     #[test]
@@ -161,21 +136,6 @@ mod tests {
         let mut h = TimerHeap::default();
         h.counter.prime(u64::MAX);
         let _ = h.schedule(Instant::now(), ProfileId::default(), TimerKind::Settle);
-    }
-
-    #[test]
-    fn len_and_is_empty_track_schedules_and_pops() {
-        let mut h = TimerHeap::default();
-        let now = Instant::now();
-        assert!(h.is_empty());
-        let _ = h.schedule(now, ProfileId::default(), TimerKind::Settle);
-        let _ = h.schedule(now, ProfileId::default(), TimerKind::Settle);
-        assert_eq!(h.len(), 2);
-        assert!(!h.is_empty());
-        let _ = h.pop_top();
-        assert_eq!(h.len(), 1);
-        let _ = h.pop_top();
-        assert!(h.is_empty());
     }
 
     #[test]
@@ -255,7 +215,7 @@ mod tests {
                 }
                 prev = Some(top);
             }
-            prop_assert!(h.is_empty());
+            prop_assert!(h.peek_top().is_none());
         }
 
         #[test]
@@ -280,10 +240,8 @@ mod tests {
             for d in &deltas {
                 let _ = h.schedule(base + Duration::from_micros(*d), ProfileId::default(), TimerKind::Settle);
             }
-            while !h.is_empty() {
-                let peeked = *h.peek_top().unwrap();
-                let popped = h.pop_top().unwrap();
-                prop_assert_eq!(peeked, popped);
+            while let Some(&peeked) = h.peek_top() {
+                prop_assert_eq!(Some(peeked), h.pop_top());
             }
         }
     }

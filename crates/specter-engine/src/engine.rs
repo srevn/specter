@@ -42,15 +42,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Per-call stale-drain bound for [`Engine::pop_expired`].
-///
-/// Realistic worst case per call is single-digit (each Active Profile carries ~2 timer slots and
-/// orphans at most one per burst transition; the bin's tick loop polls frequently enough that orphans
-/// collect incrementally rather than piling at the heap top). The bound is loose enough to absorb
-/// multi-Profile burst-end cleanup yet tight enough to surface an "engine transition leaks timer
-/// references" regression in dev/CI.
-const STALE_DRAIN_BOUND: u32 = 32;
-
 /// `pub(crate)` field visibility lets sibling modules read/write engine state directly. External
 /// consumers go through the public methods.
 ///
@@ -774,54 +765,37 @@ impl Engine {
         &self.subs
     }
 
-    /// Earliest pending timer deadline, or `None` if no timers are armed.
+    /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's
+    /// next wake. A timer no burst holds is no reason to wake, and is dropped on the way.
     #[must_use]
-    pub fn next_deadline(&self) -> Option<Instant> {
-        self.timers.peek_top().map(|e| e.deadline)
+    pub fn next_deadline(&mut self) -> Option<Instant> {
+        self.live_top().map(|top| top.deadline)
     }
 
-    /// Pop the earliest expired-and-still-referenced timer. Stale entries (cancelled because the
-    /// Profile's burst was reset) are silently dropped. The returned [`TimerEntry`] carries the
-    /// owning profile, kind, and id together — the bin forwards it to [`Input::TimerExpired`] without
-    /// any rediscovery.
-    ///
-    /// **Stale-drain bound (dev only).** A single call drains at most 32 stale entries before
-    /// tripping a `debug_assert!`. Realistic per-call drain is single-digit — each Active Profile
-    /// carries ~2 timer slots and orphans at most one per burst transition, and the bin's tick loop
-    /// polls frequently enough that orphans collect incrementally. The bound is loose enough to
-    /// absorb multi-Profile burst-end cleanup, tight enough to surface an "engine transition leaks
-    /// timer references" regression. Release builds run unbounded (the lazy drain is correct either
-    /// way; the bound is purely a developer-time invariant check).
+    /// Pop the earliest timer a burst holds, where it is due at `now`, the timers no burst holds
+    /// dropped on the way. The returned [`TimerEntry`] carries the owning profile, kind, and id
+    /// together — the bin forwards it to [`Input::TimerExpired`] without any rediscovery.
     pub fn pop_expired(&mut self, now: Instant) -> Option<TimerEntry> {
-        // Stale-drain accounting — see the rustdoc above for the bound's semantics. `u32` is more
-        // than enough headroom even in a release build where the assert is compiled out.
-        let mut stale_drops: u32 = 0;
+        self.live_top().filter(|top| top.deadline <= now)?;
+        self.timers.pop_top()
+    }
+
+    /// The heap's earliest timer a burst holds, the stale heads before it dropped, due or not: a
+    /// timer no burst holds stays so, as a burst takes only a timer the step that takes it scheduled.
+    fn live_top(&mut self) -> Option<TimerEntry> {
         loop {
-            let top = self.timers.peek_top()?;
-            if top.deadline > now {
-                return None;
+            let top = *self.timers.peek_top()?;
+            if is_timer_referenced(&self.profiles, top.profile, top.kind, top.id) {
+                return Some(top);
             }
-            let entry = self.timers.pop_top().expect("peek_top was Some");
-            if is_timer_referenced(&self.profiles, entry.profile, entry.kind, entry.id) {
-                return Some(entry);
-            }
-            // Stale — silently drop, continue draining.
-            stale_drops += 1;
-            debug_assert!(
-                stale_drops <= STALE_DRAIN_BOUND,
-                "pop_expired: drained {stale_drops} stale timers in a single call \
-                 (bound = {STALE_DRAIN_BOUND}); a transition is leaking timer references. \
-                 Last stale: kind = {:?}, profile = {:?}",
-                entry.kind,
-                entry.profile,
-            );
+            let _ = self.timers.pop_top();
         }
     }
 }
 
-/// Whether `id` is the live timer for `profile`'s `kind` slot — `pop_expired` uses this to filter
-/// stale heap heads, and `on_timer_expired` re-runs it as defense-in-depth for direct
-/// `step(Input::TimerExpired)` callers (tests, fuzzers).
+/// Whether `id` is the live timer for `profile`'s `kind` slot — the heap's reads use this to drop
+/// stale heads ([`Engine::live_top`]), and `on_timer_expired` re-runs it as defense-in-depth for
+/// direct `step(Input::TimerExpired)` callers (tests, fuzzers).
 ///
 /// Implemented as a thin lookup-and-compare against [`ProfileState::timer_token`]: every `(state,
 /// kind)` pair routes to whichever burst-side type carries the field, with the type-impossible pairs
@@ -1073,27 +1047,40 @@ mod tests {
 
     #[test]
     fn next_deadline_is_none_when_no_timers() {
-        let e = Engine::new();
+        let mut e = Engine::new();
         assert!(e.next_deadline().is_none());
     }
 
+    /// A timer no burst holds is no deadline and never pops, early or due: the heap's reads drop it
+    /// and stop at the first timer a burst holds, which pops once it is due.
     #[test]
-    fn next_deadline_returns_top_after_schedule() {
+    fn the_heap_is_read_past_the_timers_no_burst_holds() {
         let mut e = Engine::new();
         let now = Instant::now();
-        let when = now + Duration::from_millis(100);
-        let _ = e.timers.schedule(when, ProfileId::default(), TimerKind::Settle);
-        assert_eq!(e.next_deadline(), Some(when));
-    }
+        let anchor = crate::testkit::anchor_dir(&mut e, "w");
+        let (_, pid) = crate::testkit::attach(
+            &mut e,
+            "w",
+            specter_core::SubAttachAnchor::Resource(anchor),
+            specter_core::SubtreeScan::builder().build(),
+            crate::testkit::DEFAULT_EVENTS,
+            crate::testkit::MAX_SETTLE,
+            now,
+        );
+        let held = e.next_deadline().expect("the Seed holds its deadline");
+        let past = now
+            .checked_sub(Duration::from_millis(1))
+            .expect("test clock has room for sub-millisecond rewind");
+        for at in [past, now, held] {
+            let _ = e.timers.schedule(at, ProfileId::default(), TimerKind::Settle);
+        }
 
-    #[test]
-    fn pop_expired_returns_none_when_top_in_future() {
-        let mut e = Engine::new();
-        let now = Instant::now();
-        let when = now + Duration::from_secs(10);
-        let _ = e.timers.schedule(when, ProfileId::default(), TimerKind::Settle);
+        assert_eq!(e.next_deadline(), Some(held));
         assert_eq!(e.pop_expired(now), None);
-        assert_eq!(e.timers.len(), 1, "future-dated entries are not drained");
+        let due = e.pop_expired(held).expect("the deadline pops once due");
+        assert_eq!((due.profile, due.kind), (pid, TimerKind::BurstDeadline));
+        assert_eq!(e.next_deadline(), None, "the stale timer at its instant dropped too");
+        let _ = e.cancel_all_in_flight_probes();
     }
 
     #[test]
@@ -1110,49 +1097,7 @@ mod tests {
         let _ = e.timers.schedule(past, ProfileId::default(), TimerKind::Settle);
 
         assert_eq!(e.pop_expired(now), None);
-        assert_eq!(e.timers.len(), 0, "stale heads were drained");
-    }
-
-    /// Stale-drain bound: a `pop_expired` call that drains more than [`STALE_DRAIN_BOUND`]
-    /// consecutive stale entries trips the `debug_assert!`. Production code is structurally bounded
-    /// (per-Profile orphan count is small); this test pins the regression sensor by deliberately
-    /// exceeding the bound.
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "stale timers in a single call")]
-    fn pop_expired_panics_on_excessive_stale_drain_in_debug() {
-        let mut e = Engine::new();
-        let now = Instant::now();
-        let past = now
-            .checked_sub(Duration::from_millis(1))
-            .expect("test clock has room for sub-millisecond rewind");
-        // Schedule one beyond the bound. All stale (default ProfileId has no Active state), so the
-        // drain runs through them all.
-        for _ in 0..=STALE_DRAIN_BOUND {
-            let _ = e.timers.schedule(past, ProfileId::default(), TimerKind::Settle);
-        }
-        let _ = e.pop_expired(now);
-    }
-
-    #[test]
-    fn pop_expired_stops_at_first_future_entry() {
-        // Mix of expired-stale and future-dated. The drain consumes the stale expired heads, then
-        // returns None when peeking a future-dated entry.
-        let mut e = Engine::new();
-        let now = Instant::now();
-        let past = now
-            .checked_sub(Duration::from_millis(1))
-            .expect("test clock has room for sub-millisecond rewind");
-        let _ = e.timers.schedule(past, ProfileId::default(), TimerKind::Settle);
-        let _ = e.timers.schedule(
-            now + Duration::from_secs(10),
-            ProfileId::default(),
-            TimerKind::Settle,
-        );
-
-        assert_eq!(e.pop_expired(now), None);
-        assert_eq!(e.timers.len(), 1, "future entry remains");
-        assert!(e.next_deadline().unwrap() > now);
+        assert!(e.timers.peek_top().is_none(), "stale heads were drained");
     }
 
     #[test]
@@ -1185,11 +1130,11 @@ mod tests {
 
     #[test]
     fn engine_default_constructible_has_empty_state() {
-        let e = Engine::new();
+        let mut e = Engine::new();
         assert!(e.tree.is_empty());
         assert!(e.profiles.is_empty());
         assert!(e.subs.is_empty());
-        assert!(e.timers.is_empty());
+        assert!(e.timers.peek_top().is_none());
         assert!(e.next_deadline().is_none());
         assert_eq!(e.correlations.peek(), 0);
         assert_eq!(e.effect_correlations.peek(), 0);

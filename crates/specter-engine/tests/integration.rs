@@ -44,7 +44,7 @@ fn mark_dir(tree: &mut Tree, id: ResourceId) {
 
 #[test]
 fn engine_default_constructible() {
-    let e = Engine::new();
+    let mut e = Engine::new();
     assert!(e.next_deadline().is_none());
 }
 

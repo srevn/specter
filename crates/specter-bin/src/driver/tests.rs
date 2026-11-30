@@ -3378,6 +3378,17 @@ fn a_busy_watcher_bounds_the_drivers_poll_by_its_pace() {
     assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
 }
 
+/// A watch that fired waits on its run, whose gate's deadline bounds the driver's poll: the deadline
+/// its burst held up to the fire, which no burst holds after it, is no reason to wake.
+#[test]
+fn a_timer_no_burst_holds_bounds_no_poll() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let (_, out, fired_at) = fired(&mut rig);
+    assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
+    assert_eq!(rig.driver.compute_block_timeout(fired_at), Some(MAX_SETTLE * 4), "the gate's");
+}
+
 /// A watcher that owes an event of its own making, which no record announces, is due at once: the
 /// driver's poll does not wait, and the tick's drain hands the event over.
 #[test]

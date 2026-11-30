@@ -248,8 +248,9 @@ impl World {
     }
 
     /// The next instant something is due at, while it is within the scenario.
-    fn next(&self, ahead: &Ahead, until: u64) -> Option<u64> {
+    fn next(&mut self, ahead: &Ahead, until: u64) -> Option<u64> {
         let after = self.clock.now + 1;
+        let deadline = self.engine.next_deadline();
         let placed = ahead
             .changes
             .iter()
@@ -262,7 +263,7 @@ impl World {
             .into_iter()
             .chain(self.unread.iter().map(|walk| walk.emitted + 1))
             .chain(self.unanswered.iter().map(|read| read.emitted + 2))
-            .chain(self.engine.next_deadline().map(|deadline| self.clock.ms(deadline).max(after)))
+            .chain(deadline.map(|deadline| self.clock.ms(deadline).max(after)))
             .chain(self.completions.iter().map(|completion| completion.at))
             .chain(placed)
             .min()?;
