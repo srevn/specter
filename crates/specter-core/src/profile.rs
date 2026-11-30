@@ -6,8 +6,8 @@
 //! `attach`/`detach` are the only mutators of either index.
 
 use crate::burst::{
-    ActiveBurst, AwaitVerdict, BurstIntent, DirtyProvenance, PostFireBurst, PostFirePhase,
-    PreFireBurst, PreFirePhase, TimerKind,
+    ActiveBurst, AwaitVerdict, BurstIntent, PathSet, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, TimerKind,
 };
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
@@ -292,10 +292,10 @@ impl ProfileState {
     /// shape, mirroring [`Self::advance_certified_sample`]'s `None` fold). Wildcard-free, same
     /// layered shape as the other burst-carrier delegates.
     #[must_use]
-    pub(crate) fn take_burst_evidence(&mut self) -> DirtyProvenance {
+    pub(crate) fn take_burst_evidence(&mut self) -> PathSet {
         match self {
             Self::Active(burst, _) => burst.take_evidence(),
-            Self::Idle | Self::Parked | Self::Pending(_) => DirtyProvenance::new(),
+            Self::Idle | Self::Parked | Self::Pending(_) => PathSet::new(),
         }
     }
 
@@ -1259,7 +1259,7 @@ pub struct Profile {
     /// signal". That is the deliberate trade: it is event-driven (no probe drumbeat against a
     /// permanently unreadable region), it preserves the terminal's stop-burning-probes intent, and
     /// it is the architecture's existing posture for [`ProfileState::Parked`] Profiles.
-    standing_obligation: DirtyProvenance,
+    standing_obligation: PathSet,
 }
 
 impl Profile {
@@ -1312,7 +1312,7 @@ impl Profile {
             },
             absorb: None,
             absorb_count: 0,
-            standing_obligation: DirtyProvenance::new(),
+            standing_obligation: PathSet::new(),
         }
     }
 
@@ -2013,19 +2013,18 @@ impl Profile {
     /// ([`Self::take_standing_obligation`]) and re-proves it.
     pub fn park_burst_evidence(&mut self) {
         let evidence = self.state.take_burst_evidence();
-        self.standing_obligation.absorb(evidence);
+        self.standing_obligation.extend(evidence);
     }
 
     /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth
     /// (`start_standard_burst`, `start_seed_burst`, the fire-tail residual restart), which unions
-    /// the result into the newborn burst's `dirty` *before* noting its own trigger, so the liveliest
-    /// writer lands last. Draining into a Seed is a semantic feature, not defensive padding: the
-    /// parked paths are the witnessed-activity testimony that makes a post-loss recovery Seed
-    /// proof-owing (`owes_proof_from` reads `!dirty.is_empty()`) and a never-fired one
-    /// first-fire-owing (`seed_owes_first_fire`) — a genuinely cold attach has no parked evidence
-    /// by construction (fresh Profile), so restart-safe silence is preserved.
+    /// the result into the newborn burst's `dirty` with its own trigger. Draining into a Seed is a
+    /// semantic feature, not defensive padding: the parked paths are the witnessed-activity testimony
+    /// that makes a post-loss recovery Seed proof-owing (`owes_proof_from` reads `!dirty.is_empty()`)
+    /// and a never-fired one first-fire-owing (`seed_owes_first_fire`) — a genuinely cold attach
+    /// has no parked evidence by construction (fresh Profile), so restart-safe silence is preserved.
     #[must_use]
-    pub fn take_standing_obligation(&mut self) -> DirtyProvenance {
+    pub fn take_standing_obligation(&mut self) -> PathSet {
         std::mem::take(&mut self.standing_obligation)
     }
 
@@ -2872,11 +2871,10 @@ mod tests {
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
-        ActiveBurst, AwaitVerdict, BurstIntent, DirtyProvenance, PostFireBurst, PostFirePhase,
+        ActiveBurst, AwaitVerdict, BurstIntent, PathSet, PostFireBurst, PostFirePhase,
         PreFireBurst, PreFirePhase, Run, TimerKind,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
-    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -2889,33 +2887,22 @@ mod tests {
         Run::new(CorrelationId::from(first), NonZeroU32::new(len).expect("a run holds an Effect"))
     }
 
-    /// Inline twin of `testkit::dirty_provenance` — the `testkit` feature is off for `cargo nextest
-    /// run -p specter-core`, so the canonical fixture is unreachable from this module's build.
-    /// Mirrors the production ingest contract exactly: each pair is one [`DirtyProvenance::note`]
-    /// in slice order (a repeated `ResourceId` is last-writer-wins), paths must be absolute (the
-    /// component-LCA relies on every value sharing the root) — a relative path is a fixture bug,
-    /// caught loudly in dev/CI and inert in release.
-    fn dirty_prov(entries: &[(ResourceId, &str)]) -> DirtyProvenance {
-        let mut dirty = DirtyProvenance::new();
-        for &(id, path) in entries {
-            debug_assert!(path.starts_with('/'), "dirty_prov: '{path}' must be an absolute path");
-            dirty.note(id, Arc::from(Path::new(path)));
-        }
-        dirty
+    /// Inline twin of `testkit::path_set` — the `testkit` feature is off for `cargo nextest run -p
+    /// specter-core`, so the canonical fixture is unreachable from this module's build. Paths must
+    /// be absolute, as production's are: an LCA is shared from the root down, so a relative path is
+    /// a fixture bug, caught loudly in dev/CI and inert in release.
+    fn path_set(paths: &[&str]) -> PathSet {
+        let mut set = PathSet::new();
+        set.extend(paths.iter().map(|path| {
+            debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
+            Arc::from(Path::new(path))
+        }));
+        set
     }
 
-    /// The captured-path set a [`DirtyProvenance`] built from `entries` projects to
-    /// (`DirtyProvenance::chains`) — the observable the migrated residual / mutation tests assert
-    /// against now that the provenance has no `PartialEq` and no field peek.
-    fn expected_chains(entries: &[&str]) -> BTreeSet<Arc<Path>> {
-        entries.iter().map(|p| Arc::from(Path::new(*p))).collect()
-    }
-
-    /// `n` distinct `ResourceId`s from a throwaway slotmap — core has no `Tree`, and these tests
-    /// only need the keys to differ.
-    fn rids(n: usize) -> Vec<ResourceId> {
-        let mut sm = slotmap::SlotMap::<ResourceId, ()>::with_key();
-        (0..n).map(|_| sm.insert(())).collect()
+    /// What `set` holds, in its order.
+    fn held(set: &PathSet) -> Vec<&Path> {
+        set.iter().map(AsRef::as_ref).collect()
     }
 
     fn batching_burst(settle: TimerId, deadline: TimerId) -> PreFireBurst {
@@ -2923,21 +2910,14 @@ mod tests {
             deadline,
             PreFirePhase::Batching { settle_timer: settle },
             BurstIntent::Standard,
-            DirtyProvenance::new(),
+            PathSet::new(),
             None,
             false,
         )
     }
 
     fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-        PreFireBurst::new(
-            deadline,
-            phase,
-            BurstIntent::Standard,
-            DirtyProvenance::new(),
-            None,
-            false,
-        )
+        PreFireBurst::new(deadline, phase, BurstIntent::Standard, PathSet::new(), None, false)
     }
 
     /// ProfileState::Idle owns no timers.
@@ -3032,7 +3012,7 @@ mod tests {
                 ActiveBurst::PostFire(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) },
-                    DirtyProvenance::new(),
+                    PathSet::new(),
                 )),
                 BurstFinish::ReturnToIdle,
             ),
@@ -3040,7 +3020,7 @@ mod tests {
                 ActiveBurst::PostFire(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Rebasing(ProbeSlot::empty()),
-                    DirtyProvenance::new(),
+                    PathSet::new(),
                 )),
                 BurstFinish::ReturnToIdle,
             ),
@@ -3048,7 +3028,7 @@ mod tests {
                 ActiveBurst::PostFire(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Settling { settle_timer: tid(4) },
-                    DirtyProvenance::new(),
+                    PathSet::new(),
                 )),
                 BurstFinish::ReturnToIdle,
             ),
@@ -3184,7 +3164,7 @@ mod tests {
             ActiveBurst::PostFire(PostFireBurst::new(
                 BurstIntent::Standard,
                 PostFirePhase::Rebasing(ProbeSlot::empty()),
-                DirtyProvenance::new(),
+                PathSet::new(),
             )),
             BurstFinish::ReturnToIdle,
         )
@@ -3194,7 +3174,7 @@ mod tests {
         PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            DirtyProvenance::new(),
+            PathSet::new(),
         )
     }
 
@@ -3221,7 +3201,7 @@ mod tests {
         assert_eq!(p.note_effect_completion(c(2)), AwaitVerdict::LastReached);
     }
 
-    fn rebasing_post(intent: BurstIntent, residual: DirtyProvenance) -> PostFireBurst {
+    fn rebasing_post(intent: BurstIntent, residual: PathSet) -> PostFireBurst {
         PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
@@ -3233,12 +3213,11 @@ mod tests {
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let c = rids(2);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
 
         // Pre-fire park takes `dirty`, leaving the burst's store empty.
         let mut pre = batching_burst(tid(1), tid(2));
-        pre.dirty.note(c[0], Arc::from(Path::new("/w/c1")));
+        pre.dirty.insert(Arc::from(Path::new("/w/c1")));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(pre),
             BurstFinish::ReturnToIdle,
@@ -3247,7 +3226,7 @@ mod tests {
         assert!(p.pre_fire_burst().unwrap().dirty.is_empty(), "the park empties the live carrier");
 
         // Post-fire park takes the residual and unions it onto the parked set.
-        let post = rebasing_post(BurstIntent::Standard, dirty_prov(&[(c[1], "/w/c2")]));
+        let post = rebasing_post(BurstIntent::Standard, path_set(&["/w/c2"]));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PostFire(post),
             BurstFinish::ReturnToIdle,
@@ -3256,8 +3235,8 @@ mod tests {
 
         let drained = p.take_standing_obligation();
         assert_eq!(
-            drained.chains(),
-            expected_chains(&["/w/c1", "/w/c2"]),
+            held(&drained),
+            [Path::new("/w/c1"), Path::new("/w/c2")],
             "consecutive parks union",
         );
         assert!(
@@ -3302,7 +3281,7 @@ mod tests {
 
         // Active(PostFire): no latch field — latch is a no-op.
         let mut postfire = ProfileState::Active(
-            ActiveBurst::PostFire(rebasing_post(BurstIntent::Standard, DirtyProvenance::new())),
+            ActiveBurst::PostFire(rebasing_post(BurstIntent::Standard, PathSet::new())),
             BurstFinish::ReturnToIdle,
         );
         postfire.latch_fold();
@@ -3732,13 +3711,10 @@ mod tests {
 
         p.transition_state(active_postfire());
         let post = p.post_fire_burst_mut().expect("PostFire carries the payload");
-        post.final_window_residual.note(r, Arc::from(Path::new("/w/anchor")));
-        assert!(
-            p.post_fire_burst_mut()
-                .expect("still PostFire")
-                .final_window_residual
-                .chains()
-                .contains(Path::new("/w/anchor")),
+        post.final_window_residual.insert(Arc::from(Path::new("/w/anchor")));
+        assert_eq!(
+            held(&p.post_fire_burst_mut().expect("still PostFire").final_window_residual),
+            [Path::new("/w/anchor")],
             "mutation through the projection persists",
         );
     }

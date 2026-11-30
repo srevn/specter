@@ -45,10 +45,10 @@ use crate::Engine;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
-    ActiveBurst, BurstIntent, CeilingState, DirSnapshot, DirtyProvenance, EntryKind, LeafEntry,
-    NonEmptyPathSet, PostFirePhase, PreFirePhase, ProbeCorrelation, ProbeFailure, ProbeOp,
-    ProbeOutcome, ProbeRequest, Profile, ProfileId, ProfileState, ProofAuthority, ProofObligation,
-    ResourceId, ResourceKind, StepOutput, subtree_at_dir,
+    ActiveBurst, BurstIntent, CeilingState, DirSnapshot, EntryKind, LeafEntry, NonEmptyPathSet,
+    PathSet, PostFirePhase, PreFirePhase, ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome,
+    ProbeRequest, Profile, ProfileId, ProfileState, ProofAuthority, ProofObligation, ResourceId,
+    ResourceKind, StepOutput, subtree_at_dir,
 };
 use std::sync::Arc;
 
@@ -435,10 +435,10 @@ impl Engine {
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
         // `Copy` carrier classification: which carrier, and — for the pre-fire carrier — the target +
         // `forced` + `intent` + a `Copy` borrow of the `dirty` provenance, all read off state.
-        // `&DirtyProvenance` is `Copy` (every `&T` is), so the obligation *source* rides the carrier
+        // `&PathSet` is `Copy` (every `&T` is), so the obligation *source* rides the carrier
         // directly; the obligation itself is still built lazily in the render pass's `Subtree` arm,
-        // because `chains()` allocates and a `File` anchor never builds one. The borrow is tied to
-        // the stable `&Profile` (`p`), so it stays valid for the whole resolution.
+        // because collecting the chains allocates and a `File` anchor never builds one. The borrow
+        // is tied to the stable `&Profile` (`p`), so it stays valid for the whole resolution.
         #[derive(Clone, Copy)]
         enum Carrier<'a> {
             /// Profile `Pending` — the `Descent` wire is the prefix path plus the awaited head
@@ -451,19 +451,14 @@ impl Engine {
             /// `pre_fire_target` resolved, immutable for the Verifying variant's lifetime),
             /// `forced` = `pre.forced`, `intent` feeds the obligation predicate
             /// ([`Profile::event_chains_prove_quiescence`] — the same rule that resolved the target,
-            /// so the two cannot diverge), and `dirty` is a `Copy` borrow of the burst's
-            /// [`DirtyProvenance`] — the obligation source for the chains arm. Events-complete
-            /// Standard ⇒ `Chains` from `dirty`'s captured paths, read in the render pass (`chains()`
-            /// allocates, so the obligation stays lazy — never built for a `File` anchor); Seed and
-            /// events-incomplete Standard ⇒ `WholeSubtree` (no trustworthy prior, or a stream that
-            /// cannot witness in-place writes). The *persisting* `dirty` outlives this probe across
-            /// re-batching, so the borrow is sound for the resolution.
-            PreFire {
-                target: ResourceId,
-                forced: bool,
-                intent: BurstIntent,
-                dirty: &'a DirtyProvenance,
-            },
+            /// so the two cannot diverge), and `dirty` is a `Copy` borrow of the burst's [`PathSet`]
+            /// — the obligation source for the chains arm. Events-complete Standard ⇒ `Chains` from
+            /// `dirty`'s captured paths, read in the render pass (collecting them allocates, so the
+            /// obligation stays lazy — never built for a `File` anchor); Seed and events-incomplete
+            /// Standard ⇒ `WholeSubtree` (no trustworthy prior, or a stream that cannot witness
+            /// in-place writes). The *persisting* `dirty` outlives this probe across re-batching,
+            /// so the borrow is sound for the resolution.
+            PreFire { target: ResourceId, forced: bool, intent: BurstIntent, dirty: &'a PathSet },
             /// Profile `Rebasing` — target is the anchor; the emission ships `forced = false` because
             /// the obligation is unconditionally `WholeSubtree` (the command just mutated the tree,
             /// so there is no trustworthy prior to mtime-skip against, exactly as Seed). The
@@ -563,7 +558,7 @@ impl Engine {
                         // exactly the frames the hash-channel samples must freshly observe).
                         Carrier::PreFire { intent, dirty, .. } => {
                             if p.event_chains_prove_quiescence(intent) {
-                                NonEmptyPathSet::new(dirty.chains())
+                                NonEmptyPathSet::new(dirty.iter().map(Arc::clone).collect())
                                     .map_or(ProofObligation::WholeSubtree, ProofObligation::Chains)
                             } else {
                                 ProofObligation::WholeSubtree

@@ -726,7 +726,7 @@ mod tests {
             );
             let b_path = e.tree().path_of(b_id).expect("b path resolves");
             assert!(
-                pre.dirty.chains().contains(&b_path),
+                pre.dirty.iter().any(|path| *path == b_path),
                 "event_drives_batching tracked b's path in dirty (the obligation basis)",
             );
         }

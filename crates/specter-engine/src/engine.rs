@@ -319,7 +319,7 @@ impl Engine {
             ProfileOrigin::Existing(join) => {
                 self.join_profile(profile_id, join, now, out);
                 if entry == MintEntry::Appeared
-                    && self.drive_burst(profile_id, terminus, &path, now, out) == Driven::Folded
+                    && self.drive_burst(profile_id, &path, now, out) == Driven::Folded
                 {
                     out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                         profile: profile_id,
@@ -458,7 +458,7 @@ impl Engine {
             SeedWitness::Cold => None,
             SeedWitness::Appeared => {
                 self.prefix_appeared(profile_id);
-                Some((anchor, self.anchor_path(anchor)))
+                Some(self.anchor_path(anchor))
             }
         };
         self.start_seed_burst(profile_id, trigger, now, out);

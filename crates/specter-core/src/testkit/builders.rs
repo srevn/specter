@@ -6,9 +6,9 @@
 use crate::testkit::single_exec_program;
 use crate::{
     ActionProgram, ArgPart, ArgTemplate, ChildEntry, ClassSet, DirChild, DirMeta, DirSnapshot,
-    DirtyProvenance, EffectScope, EntryKind, FsIdentity, LeafEntry, ProbeOutcome, ProfileId,
-    ProofAuthority, ResourceId, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
-    SubParams, SubtreeScan,
+    EffectScope, EntryKind, FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProfileId,
+    ProofAuthority, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
+    SubtreeScan,
 };
 use compact_str::CompactString;
 use slotmap::SlotMap;
@@ -131,27 +131,24 @@ fn listing_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
     ))
 }
 
-/// Build a [`DirtyProvenance`] from `(slot, absolute-path)` pairs — the canonical fixture for the
-/// Standard pre-fire obligation / scope projection (`chains`, `lca_path`) and `pre_fire_target`.
+/// The [`PathSet`] of `paths` — the canonical fixture for a burst's noted paths, their LCA and
+/// `pre_fire_target`.
 ///
-/// Mirrors the production ingest contract exactly: each pair is one [`DirtyProvenance::note`] in
-/// slice order, so a repeated `ResourceId` is last-writer-wins just as a repeat `FsEvent` for one
-/// slot would be. Paths must be **absolute** — production captures a root-materialised `Arc<Path>`,
-/// and the component-LCA relies on every value sharing at least the root; a relative path is a
-/// fixture bug, caught loudly in dev/CI and inert in release (the same discipline as [`dir_snap`]'s
-/// single-component-name check).
+/// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
+/// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
+/// inert in release (the same discipline as [`dir_snap`]'s single-component-name check).
 #[must_use]
-pub fn dirty_provenance(entries: &[(ResourceId, &str)]) -> DirtyProvenance {
-    let mut dirty = DirtyProvenance::new();
-    for &(id, path) in entries {
+pub fn path_set(paths: &[&str]) -> PathSet {
+    let mut set = PathSet::new();
+    set.extend(paths.iter().map(|path| {
         debug_assert!(
             path.starts_with('/'),
-            "dirty_provenance: '{path}' must be an absolute path \
+            "path_set: '{path}' must be an absolute path \
              (production captures a root-materialised Arc<Path>)",
         );
-        dirty.note(id, Arc::from(Path::new(path)));
-    }
-    dirty
+        Arc::from(Path::new(path))
+    }));
+    set
 }
 
 /// A `Subtree` outcome whose walk discharged its obligation.

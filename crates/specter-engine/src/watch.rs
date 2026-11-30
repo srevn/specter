@@ -363,7 +363,7 @@ impl Engine {
     ) {
         out.diagnostics.push(Diagnostic::BoundNotAsRead { profile: pid, resource });
         if let Some(path) = self.tree.path_of(named) {
-            self.drive_burst(pid, named, &path, now, out);
+            self.drive_burst(pid, &path, now, out);
         }
     }
 

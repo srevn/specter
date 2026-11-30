@@ -4,7 +4,7 @@
 use crate::ids::{CorrelationId, ResourceId, TimerId};
 use crate::op::ProofAuthority;
 use crate::probe::ProbeSlot;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,117 +45,65 @@ pub enum ActiveBurst {
     PostFire(PostFireBurst),
 }
 
-/// Event provenance accumulated across a burst's pre-fire life (and, for the post-fire fire-tail,
-/// the residual restart seed).
+/// A set of paths in component order: what a burst was told of, by path alone.
 ///
-/// Key = the live engine slot the event named. Value = that slot's path, `Arc::clone`d at ingest
-/// from the already-resolved live `&Resource` (the `watch_demand > 0` gate proved the slot live).
-/// Where an event landed is a *historical fact* — immutable from the instant of ingest and immune
-/// to the slot later being reaped (delete-recreate at the same path). A reaped key never invalidates
-/// its captured path.
-///
-/// The Standard pre-fire proof obligation derives from the **values**, never the keys:
-/// [`Self::chains`] is the dirty root→leaf chains the walker must freshly observe, and
-/// [`Self::lca_path`] is their component-wise lowest common ancestor — the tightest directory the
-/// probe can root at without excluding a chain. Sourcing both from the captured paths is what makes
-/// an empty `Chains` over a fully reaped-id set unconstructable: liveness never filters the
-/// projection.
-///
-/// The map is keyed by the slot, not reduced to a bare path set, for two reasons: per-slot
-/// **last-writer-wins** dedup (a slot firing N events contributes one entry, not N — see
-/// [`Self::note`]), and retaining the live-slot id as the cheap basis for any future caller needing
-/// *current* liveness rather than history (today none on the Standard pre-fire path — the projection
-/// reads only the values). No public setter — the accumulator edges are [`Self::note`] (one event)
-/// and [`Self::absorb`] (wholesale union, the standing-obligation park/drain merge).
+/// Its paths are the chains a walk must read afresh, and their component-LCA bounds where the walk
+/// may root. `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every
+/// member shares whatever leading components the first and the last share.
 #[derive(Debug, Default)]
-pub struct DirtyProvenance(BTreeMap<ResourceId, Arc<Path>>);
+pub struct PathSet(BTreeSet<Arc<Path>>);
 
-impl DirtyProvenance {
-    /// An empty accumulator. `const` for the `burst.rs` constructors and the typed post-fire move.
+impl PathSet {
+    /// An empty set. `const` for the burst constructors and the typed post-fire move.
     #[must_use]
     pub const fn new() -> Self {
-        Self(BTreeMap::new())
+        Self(BTreeSet::new())
     }
 
-    /// Record that an `FsEvent` named `id` at `path`. The single-event accumulator edge. `path` is
-    /// an `Arc::clone` of the live `&Resource`'s materialised path captured at the ingest site —
-    /// total by construction (the `watch_demand > 0` gate proved the slot live), so no fallible
-    /// `path_of`, no `Option`. Last-writer -wins per id; ids are stable, so a repeat event for one
-    /// slot re-stores the identical path.
-    pub fn note(&mut self, id: ResourceId, path: Arc<Path>) {
-        self.0.insert(id, path);
+    /// Add `path`; a path named again is held once.
+    pub fn insert(&mut self, path: Arc<Path>) {
+        self.0.insert(path);
     }
 
-    /// Union `other`'s captured events into this accumulator — the wholesale merge edge for the
-    /// standing-obligation lifecycle (consecutive parks union onto the parked set; a burst
-    /// constructor unions the drained set into the newborn burst's `dirty`). Per-id last-writer-wins
-    /// with `other` as the later writer, the same dedup [`Self::note`] applies per event: ids are
-    /// stable, so a duplicate id re-stores the identical path and merge order is immaterial today.
-    /// Callers still merge older-evidence-first so the liveliest writer lands last if that contract
-    /// ever loosens.
-    pub fn absorb(&mut self, other: Self) {
-        self.0.extend(other.0);
-    }
-
-    /// No event recorded yet. The Seed first-fire witness (`seed_owes_first_fire`) and the fire-tail
-    /// residual restart gate read this; a Standard pre-fire burst is non-empty by construction (its
-    /// constructor notes the trigger).
+    /// Nothing named yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Drop every recorded event. Crate-private — the asymmetric clear is the post-fire side's
-    /// privilege and is owned by the typed edge-method [`PostFireBurst::reset_residual`]; the `pub`
-    /// mutator surface on [`Self`] ([`Self::note`], [`Self::is_empty`], [`Self::chains`],
-    /// [`Self::lca_path`]) is symmetric across pre-fire and post-fire and stays shared.
-    pub(crate) fn clear(&mut self) {
-        self.0.clear();
+    /// Every path, in component order.
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
+        self.0.iter()
     }
 
-    /// The dirty root→leaf chains for [`crate::ProofObligation::Chains`]: every captured path,
-    /// `BTreeSet`-ordered for deterministic replay. Every captured path is at-or-under the burst's
-    /// probe target by construction (the target is a directory on the way to [`Self::lca_path`], an
-    /// ancestor-or-equal of every value), so no "intersect with the target subtree" filter is needed:
-    /// it would be a tautology. Never empty for a Standard pre-fire burst.
+    /// The component-wise lowest common ancestor: the deepest path every member is at or under, the
+    /// components the first and the last share — so `/a` is never an ancestor of `/ab` — or `None`
+    /// for an empty set. A lone path, the common single-file edit, is its own, returned with no
+    /// allocation.
     #[must_use]
-    pub fn chains(&self) -> BTreeSet<Arc<Path>> {
-        self.0.values().map(Arc::clone).collect()
-    }
-
-    /// The component-wise lowest common ancestor of every captured path — the tightest directory
-    /// the walker can root at without excluding a chain. `None` iff empty.
-    ///
-    /// Component-wise (not byte-prefix) is load-bearing: `/a` must not match `/ab`. Sound because
-    /// v1 forbids symlinks / cross-filesystem, so a shared component prefix is genuine Tree ancestry.
-    /// A lone captured path (the dominant single-file-edit case) returns itself with no allocation;
-    /// the engine roots the walk at the deepest directory its snapshot lists on the way to the
-    /// result.
-    #[must_use]
-    pub fn lca_path(&self) -> Option<Arc<Path>> {
-        let mut values = self.0.values();
-        let first = values.next()?;
-        let mut lca: &Path = first;
-        for p in values {
-            lca = common_prefix(lca, p);
+    pub fn lca(&self) -> Option<Arc<Path>> {
+        let (first, last) = (self.0.first()?, self.0.last()?);
+        let shared = first.components().zip(last.components()).take_while(|(a, b)| a == b).count();
+        match first.components().count() - shared {
+            0 => Some(Arc::clone(first)),
+            below => first.ancestors().nth(below).map(Arc::from),
         }
-        if lca == first.as_ref() { Some(Arc::clone(first)) } else { Some(Arc::from(lca)) }
     }
 }
 
-/// Longest shared **component** prefix of two paths, borrowed from `a`. Walks `Path::components` in
-/// lockstep, then strips `a`'s trailing components past the divergence via `Path::parent` (each step
-/// a sub-slice of `a`, so the result keeps `a`'s lifetime). Component -wise, so `/a` is never a
-/// prefix of `/ab`. Both inputs are absolute (materialised from the root chain) and share at least
-/// the root, so the result is never empty.
-fn common_prefix<'a>(a: &'a Path, b: &Path) -> &'a Path {
-    let shared = a.components().zip(b.components()).take_while(|(x, y)| x == y).count();
-    let total = a.components().count();
-    let mut prefix = a;
-    for _ in shared..total {
-        prefix = prefix.parent().unwrap_or(prefix);
+impl Extend<Arc<Path>> for PathSet {
+    fn extend<I: IntoIterator<Item = Arc<Path>>>(&mut self, paths: I) {
+        self.0.extend(paths);
     }
-    prefix
+}
+
+impl IntoIterator for PathSet {
+    type Item = Arc<Path>;
+    type IntoIter = std::collections::btree_set::IntoIter<Arc<Path>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
 }
 
 /// Sealed N=2 hash-channel sample carrier — the source of the verdict floor's
@@ -167,7 +115,7 @@ fn common_prefix<'a>(a: &'a Path, b: &Path) -> &'a Path {
 /// is the sole mutation; both that and [`Self::fresh`] are `pub(crate)`, so the engine — which holds
 /// a blanket `&mut` to the burst for cat-a phase swaps — has no syntactic name for the field and
 /// cannot reset it. The `transition_to_settling` carrier-clobber footgun is a compile error, not a
-/// silent quiescence regression. Mirrors [`DirtyProvenance`]'s `pub(crate)`-clear seal.
+/// silent quiescence regression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CertifiedSample(Option<u128>);
 
@@ -265,11 +213,11 @@ pub struct PreFireBurst {
     pub phase: PreFirePhase,
     pub intent: BurstIntent,
     pub forced: bool,
-    /// Event provenance — every `FsEvent` that drove (or is driving) this burst, captured `(slot,
-    /// path)` at ingest. Constructed with the trigger by *both* `start_standard_burst` (always —
-    /// its trigger is mandatory) and `start_seed_burst` (iff the Seed has a triggering `FsEvent`;
-    /// empty otherwise), then `event_drives_batching` notes each later FsEvent during the pre-fire
-    /// phases (`Batching | Verifying | Draining`), for *both* intents.
+    /// Event provenance — every `FsEvent` that drove (or is driving) this burst, by the path captured
+    /// at ingest. Constructed with the trigger by *both* `start_standard_burst` (always — its trigger
+    /// is mandatory) and `start_seed_burst` (iff the Seed has a triggering `FsEvent`; empty
+    /// otherwise), then `event_drives_batching` notes each later FsEvent during the pre-fire phases
+    /// (`Batching | Verifying | Draining`), for *both* intents.
     ///
     /// **Two intent-specific consumers.**
     /// - *Standard* projects the captured **paths** to the `ProofObligation::Chains` and their
@@ -282,7 +230,7 @@ pub struct PreFireBurst {
     ///   activity ⇔ restart-safe silent pin (a daemon restart over a static tree must not re-fire —
     ///   Specter persists no baseline, so every restart is a fresh Seed). A recovery Seed
     ///   (`any_fired`) ignores this and uses the drift oracle instead.
-    pub dirty: DirtyProvenance,
+    pub dirty: PathSet,
     /// Wall-clock instant of the most recent `FsEvent` that drove this burst. The **source of truth**
     /// for the Batching settle deadline: the live settle timer's heap entry pins to a fixed deadline
     /// (`burst-start + settle`, or `prior_last_event + settle` after a reschedule), but the deadline
@@ -451,17 +399,17 @@ pub struct PostFireBurst {
     pub intent: BurstIntent,
     pub phase: PostFirePhase,
     /// The final-window restart seed — events absorbed during the post-fire tail (`Awaiting |
-    /// Rebasing | Settling`), captured `(slot, path)` by `absorb_event_into_fire_tail` in
-    /// `drive_burst`'s post-fire arm. Single-purpose: when the rebase loop terminates `Stable(_)` —
-    /// natural or ceiling-forced; both run the identical final-round-trip race window — on a
-    /// `ReturnToIdle` burst with a non-empty residual, restart a fresh debounced Standard burst
-    /// seeded from it (`into_pre_fire_residual` moves the whole provenance, so the restarted burst's
-    /// first verify has its captured paths intact). The non-committing terminals (`Abandon`, a
-    /// ceiling-forced transient probe failure) park it into [`crate::Profile::park_burst_evidence`]'s
-    /// standing obligation instead, for the next burst to re-prove. A zombie (`Reap`) burst or an
-    /// empty residual drops it at `finish_burst_to_idle`. The restarted burst's settle window reckons
-    /// from the rebase-response instant, not the absorbed events', a bounded ≤ one-`settle` extra
-    /// re-fire latency.
+    /// Rebasing | Settling`), captured by path in `absorb_event_into_fire_tail` in `drive_burst`'s
+    /// post-fire arm. Single-purpose: when the rebase loop terminates `Stable(_)` — natural or
+    /// ceiling-forced; both run the identical final-round-trip race window — on a `ReturnToIdle`
+    /// burst with a non-empty residual, restart a fresh debounced Standard burst seeded from it
+    /// (`into_pre_fire_residual` moves the whole provenance, so the restarted burst's first verify
+    /// has its captured paths intact). The non-committing terminals (`Abandon`, a ceiling-forced
+    /// transient probe failure) park it into [`crate::Profile::park_burst_evidence`]'s standing
+    /// obligation instead, for the next burst to re-prove. A zombie (`Reap`) burst or an empty
+    /// residual drops it at `finish_burst_to_idle`. The restarted burst's settle window reckons from
+    /// the rebase-response instant, not the absorbed events', a bounded ≤ one-`settle` extra re-fire
+    /// latency.
     ///
     /// **Per-entry reset.** Cleared at *every* `Rebasing` entry (`transition_to_rebasing`, both the
     /// first `Awaiting → Rebasing` walk and each `Settling → Rebasing` re-arm), so when the loop
@@ -473,7 +421,7 @@ pub struct PostFireBurst {
     /// **Not a proof-obligation source.** The rebase probe walks `WholeSubtree`, so earlier-round
     /// absorbs are folded into the rebase verdict directly by the walk — never read off this
     /// accumulator.
-    pub final_window_residual: DirtyProvenance,
+    pub final_window_residual: PathSet,
     /// Wall-clock instant of the most recent `FsEvent` absorbed into this post-fire burst by
     /// `absorb_event_into_fire_tail` (or the `Rebasing → Settling` transition instant via
     /// `transition_to_settling` — the HashChannel spacing window's deadline source of truth). The
@@ -857,7 +805,7 @@ impl PreFireBurst {
     /// birth consult).
     #[must_use]
     pub const fn new(
-        burst_deadline: TimerId, phase: PreFirePhase, intent: BurstIntent, dirty: DirtyProvenance,
+        burst_deadline: TimerId, phase: PreFirePhase, intent: BurstIntent, dirty: PathSet,
         last_event_time: Option<Instant>, fold_latched: bool,
     ) -> Self {
         Self {
@@ -945,7 +893,7 @@ impl PreFireBurst {
         PostFireBurst::new(
             self.intent,
             PostFirePhase::Awaiting { run, gate_deadline },
-            DirtyProvenance::new(),
+            PathSet::new(),
         )
     }
 }
@@ -1005,7 +953,7 @@ impl PostFireBurst {
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
     pub const fn new(
-        intent: BurstIntent, phase: PostFirePhase, final_window_residual: DirtyProvenance,
+        intent: BurstIntent, phase: PostFirePhase, final_window_residual: PathSet,
     ) -> Self {
         Self {
             intent,
@@ -1018,18 +966,11 @@ impl PostFireBurst {
         }
     }
 
-    /// Reset the fire-tail residual — the typed edge-method on the owner for the sole asymmetric
-    /// clear of `DirtyProvenance::clear`. Cross-crate callers reach the operation only through this
-    /// method; the underlying `clear` is `pub(crate)`, and [`PreFireBurst`] exposes no analogue, so
-    /// the "drop a fire-bearing burst's captured paths" footgun is structurally unrepresentable on
-    /// the pre-fire side.
-    ///
-    /// **Sole caller.** `Engine::transition_to_rebasing` at every `Rebasing` entry (the per-entry
-    /// residual reset documented at the caller — under `WholeSubtree` the residual is only the
-    /// final-window restart seed, so clearing per entry keeps a `Stable` terminal from spuriously
-    /// restarting on every tree-touching command).
+    /// Empty the fire-tail residual, at a `Rebasing` entry: the `WholeSubtree` walk it starts reads
+    /// whatever the residual named, so a `Stable` terminal restarts only on what its final walk
+    /// missed. [`PreFireBurst`] has no analogue: no edge drops a fire-bearing burst's paths.
     pub fn reset_residual(&mut self) {
-        self.final_window_residual.clear();
+        self.final_window_residual = PathSet::new();
     }
 
     /// Apply the completion of the Effect minted `correlation`, returning its verdict: the awaited
@@ -1095,18 +1036,16 @@ impl PostFireBurst {
     ///
     /// `parked` is the caller's drained standing obligation
     /// ([`crate::Profile::take_standing_obligation`]) — every pre-fire burst birth begins from the
-    /// drained set, this one included. It merges *under* the residual (older evidence first), so
-    /// the residual's events — the liveliest writers — land last under [`DirtyProvenance::absorb`]'s
-    /// per-id last-writer-wins. Parks pair with burst finishes, so in every current sequence the
-    /// set is empty by the time a live post-fire burst restarts; draining it here regardless keeps
-    /// the birth rule uniform across the three constructors, and a future park edge cannot strand
-    /// evidence.
+    /// drained set, this one included — and the restarted burst holds both. Parks pair with burst
+    /// finishes, so in every current sequence the set is empty by the time a live post-fire burst
+    /// restarts; draining it here regardless keeps the birth rule uniform across the three
+    /// constructors, and a future park edge cannot strand evidence.
     ///
     /// Sole production caller: `restart_burst_from_fire_tail_residual` in `burst.rs`.
     #[must_use]
     pub fn into_pre_fire_residual(
-        self, parked: DirtyProvenance, burst_deadline: TimerId, settle_timer: TimerId,
-        now: Instant, fold_latched: bool,
+        self, parked: PathSet, burst_deadline: TimerId, settle_timer: TimerId, now: Instant,
+        fold_latched: bool,
     ) -> PreFireBurst {
         debug_assert!(
             !self.final_window_residual.is_empty(),
@@ -1114,7 +1053,7 @@ impl PostFireBurst {
              seed; the caller must gate on a non-empty fire-tail residual",
         );
         let mut dirty = parked;
-        dirty.absorb(self.final_window_residual);
+        dirty.extend(self.final_window_residual);
         PreFireBurst::new(
             burst_deadline,
             PreFirePhase::Batching { settle_timer },
@@ -1182,7 +1121,7 @@ impl ActiveBurst {
     /// is the park edge — the take runs immediately before the burst finish, so the emptied store
     /// never feeds another verify.
     #[must_use]
-    pub(crate) fn take_evidence(&mut self) -> DirtyProvenance {
+    pub(crate) fn take_evidence(&mut self) -> PathSet {
         match self {
             Self::PreFire(pre) => std::mem::take(&mut pre.dirty),
             Self::PostFire(post) => std::mem::take(&mut post.final_window_residual),
@@ -1251,16 +1190,15 @@ pub enum TimerKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AwaitVerdict, BurstIntent, DirtyProvenance, PostFireBurst, PostFirePhase,
+        ActiveBurst, AwaitVerdict, BurstIntent, PathSet, PostFireBurst, PostFirePhase,
         PreFireBurst, PreFirePhase, QuiescenceVerdict, QuiescenceWitness, Run, StableReason,
         TimerKind, quiescence_verdict,
     };
-    use crate::ids::{CorrelationId, ResourceId, TimerId};
+    use crate::ids::{CorrelationId, TimerId};
     use crate::op::ProofAuthority;
     use crate::probe::ProbeSlot;
     use crate::resource::ResourceRole;
     use crate::tree::Tree;
-    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -1274,102 +1212,51 @@ mod tests {
         Run::new(CorrelationId::from(first), NonZeroU32::new(len).expect("a run holds an Effect"))
     }
 
-    /// Inline twin of `testkit::dirty_provenance` — the `testkit` feature is off for `cargo nextest
-    /// run -p specter-core`, so the canonical fixture is unreachable from this module's build.
-    /// Mirrors the production ingest contract exactly: each pair is one [`DirtyProvenance::note`]
-    /// in slice order (a repeated `ResourceId` is last-writer-wins), paths must be absolute (the
-    /// component-LCA relies on every value sharing the root) — a relative path is a fixture bug,
-    /// caught loudly in dev/CI and inert in release.
-    fn dirty_prov(entries: &[(ResourceId, &str)]) -> DirtyProvenance {
-        let mut dirty = DirtyProvenance::new();
-        for &(id, path) in entries {
-            debug_assert!(path.starts_with('/'), "dirty_prov: '{path}' must be an absolute path");
-            dirty.note(id, Arc::from(Path::new(path)));
-        }
-        dirty
+    /// Inline twin of `testkit::path_set` — the `testkit` feature is off for `cargo nextest run -p
+    /// specter-core`, so the canonical fixture is unreachable from this module's build. Paths must
+    /// be absolute, as production's are: an LCA is shared from the root down, so a relative path is
+    /// a fixture bug, caught loudly in dev/CI and inert in release.
+    fn path_set(paths: &[&str]) -> PathSet {
+        let mut set = PathSet::new();
+        set.extend(paths.iter().map(|path| {
+            debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
+            Arc::from(Path::new(path))
+        }));
+        set
     }
 
-    /// The captured-path set a [`DirtyProvenance`] built from `entries` projects to
-    /// (`DirtyProvenance::chains`) — the observable the migrated residual / mutation tests assert
-    /// against now that the provenance has no `PartialEq` and no field peek.
-    fn expected_chains(entries: &[&str]) -> BTreeSet<Arc<Path>> {
-        entries.iter().map(|p| Arc::from(Path::new(*p))).collect()
+    /// What `set` holds, in its order.
+    fn held(set: &PathSet) -> Vec<&Path> {
+        set.iter().map(AsRef::as_ref).collect()
     }
 
-    /// `n` distinct `ResourceId`s from a throwaway slotmap — core has no `Tree`, and these tests
-    /// only need the keys to differ.
-    fn rids(n: usize) -> Vec<ResourceId> {
-        let mut sm = slotmap::SlotMap::<ResourceId, ()>::with_key();
-        (0..n).map(|_| sm.insert(())).collect()
-    }
-
-    // `DirtyProvenance`'s own contract. The engine's `pre_fire_target` / emission tests exercise it
-    // transitively; these pin the type directly — above all the component-wise LCA the path-LCA scope
-    // rests on.
+    // `PathSet`'s LCA, where a Standard walk may root, pinned on the type: the engine's
+    // `pre_fire_target` pins reach it only through a listing.
 
     #[test]
-    fn dirty_provenance_lca_path_is_component_wise_not_byte_prefix() {
-        // `/w/a` is NOT a prefix of `/w/ab`: a byte-prefix LCA would wrongly root the probe at `/w/a`
-        // and clip `/w/ab`. Component-wise, the only shared ancestor is `/w`.
-        let r = rids(2);
-        let dp = dirty_prov(&[(r[0], "/w/a"), (r[1], "/w/ab")]);
-        assert_eq!(dp.lca_path().as_deref(), Some(Path::new("/w")));
-
-        // A genuinely divergent pair reduces to its real ancestor.
-        let dp = dirty_prov(&[(r[0], "/w/x/a"), (r[1], "/w/y/b")]);
-        assert_eq!(dp.lca_path().as_deref(), Some(Path::new("/w")));
+    fn path_set_lca_is_component_wise_not_byte_prefix() {
+        // `/w/a` is NOT a prefix of `/w/ab`: a byte-prefix LCA would root the walk at `/w/a` and
+        // clip `/w/ab`. Component-wise, the only shared ancestor is `/w`.
+        let lca = |paths: &[&str]| path_set(paths).lca();
+        assert_eq!(lca(&["/w/a", "/w/ab"]).as_deref(), Some(Path::new("/w")));
+        // A divergent pair reduces to its real ancestor, and a set to its first's and last's.
+        assert_eq!(lca(&["/w/x/a", "/w/y/b"]).as_deref(), Some(Path::new("/w")));
+        assert_eq!(lca(&["/w/a/x", "/w/a/y", "/w/b"]).as_deref(), Some(Path::new("/w")));
+        // A member every other is under is the LCA itself.
+        assert_eq!(lca(&["/w/a/b", "/w"]).as_deref(), Some(Path::new("/w")));
     }
 
     #[test]
-    fn dirty_provenance_lca_path_single_entry_is_identity_empty_is_none() {
-        // The dominant single-file-edit case: a lone captured path is its own LCA, returned without
-        // reallocating (the `Arc::clone(first)` fast path) — pinned via pointer identity.
-        let r = rids(1);
+    fn path_set_lca_of_one_is_itself_of_none_is_none() {
+        // The dominant single-file-edit case: a lone path is its own LCA, returned without
+        // reallocating — pinned via pointer identity.
         let only: Arc<Path> = Arc::from(Path::new("/w/deep/file.rs"));
-        let mut dp = DirtyProvenance::new();
-        dp.note(r[0], Arc::clone(&only));
-        let lca = dp.lca_path().expect("non-empty");
+        let mut set = PathSet::new();
+        set.insert(Arc::clone(&only));
+        let lca = set.lca().expect("non-empty");
         assert!(Arc::ptr_eq(&lca, &only), "a lone path is returned, not reallocated");
 
-        assert!(DirtyProvenance::new().lca_path().is_none(), "empty ⇒ None");
-    }
-
-    #[test]
-    fn dirty_provenance_notes_key_by_slot_last_writer_wins() {
-        // `note` is keyed by slot: a repeat event for one slot overwrites (last-writer-wins, one
-        // chain); distinct slots each contribute one chain; `chains()` is exactly the captured set.
-        let r = rids(2);
-        let mut dp = DirtyProvenance::new();
-        assert!(dp.is_empty());
-        dp.note(r[0], Arc::from(Path::new("/w/a")));
-        dp.note(r[0], Arc::from(Path::new("/w/a2"))); // same slot, later event
-        dp.note(r[1], Arc::from(Path::new("/w/b")));
-        assert!(!dp.is_empty());
-        assert_eq!(dp.chains(), expected_chains(&["/w/a2", "/w/b"]));
-        dp.clear();
-        assert!(dp.is_empty() && dp.lca_path().is_none());
-    }
-
-    #[test]
-    fn dirty_provenance_chains_non_empty_iff_dirty_non_empty() {
-        // Probe-choke post-condition: `chains()` is empty exactly when `dirty` is empty (and
-        // conversely, non-empty when `dirty` is non-empty). The engine's probe choke wraps the result
-        // with `NonEmptyPathSet::new(...)`; the `None` arm degrades to `WholeSubtree`. For a Standard
-        // burst with a recorded trigger (`!dirty.is_empty()`), the projection must yield a non-empty
-        // chain set or the engine would silently re-walk the whole subtree under `WholeSubtree`.
-        // Forward-defensive: if a future change to `chains()` (a filter, a guard) could leave it
-        // empty while `dirty` still carries values, this test catches it before the probe-choke
-        // regression lands.
-        let r = rids(1);
-        let mut dp = DirtyProvenance::new();
-        assert!(dp.chains().is_empty(), "empty dirty ⇒ empty chains");
-
-        dp.note(r[0], Arc::from(Path::new("/w/a")));
-        assert!(!dp.is_empty());
-        assert!(!dp.chains().is_empty(), "non-empty dirty must project to a non-empty chain set");
-
-        dp.clear();
-        assert!(dp.chains().is_empty(), "cleared dirty ⇒ empty chains");
+        assert!(PathSet::new().lca().is_none(), "empty ⇒ None");
     }
 
     fn batching_burst(settle: TimerId, deadline: TimerId) -> PreFireBurst {
@@ -1377,21 +1264,14 @@ mod tests {
             deadline,
             PreFirePhase::Batching { settle_timer: settle },
             BurstIntent::Standard,
-            DirtyProvenance::new(),
+            PathSet::new(),
             None,
             false,
         )
     }
 
     fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-        PreFireBurst::new(
-            deadline,
-            phase,
-            BurstIntent::Standard,
-            DirtyProvenance::new(),
-            None,
-            false,
-        )
+        PreFireBurst::new(deadline, phase, BurstIntent::Standard, PathSet::new(), None, false)
     }
 
     /// Settle on Batching returns the carried token.
@@ -1444,7 +1324,7 @@ mod tests {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(55) },
-            DirtyProvenance::new(),
+            PathSet::new(),
         );
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(55)));
     }
@@ -1455,7 +1335,7 @@ mod tests {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            DirtyProvenance::new(),
+            PathSet::new(),
         );
         assert!(post.timer_token(TimerKind::AwaitGateDeadline).is_none());
     }
@@ -1468,7 +1348,7 @@ mod tests {
             PostFirePhase::Rebasing(ProbeSlot::empty()),
             PostFirePhase::Settling { settle_timer: tid(77) },
         ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, DirtyProvenance::new());
+            let post = PostFireBurst::new(BurstIntent::Standard, phase, PathSet::new());
             assert!(post.timer_token(TimerKind::Settle).is_none());
             assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
         }
@@ -1481,7 +1361,7 @@ mod tests {
         let settling = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Settling { settle_timer: tid(31) },
-            DirtyProvenance::new(),
+            PathSet::new(),
         );
         assert_eq!(settling.timer_token(TimerKind::PostFireSettle), Some(tid(31)));
 
@@ -1489,7 +1369,7 @@ mod tests {
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(1) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
         ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, DirtyProvenance::new());
+            let post = PostFireBurst::new(BurstIntent::Standard, phase, PathSet::new());
             assert!(post.timer_token(TimerKind::PostFireSettle).is_none());
         }
     }
@@ -1597,7 +1477,7 @@ mod tests {
         let post = ActiveBurst::PostFire(PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(9) },
-            DirtyProvenance::new(),
+            PathSet::new(),
         ));
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(9)));
         assert!(post.timer_token(TimerKind::Settle).is_none());
@@ -1608,7 +1488,7 @@ mod tests {
         PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            DirtyProvenance::new(),
+            PathSet::new(),
         )
     }
 
@@ -1632,12 +1512,12 @@ mod tests {
         let mut post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            DirtyProvenance::new(),
+            PathSet::new(),
         );
         assert_eq!(post.note_effect_completion(CorrelationId::from(1)), AwaitVerdict::Unawaited);
     }
 
-    fn rebasing_post(intent: BurstIntent, residual: DirtyProvenance) -> PostFireBurst {
+    fn rebasing_post(intent: BurstIntent, residual: PathSet) -> PostFireBurst {
         PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
@@ -1649,15 +1529,11 @@ mod tests {
     /// on the prior pre-fire burst does not survive the move.
     #[test]
     fn into_pre_fire_residual_seeds_a_fresh_batching_burst() {
-        let mut tree = Tree::new();
-        let anchor = tree.ensure_root("anchor", ResourceRole::User);
-        let c1 = tree.ensure_child(anchor, "c1", ResourceRole::User).expect("live");
-        let c2 = tree.ensure_child(anchor, "c2", ResourceRole::User).expect("live");
-        let residual = dirty_prov(&[(c1, "/w/c1"), (c2, "/w/c2")]);
+        let residual = path_set(&["/w/c1", "/w/c2"]);
         let now = std::time::Instant::now();
 
         let pre = rebasing_post(BurstIntent::Standard, residual).into_pre_fire_residual(
-            DirtyProvenance::new(),
+            PathSet::new(),
             tid(7),
             tid(8),
             now,
@@ -1672,8 +1548,8 @@ mod tests {
         assert_eq!(pre.intent, BurstIntent::Standard);
         assert!(!pre.forced);
         assert_eq!(
-            pre.dirty.chains(),
-            expected_chains(&["/w/c1", "/w/c2"]),
+            held(&pre.dirty),
+            [Path::new("/w/c1"), Path::new("/w/c2")],
             "the move preserves the residual's captured paths",
         );
         assert_eq!(pre.last_event_time, Some(now));
@@ -1686,12 +1562,9 @@ mod tests {
     /// the reconfirm is a fresh query, so there is no per-origin balance to keep.
     #[test]
     fn into_pre_fire_residual_seed_origin_restarts_as_standard() {
-        let mut tree = Tree::new();
-        let anchor = tree.ensure_root("anchor", ResourceRole::User);
-        let c1 = tree.ensure_child(anchor, "c1", ResourceRole::User).expect("live");
-        let residual = dirty_prov(&[(c1, "/w/c1")]);
+        let residual = path_set(&["/w/c1"]);
         let pre = rebasing_post(BurstIntent::Seed, residual).into_pre_fire_residual(
-            DirtyProvenance::new(),
+            PathSet::new(),
             tid(1),
             tid(2),
             std::time::Instant::now(),
@@ -1708,8 +1581,8 @@ mod tests {
         ));
         assert_eq!(pre.burst_deadline, tid(1));
         assert_eq!(
-            pre.dirty.chains(),
-            expected_chains(&["/w/c1"]),
+            held(&pre.dirty),
+            [Path::new("/w/c1")],
             "the move preserves the residual's captured path across origins",
         );
     }
@@ -1719,14 +1592,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "empty residual")]
     fn into_pre_fire_residual_empty_residual_trips_assert() {
-        let _ = rebasing_post(BurstIntent::Standard, DirtyProvenance::new())
-            .into_pre_fire_residual(
-                DirtyProvenance::new(),
-                tid(1),
-                tid(2),
-                std::time::Instant::now(),
-                false,
-            );
+        let _ = rebasing_post(BurstIntent::Standard, PathSet::new()).into_pre_fire_residual(
+            PathSet::new(),
+            tid(1),
+            tid(2),
+            std::time::Instant::now(),
+            false,
+        );
     }
 
     /// The pre-fire N=2 sample carrier drops by omission at the fire boundary:
@@ -1762,10 +1634,7 @@ mod tests {
     /// fresh quiescence sequence.
     #[test]
     fn post_fire_carrier_drops_at_into_pre_fire_residual() {
-        let mut tree = Tree::new();
-        let anchor = tree.ensure_root("anchor", ResourceRole::User);
-        let c1 = tree.ensure_child(anchor, "c1", ResourceRole::User).expect("live");
-        let residual = dirty_prov(&[(c1, "/w/c1")]);
+        let residual = path_set(&["/w/c1"]);
 
         let mut post = rebasing_post(BurstIntent::Standard, residual);
         assert_eq!(
@@ -1777,7 +1646,7 @@ mod tests {
         // Sealed carrier — assert the drop behaviorally: a surviving carrier would make the restarted
         // burst's first advance return `Some(0xDEAD_BEEF)`.
         let mut pre = post.into_pre_fire_residual(
-            DirtyProvenance::new(),
+            PathSet::new(),
             tid(1),
             tid(2),
             std::time::Instant::now(),
@@ -1809,13 +1678,10 @@ mod tests {
     /// Complements `post_fire_carrier_drops_at_into_pre_fire_residual`, which threads `false`.
     #[test]
     fn into_pre_fire_residual_threads_fold_latched() {
-        let mut tree = Tree::new();
-        let anchor = tree.ensure_root("anchor", ResourceRole::User);
-        let c1 = tree.ensure_child(anchor, "c1", ResourceRole::User).expect("live");
-        let residual = dirty_prov(&[(c1, "/w/c1")]);
+        let residual = path_set(&["/w/c1"]);
 
         let pre = rebasing_post(BurstIntent::Standard, residual).into_pre_fire_residual(
-            DirtyProvenance::new(),
+            PathSet::new(),
             tid(1),
             tid(2),
             std::time::Instant::now(),
@@ -1832,12 +1698,8 @@ mod tests {
     /// final-window-race events and any evidence a prior non-consuming terminal parked.
     #[test]
     fn into_pre_fire_residual_unions_parked_under_residual() {
-        let mut tree = Tree::new();
-        let anchor = tree.ensure_root("anchor", ResourceRole::User);
-        let c1 = tree.ensure_child(anchor, "c1", ResourceRole::User).expect("live");
-        let c2 = tree.ensure_child(anchor, "c2", ResourceRole::User).expect("live");
-        let parked = dirty_prov(&[(c1, "/w/c1")]);
-        let residual = dirty_prov(&[(c2, "/w/c2")]);
+        let parked = path_set(&["/w/c1"]);
+        let residual = path_set(&["/w/c2"]);
 
         let pre = rebasing_post(BurstIntent::Standard, residual).into_pre_fire_residual(
             parked,
@@ -1847,8 +1709,8 @@ mod tests {
             false,
         );
         assert_eq!(
-            pre.dirty.chains(),
-            expected_chains(&["/w/c1", "/w/c2"]),
+            held(&pre.dirty),
+            [Path::new("/w/c1"), Path::new("/w/c2")],
             "the restarted burst's provenance unions the parked set with the residual",
         );
     }

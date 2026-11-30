@@ -23,13 +23,13 @@ use specter_core::testkit::{MockSensor, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, BurstFinish, BurstIntent,
     CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
-    DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, DirtyProvenance, Effect,
-    EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity,
-    Input, LeafEntry, OverflowScope, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot,
-    ProfileState, ProofAuthority, ProofObligation, QuiescenceVerdict, ResourceId, ResourceKind,
-    ResourceRole, StableReason, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
-    SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp,
+    DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion,
+    EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
+    OverflowScope, PathSet, Placeholder, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot, ProfileState,
+    ProofAuthority, ProofObligation, QuiescenceVerdict, ResourceId, ResourceKind, ResourceRole,
+    StableReason, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubtreeScan,
+    Termination, TimerKind, TreeSnapshot, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -1661,7 +1661,7 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
         );
         let root_path = e.tree.path_of(root).expect("anchor path resolves");
         assert!(
-            pre.dirty.chains().contains(&root_path),
+            pre.dirty.iter().any(|path| *path == root_path),
             "anchor event's path tracked in dirty (the obligation basis) — \
              not silently dropped",
         );
@@ -4032,10 +4032,10 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         _ => panic!("expected Active(Awaiting)"),
     };
     assert!(
-        burst.final_window_residual.chains().contains(&descendant_path),
+        burst.final_window_residual.iter().any(|path| *path == descendant_path),
         "Awaiting absorb must accumulate the event's path into \
          the fire-tail residual for the next Rebasing probe; got {:?}",
-        burst.final_window_residual.chains(),
+        burst.final_window_residual,
     );
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
@@ -5616,7 +5616,7 @@ fn active_pre_fire_burst(
             burst_deadline,
             phase,
             intent,
-            DirtyProvenance::new(),
+            PathSet::new(),
             None,
             false,
         )),
@@ -5631,7 +5631,7 @@ fn active_post_fire_burst(
     _now: Instant,
 ) -> ProfileState {
     ProfileState::Active(
-        ActiveBurst::PostFire(PostFireBurst::new(intent, phase, DirtyProvenance::new())),
+        ActiveBurst::PostFire(PostFireBurst::new(intent, phase, PathSet::new())),
         BurstFinish::ReturnToIdle,
     )
 }

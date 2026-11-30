@@ -1124,8 +1124,8 @@ mod tests {
     // never gates, and chain determinism.
 
     use specter_core::{
-        ActiveBurst, BurstFinish, BurstIntent, DirtyProvenance, PreFireBurst, PreFirePhase,
-        ProfileState, TimerId,
+        ActiveBurst, BurstFinish, BurstIntent, PathSet, PreFireBurst, PreFirePhase, ProfileState,
+        TimerId,
     };
 
     /// A Profile at `r` with `builder`'s config, left `Idle`.
@@ -1150,7 +1150,7 @@ mod tests {
                 TimerId::from(1),
                 PreFirePhase::Batching { settle_timer: TimerId::from(2) },
                 intent,
-                DirtyProvenance::new(),
+                PathSet::new(),
                 None,
                 false,
             )),

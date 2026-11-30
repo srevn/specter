@@ -373,11 +373,11 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
             BurstFinish::ReturnToIdle,
         ) => {
             assert!(
-                dirty.chains().contains(&child_path),
+                dirty.iter().any(|path| *path == child_path),
                 "residual seeds the next probe's obligation chains",
             );
             assert_eq!(
-                dirty.lca_path(),
+                dirty.lca(),
                 Some(child_path),
                 "the lone residual resource is the component-LCA basis",
             );
@@ -486,7 +486,7 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
             BurstFinish::ReturnToIdle,
         ) => {
             assert!(
-                dirty.chains().contains(&child_path),
+                dirty.iter().any(|path| *path == child_path),
                 "the residual seeds the restarted burst's obligation chains",
             );
         }

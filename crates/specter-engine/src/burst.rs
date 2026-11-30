@@ -92,7 +92,7 @@ use crate::Engine;
 use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, Diagnostic, DirSnapshot,
-    DirtyProvenance, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileId,
+    PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileId,
     ProfileState, ReapTrigger, ResourceId, ResourceKind, Run, StepOutput, TimerId, TimerKind, Tree,
 };
 use std::path::Path;
@@ -212,15 +212,15 @@ impl Engine {
     ///   path arms `Verifying` at burst construction and emits the cold walk immediately.
     ///   `last_event_time = None` is the first-class construction state: no event drove this burst,
     ///   no settle deadline to source.
-    /// - **`Some((resource, path))` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind
-    ///   this Seed: a driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the
-    ///   post-recovery isolated change reached via the `Abandon` ceiling terminal), or an anchor
-    ///   went live under an observed appearance of its own — a discovery mint classified as one, or
-    ///   a descent whose witnessed-activity latch was set (`seed_at_anchor` threads the anchor as
-    ///   the trigger). The trigger threads into `dirty` so `seed_owes_first_fire` sees the activity
-    ///   witness it owes a fire on. The burst opens in `Batching { settle_timer }` exactly like
-    ///   `start_standard_burst`, so further `FsEvent`s debounce identically; `last_event_time =
-    ///   Some(now)` seeds the settle deadline.
+    /// - **`Some(path)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed: a
+    ///   driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the post-recovery
+    ///   isolated change reached via the `Abandon` ceiling terminal), or an anchor went live under
+    ///   an observed appearance of its own — a discovery mint classified as one, or a descent whose
+    ///   witnessed-activity latch was set (`seed_at_anchor` threads the anchor as the trigger). The
+    ///   trigger threads into `dirty` so `seed_owes_first_fire` sees the activity witness it owes a
+    ///   fire on. The burst opens in `Batching { settle_timer }` exactly like `start_standard_burst`,
+    ///   so further `FsEvent`s debounce identically; `last_event_time = Some(now)` seeds the settle
+    ///   deadline.
     ///
     /// **`burst_deadline` armed in both arms.** The pre-fire bound holds across the two paths: a
     /// triggered Seed's settle / verify loop, or a cold Seed whose walk runs > `max_settle` (slow
@@ -245,7 +245,7 @@ impl Engine {
     /// `WholeSubtree` otherwise — [`Profile::event_chains_prove_quiescence`]); a merged constructor
     /// behind a runtime `intent` flag re-introduces exactly the dispatch flag the burst-helper
     /// doctrine rejects. The bodies differ in `intent`, the trigger discriminator above, and
-    /// Standard's mandatory `event_resource`.
+    /// Standard's mandatory `event_path`.
     ///
     /// **Callers.** Three unconditionally-cold sites, one witness-selected site, one
     /// unconditionally-triggered site:
@@ -264,7 +264,7 @@ impl Engine {
     /// `EffectComplete::Ok` does NOT call this helper; post-Effect rebase routes through
     /// `transition_to_rebasing`.
     pub(crate) fn start_seed_burst(
-        &mut self, profile_id: ProfileId, trigger: Option<(ResourceId, Arc<Path>)>, now: Instant,
+        &mut self, profile_id: ProfileId, trigger: Option<Arc<Path>>, now: Instant,
         out: &mut StepOutput,
     ) {
         if !self.require_idle(profile_id, BurstHelper::StartSeedBurst, out) {
@@ -313,11 +313,11 @@ impl Engine {
         // `!dirty.is_empty()`) and a never-fired one first-fire-owing (`seed_owes_first_fire`) —
         // preserving the testimony across an Abandon → anchor-loss → recovery chain. A genuinely
         // cold attach has no parked evidence (fresh Profile), so the restart-safe `SilentPin` is
-        // untouched. Drained before noting the trigger, so the live event is the last writer.
+        // untouched.
         let mut dirty = self
             .profiles
             .get_mut(profile_id)
-            .map_or_else(DirtyProvenance::new, Profile::take_standing_obligation);
+            .map_or_else(PathSet::new, Profile::take_standing_obligation);
 
         let (phase, last_event_time) = match trigger {
             None => {
@@ -346,13 +346,13 @@ impl Engine {
                     None,
                 )
             }
-            Some((trigger_resource, trigger_path)) => {
+            Some(trigger) => {
                 // Triggered re-Seed. Batching-first: the triggering `FsEvent` instant seeds the
                 // settle deadline; `dirty` notes the event as the activity witness for
                 // `seed_owes_first_fire`. Shape mirrors `start_standard_burst` exactly.
                 let settle_timer =
                     self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
-                dirty.note(trigger_resource, trigger_path);
+                dirty.insert(trigger);
                 (PreFirePhase::Batching { settle_timer }, Some(now))
             }
         };
@@ -393,18 +393,18 @@ impl Engine {
     /// → Verifying` reconfirm is a fresh query ([`crate::coverage::has_active_standard_descendant`])
     /// over the live tree, so a burst start contributes nothing to maintain.
     ///
-    /// `event_resource` + `event_path` are the `FsEvent`'s source slot and its path captured
-    /// pre-dispatch. They seed `dirty`, whose captured paths — when the events stream witnesses
-    /// quiescence ([`Profile::event_chains_prove_quiescence`]) — are both the basis for the next
-    /// probe's scope (their component-LCA, resolved to a live id) and the source of its
-    /// `ProofObligation::Chains` (the chains the walker must freshly observe — refusing mtime-skip
-    /// — so the response can certify quiescence). Sourcing both from the path makes a reaped trigger
-    /// unable to collapse the obligation. On an events-incomplete Profile the emission is anchor +
-    /// `WholeSubtree` instead and `dirty` still accumulates (it remains the `owes_proof_from`
-    /// activity witness and the diagnostic basis).
+    /// `event_path` is the path of the `FsEvent`'s slot, captured pre-dispatch. It seeds `dirty`,
+    /// whose captured paths — when the events stream witnesses quiescence
+    /// ([`Profile::event_chains_prove_quiescence`]) — are both the basis for the next probe's scope
+    /// (their component-LCA, resolved to a live id) and the source of its `ProofObligation::Chains`
+    /// (the chains the walker must freshly observe — refusing mtime-skip — so the response can
+    /// certify quiescence). Sourcing both from the path makes a reaped trigger unable to collapse
+    /// the obligation. On an events-incomplete Profile the emission is anchor + `WholeSubtree`
+    /// instead and `dirty` still accumulates (it remains the `owes_proof_from` activity witness and
+    /// the diagnostic basis).
     pub(crate) fn start_standard_burst(
-        &mut self, profile_id: ProfileId, event_resource: ResourceId, event_path: &Arc<Path>,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, event_path: &Arc<Path>, now: Instant,
+        out: &mut StepOutput,
     ) {
         if !self.require_idle(profile_id, BurstHelper::StartStandardBurst, out) {
             return;
@@ -428,13 +428,12 @@ impl Engine {
         // non-consuming terminal parked rightly re-enter the proof here — the dirty-LCA widens over
         // them and the obligation chains cover them, so the formerly-unread region cannot mtime-skip
         // against the stale baseline (an events-incomplete Profile reads `WholeSubtree` and consumes
-        // them structurally). Drained before noting the trigger, so the live event is the last
-        // writer.
+        // them structurally).
         let mut dirty = self
             .profiles
             .get_mut(profile_id)
-            .map_or_else(DirtyProvenance::new, Profile::take_standing_obligation);
-        dirty.note(event_resource, Arc::clone(event_path));
+            .map_or_else(PathSet::new, Profile::take_standing_obligation);
+        dirty.insert(Arc::clone(event_path));
 
         self.profiles.transition_state(
             profile_id,
@@ -462,14 +461,14 @@ impl Engine {
     }
 
     /// Caller: `drive_burst` Active branch — an `FsEvent` arrived during a burst. Cancels any
-    /// in-flight verify (iff the prior phase was `Verifying`), notes `(event_resource, event_path)`
-    /// into `dirty` (the captured-path basis for the next verify's probe scope and its
-    /// `ProofObligation::Chains`), updates `last_event_time`, arms a fresh settle timer **only when
-    /// re-entering Batching from Verifying or Draining**, and writes `phase = Batching { settle_timer
-    /// }`. `intent`, `forced`, `burst_deadline`, and `last_certified_hash` (the carrier preserves
-    /// the prior sample — a net-zero change across an event is still a valid hash-channel pair for
-    /// the next Verifying response, active iff `!events_witness_quiescence`) are preserved. Carrying
-    /// the sample across the event is frame-safe: a carrier-active burst fails
+    /// in-flight verify (iff the prior phase was `Verifying`), notes `event_path` into `dirty` (the
+    /// captured-path basis for the next verify's probe scope and its `ProofObligation::Chains`),
+    /// updates `last_event_time`, arms a fresh settle timer **only when re-entering Batching from
+    /// Verifying or Draining**, and writes `phase = Batching { settle_timer }`. `intent`, `forced`,
+    /// `burst_deadline`, and `last_certified_hash` (the carrier preserves the prior sample — a
+    /// net-zero change across an event is still a valid hash-channel pair for the next Verifying
+    /// response, active iff `!events_witness_quiescence`) are preserved. Carrying the sample across
+    /// the event is frame-safe: a carrier-active burst fails
     /// [`Profile::event_chains_prove_quiescence`], so its probes are anchor-rooted — the new event
     /// may move the dirty-LCA, but never the frame the channel's samples hash.
     ///
@@ -489,8 +488,8 @@ impl Engine {
     /// Re-entries from `Verifying` or `Draining` have no live settle timer to reuse and therefore
     /// schedule a fresh entry. `Batching` re-entries skip the schedule.
     pub(crate) fn event_drives_batching(
-        &mut self, profile_id: ProfileId, event_resource: ResourceId, event_path: &Arc<Path>,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, event_path: &Arc<Path>, now: Instant,
+        out: &mut StepOutput,
     ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::EventDrivesBatching, out) {
             return;
@@ -534,7 +533,7 @@ impl Engine {
             // A delivered in-mask event explains any sample-to-sample motion, so the mask-blindspot
             // streak breaks here — only event-*silent* retry windows count.
             pre.retry_streak = 0;
-            pre.dirty.note(event_resource, Arc::clone(event_path));
+            pre.dirty.insert(Arc::clone(event_path));
             if let Some(timer_id) = new_settle_timer {
                 pre.phase = PreFirePhase::Batching { settle_timer: timer_id };
             }
@@ -680,7 +679,7 @@ impl Engine {
     /// Standard) target the anchor regardless of phase; events-complete Standard bursts target the
     /// deepest directory on the way to the component-LCA of `dirty`'s captured paths that `current`
     /// lists. The same rule covers the Draining → Verifying reconfirm: `dirty` is preserved across
-    /// the burst's pre-fire lifetime (only `note`d into), so the component-LCA on the reconfirm
+    /// the burst's pre-fire lifetime (only inserted into), so the component-LCA on the reconfirm
     /// matches the one at the original Verifying entry; the descent reads the listing the verdict
     /// committed in between.
     ///
@@ -1013,9 +1012,7 @@ impl Engine {
         // Reset the fire-tail residual at every Rebasing entry: under `WholeSubtree` it is only the
         // final-window restart seed, not an obligation source, so clearing here keeps a `Stable`
         // terminal from spuriously restarting on every tree-touching command. Earlier-round absorbs
-        // are not lost — the `WholeSubtree` walk observes them regardless. The clear is owned by
-        // the post-fire side via the typed edge-method; cross-crate callers cannot reach
-        // `DirtyProvenance::clear` directly.
+        // are not lost — the `WholeSubtree` walk observes them regardless.
         post.reset_residual();
         post.phase = PostFirePhase::Rebasing(ProbeSlot::armed(correlation));
 
@@ -1272,15 +1269,15 @@ impl Engine {
     /// What it absorbs is an entry named while the command runs — by an event, or by a bind that
     /// found it not as read; its caller narrates which.
     pub(crate) fn absorb_event_into_fire_tail(
-        &mut self, profile_id: ProfileId, event_resource: ResourceId, event_path: &Arc<Path>,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, event_path: &Arc<Path>, now: Instant,
+        out: &mut StepOutput,
     ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::AbsorbEventIntoFireTail, out) {
             return;
         }
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
-            post.final_window_residual.note(event_resource, Arc::clone(event_path));
+            post.final_window_residual.insert(Arc::clone(event_path));
             post.last_event_time = Some(now);
             // An absorbed in-mask event explains the rebase loop's sample motion — the mask-blindspot
             // streak breaks, mirroring `event_drives_batching`'s pre-fire reset.
@@ -1346,14 +1343,14 @@ impl Engine {
         };
         let (max_settle, fold_latched) = (p.max_settle(), p.absorb_window_live(now));
         // The restart is a pre-fire burst birth, so it begins from the drained standing obligation
-        // like the other two constructors — `into_pre_fire_residual` merges the parked set under
-        // the residual (the liveliest writers land last). Parks pair with burst finishes, so the
-        // set is empty here in every current sequence; the uniform drain keeps the birth rule one
-        // rule and a future park edge cannot strand evidence.
+        // like the other two constructors — `into_pre_fire_residual` unions the parked set with the
+        // residual. Parks pair with burst finishes, so the set is empty here in every current
+        // sequence; the uniform drain keeps the birth rule one rule and a future park edge cannot
+        // strand evidence.
         let parked = self
             .profiles
             .get_mut(profile_id)
-            .map_or_else(DirtyProvenance::new, Profile::take_standing_obligation);
+            .map_or_else(PathSet::new, Profile::take_standing_obligation);
 
         // The two engine timers a fresh Standard burst arms (`start_standard_burst`): the settle
         // debounce and the burst-deadline force-fire ceiling.
@@ -1458,7 +1455,7 @@ fn listed_ancestor(
 /// the walk has no prior to skip against, so it reads every chain.
 ///
 /// **Draining-reconfirm coverage.** The Draining → Verifying reconfirm folds into the Standard case
-/// because `dirty` is preserved across the burst's whole pre-fire lifetime (only `note`d into), so
+/// because `dirty` is preserved across the burst's whole pre-fire lifetime (only inserted into), so
 /// the component-LCA on the reconfirm equals the one at the initial Verifying entry. The descent
 /// reads the listing the verdict just committed, so a directory that left it moves the target up;
 /// the captured-path basis never moves.
@@ -1468,7 +1465,7 @@ pub(crate) fn pre_fire_target(p: &Profile, pre: &PreFireBurst, tree: &Tree) -> R
     {
         return anchor;
     }
-    match (pre.dirty.lca_path(), p.current_dir()) {
+    match (pre.dirty.lca(), p.current_dir()) {
         (Some(lca), Some(listing)) => listed_ancestor(anchor, listing, &lca, tree),
         (None, _) => {
             debug_assert!(
@@ -1602,7 +1599,7 @@ mod tests {
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
-        e.start_standard_burst(pid, r, &rp, Instant::now(), &mut out);
+        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
 
         let p = e.profiles.get(pid).unwrap();
         let burst = match p.state() {
@@ -1625,7 +1622,7 @@ mod tests {
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
-        e.start_standard_burst(pid, r, &rp, Instant::now(), &mut out);
+        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
         let mut out = StepOutput::default();
 
         e.transition_to_verifying(pid, &mut out);
@@ -1657,7 +1654,7 @@ mod tests {
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
-        e.start_standard_burst(pid, r, &rp, Instant::now(), &mut out);
+        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
         e.transition_to_verifying(pid, &mut out);
 
         let projected = e.pending_probe_for(pid).expect("a verify probe is in flight");
@@ -1690,7 +1687,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
 
-        e.event_drives_batching(pid, r, &rp, Instant::now(), &mut out);
+        e.event_drives_batching(pid, &rp, Instant::now(), &mut out);
 
         // One Cancel emitted for the in-flight probe.
         let cancel_count =
@@ -1713,10 +1710,10 @@ mod tests {
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
-        e.start_standard_burst(pid, r, &rp, Instant::now(), &mut out);
+        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
         let mut out = StepOutput::default();
 
-        e.event_drives_batching(pid, r, &rp, Instant::now(), &mut out);
+        e.event_drives_batching(pid, &rp, Instant::now(), &mut out);
 
         let cancels =
             out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Cancel { .. })).count();
@@ -1742,7 +1739,7 @@ mod tests {
         let resource = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, resource);
         let now = Instant::now();
-        e.start_standard_burst(pid, resource, &rp, now, &mut out);
+        e.start_standard_burst(pid, &rp, now, &mut out);
         e.transition_to_verifying(pid, &mut out);
         let mut out = StepOutput::default();
         // Production reaches `retry_drives_batching` only from `on_profile_probe_response`, which
@@ -1772,7 +1769,7 @@ mod tests {
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
-        e.start_standard_burst(pid, r, &rp, Instant::now(), &mut out);
+        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
         e.transition_to_verifying(pid, &mut out);
         // Genuinely armed: NO `take_owner_probe` pre-consume. This is the whole point — the slot
         // reaches finish_burst_to_idle armed.
@@ -1797,7 +1794,7 @@ mod tests {
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
-        e.start_standard_burst(pid, r, &rp, Instant::now(), &mut out);
+        e.start_standard_burst(pid, &rp, Instant::now(), &mut out);
         e.transition_to_verifying(pid, &mut out);
         // Mirror the real response path: the Verifying slot is disarmed via `take_owner_probe` before
         // burst-end.
@@ -1824,14 +1821,14 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
         let t0 = Instant::now();
-        e.start_standard_burst(pid, r, &rp, t0, &mut out);
+        e.start_standard_burst(pid, &rp, t0, &mut out);
 
         // Fire ten FsEvents at 50 ms intervals during the Standard burst.
         let mut last_event = t0;
         for k in 1..=10 {
             last_event = t0 + Duration::from_millis(50 * k);
             let mut out = StepOutput::default();
-            e.event_drives_batching(pid, r, &rp, last_event, &mut out);
+            e.event_drives_batching(pid, &rp, last_event, &mut out);
         }
 
         // ── Invariant 1: last_event_time is the source of truth. The most recent event imprints on
@@ -1954,7 +1951,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
 
-        e.event_drives_batching(pid, r, &rp, Instant::now(), &mut out);
+        e.event_drives_batching(pid, &rp, Instant::now(), &mut out);
         let burst_deadline_after = match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.burst_deadline,
             _ => panic!("expected Active(PreFire)"),
@@ -2088,8 +2085,8 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     use crate::burst::pre_fire_target;
-    use specter_core::testkit::dirty_provenance;
-    use specter_core::{DirtyProvenance, PreFireBurst, ResourceId, TimerId};
+    use specter_core::testkit::path_set;
+    use specter_core::{PathSet, PreFireBurst, ResourceId, TimerId};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -2170,7 +2167,7 @@ mod tests {
 
     /// Build a `PreFireBurst` shell for direct `pre_fire_target` calls. `dirty` is the only field
     /// the helper reads (besides `intent`); the rest are stub values the helper never inspects.
-    fn pre_fire_burst_for_test(intent: BurstIntent, dirty: DirtyProvenance) -> PreFireBurst {
+    fn pre_fire_burst_for_test(intent: BurstIntent, dirty: PathSet) -> PreFireBurst {
         PreFireBurst::new(
             TimerId::default(),
             PreFirePhase::Verifying { slot: ProbeSlot::empty(), target: ResourceId::default() },
@@ -2181,17 +2178,8 @@ mod tests {
         )
     }
 
-    /// `dirty` carrying each resource id paired with its *real* tree path, so anchor-rooted
-    /// resolution genuinely re-descends. The path strings match the fixtures' absolute `/root`
-    /// scaffold.
-    fn dirty_at(entries: &[(ResourceId, &str)]) -> DirtyProvenance {
-        dirty_provenance(entries)
-    }
-
     /// The target `pre_fire_target` computes for an events-complete Standard burst over `dirty`.
-    fn standard_target(
-        e: &Engine, pid: specter_core::ProfileId, dirty: DirtyProvenance,
-    ) -> ResourceId {
+    fn standard_target(e: &Engine, pid: specter_core::ProfileId, dirty: PathSet) -> ResourceId {
         let pre = pre_fire_burst_for_test(BurstIntent::Standard, dirty);
         pre_fire_target(e.profiles.get(pid).unwrap(), &pre, &e.tree)
     }
@@ -2206,7 +2194,7 @@ mod tests {
         // emission choke pairs it with a WholeSubtree obligation). Also covers the Draining-reconfirm
         // hypothetical where every dirty Resource was reaped between verify and reconfirm.
         let (e, pid, _root, _a, _b) = engine_with_two_children();
-        let _ = standard_target(&e, pid, DirtyProvenance::new());
+        let _ = standard_target(&e, pid, PathSet::new());
     }
 
     #[test]
@@ -2217,9 +2205,9 @@ mod tests {
         // burst opens only over a settled baseline, which a listing stands behind, so the arm is a
         // tripwire, not a fallback — a silent one would let a pin that names the rule pass without
         // reaching it. In release it degrades to the anchor, where the walk has no prior to skip.
-        let (mut e, pid, _root, a, _b) = engine_with_two_children();
+        let (mut e, pid, _root, _a, _b) = engine_with_two_children();
         let _ = e.profiles.get_mut(pid).unwrap().take_current();
-        let _ = standard_target(&e, pid, dirty_at(&[(a, "/root/a")]));
+        let _ = standard_target(&e, pid, path_set(&["/root/a"]));
     }
 
     #[test]
@@ -2227,7 +2215,7 @@ mod tests {
         // One captured path equal to the anchor: the lone-path LCA is the anchor itself, and the
         // descent never leaves it.
         let (e, pid, root, _a, _b) = engine_with_two_children();
-        assert_eq!(standard_target(&e, pid, dirty_at(&[(root, "/root")])), root);
+        assert_eq!(standard_target(&e, pid, path_set(&["/root"])), root);
     }
 
     #[test]
@@ -2235,7 +2223,7 @@ mod tests {
         // One captured path at a deeper directory the listing holds as read: the lone-path LCA is
         // that path, and the descent reaches its slot.
         let (e, pid, _root, a, _b) = engine_with_two_children();
-        assert_eq!(standard_target(&e, pid, dirty_at(&[(a, "/root/a")])), a);
+        assert_eq!(standard_target(&e, pid, path_set(&["/root/a"])), a);
     }
 
     #[test]
@@ -2244,13 +2232,13 @@ mod tests {
         // component-LCA is the file itself. The listing holds it as a leaf, not as a directory it
         // read, so the descent stops at the directory that lists it. The descendant-observation model
         // probes Dirs — a File-target probe is misread downstream as anchor removal.
-        let (e, pid, root, slots) = engine_listing(
+        let (e, pid, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap(&[("f", EntryKind::File, 1)]),
             &["f"],
         );
         assert_eq!(
-            standard_target(&e, pid, dirty_at(&[(slots[0], "/root/f")])),
+            standard_target(&e, pid, path_set(&["/root/f"])),
             root,
             "a lone File leaf roots the walk at the directory that lists it, not the File slot",
         );
@@ -2259,8 +2247,8 @@ mod tests {
     #[test]
     fn pre_fire_target_standard_two_siblings_resolve_to_parent() {
         // Two captured sibling paths: their component-LCA is the parent (`/root` here), the anchor.
-        let (e, pid, root, a, b) = engine_with_two_children();
-        assert_eq!(standard_target(&e, pid, dirty_at(&[(a, "/root/a"), (b, "/root/b")])), root);
+        let (e, pid, root, _a, _b) = engine_with_two_children();
+        assert_eq!(standard_target(&e, pid, path_set(&["/root/a", "/root/b"])), root);
     }
 
     #[test]
@@ -2283,11 +2271,7 @@ mod tests {
             &["l1/l2", "l1/l2/a/x", "l1/l2/b/y"],
         );
         assert_eq!(
-            standard_target(
-                &e,
-                pid,
-                dirty_at(&[(slots[1], "/root/l1/l2/a/x"), (slots[2], "/root/l1/l2/b/y")]),
-            ),
+            standard_target(&e, pid, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"]),),
             slots[0],
             "component-LCA of leaves under a and b is l2",
         );
@@ -2306,7 +2290,7 @@ mod tests {
             &["l1", "l1/l2"],
         );
         assert_eq!(
-            standard_target(&e, pid, dirty_at(&[(slots[1], "/root/l1/l2")])),
+            standard_target(&e, pid, path_set(&["/root/l1/l2"])),
             slots[0],
             "a boundary-Dir dirty path roots the walk at the directory that lists it",
         );
@@ -2316,12 +2300,12 @@ mod tests {
     fn pre_fire_target_standard_recursive_false_roots_at_anchor() {
         // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone, so
         // the descent never leaves the anchor — the wholesale-replace arm that always grafts.
-        let (e, pid, root, slots) = engine_listing(
+        let (e, pid, root, _slots) = engine_listing(
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             dir_snap(&[("a", EntryKind::Dir, 1)]),
             &["a"],
         );
-        assert_eq!(standard_target(&e, pid, dirty_at(&[(slots[0], "/root/a")])), root);
+        assert_eq!(standard_target(&e, pid, path_set(&["/root/a"])), root);
     }
 
     #[test]
@@ -2331,13 +2315,13 @@ mod tests {
         // dirties it; but the walker stopped at the device boundary and listed it `Uncovered`. The
         // descent reads the listing, not the shape: it stops at the anchor, which lists `mnt`. A
         // walk rooted at `mnt` would carry no prior and could not graft.
-        let (e, pid, root, slots) = engine_listing(
+        let (e, pid, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap(&[("mnt", EntryKind::Dir, 1)]),
             &["mnt"],
         );
         assert_eq!(
-            standard_target(&e, pid, dirty_at(&[(slots[0], "/root/mnt")])),
+            standard_target(&e, pid, path_set(&["/root/mnt"])),
             root,
             "a mount root roots the walk at the directory that lists it",
         );
@@ -2356,7 +2340,7 @@ mod tests {
             &["a", "a/c"],
         );
         assert_eq!(
-            standard_target(&e, pid, dirty_at(&[(slots[1], "/root/a/c")])),
+            standard_target(&e, pid, path_set(&["/root/a/c"])),
             slots[0],
             "an unlisted slot roots the walk at the nearest directory the listing holds",
         );
@@ -2368,13 +2352,13 @@ mod tests {
         // beneath it keeps the slots alive and an event there reaches this Profile by scope. The
         // descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no prior to
         // stand on.
-        let (e, pid, root, slots) = engine_listing(
+        let (e, pid, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap_nested(&[("a", denied(1))]),
             &["a", "a/x"],
         );
         assert_eq!(
-            standard_target(&e, pid, dirty_at(&[(slots[1], "/root/a/x")])),
+            standard_target(&e, pid, path_set(&["/root/a/x"])),
             root,
             "a denied directory roots the walk at the directory that lists it",
         );
@@ -2404,7 +2388,7 @@ mod tests {
             "fixture: the sibling slot keeps `a` live across the reap's upward cascade",
         );
         assert_eq!(
-            standard_target(&e, pid, dirty_at(&[(gone, "/root/a/gone")])),
+            standard_target(&e, pid, path_set(&["/root/a/gone"])),
             a,
             "a reaped slot stops the descent one level up, not at the anchor",
         );
@@ -2417,18 +2401,15 @@ mod tests {
         // the probe outside the Profile's coverage.
         let (e, pid, _parent, file_anchor) = engine_with_file_anchor();
 
-        let pre = pre_fire_burst_for_test(
-            BurstIntent::Standard,
-            dirty_at(&[(file_anchor, "/parentdir/main.rs")]),
-        );
+        let pre = pre_fire_burst_for_test(BurstIntent::Standard, path_set(&["/parentdir/main.rs"]));
         assert_eq!(pre_fire_target(e.profiles.get(pid).unwrap(), &pre, &e.tree), file_anchor);
 
         // Same conclusion even if dirty is empty.
-        let pre_empty = pre_fire_burst_for_test(BurstIntent::Standard, DirtyProvenance::new());
+        let pre_empty = pre_fire_burst_for_test(BurstIntent::Standard, PathSet::new());
         assert_eq!(pre_fire_target(e.profiles.get(pid).unwrap(), &pre_empty, &e.tree), file_anchor);
 
         // And under Seed intent.
-        let pre_seed = pre_fire_burst_for_test(BurstIntent::Seed, DirtyProvenance::new());
+        let pre_seed = pre_fire_burst_for_test(BurstIntent::Seed, PathSet::new());
         assert_eq!(pre_fire_target(e.profiles.get(pid).unwrap(), &pre_seed, &e.tree), file_anchor);
     }
 
@@ -2437,13 +2418,13 @@ mod tests {
         // Seed intent on a Dir-anchored Profile: target is the anchor, regardless of dirty contents.
         // Seed bursts compare against fire history rather than a stable subtree verdict, so they
         // probe at the anchor unconditionally.
-        let (e, pid, root, a, _b) = engine_with_two_children();
+        let (e, pid, root, _a, _b) = engine_with_two_children();
 
-        let pre = pre_fire_burst_for_test(BurstIntent::Seed, dirty_at(&[(a, "/root/a")]));
+        let pre = pre_fire_burst_for_test(BurstIntent::Seed, path_set(&["/root/a"]));
         assert_eq!(pre_fire_target(e.profiles.get(pid).unwrap(), &pre, &e.tree), root);
 
         // Same with empty dirty.
-        let pre_empty = pre_fire_burst_for_test(BurstIntent::Seed, DirtyProvenance::new());
+        let pre_empty = pre_fire_burst_for_test(BurstIntent::Seed, PathSet::new());
         assert_eq!(pre_fire_target(e.profiles.get(pid).unwrap(), &pre_empty, &e.tree), root);
     }
 
@@ -2454,8 +2435,8 @@ mod tests {
         // the same arm Seed takes (`event_chains_prove_quiescence` fails for both). The deep
         // single-dirty twin of `pre_fire_target_standard_single_dirty_deep_returns_self`, which pins
         // the LCA on the events-complete control.
-        let (e, pid, root, a, _b) = engine_with_two_children_masked(NO_EVENTS);
-        let pre = pre_fire_burst_for_test(BurstIntent::Standard, dirty_at(&[(a, "/root/a")]));
+        let (e, pid, root, _a, _b) = engine_with_two_children_masked(NO_EVENTS);
+        let pre = pre_fire_burst_for_test(BurstIntent::Standard, path_set(&["/root/a"]));
         assert_eq!(
             pre_fire_target(e.profiles.get(pid).unwrap(), &pre, &e.tree),
             root,
@@ -2501,7 +2482,7 @@ mod tests {
         let (mut e, pid, _parent, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let fp = rpath(&e, file_anchor);
-        e.start_standard_burst(pid, file_anchor, &fp, Instant::now(), &mut start_out);
+        e.start_standard_burst(pid, &fp, Instant::now(), &mut start_out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, &mut probe_out);
@@ -2536,9 +2517,9 @@ mod tests {
         let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, a, &ap, now, &mut out);
-        e.event_drives_batching(pid, root, &rp, now, &mut out);
-        e.event_drives_batching(pid, b, &bp, now, &mut out);
+        e.start_standard_burst(pid, &ap, now, &mut out);
+        e.event_drives_batching(pid, &rp, now, &mut out);
+        e.event_drives_batching(pid, &bp, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, &mut probe_out);
@@ -2575,8 +2556,8 @@ mod tests {
         // Standard burst with two dirty siblings → component-LCA of `/root/a` + `/root/b` is `/root`,
         // resolving to the anchor.
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, a, &ap, now, &mut out);
-        e.event_drives_batching(pid, b, &bp, now, &mut out);
+        e.start_standard_burst(pid, &ap, now, &mut out);
+        e.event_drives_batching(pid, &bp, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, &mut probe_out);
@@ -2624,7 +2605,7 @@ mod tests {
         let ap = rpath(&e, a);
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, a, &ap, now, &mut out);
+        e.start_standard_burst(pid, &ap, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, &mut probe_out);
@@ -2696,8 +2677,8 @@ mod tests {
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, a, &ap, now, &mut out);
-        e.event_drives_batching(pid, b, &bp, now, &mut out);
+        e.start_standard_burst(pid, &ap, now, &mut out);
+        e.event_drives_batching(pid, &bp, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, &mut probe_out);
@@ -2741,8 +2722,8 @@ mod tests {
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, a, &ap, now, &mut out);
-        e.event_drives_batching(pid, b, &bp, now, &mut out);
+        e.start_standard_burst(pid, &ap, now, &mut out);
+        e.event_drives_batching(pid, &bp, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, &mut probe_out);

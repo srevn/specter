@@ -752,12 +752,12 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
         };
         assert!(
-            pre.dirty.chains().contains(&r_path),
+            pre.dirty.iter().any(|path| *path == r_path),
             "{pid:?} independently recorded the shared resource's path in \
              its own provenance (the obligation basis)",
         );
         assert_eq!(
-            pre.dirty.lca_path().as_ref(),
+            pre.dirty.lca().as_ref(),
             Some(&r_path),
             "{pid:?}: the lone recorded path is the component-LCA",
         );
@@ -774,7 +774,7 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
         };
         assert!(
-            pre.dirty.chains().contains(&r_path),
+            pre.dirty.iter().any(|path| *path == r_path),
             "{pid:?} still records the shared resource's path in its own \
              provenance after a mid-burst event (its own \
              ProofObligation::Chains basis) — no global filter poisons a \
