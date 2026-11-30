@@ -114,7 +114,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     );
     let sid_p = specter_core::testkit::first_attached_sub(&out_p).expect("attach_sub succeeded");
     let pid_parent = e.subs().get(sid_p).unwrap().profile();
-    // The parent's cold-arm Seed pins on one Authoritative response — drive it to a settled `Idle`
+    // The parent's cold Seed pins on one Authoritative response — drive it to a settled `Idle`
     // baseline before the child attach so the child's Seed has a clean settle window.
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
 
@@ -135,8 +135,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     );
     let sid_c = specter_core::testkit::first_attached_sub(&out_c).expect("attach_sub succeeded");
     let pid_child = e.subs().get(sid_c).unwrap().profile();
-    // Drive the child's cold-arm Seed to Idle past the parent's consumed settle windows so the
-    // Standard timeline below is quiet-window-clean.
+    // Drive the child's cold Seed to Idle past the parent's consumed settle windows so the Standard
+    // timeline below is quiet-window-clean.
     let child_seed_done = seed_to_idle(&mut e, pid_child, &child_snap, parent_seed_done);
 
     // Child Standard burst FIRST (so it gates the parent), then the parent's own Standard burst.

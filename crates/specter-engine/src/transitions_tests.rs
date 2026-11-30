@@ -109,15 +109,15 @@ fn file_tree_snap(kind: EntryKind, size: u64, mtime: SystemTime, inode: u64) -> 
     LeafEntry::synthetic(kind, size, mtime, FsIdentity::synthetic(inode, 0))
 }
 
-/// Drive a fresh-attach cold-arm Seed burst from `Active(PreFire(Verifying))` through its quiescence
+/// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
 /// verdict to pinned `Idle`, pinning against `snap`. After this, `Profile.current` and
 /// `Profile.baseline` are set to `snap`.
 ///
-/// The cold-arm Seed burst pins on the first `Authoritative` response: a cold-Seed `SilentPin`
+/// The cold Seed burst pins on the first `Authoritative` response: a cold-Seed `SilentPin`
 /// consequence owes no quiescence proof, so its answer is not sorted, its window is closed, and the
 /// fold folds to `Stable(StableReason::Natural)`; dispatch reaches `SilentPin` (no fired Subs, no
-/// drift) and finishes to Idle. The cold-arm Verifying-first contract puts the probe in flight at
-/// burst construction, so the helper answers it directly — no Batching settle expiry, no second read.
+/// drift) and finishes to Idle. A Seed reads at its birth, so the helper answers that read directly
+/// — no Batching settle expiry, no second read.
 ///
 /// Returns the pinning response's [`StepOutput`] so callers can assert the Seed-completion emission
 /// (a fresh Seed never fires, so it is effect-empty).
@@ -152,12 +152,12 @@ fn complete_seed_burst(e: &mut Engine, pid: specter_core::ProfileId) -> StepOutp
     complete_seed_burst_with(e, pid, dir_tree_snap(vec![]))
 }
 
-/// Assert every Seed Profile is in `Active(PreFire(Verifying))` with a probe in flight at burst
-/// construction — the cold-arm contract.
+/// Assert every Seed Profile is in `Active(PreFire(Verifying))` with a probe in flight from its
+/// birth.
 ///
-/// Pure state projection over the whole `ProfileMap`: `start_seed_burst` puts every cold-arm Seed
-/// in `Verifying` at construction with its probe in flight, so this helper does not advance time.
-/// For the full Seed pin use [`complete_seed_burst`].
+/// Pure state projection over the whole `ProfileMap`: `start_seed_burst` puts every Seed in
+/// `Verifying` at its birth with its probe in flight, so this helper does not advance time. For the
+/// full Seed pin use [`complete_seed_burst`].
 fn assert_seed_verifying(e: &Engine) {
     let pids: Vec<_> = e.profiles.iter().map(|(pid, _)| pid).collect();
     for pid in pids {
@@ -170,7 +170,7 @@ fn assert_seed_verifying(e: &Engine) {
         if pre.intent == BurstIntent::Seed {
             assert!(
                 matches!(pre.phase, PreFirePhase::Verifying { .. }),
-                "cold-arm Seed: expected Verifying at burst construction, got {:?}",
+                "a Seed reads at its birth: expected Verifying, got {:?}",
                 pre.phase,
             );
         }
@@ -232,15 +232,13 @@ fn attach_sub_unprobed_anchor_seeds_kind_on_first_response() {
         "unprobed anchor → Profile.kind starts as None",
     );
 
-    // The Seed burst is Batching-first; expire the settle window so it advances to Verifying and
-    // emits its first probe.
+    // The Seed's read is in flight from its birth.
     assert_seed_verifying(&e);
 
     // Drive the first Seed verify with a Dir-shaped response. The kind-classification fallback in
     // `dispatch_burst_outcome` caches the anchor kind from the response shape on the *first*
     // response, before the first-sample `Retry` verdict re-batches.
-    let correlation =
-        e.pending_probe_for(pid).expect("Seed verify probe in flight after settle expiry");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let snap = dir_tree_snap(vec![]);
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -292,8 +290,7 @@ fn dispatch_burst_outcome_classifies_kind_on_first_seed_subtree() {
     );
 
     assert_seed_verifying(&e);
-    let correlation =
-        e.pending_probe_for(pid).expect("Seed verify probe in flight after settle expiry");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let snap = dir_tree_snap(vec![]);
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -349,8 +346,7 @@ fn dispatch_burst_outcome_classifies_kind_on_first_seed_anchor() {
     );
 
     assert_seed_verifying(&e);
-    let correlation =
-        e.pending_probe_for(pid).expect("Seed verify probe in flight after settle expiry");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let leaf = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -446,7 +442,7 @@ fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
 #[should_panic(expected = "walker contract violated")]
 fn certify_segment_observed_outcome_is_walker_contract_violation() {
     let (mut e, pid, _sid, _r, now) = engine_with_attached_sub();
-    // Cold-arm Seed → Verifying probe in flight at burst construction.
+    // A Seed's read is in flight from its birth.
     assert_seed_verifying(&e);
     let correlation = e
         .pending_probe_for(pid)
@@ -492,11 +488,9 @@ fn kind_mismatched_response_routes_through_finalize_anchor_lost_debug() {
     let attach_out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs.get(sid).unwrap().profile();
-    // Cold-arm Seed Verifying-first: a single Authoritative sample pins → SilentPin → Idle.
+    // A cold Seed reads at its birth: a single Authoritative sample pins → SilentPin → Idle.
     let mut at = now + SETTLE;
-    let correlation = e
-        .pending_probe_for(pid)
-        .expect("cold-arm Seed Verify probe in flight at burst construction");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -596,11 +590,9 @@ fn probe_response_seed_ok_sets_baseline_and_idles_no_effect() {
 #[test]
 fn probe_response_seed_vanished_clears_baseline_and_diagnoses() {
     let (mut e, pid, _sid, _r, now) = engine_with_attached_sub();
-    // Batching-first: drive to the first Seed Verify probe, then answer it Vanished — a terminal
-    // outcome regardless of verdict.
+    // Answer the Seed's read at its birth Vanished — a terminal outcome regardless of verdict.
     assert_seed_verifying(&e);
-    let correlation =
-        e.pending_probe_for(pid).expect("Seed Verifying probe in flight after settle expiry");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -624,11 +616,9 @@ fn probe_response_seed_vanished_clears_baseline_and_diagnoses() {
 #[test]
 fn probe_response_seed_failed_clears_baseline_and_diagnoses() {
     let (mut e, pid, _sid, _r, now) = engine_with_attached_sub();
-    // Batching-first: drive to the first Seed Verify probe, then answer it Failed — a terminal
-    // outcome regardless of verdict.
+    // Answer the Seed's read at its birth Failed — a terminal outcome regardless of verdict.
     assert_seed_verifying(&e);
-    let correlation =
-        e.pending_probe_for(pid).expect("Seed Verifying probe in flight after settle expiry");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -873,8 +863,8 @@ fn emit_effects_subtree_root_uses_parent_dir_for_file_profile() {
     let attach_out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs.get(sid).unwrap().profile();
-    // Seed → Idle: cold-arm Verifying-first, a single Authoritative response pins → SilentPin → Idle.
-    // No Batching settle expiry needed (the cold walk is in flight at burst construction).
+    // Seed → Idle: a cold Seed reads at its birth, and a single Authoritative response pins →
+    // SilentPin → Idle.
     let snap = file_tree_snap(EntryKind::File, 0, std::time::UNIX_EPOCH, 1);
     let seed_corr =
         e.pending_probe_for(pid).expect("cold-Seed Verify probe in flight at burst construction");
@@ -950,11 +940,9 @@ fn standard_burst_on_file_anchor_targets_anchor_not_parent_dir() {
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs.get(sid).unwrap().profile();
 
-    // Cold-arm Seed Verifying-first: a single Authoritative sample pins → SilentPin → Idle.
+    // A cold Seed reads at its birth: a single Authoritative sample pins → SilentPin → Idle.
     let snap = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-    let seed_corr = e
-        .pending_probe_for(pid)
-        .expect("cold-arm Seed Verify probe in flight at burst construction");
+    let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -1244,10 +1232,9 @@ fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
 #[test]
 fn finalize_anchor_lost_during_verifying_clears_pending_probe() {
     let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
-    // The Seed burst is Batching-first; drive it to Verifying so an anchor-terminal event has an
-    // in-flight probe to cancel.
+    // The Seed's read at its birth is the in-flight probe an anchor-terminal event cancels.
     assert_seed_verifying(&e);
-    assert!(e.pending_probe_for(pid).is_some(), "Seed probe in flight after settle expiry");
+    assert!(e.pending_probe_for(pid).is_some(), "a Seed's read in flight from its birth");
 
     let out = e.step(
         Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
@@ -1272,8 +1259,7 @@ fn finalize_anchor_lost_during_verifying_clears_pending_probe() {
 #[test]
 fn stale_probe_response_emits_exactly_one_diagnostic() {
     let (mut e, pid, _sid, _root, _) = engine_with_attached_sub();
-    // The Seed burst is Batching-first; drive it to Verifying so a legitimate Seed probe is live
-    // when the stale response lands.
+    // The Seed's read at its birth is a legitimate Seed probe, live when the stale response lands.
     assert_seed_verifying(&e);
     let bogus = specter_core::ProbeCorrelation::from(99_999);
     let snap = dir_tree_snap(vec![]);
@@ -1896,11 +1882,9 @@ fn seed_burst_descendants_watched_via_first_probe() {
     e.tree.set_kind(anchor, ResourceKind::Dir);
     let now = Instant::now();
     let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, anchor, now);
-    // Cold-arm Seed: the first Seed probe is in flight directly after `attach_sub` — no settle expiry
-    // needed to reach Verifying.
+    // A Seed reads at its birth: its probe is in flight directly after `attach_sub`.
     assert_seed_verifying(&e);
-    let correlation =
-        e.pending_probe_for(pid).expect("cold-arm Seed Verifying probe in flight at attach");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     // First-probe response with one File and one Dir descendant. Only the Dir gets a Watch op; the
     // File materializes without an FD contribution. The graft (and thus the descendant Watch ops)
     // runs on the first response even though its verdict is Retry.
@@ -1943,16 +1927,14 @@ fn probe_op_for_file_anchor_is_file_kind() {
     );
     let now = Instant::now();
     let attach_out = e.step(Input::AttachSub(req), now);
-    // Cold-arm Seed: the probe emits at burst construction during `attach_sub`, not on settle-timer
-    // expiry.
+    // A Seed reads at its birth: the probe emits during `attach_sub`, not on a timer's expiry.
     let probe_request = attach_out.probe_ops().iter().find_map(|op| match op {
         ProbeOp::Probe { request } => Some(request.clone()),
         _ => None,
     });
     assert!(
         matches!(probe_request, Some(ProbeRequest::AnchorFile { .. })),
-        "File-anchored Profile's cold-arm seed burst must emit ProbeRequest::AnchorFile \
-         at attach",
+        "File-anchored Profile's Seed must emit ProbeRequest::AnchorFile at attach",
     );
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -2135,8 +2117,7 @@ fn watch_op_rejected_purges_multiple_descents_at_same_prefix() {
 #[test]
 fn sensor_overflow_global_idle_reseeds_to_active_seed() {
     // Idle Profile (post-`complete_seed_burst`): an overflow drives a direct `start_seed_burst` call;
-    // the Profile transitions to `Active(Seed)` Batching-first — no probe yet, a fresh settle window
-    // opens (the probe emits one settle expiry later).
+    // the Profile transitions to `Active(Seed)`, its read sent at its birth.
     let (mut e, pid, _sid, _root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle));
@@ -2151,12 +2132,9 @@ fn sensor_overflow_global_idle_reseeds_to_active_seed() {
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert!(
         burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
-        "the reseed is told nothing and owes the whole subtree (cold-arm Verifying-first)",
+        "the reseed is told nothing and owes the whole subtree",
     );
-    assert!(
-        e.pending_probe_for(pid).is_some(),
-        "cold-arm Seed reseed: probe armed at burst construction",
-    );
+    assert!(e.pending_probe_for(pid).is_some(), "the reseed reads at its birth");
     assert!(
         out.diagnostics
             .iter()
@@ -2210,17 +2188,17 @@ fn sensor_overflow_active_standard_transitions_to_active_seed() {
 /// Overflow over an armed verify slot disarms rather than drops it: overflow on a *genuinely armed*
 /// `Active(PreFire(Verifying))` — the verify slot is in flight and was NOT pre-consumed — must NOT
 /// panic. Dropping the armed slot through `finish_burst_to_idle` would trip `ProbeSlot`'s Drop
-/// tripwire, so the reseed must disarm it first. Under the cold-arm Verifying-first contract, the
-/// genuinely-armed Verifying reproduction state is reached at attach (the probe is armed at burst
-/// construction, never pre-consumed). Reseed (no Reap): disarm-only via `take_owner_probe` (no wire
-/// `Cancel`), then `start_seed_burst` arms a fresh cold-Verifying — one fresh `Probe` emits this
-/// step. The guard is that overflow over the armed slot disarms rather than drops it; owner-scoped,
-/// exactly one `Probe`, zero `Cancel`.
+/// tripwire, so the reseed must disarm it first. A Seed reads at its birth, so the genuinely-armed
+/// Verifying reproduction state is reached at attach (the probe is armed at burst construction, never
+/// pre-consumed). Reseed (no Reap): disarm-only via `take_owner_probe` (no wire `Cancel`), then
+/// `start_seed_burst` arms a fresh read — one fresh `Probe` emits this step. The guard is that
+/// overflow over the armed slot disarms rather than drops it; owner-scoped, exactly one `Probe`,
+/// zero `Cancel`.
 #[test]
 fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
     let (mut e, pid, _sid, _root, _) = engine_with_attached_sub();
-    // Cold-arm Seed: the verify probe is in flight directly after attach. Asserting it here is the
-    // whole point — a pre-consumed slot would not reproduce the armed-slot drop hazard.
+    // A Seed reads at its birth: the verify probe is in flight directly after attach. Asserting it
+    // here is the whole point — a pre-consumed slot would not reproduce the armed-slot drop hazard.
     assert_seed_verifying(&e);
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
@@ -2234,8 +2212,8 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-    // (b) Owner-scoped probe ops: one Probe (cold-arm reseed emits the fresh cold walk), zero Cancel
-    // (reseed disarms the engine slot only via take_owner_probe — no wire Cancel).
+    // (b) Owner-scoped probe ops: one Probe (the reseed's read at its birth), zero Cancel (reseed
+    // disarms the engine slot only via take_owner_probe — no wire Cancel).
     let owner = pid;
     let probes = out
         .probe_ops()
@@ -2247,12 +2225,11 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
         .iter()
         .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Cancel { .. }))
         .count();
-    assert_eq!(probes, 1, "cold-arm Seed reseed emits the fresh cold walk Probe");
+    assert_eq!(probes, 1, "the reseed emits its read at its birth");
     assert_eq!(cancels, 0, "reseed disarms the engine slot only — no wire Cancel");
 
-    // (c) Profile back in Active(PreFire(Verifying)) with Seed intent — a fresh cold-arm quiescence
-    // sequence. Reaching here without tripping ProbeSlot's Drop tripwire is the armed-slot-drop
-    // guard.
+    // (c) Profile back in Active(PreFire(Verifying)) with Seed intent — a fresh quiescence sequence.
+    // Reaching here without tripping ProbeSlot's Drop tripwire is the armed-slot-drop guard.
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
         s => panic!("expected Active(Seed) after overflow; got {s:?}"),
@@ -2269,8 +2246,8 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
 /// Armed-slot overflow, Rebasing variant: same as above but on a *genuinely armed*
 /// `Active(PostFire(Rebasing))`. The Rebasing slot is the post-effect rebase probe minted by
 /// `transition_to_rebasing` — armed, never pre-consumed. Overflow must reseed without panicking,
-/// disarming the slot only; the superseding Seed burst is Batching-first. Owner-scoped: zero `Probe`,
-/// zero `Cancel`.
+/// disarming the slot only; the superseding Seed reads at its birth. Owner-scoped: one `Probe`, zero
+/// `Cancel`.
 #[test]
 fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
     let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
@@ -2306,12 +2283,12 @@ fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
         .iter()
         .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Cancel { .. }))
         .count();
-    assert_eq!(probes, 1, "cold-arm Seed reseed emits the fresh cold walk Probe");
+    assert_eq!(probes, 1, "the reseed emits its read at its birth");
     assert_eq!(cancels, 0, "reseed disarms the engine slot only — no wire Cancel");
 
     // Reseed re-enters Active(PreFire(Verifying)) with Seed intent — the prior PostFire(Rebasing)
-    // burst was abandoned, a fresh quiescence sequence opened (cold-arm Verifying-first). Reaching
-    // here without tripping ProbeSlot's Drop tripwire is the armed-slot-drop guard.
+    // burst was abandoned, a fresh quiescence sequence opened, its read at its birth. Reaching here
+    // without tripping ProbeSlot's Drop tripwire is the armed-slot-drop guard.
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
         s => panic!("expected Active(Seed) after overflow; got {s:?}"),
@@ -2333,8 +2310,7 @@ fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
 #[test]
 fn sensor_overflow_armed_verifying_reap_emits_cancel_only() {
     let (mut e, pid, sid, _root, _) = engine_with_attached_sub();
-    // A Seed burst is Batching-first; expire its settle timer to reach the genuinely-armed
-    // Active(Seed, Verifying) reproduction state.
+    // A Seed reads at its birth: the genuinely-armed Active(Seed, Verifying) reproduction state.
     assert_seed_verifying(&e);
     assert!(
         e.pending_probe_for(pid).is_some(),
@@ -2675,8 +2651,7 @@ fn seed_vanished_then_reap_releases_anchor_via_claim() {
     assert_eq!(e.tree.get(r).unwrap().watch_demand(), 1);
     assert_eq!(e.profiles.get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
 
-    // A Seed burst is Batching-first; expire its settle timer so a verify probe is in flight to drive
-    // the Vanished response below.
+    // A Seed reads at its birth: its verify probe is in flight to drive the Vanished response below.
     assert_seed_verifying(&e);
 
     // Detach the Sub mid-burst → reap_pending = true.
@@ -2894,10 +2869,10 @@ fn config_diff_added_only_attaches_subs() {
 
     let out = e.step(Input::ConfigDiff(diff), Instant::now());
     assert!(out.watch_ops.iter().any(|op| matches!(op, WatchOp::Watch { .. })));
-    // Cold-arm Seed: the attach starts the burst AND emits the cold walk probe at construction.
+    // A Seed reads at its birth: the attach starts the burst AND emits its probe.
     assert!(
         out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
-        "cold-arm Seed burst emits the cold walk Probe at attach",
+        "a Seed reads at its birth: the attach emits its probe",
     );
     let (_pid, p) = e.profiles.iter().next().expect("one Profile attached");
     assert!(
@@ -2907,7 +2882,7 @@ fn config_diff_added_only_attaches_subs() {
                 if matches!(pre.phase, PreFirePhase::Verifying { .. })
                     && pre.intent == BurstIntent::Seed
         ),
-        "ConfigDiff.added attaches the Sub and starts its cold-arm Verifying-first Seed burst",
+        "ConfigDiff.added attaches the Sub and starts its Seed burst, reading at its birth",
     );
     assert_eq!(e.subs().len(), 1);
     let _ = e.cancel_all_in_flight_probes();
@@ -3615,8 +3590,7 @@ fn dispatch_pre_fire_vanished_seed_clears_profile_kind() {
         Some(ResourceKind::Dir),
         "fresh attach caches anchor's classified kind",
     );
-    // Seed is Batching-first; expire the settle timer to put a verify probe in flight, then answer
-    // it Vanished.
+    // The Seed's read at its birth is in flight; answer it Vanished.
     assert_seed_verifying(&e);
     let correlation = e.pending_probe_for(pid).expect("Seed Verifying probe");
     let _ = e.step(
@@ -3636,8 +3610,7 @@ fn dispatch_pre_fire_vanished_seed_clears_profile_kind() {
 #[test]
 fn dispatch_pre_fire_failed_seed_clears_profile_kind() {
     let (mut e, pid, _sid, _r, _) = engine_with_attached_sub();
-    // Seed is Batching-first; expire the settle timer to put a verify probe in flight, then answer
-    // it Failed.
+    // The Seed's read at its birth is in flight; answer it Failed.
     assert_seed_verifying(&e);
     let correlation = e.pending_probe_for(pid).expect("Seed Verifying probe");
     let _ = e.step(
@@ -3836,7 +3809,7 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
 #[test]
 fn seed_transient_retries_then_forced_finishes_without_baseline() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    // Cold-arm Seed: Verifying-first with a probe in flight, no baseline yet.
+    // A Seed reads at its birth: a probe in flight, no baseline yet.
     let correlation = e.pending_probe_for(pid).expect("cold Seed Verifying probe");
     assert_eq!(baseline_hash(&e, pid), None, "a fresh Seed has no baseline");
 
@@ -6326,7 +6299,7 @@ fn cold_seed_under_window_stays_silent_pin_and_preserves_window() {
     // Arm a one-shot window on the now-Idle Profile.
     e.step(Input::ArmAbsorb { sub: sid, duration: None }, now);
 
-    // SensorOverflow reseeds the Idle Profile into a cold Verifying-first Seed burst, born
+    // SensorOverflow reseeds the Idle Profile into a cold Seed burst, reading at its birth, born
     // fold-latched (the window is live at its birth).
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now);
     assert!(
@@ -6883,12 +6856,11 @@ mod props {
             let (mut e, sid, _r, now, _last) =
                 fresh_engine_with_sub();
             let pid = e.subs.get(sid).unwrap().profile();
-            // Batching-first Seed: expire the settle timer so the verify probe is in flight, then
-            // answer it with the random outcome.
+            // The Seed's read at its birth is in flight; answer it with the random outcome.
             assert_seed_verifying(&e);
             let corr = e
                 .pending_probe_for(pid)
-                .expect("seed verify probe in flight after settle expiry");
+                .expect("a Seed's read in flight from its birth");
             let outcome = match seed_outcome {
                 0 => ProbeOutcome::SubtreeProven { snapshot: dir_tree_snap(vec![]), authority: ProofAuthority::Authoritative },
                 1 => ProbeOutcome::Vanished,

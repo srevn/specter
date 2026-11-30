@@ -85,15 +85,15 @@ fn attach_sub_path_pending_then_anchor_appears() {
     assert!(matches!(e.tree().get(myapp).unwrap().role, ResourceRole::User));
     assert_eq!(e.tree().get(myapp).unwrap().kind(), Some(ResourceKind::Dir));
 
-    // Profile is now in Active(PreFire(Seed)) — the Seed burst was started at materialization. Under
-    // the cold-arm Verifying-first contract, the materializing step opens the burst in
-    // `Verifying(ProbeSlot::armed(corr))` and emits the cold-walk Probe directly.
+    // Profile is now in Active(PreFire(Seed)) — the Seed burst was started at materialization, and
+    // a Seed reads at its birth: the materializing step opens the burst in
+    // `Verifying(ProbeSlot::armed(corr))` and emits its Probe directly.
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
             assert_eq!(pre.intent, specter_core::BurstIntent::Seed);
             assert!(
                 matches!(pre.phase, specter_core::PreFirePhase::Verifying { .. }),
-                "cold-arm Seed opens Verifying-first; got {:?}",
+                "a Seed reads at its birth; got {:?}",
                 pre.phase,
             );
         }
@@ -101,7 +101,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     }
     assert!(
         first_probe_correlation(&myapp_materialize).is_some(),
-        "cold-arm Seed: probe emitted at burst construction (materialization)",
+        "a Seed reads at its birth (materialization)",
     );
 
     // Drive the Seed proof. `t0` is the instant the Seed burst started — the step that materialized
@@ -117,7 +117,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
 /// The watched file APPEARS after attach: the first descent probe observes the awaited segment absent
 /// (the standing absence half), the parent's STRUCTURE event drives a re-probe, and the response
 /// that finds the segment completes the absence→presence appearance witness — so materialization
-/// opens a triggered Seed (Batching-first) that FIRES once the settle window passes
+/// opens a Seed told the appearance, which FIRES on its second read, a settle after its first
 /// (`FreshSeedFire`). The witnessed counterpart of [`attach_sub_path_pending_then_anchor_appears`]'s
 /// cold pin.
 #[test]
@@ -378,13 +378,13 @@ fn sibling_churn_during_attach_descent_pins_silently() {
         e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     assert!(out.probe_ops().is_empty(), "I5 again at the deeper prefix");
 
-    // The terminus finds `b` present on first observation: a COLD Seed — Verifying-first, the probe
-    // emitted at burst construction — that pins silently.
+    // The terminus finds `b` present on first observation: a COLD Seed — its window closed, its read
+    // at its birth — that pins silently.
     let out = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
         e.pending_probe_for(pid).is_some(),
-        "cold Seed opens Verifying-first — attach-over-existing, not an appearance",
+        "a cold Seed reads at its birth — attach-over-existing, not an appearance",
     );
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t1);
 
@@ -580,11 +580,8 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
     let attach_out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs().get(sid).unwrap().profile();
-    // The immediate Seed is Batching-first: no probe at attach.
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    // The immediate Seed reads at its birth: a probe at attach.
+    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     // Drive the Seed proof → Idle (`t0` is the attach instant).
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
@@ -813,10 +810,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     let sid_b =
         specter_core::testkit::first_attached_sub(&attach_b_out).expect("attach_sub succeeded");
     let pid_b = e.subs().get(sid_b).unwrap().profile();
-    assert!(
-        first_probe_correlation(&attach_b_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&attach_b_out).is_some(), "a Seed reads at its birth");
     // Drive B's Seed proof → Idle (`t0` is B's attach instant). A is Pending with an empty descent
     // slot (no settle timer), so its timers do not interfere with B's settle drain.
     let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), now);
@@ -869,10 +863,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     let sid_c =
         specter_core::testkit::first_attached_sub(&attach_c_out).expect("attach_sub succeeded");
     let pid_c = e.subs().get(sid_c).unwrap().profile();
-    assert!(
-        first_probe_correlation(&attach_c_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&attach_c_out).is_some(), "a Seed reads at its birth");
     // Drive C's Seed proof → Idle (`t0` is C's attach instant).
     let c_seed_done = seed_to_idle(&mut e, pid_c, &dir_snap(&[]), c_attach);
     assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));

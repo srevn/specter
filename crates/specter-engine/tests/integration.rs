@@ -145,13 +145,9 @@ fn golden_path_full_lifecycle() {
         t0,
     );
 
-    // attach_sub emits Watch (anchor) but NO Probe — a Seed is Batching-first; the first Seed probe
-    // fires only on settle expiry.
+    // attach_sub emits Watch (anchor) and the Seed's read at its birth.
     assert!(attach_out.watch_ops.iter().any(|op| matches!(op, WatchOp::Watch { .. })));
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     assert!(attach_out.effects().is_empty());
 
     // Seed quiescence proof → baseline = current = empty snapshot; → Idle. Never emits Effects (fresh
@@ -211,12 +207,9 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
         t0,
     );
 
-    // Seed → Idle with an empty baseline. The cold-arm Seed answers its in-flight probe and pins
-    // the empty baseline directly.
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    // Seed → Idle with an empty baseline. The cold Seed's read at its birth answers and pins the
+    // empty baseline directly.
+    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     let snap = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap, t0);
 
@@ -289,12 +282,8 @@ fn vanished_during_seed_clears_baseline_and_diagnoses() {
         t0,
     );
 
-    // The cold-arm Seed answers its in-flight Verify probe with a Vanished — terminal, no further
-    // sample needed.
-    assert!(
-        first_probe_correlation(&out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    // The cold Seed's read at its birth answers Vanished — terminal, no further sample needed.
+    assert!(first_probe_correlation(&out).is_some(), "a Seed reads at its birth");
     let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
 
     let resp_out = e.step(
@@ -330,10 +319,7 @@ fn seed_burst_descendants_watched_via_first_probe() {
 
     // The cold Seed walks at attach, and its descendants are watched from that walk's answer, which
     // is committed when it arrives.
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
 
     let snap =
@@ -365,12 +351,9 @@ fn force_fire_emits_effect_with_forced_true() {
         t0,
     );
 
-    // Complete the Seed burst with an empty baseline. The cold-arm Seed answers its in-flight Verify
-    // probe and pins directly.
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    // Complete the Seed burst with an empty baseline. The cold Seed's read at its birth answers and
+    // pins directly.
+    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     let snap = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap, t0);
 
@@ -417,13 +400,10 @@ fn step_output_is_sorted() {
         t0,
     );
 
-    // The attach output is probe-less (Batching-first Seed) and carries no reconciled descendants.
-    // The multi-Watch StepOutput is the *first* Seed probe response (post initial settle expiry),
-    // where descendants reconcile — assert sortedness there.
-    assert!(
-        first_probe_correlation(&attach_out).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    // The attach output carries the Seed's read and no reconciled descendants. The multi-Watch
+    // StepOutput is the *first* Seed probe response, where descendants reconcile — assert sortedness
+    // there.
+    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
     let dirs: Vec<(String, ChildEntry)> =
         (0..5).map(|i| (format!("dir-{i}"), covered_at(100 + i, &[]))).collect();

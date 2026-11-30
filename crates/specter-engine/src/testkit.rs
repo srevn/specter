@@ -283,12 +283,12 @@ pub fn drive_standard_until_fired(
     panic!("drive_standard_until_fired: {} answer(s) exhausted without firing", responses.len());
 }
 
-/// Assert `pid` is in cold-arm `Active(PreFire(Verifying))` and read its in-flight probe correlation.
+/// Assert `pid` is in `Active(PreFire(Verifying))` and read its in-flight probe correlation.
 ///
-/// Post-`start_seed_burst(None)` shape under the cold-arm Verifying-first contract: the probe is in
-/// flight at burst construction (no Batching settle to drain on the way in), so the helper is a state
-/// projection — it asserts the phase and returns the correlation plus `at` unchanged so call sites
-/// stay symmetric with helpers that do advance time.
+/// A Seed reads at its birth: its probe is in flight from the step that started it (no Batching
+/// settle to drain on the way in), so the helper is a state projection — it asserts the phase and
+/// returns the correlation plus `at` unchanged so call sites stay symmetric with helpers that do
+/// advance time.
 #[must_use]
 pub fn assert_seed_verifying(
     e: &mut Engine, pid: ProfileId, at: Instant,
@@ -296,36 +296,32 @@ pub fn assert_seed_verifying(
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
             matches!(pre.phase, PreFirePhase::Verifying { .. }),
-            "expected {pid:?} in cold-arm Active(PreFire(Verifying)), got phase {:?}",
+            "expected {pid:?} in Active(PreFire(Verifying)), got phase {:?}",
             pre.phase,
         ),
         other => panic!("expected {pid:?} Active(PreFire(Verifying)), got {other:?}"),
     }
-    let correlation = e
-        .pending_probe_for(pid)
-        .expect("cold-arm Seed Verifying probe in flight at burst construction");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     (correlation, at)
 }
 
-/// Drive a fresh cold-arm Seed burst for `pid` through its quiescence verdict to pinned `Idle`,
-/// answering the cold walk probe with `make_outcome()`.
+/// Drive a fresh cold Seed burst for `pid` through its quiescence verdict to pinned `Idle`, answering
+/// its read at its birth with `make_outcome()`.
 ///
-/// The cold-arm Seed burst pins on the first `Authoritative` response: a `SilentPin` consequence
-/// owes no quiescence proof, so its answer is not sorted, its window is closed, and the fold reaches
+/// The cold Seed burst pins on the first `Authoritative` response: a `SilentPin` consequence owes
+/// no quiescence proof, so its answer is not sorted, its window is closed, and the fold reaches
 /// `Stable(StableReason::Natural)`; dispatch then commits the `SilentPin` (a fresh Seed with no
-/// activity) and the burst finishes to Idle. The cold-arm Verifying-first contract puts the probe
-/// in flight at burst construction — no Batching settle to drain on the way in.
+/// activity) and the burst finishes to Idle. A Seed reads at its birth — no Batching settle to drain
+/// on the way in.
 ///
 /// `start` is the instant the Seed burst was constructed; the probe response steps at `start +
-/// SETTLE` (one settle window past the cold-arm so later bursts get a clean rebase window). Returns
+/// SETTLE` (one settle window past its birth so later bursts get a clean rebase window). Returns
 /// the step instant so the caller rebases later bursts past it. A fresh Seed emits no Effects.
 #[must_use]
 pub fn seed_to_idle_with(
     e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
 ) -> Instant {
-    let correlation = e
-        .pending_probe_for(pid)
-        .expect("cold-arm Seed Verifying probe in flight at burst construction");
+    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let at = start + SETTLE;
     let out = e.step(
         Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: make_outcome() }),

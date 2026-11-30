@@ -345,17 +345,15 @@ mod tests {
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
     /// verdict to pinned `Idle`, committing `snap` as `current` + `baseline`.
     ///
-    /// The cold-arm Seed burst pins on the first `Authoritative` sample: a cold-Seed `SilentPin`
+    /// The cold Seed burst pins on the first `Authoritative` sample: a cold-Seed `SilentPin`
     /// consequence owes no quiescence proof, so its answer is not sorted, its window is closed, and
     /// the fold folds to `Stable(StableReason::Natural)`; dispatch reaches `SilentPin` (no fired
-    /// Subs, no drift) and finishes to Idle. The cold-arm Verifying-first contract puts the probe
-    /// in flight at burst construction, so this helper answers it directly — no settle expiry step.
+    /// Subs, no drift) and finishes to Idle. A Seed reads at its birth, so this helper answers that
+    /// read directly — no settle expiry step.
     fn drive_fresh_seed_to_idle(
         e: &mut Engine, pid: ProfileId, snap: Arc<DirSnapshot>, t0: Instant,
     ) {
-        let corr = e
-            .pending_probe_for(pid)
-            .expect("cold-arm Seed Verifying probe in flight at burst construction");
+        let corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
         e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -402,8 +400,8 @@ mod tests {
             specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
         let pid = e.subs().get(sid).unwrap().profile();
 
-        // Drive the cold-arm Seed through its quiescence proof so `current` and `baseline` pin to
-        // the empty-dir observation.
+        // Drive the cold Seed through its quiescence proof so `current` and `baseline` pin to the
+        // empty-dir observation.
         drive_fresh_seed_to_idle(&mut e, pid, dir_snap_nested(&[]), t0);
 
         (e, sid, pid, anchor, parent)

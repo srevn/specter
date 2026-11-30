@@ -1021,8 +1021,8 @@ mod tests {
             Instant::now(),
         );
 
-        // Anchor materialized: descent state cleared; the Seed burst is cold-arm Verifying-first —
-        // a probe is emitted at burst construction (the same step as materialization).
+        // Anchor materialized: descent state cleared; a Seed reads at its birth — a probe is emitted
+        // in the same step as materialization.
         assert!(e.descent_state(pid).is_none());
         assert!(
             matches!(
@@ -1033,7 +1033,7 @@ mod tests {
         );
         assert!(
             out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
-            "cold-arm Seed: probe emitted at burst construction (materialization)",
+            "a Seed reads at its birth (materialization)",
         );
         // The terminus narrates its single positive signal: the awaited anchor is now live.
         let bar = e.tree().lookup(Some(foo), "bar").expect("bar materialized");

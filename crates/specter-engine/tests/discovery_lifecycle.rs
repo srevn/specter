@@ -1328,9 +1328,9 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
 }
 
 /// A template with the same pattern joining the **Idle** discovery Profile must not starve until
-/// external churn: the join itself reseeds — one cold walk, operator-paced — and the reseed's
-/// reconcile mints for the joiner alone. The mints are cold (a mid-life join over an existing tree
-/// is attach-over-existing — restart parity), so nothing fires.
+/// external churn: the join itself reseeds — one whole read at the Seed's birth, operator-paced —
+/// and the reseed's reconcile mints for the joiner alone. The mints are cold (a mid-life join over
+/// an existing tree is attach-over-existing — restart parity), so nothing fires.
 #[test]
 fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
     let mut e = Engine::new();
@@ -1353,7 +1353,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
             op,
             ProbeOp::Probe { request } if request.owner() == pid
         )),
-        "the join itself reseeds — a cold walk rides the attach step",
+        "the join itself reseeds — the Seed's read rides the attach step",
     );
 
     let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), t1);
@@ -1467,7 +1467,7 @@ fn overflow_reseed_recovers_missed_mints() {
     let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
     settle_minted_seeds(&mut e, sid, now);
 
-    // Idle arm: overflow reseeds; the fresh cold walk surfaces a match the lost events hid.
+    // Idle arm: overflow reseeds; the Seed's read at its birth surfaces a match the lost events hid.
     let t1 = now + Duration::from_millis(10);
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t1);
     assert!(

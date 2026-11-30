@@ -181,12 +181,12 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     );
     assert!(
         first_probe_correlation(&out).is_some(),
-        "cold-arm Seed: attach emits the cold walk probe at burst construction",
+        "a Seed reads at its birth: the attach emits its probe",
     );
     assert!(!e.profiles().get(pid).unwrap().baseline_is_some(), "fresh attach has no baseline yet");
 
-    // Witness real activity: an anchor content change inside the cold walk. Anchor events bypass
-    // the class filter, so it is noted, its window opened, and the walk is kept.
+    // Witness real activity: an anchor content change inside the Seed's first read. Anchor events
+    // bypass the class filter, so it is noted, its window opened, and the read is kept.
     let act_at = now + Duration::from_millis(1);
     let act_out =
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, act_at);
@@ -197,7 +197,7 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
                 if matches!(pre.phase, PreFirePhase::Verifying { .. })
                     && pre.intent == BurstIntent::Seed
         ),
-        "anchor event inside the cold walk keeps it in flight",
+        "an anchor event inside the Seed's first read keeps it in flight",
     );
     assert!(act_out.effects().is_empty(), "the bare event does not itself fire");
     // The kept walk's answer meets the window the event opened: the Seed rests.
@@ -250,10 +250,10 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
 /// `attach_structure_only` gives a `STRUCTURE`-only mask: in-place `CONTENT` writes are invisible
 /// (no per-file FDs wired, and the per-Profile class filter drops descendant CONTENT events even if
 /// they arrived), so no event announces them and a read that finds one is a surprise. Anchor events
-/// bypass the class filter, so a single anchor `content` change inside the cold walk is noted with
-/// the walk kept and its window opened — a Seed whose `owes_proof_from` is `true`.
+/// bypass the class filter, so a single anchor `content` change inside the Seed's first read is noted
+/// with the read kept and its window opened — a Seed whose `owes_proof_from` is `true`.
 ///
-/// The three settle-spaced reads, the kept cold walk the first: read1=S1 (over no view ⇒ the window
+/// The three settle-spaced reads, the kept first read the first: read1=S1 (over no view ⇒ the window
 /// reopens), read2=S2 ≠ S1 (the leaf moved, a surprise), read3=S2 (nothing new ⇒ the window stays
 /// closed ⇒ fire).
 #[test]
@@ -263,8 +263,8 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     let now = Instant::now();
     let (sid, pid) = attach_structure_only(&mut e, r, now);
 
-    // Anchor event inside the cold walk: bypasses the class filter, is noted with its window opened
-    // (the Seed owes a quiescence proof), and keeps the walk in flight.
+    // Anchor event inside the Seed's first read: bypasses the class filter, is noted with its window
+    // opened (the Seed owes a quiescence proof), and keeps the read in flight.
     e.step(
         Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
         now + Duration::from_millis(1),
@@ -276,7 +276,7 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
                 if matches!(pre.phase, PreFirePhase::Verifying { .. })
                     && pre.intent == BurstIntent::Seed
         ),
-        "anchor event inside the cold walk keeps it in flight",
+        "an anchor event inside the Seed's first read keeps it in flight",
     );
 
     let s1 = dir_snap_sized_file("big.bin", 21, 10);
@@ -333,10 +333,10 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
         now,
     );
 
-    // Cold-arm: the Seed verify probe is in flight at burst construction (no settle window to
-    // expire). Expire the BurstDeadline (max-settle ceiling) while the verify is in flight →
-    // `reach_deadline` marks it reached; the phase stays Verifying (a probe is in flight), and the
-    // in-flight answer is the burst's last.
+    // A Seed reads at its birth: its verify probe is in flight (no settle window to expire). Expire
+    // the BurstDeadline (max-settle ceiling) while the verify is in flight → `reach_deadline` marks
+    // it reached; the phase stays Verifying (a probe is in flight), and the in-flight answer is the
+    // burst's last.
     let bd_id = burst_deadline_id(&e, pid);
     e.step(
         Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
@@ -473,7 +473,7 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
         "child is mid-Standard-burst and gates the parent",
     );
 
-    // The parent witnesses activity (an anchor content change inside its cold walk, which is kept),
+    // The parent witnesses activity (an anchor content change inside its first read, which is kept),
     // then its reads are driven to a conclusion while the child gates.
     let t_parent_act = t_child_burst + SETTLE + Duration::from_millis(1);
     e.step(
@@ -487,7 +487,7 @@ fn fresh_seed_with_activity_gated_by_draining_then_fires_one() {
                 if matches!(pre.phase, PreFirePhase::Verifying { .. })
                     && pre.intent == BurstIntent::Seed
         ),
-        "parent witnessed activity inside its kept cold walk",
+        "parent witnessed activity inside its kept first read",
     );
     // The kept walk's answer meets the window the activity opened: the parent rests.
     let rested = seed_cycle(&mut e, pid_parent, &parent_snap, t_parent_act);

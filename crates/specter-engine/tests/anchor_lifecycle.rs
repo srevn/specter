@@ -277,22 +277,16 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     let t_q = Instant::now();
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
-    assert!(
-        first_probe_correlation(&out_q).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
     let _ = seed_to_idle_with(&mut e, pid_q, || anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
 
-    // P attaches strictly after Q's two settle windows; Batching-first.
+    // P attaches strictly after Q's two settle windows, its Seed reading at its birth.
     let t_p = t_q + SETTLE * 3;
     let (_sid_p, pid_p, out_p) = attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
-    assert!(
-        first_probe_correlation(&out_p).is_some(),
-        "cold-arm Seed: probe emitted at burst construction",
-    );
+    assert!(first_probe_correlation(&out_p).is_some(), "a Seed reads at its birth");
 
-    // Expire P's first settle window → first Seed probe; drive it to Failed. dispatch_pre_fire_failed
-    // clears P.kind and terminates the Seed on its first response.
+    // Answer P's first read Failed. dispatch_pre_fire_failed clears P.kind and terminates the Seed
+    // on its first response.
     let (p_corr, p_at) = assert_seed_verifying(&mut e, pid_p, t_p);
     e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -322,8 +316,8 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
         "the recovery descent probes the parent prefix immediately",
     );
 
-    // The descent re-classifies the anchor as a Dir (File→Dir flip) → cold Seed (Verifying-first,
-    // unwitnessed recovery). The Seed's probe materializes inline with the descent's terminal
+    // The descent re-classifies the anchor as a Dir (File→Dir flip) → cold Seed (unwitnessed
+    // recovery). The Seed's read at its birth materializes inline with the descent's terminal
     // response and must be Subtree-shaped: the Failed-driven discard left kind=None, and the descent
     // observed a Dir.
     let settle_out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), recovery_t0);

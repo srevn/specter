@@ -92,9 +92,9 @@ fn subtree_request_with_content(name: &str, r: ResourceId) -> SubAttachRequest {
     )
 }
 
-/// Drive a fresh attach (with the supplied request) through the cold-arm Seed proof → Idle. Asserts
-/// the attach `StepOutput` emits the cold-walk probe (cold-arm Verifying-first: the probe is armed
-/// at burst construction). Returns the `SubId`, `ProfileId`, and the instant the Seed completed.
+/// Drive a fresh attach (with the supplied request) through the cold Seed proof → Idle. Asserts the
+/// attach `StepOutput` emits the Seed's read at its birth. Returns the `SubId`, `ProfileId`, and
+/// the instant the Seed completed.
 fn attach_and_complete_seed_with(
     e: &mut Engine, req: SubAttachRequest, snap: &std::sync::Arc<DirSnapshot>, now: Instant,
 ) -> (SubId, ProfileId, Instant) {
@@ -103,13 +103,13 @@ fn attach_and_complete_seed_with(
     let pid = pid_of(e, sid);
     assert!(
         first_probe_correlation(&out).is_some(),
-        "cold-arm Seed: attach emits the cold-walk probe at burst construction",
+        "a Seed reads at its birth: the attach emits its probe",
     );
     let done = seed_to_idle(e, pid, snap, now);
     (sid, pid, done)
 }
 
-/// Drive a fresh subtree-root attach through the cold-arm Seed proof → Idle. Returns the `SubId`,
+/// Drive a fresh subtree-root attach through the cold Seed proof → Idle. Returns the `SubId`,
 /// `ProfileId`, and the instant the Seed completed.
 fn attach_and_complete_seed(
     e: &mut Engine, r: ResourceId, snap: &std::sync::Arc<DirSnapshot>, now: Instant,
@@ -817,16 +817,14 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     let pid = pid_of(&e, sid);
     assert!(
         first_probe_correlation(&out).is_some(),
-        "cold-arm Seed: attach emits the cold-walk probe at burst construction",
+        "a Seed reads at its birth: the attach emits its probe",
     );
 
     let snap = dir_snap(&[]);
-    // The cold-arm Seed burst pins on the first Authoritative read: dispatch reaches `SilentPin`
-    // (no fired Subs, no drift) and finishes to Idle. A fresh Seed never fires an Effect and never
-    // lands in a post-fire Awaiting tail.
-    let corr = e
-        .pending_probe_for(pid)
-        .expect("cold-arm Seed Verifying probe in flight at burst construction");
+    // The cold Seed burst pins on the first Authoritative read: dispatch reaches `SilentPin` (no
+    // fired Subs, no drift) and finishes to Idle. A fresh Seed never fires an Effect and never lands
+    // in a post-fire Awaiting tail.
+    let corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let resp_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,

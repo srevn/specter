@@ -1272,8 +1272,8 @@ mod tests {
         let now = Instant::now();
         e.start_seed_burst(pid, None, now, &mut out);
 
-        // Cold-arm contract: Verifying at construction, ProbeSlot armed. Told nothing, owing the
-        // whole subtree, and no window: nothing asked the burst for quiet.
+        // A Seed reads at its birth: Verifying at construction, ProbeSlot armed. Told nothing, owing
+        // the whole subtree, and no window: nothing asked the burst for quiet.
         let p = e.profiles.get(pid).unwrap();
         let burst = match p.state() {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
@@ -1758,8 +1758,8 @@ mod tests {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         e.start_seed_burst(pid, None, Instant::now(), &mut out);
-        // Cold-arm: Verifying-at-construction. Production reaches `transition_to_draining` only from
-        // a Verifying probe response, which has already disarmed the slot via `take_owner_probe`.
+        // A Seed is Verifying at its birth. Production reaches `transition_to_draining` only from a
+        // Verifying probe response, which has already disarmed the slot via `take_owner_probe`.
         // Mirror that consume here.
         let _ = e.take_owner_probe(pid);
 
