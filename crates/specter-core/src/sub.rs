@@ -345,9 +345,9 @@ impl ClassSet {
     /// so in-place edits surface as events instead of going unseen until the next probe.
     pub const DEFAULT_SUBTREE_ROOT: Self = Self(0b011);
 
-    /// Default for [`EffectScope::PerStableFile`] — CONTENT | METADATA. The user opted into per-file
-    /// granularity; metadata is part of "this file's state changed".
-    pub const DEFAULT_PER_FILE: Self = Self(0b110);
+    /// Default for [`EffectScope::PerStableFile`]: a file's attributes are part of its state, and
+    /// its directory's STRUCTURE is what hears it arrive.
+    pub const DEFAULT_PER_FILE: Self = Self(Self::DEFAULT_SUBTREE_ROOT.0 | Self::METADATA.0);
 
     /// The classes a subtree's proof object holds: its entries' coming and going (`structure`) and
     /// their files' bytes (`content`) — what a closing read must hear announced to stand on a watch,
@@ -1767,8 +1767,9 @@ mod class_set_tests {
         );
         assert_eq!(
             ClassSet::DEFAULT_PER_FILE,
-            ClassSet::CONTENT | ClassSet::METADATA,
-            "per-stable-file default must include CONTENT+METADATA"
+            ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
+            "per-stable-file default must include STRUCTURE+CONTENT+METADATA \
+             (STRUCTURE hears a file arrive)"
         );
     }
 }

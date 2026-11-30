@@ -2365,7 +2365,7 @@ mod tests {
         assert!(!witnesses(ClassSet::EMPTY), "an empty events mask catches nothing");
         assert!(!witnesses(ClassSet::STRUCTURE), "without content, no watch speaks for a leaf");
         assert!(!witnesses(ClassSet::CONTENT), "without structure, no watch speaks for a listing");
-        assert!(!witnesses(ClassSet::CONTENT | ClassSet::METADATA), "the per-file default");
+        assert!(!witnesses(ClassSet::CONTENT | ClassSet::METADATA));
         assert!(!witnesses(ClassSet::STRUCTURE | ClassSet::METADATA));
         assert!(witnesses(ClassSet::SUBTREE_CHANGES));
         assert!(witnesses(ClassSet::SUBTREE_CHANGES | ClassSet::METADATA));

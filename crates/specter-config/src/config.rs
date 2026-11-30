@@ -1777,7 +1777,7 @@ mod tests {
     }
 
     #[test]
-    fn events_default_for_per_stable_file_scope_is_content_plus_metadata() {
+    fn events_default_for_per_stable_file_scope_is_structure_plus_content_plus_metadata() {
         let cfg = Config::from_str(&minimal_toml("scope = \"per-stable-file\"\n")).unwrap();
         assert_eq!(cfg.watches[0].events, ClassSet::DEFAULT_PER_FILE);
     }

@@ -147,13 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn content_and_metadata_on_file_yields_full_file_mask() {
-        // The `DEFAULT_PER_FILE` mask × File anchor.
-        let f = class_set_to_fflags(ClassSet::DEFAULT_PER_FILE, Kind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
-    }
-
-    #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let f = class_set_to_fflags(all, Kind::Dir);

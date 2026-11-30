@@ -222,12 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn default_per_file_yields_modify_close_write_attrib() {
-        let m = class_set_to_mask(ClassSet::DEFAULT_PER_FILE, Kind::File);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
-    }
-
-    #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let m = class_set_to_mask(all, Kind::Dir);

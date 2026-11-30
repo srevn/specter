@@ -1,6 +1,6 @@
 //! E: what a quiet window may be read as.
 
-use super::{DEFAULT, STRUCTURE, primed, w};
+use super::{DEFAULT, STRUCTURE, on, primed, w};
 use specter_bin::testkit::world::{At, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
@@ -225,25 +225,43 @@ fn e15_a_truncation_alone() {
     );
 }
 
-#[test]
-fn e16_a_move_across_directories_content_only() {
-    w(ClassSet::CONTENT)
+/// `s1/a` moved to `s2/a` at 1000, then appended to three times from 3500.
+fn moved_across_directories(scenario: Scenario) -> Scenario {
+    scenario
         .with(Op::mkdir("w/s1"))
         .with(Op::mkdir("w/s2"))
         .with(Op::write("w/s1/a", 1))
         .at(1000, Op::rename("w/s1/a", "w/s2/a"))
         .each(3500, 200, (0..3).map(|_| Op::append("w/s2/a", 1)))
-        .run()
-        .pins(
-            "
-            4 idle
-            3004 #1 held {s1/{} s2/{a=1}} diff r:[s1/a>s2/a]
-            3306 idle
-            4902 #2 held {s1/{} s2/{a=4}} diff m:[s2/a]
-            5204 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
+}
+
+#[test]
+fn e16_a_move_across_directories_content_only() {
+    moved_across_directories(w(ClassSet::CONTENT)).run().pins(
+        "
+        4 idle
+        3004 #1 held {s1/{} s2/{a=1}} diff r:[s1/a>s2/a]
+        3306 idle
+        4902 #2 held {s1/{} s2/{a=4}} diff m:[s2/a]
+        5204 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A per-file watch under its default mask.
+#[test]
+fn e16_a_move_across_directories_per_file() {
+    moved_across_directories(on(Watch::at("w").per_file())).run().pins(
+        "
+        4 idle
+        2002 #1 held {s1/{} s2/{a=1}} per-file[s2/a]
+        2304 idle
+        4902 #2 held {s1/{} s2/{a=4}} per-file[s2/a]
+        5204 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
 }
 
 /// A FIFO in the tree, its traffic beside an append that opens a burst.

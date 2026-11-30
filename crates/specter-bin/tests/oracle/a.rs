@@ -380,8 +380,10 @@ fn a16_a_file_created_under_a_per_file_watch() {
         .pins(
             "
             4 idle
-            8004 #1 held {new.bin=15 old.txt=2} per-file[old.txt,new.bin]
-            8306 idle
+            4802 #1 held {new.bin=15 old.txt=1} per-file[new.bin]
+            5104 idle
+            7002 #2 held {new.bin=15 old.txt=2} per-file[old.txt]
+            7304 idle
             end: idle; view = disk; reference = disk
             ",
         );

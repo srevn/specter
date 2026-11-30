@@ -90,7 +90,7 @@ The platforms differ:
 Whatever the mask, the watch's own path reports its deletion or rename.
 
 `subtree-root` defaults to `["structure", "content"]`; `per-stable-file`
-adds `metadata` implicitly (the scope needs per-file FDs).
+adds `metadata`.
 
 A mask without `structure` or without `content` still runs on what it does
 not hear: each time the watch settles it reads its whole tree, and a change

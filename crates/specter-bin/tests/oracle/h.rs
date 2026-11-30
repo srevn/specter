@@ -89,8 +89,10 @@ fn h02_a_per_file_globs_match_appearing_after_its_first_pass() {
         4 w/* idle
         1154 w/* idle
         2156 w/*@w/m idle
+        4004 w/*@w/m idle
+        7004 w/*@w/m idle
         end w/*: idle; view = disk; reference = disk
-        end w/*@w/m: idle; disk {a=1 b=1}; view {}; reference unset
+        end w/*@w/m: idle; disk {a=1 b=1}; view = disk; reference unset
         ",
     );
 }
@@ -693,8 +695,8 @@ fn a_watched_file_made_again_in_two_drains_per_file() {
     file_made_again(1500).run().pins(
         "
         4 idle
-        3004 #1 held {f=2} per-file[f]
-        3306 idle
+        2504 #1 held {f=2} per-file[f]
+        2806 idle
         6002 #2 held {f=3} per-file[f]
         6304 idle
         end: idle; view = disk; reference = disk
