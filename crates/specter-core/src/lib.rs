@@ -9,6 +9,7 @@ pub mod effect;
 pub mod hash;
 pub mod program;
 
+mod burst;
 mod diag;
 mod diff;
 mod fs_id;
@@ -25,6 +26,11 @@ mod snapshot;
 mod sub;
 mod tree;
 
+pub use burst::{
+    ActiveBurst, AwaitVerdict, BurstIntent, CeilingState, DirtyProvenance, PostFireBurst,
+    PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, QuiescenceWitness, Run,
+    StableReason, TimerKind, quiescence_verdict,
+};
 pub use diag::{BurstHelper, ClaimKind, DetachReason, Diagnostic, SpliceFailureCause};
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
@@ -42,11 +48,9 @@ pub use output::{CancelEffects, ProbeOps, SortedEffects, StepOutput, StepOutputP
 pub use pattern::{PatternError, PatternSpec};
 pub use probe::ProbeSlot;
 pub use profile::{
-    AbsorbMode, AbsorbWindow, ActiveBurst, AnchorClaim, AwaitVerdict, BurstFinish, BurstIntent,
-    CeilingState, DescentRemaining, DescentState, DescentWitness, DetachLifecycle, DirtyProvenance,
-    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileMap, ProfileState,
-    ProfileStateDiscriminant, QuiescenceVerdict, QuiescenceWitness, ReapTrigger, Run, StableReason,
-    StateLabel, TimerKind, quiescence_verdict,
+    AbsorbMode, AbsorbWindow, AnchorClaim, BurstFinish, DescentRemaining, DescentState,
+    DescentWitness, DetachLifecycle, Profile, ProfileMap, ProfileState, ProfileStateDiscriminant,
+    ReapTrigger, StateLabel,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole, UnwatchableKind};

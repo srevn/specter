@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
+use crate::burst::TimerKind;
 use crate::effect::EffectCompletion;
 use crate::ids::{ProfileId, ResourceId, SubId, TimerId};
 use crate::op::{ProbeResponse, WatchResponse};
-use crate::profile::TimerKind;
 use crate::sub::{ClassSet, SubAttachRequest, SubRegistryDiff};
 
 /// What a slot's watch said of the object it is on: the classes it changed in, or that it left its

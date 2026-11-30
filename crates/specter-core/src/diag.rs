@@ -4,10 +4,11 @@
 //! new drop paths land. Each variant is light-weight (a few small fields) and carries enough context
 //! to log meaningfully.
 
+use crate::burst::BurstIntent;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
-use crate::profile::{AbsorbMode, BurstIntent, ProfileStateDiscriminant};
+use crate::profile::{AbsorbMode, ProfileStateDiscriminant};
 use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::snapshot::EntryKind;
 use crate::sub::MintEntry;
