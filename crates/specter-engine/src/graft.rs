@@ -230,7 +230,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
-    const SETTLE: Duration = Duration::from_millis(100);
     const MAX_SETTLE: Duration = Duration::from_secs(6);
 
     // ---------------------------------------------------------------------------
@@ -274,7 +273,6 @@ mod tests {
             Profile::new(
                 r,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, events),
-                SETTLE,
                 None,
             ),
         );
@@ -416,7 +414,6 @@ mod tests {
                     MAX_SETTLE,
                     ClassSet::CONTENT,
                 ),
-                SETTLE,
                 None,
             ),
         );
@@ -640,7 +637,6 @@ mod tests {
             Profile::new(
                 other,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, ClassSet::CONTENT),
-                SETTLE,
                 None,
             ),
         );

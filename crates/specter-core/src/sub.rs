@@ -906,8 +906,7 @@ impl SubRegistry {
     /// each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived at
     /// [`SpawnSpec::new`], so there is no recompute here to forget.
     ///
-    /// Returns the params `sub` held; `None` for a stale id. The settle floors of the Profiles the
-    /// edge reached — `sub`'s, and each minted Sub's — are the caller's to refold.
+    /// Returns the params `sub` held; `None` for a stale id.
     #[must_use]
     pub fn rebind(&mut self, sub: SubId, params: SubParams) -> Option<SubParams> {
         for &minted in self.by_template.get(&sub).into_iter().flatten() {

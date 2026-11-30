@@ -597,7 +597,10 @@ fn fire_cycle_gate_deadline_on_zombie_burst_reaps_profile() {
 
     let _detach_out = e.step(Input::DetachSub(sid), seed_done + Duration::from_millis(15));
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)),
+        matches!(
+            e.profiles().get(pid).unwrap().state().burst_finish(),
+            Some(BurstFinish::Reap { .. })
+        ),
         "detach during Awaiting flips the burst's finish directive to Reap",
     );
 
@@ -974,7 +977,10 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
     // Detach the only Sub. Profile is Active(Awaiting) → reap_pending=true.
     let _detach_out = e.step(Input::DetachSub(sid), seed_done + Duration::from_millis(15));
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)),
+        matches!(
+            e.profiles().get(pid).unwrap().state().burst_finish(),
+            Some(BurstFinish::Reap { .. })
+        ),
         "reap_pending set on Active profile detach",
     );
 
@@ -1040,7 +1046,10 @@ fn fire_cycle_zombie_rebase_retry_short_circuits_to_reap() {
     // The last Sub detaches mid-Settling — the burst is now a zombie.
     let _ = e.step(Input::DetachSub(sid), t1 + Duration::from_millis(1));
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)),
+        matches!(
+            e.profiles().get(pid).unwrap().state().burst_finish(),
+            Some(BurstFinish::Reap { .. })
+        ),
         "last-Sub detach mid-burst defers the reap to burst end",
     );
 

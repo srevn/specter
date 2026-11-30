@@ -22,44 +22,21 @@ use smallvec::SmallVec;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Burst-finish directive — *what does the Profile do at burst-end?*
+/// What the Profile does when its burst finishes.
 ///
-/// Carried as the second payload of [`ProfileState::Active`]. Default [`Self::ReturnToIdle`]: the
-/// burst completes, the Profile returns to [`ProfileState::Idle`], and the next `FsEvent` may start
-/// a fresh burst. [`Self::Reap`] flips the directive: the active burst still runs to completion (so
-/// the burst-end Draining-sweep reconfirm runs before the Profile leaves the map), but
-/// `finish_burst_to_idle` then routes through `reap_profile` instead of returning the Profile to
-/// Idle.
-///
-/// **Why a payload, not a parallel field on Profile.** The directive is *only* meaningful inside an
-/// Active burst. Encoding it as a `bool` alongside [`ProfileState`] (the prior
-/// `Profile.reap_pending`) made `(Idle, true)` representable but structurally illegal — discipline
-/// enforced by convention rather than by the type system. Folding the directive into the `Active`
-/// variant's payload type-bans the illegal combination by construction.
-///
-/// **Writers.**
-/// - [`ProfileState::mark_active_for_reap`] flips [`Self::ReturnToIdle`] → [`Self::Reap`]. Sole
-///   caller: `detach_sub_inner` (last Sub detached mid-burst).
-/// - [`ProfileState::clear_active_reap`] flips [`Self::Reap`] → [`Self::ReturnToIdle`]. Sole caller:
-///   `attach_sub_inner`'s zombie-revival arm — a fresh Sub joining a zombie Profile resurrects it
-///   under the new Sub set.
-///
-/// **Readers.** `emit_effects` (suppress emission), `on_effect_complete` (route last completion to
-/// reap vs rebase), `handle_gate_deadline` (route zombie burst directly to finish), and
-/// `finish_burst_to_idle` (post-drain reap dispatch).
-///
-/// The directive is preserved across the fire transition (`PreFireBurst::into_post_fire`'s caller
-/// threads it through `ProfileMap::map_state`'s transform closure) and across phase transitions
-/// within pre-fire (`transition_to_verifying`, `_draining`, etc.) — these helpers mutate the burst's
-/// inner state without touching the `Active` variant's outer shape.
+/// It means something only while a burst runs, so it rides beside the burst in
+/// [`ProfileState::Active`], where no idle Profile can carry one, and holds across every phase of
+/// the burst and its fire.
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
 pub enum BurstFinish {
-    /// Default. Burst-end transitions the Profile to [`ProfileState::Idle`].
+    /// The Profile rests at [`ProfileState::Idle`].
     #[default]
     ReturnToIdle,
-    /// Burst-end reaps the Profile via `reap_profile`. Set by [`ProfileState::mark_active_for_reap`];
-    /// cleared by [`ProfileState::clear_active_reap`].
-    Reap,
+    /// The burst's last Sub left while it ran: the burst runs to its end, so the Draining sweep at
+    /// its finish runs before the Profile leaves the map, and the Profile is then reaped, unless a
+    /// Sub joins first ([`ProfileState::clear_active_reap`]). `settle` is the departed Sub's: the
+    /// floor the burst's windows open for, with no Sub on the Profile to fold one from.
+    Reap { settle: Duration },
 }
 
 /// Where should a Profile land when its last Sub detaches?
@@ -121,11 +98,11 @@ pub enum ReapTrigger {
 ///   slot is `DescentScaffold`-roled and carries no `watch_demand` from this Profile (the prefix
 ///   carries the `+1`). See `DescentState` invariants.
 /// - `Active(ActiveBurst, BurstFinish)`: anchor is materialized; a stability burst is in flight.
-///   The second payload is the post-burst directive — see [`BurstFinish`] for the four-site reader
-///   / two-site writer surface that drives it. Default ([`BurstFinish::ReturnToIdle`]) returns the
-///   Profile to Idle at burst-end; [`BurstFinish::Reap`] dispatches `reap_profile` instead. Carrying
-///   the reap directive on the `Active` payload (rather than a Profile-level boolean) structurally
-///   bans the illegal "reap-pending while Idle" combination.
+///   The second payload is the post-burst directive ([`BurstFinish`]). Default
+///   ([`BurstFinish::ReturnToIdle`]) returns the Profile to Idle at burst-end; [`BurstFinish::Reap`]
+///   dispatches `reap_profile` instead. Carrying the reap directive on the `Active` payload (rather
+///   than a Profile-level boolean) structurally bans the illegal "reap-pending while Idle"
+///   combination.
 ///
 /// I5 (at most one outstanding probe per Profile) is a **representability** property: the in-flight
 /// probe's liveness *and* identity live on the state itself, in the single [`ProbeSlot`] of whichever
@@ -239,20 +216,13 @@ impl ProfileState {
         }
     }
 
-    /// Flip an Active burst's [`BurstFinish`] from [`BurstFinish::ReturnToIdle`] to
-    /// [`BurstFinish::Reap`]. Returns `true` iff the state was [`Self::Active`] and the directive
-    /// was set (already-`Reap` returns `true` and is a silent no-op — idempotent under re-entry).
-    ///
-    /// **Preconditions, by intent.** Callers have already established that the state is Active (via
-    /// [`Self::detach_lifecycle`] or a `matches!` guard). The `bool` return surfaces "did the flip
-    /// land" so callers can `debug_assert!` against a future routing breach.
-    ///
-    /// **Sole writer.** `detach_sub_inner` (refcount→0 on Active). No other site has a legitimate
-    /// need to mark a burst for reap.
+    /// Mark the Active burst its last Sub left, `settle` being that Sub's ([`BurstFinish::Reap`]).
+    /// Returns `true` iff the state was [`Self::Active`]: the caller has established that it is (via
+    /// [`Self::detach_lifecycle`]), and the `bool` lets it `debug_assert!` against a routing breach.
     #[must_use]
-    pub const fn mark_active_for_reap(&mut self) -> bool {
+    pub const fn mark_active_for_reap(&mut self, settle: Duration) -> bool {
         if let Self::Active(_, finish) = self {
-            *finish = BurstFinish::Reap;
+            *finish = BurstFinish::Reap { settle };
             true
         } else {
             false
@@ -260,20 +230,12 @@ impl ProfileState {
     }
 
     /// Flip an Active burst's [`BurstFinish`] back from [`BurstFinish::Reap`] to
-    /// [`BurstFinish::ReturnToIdle`]. Returns `true` iff the state was [`Self::Active`] *and* the
-    /// prior directive was `Reap` — i.e., a zombie burst was revived. `false` on `(Active,
-    /// ReturnToIdle)` (normal join — nothing to clear), Idle, and Pending.
-    ///
-    /// **Why the precondition narrows to current-Reap.** The clear path's *only* legitimate trigger
-    /// is zombie revival in `attach_sub_inner`. Returning `false` on a non-Reap Active keeps the
-    /// bool return informative: the caller branches on it to emit the
-    /// [`crate::Diagnostic::ReapPendingCancelled`] diagnostic and run the post-revival cleanup
-    /// (`recompute_profile_settle`).
-    ///
-    /// **Sole writer.** `attach_sub_inner`'s zombie-revival arm.
+    /// [`BurstFinish::ReturnToIdle`]: a Sub joined the zombie, whose floor is its Subs' again.
+    /// Returns `true` iff a zombie was revived, so a revival alone narrates
+    /// [`crate::Diagnostic::ReapPendingCancelled`]; a normal join, Idle and Pending are `false`.
     #[must_use]
     pub const fn clear_active_reap(&mut self) -> bool {
-        if let Self::Active(_, finish @ BurstFinish::Reap) = self {
+        if let Self::Active(_, finish @ BurstFinish::Reap { .. }) = self {
             *finish = BurstFinish::ReturnToIdle;
             true
         } else {
@@ -1212,20 +1174,19 @@ pub struct AbsorbWindow {
 /// One stability state machine per `(Resource, ProfileIdentity)`, decomposed into single-concern
 /// substructures.
 ///
-/// Only `settle` (the per-Profile mutable debounce param the engine recomputes as
-/// `min(remaining_subs.settles)`) is a `pub` field; every other concern is module-private, exposing
-/// a typed accessor / transition API — the cross-crate write surface is `Profile`'s `pub fn`s, never
-/// a field assignment. The substructures that own a cross-field invariant: `ProfileConfig` (frozen
-/// identity ⇒ derived caches), `AnchorClassification` (snapshot-shape ⊕ baseline/witness exclusion),
-/// `TreeContributions` (deferred Tree releases — drift = refcount leak). The burst state machine
-/// needs no such wrapper: it is the plain module-private [`ProfileState`] field `state`, read via
-/// [`Self::state`] and transitioned via [`Self::transition_state`] / the typed-move accessors — its
-/// variants (`Idle | Pending | Active`) and their payloads (`DescentState`, the `ActiveBurst` split)
-/// are themselves the single source of every burst invariant. The `Draining → Verifying` reconfirm
-/// is a *fresh query* ([`crate::ProfileState::in_active_standard_burst`] over the live tree), not a
-/// cached counter. (Effect fire history is per-Sub — [`crate::Sub::has_fired`] — not a Profile
-/// substructure; *fold* history is the mirror image — per-Profile, since folding is per-Profile —
-/// and lives here as `Self::absorb` / its count.)
+/// Every concern is module-private, exposing a typed accessor / transition API — the cross-crate
+/// write surface is `Profile`'s `pub fn`s, never a field assignment. The substructures that own a
+/// cross-field invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification`
+/// (snapshot-shape ⊕ baseline/witness exclusion), `TreeContributions` (deferred Tree releases —
+/// drift = refcount leak). The burst state machine needs no such wrapper: it is the plain
+/// module-private [`ProfileState`] field `state`, read via [`Self::state`] and transitioned via
+/// [`Self::transition_state`] / the typed-move accessors — its variants (`Idle | Pending | Active`)
+/// and their payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of
+/// every burst invariant. The `Draining → Verifying` reconfirm is a *fresh query*
+/// ([`crate::ProfileState::in_active_standard_burst`] over the live tree), not a cached counter.
+/// (Effect fire history is per-Sub — [`crate::Sub::has_fired`] — not a Profile substructure; *fold*
+/// history is the mirror image — per-Profile, since folding is per-Profile — and lives here as
+/// `Self::absorb` / its count.)
 #[derive(Debug)]
 pub struct Profile {
     /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
@@ -1243,12 +1204,6 @@ pub struct Profile {
     /// / [`Self::has_per_file_fds`]; never independently writable (sole constructor
     /// [`ProfileConfig::new`]).
     cfg: ProfileConfig,
-    /// Per-Profile mutable debounce interval. **Not identity** — `max_settle` is the identity half
-    /// ([`Self::max_settle`]); `settle` the engine recomputes as `min(remaining_subs.settles)` on
-    /// attach/detach. Stays `pub`: `recompute_profile_settle` writes it directly and there is no
-    /// cross-field invariant to guard here (the config layer's `validate_settle` is the `settle <=
-    /// max_settle` boundary; [`Self::new`] debug-asserts it).
-    pub settle: Duration,
     /// The anchor's classification and settled reference as one sum (kind ⊕ live snapshot ⊕ settled
     /// baseline ⊕ survival witness). The discriminant *is* the kind; "no snapshot while unclassified"
     /// and "no baseline while a survival witness is held" hold by construction. Reads: [`Self::kind`]
@@ -1317,12 +1272,6 @@ impl Profile {
     /// hash, and `ProfileConfig::new` derives the `exclude_strings` / `has_per_file_fds` projections
     /// from it. There is no path to a Profile with an unset or stale hash.
     ///
-    /// `settle` is the per-Profile mutable debounce interval (recomputed by the engine as
-    /// `min(remaining_subs.settles)`), distinct from the identity's `max_settle`. The `settle <=
-    /// max_settle` relation is a `debug_assert!`: the config layer's `validate_settle` is the real
-    /// boundary (it enforces `max_settle >= 4 × settle`); a breach here means a caller bypassed
-    /// config validation.
-    ///
     /// `kind` is the anchor's classified shape at construction, projected into the
     /// `AnchorClassification` sum: `None` ⇒ `Unclassified` (a `DescentScaffold` or freshly-`ensure`d
     /// slot; descent materialisation classifies it via [`Self::materialize_anchor`], the first
@@ -1334,16 +1283,8 @@ impl Profile {
     /// than panicking or constructing an illegal state.
     #[must_use]
     pub fn new(
-        resource: ResourceId, identity: ProfileIdentity, settle: Duration,
-        kind: Option<ResourceKind>,
+        resource: ResourceId, identity: ProfileIdentity, kind: Option<ResourceKind>,
     ) -> Self {
-        debug_assert!(
-            settle <= identity.max_settle(),
-            "Profile::new: settle ({settle:?}) must not exceed max_settle ({:?}) — \
-             config-layer validate_settle enforces max_settle >= 4 × settle; a \
-             breach here means a caller bypassed config validation",
-            identity.max_settle(),
-        );
         let anchor = match kind {
             None => AnchorClassification::Unclassified { witness: None },
             Some(ResourceKind::Dir) => {
@@ -1363,7 +1304,6 @@ impl Profile {
         Self {
             resource,
             cfg: ProfileConfig::new(identity),
-            settle,
             anchor,
             state: ProfileState::Idle,
             contributions: TreeContributions {
@@ -2029,11 +1969,11 @@ impl Profile {
         self.state.take_probe()
     }
 
-    /// Flip an Active burst's directive to `Reap`. `true` iff the flip landed (Active). Delegates
-    /// to [`ProfileState::mark_active_for_reap`].
+    /// Mark the Active burst its last Sub left, `settle` being that Sub's. `true` iff the mark landed
+    /// (Active). Delegates to [`ProfileState::mark_active_for_reap`].
     #[must_use]
-    pub const fn mark_active_for_reap(&mut self) -> bool {
-        self.state.mark_active_for_reap()
+    pub const fn mark_active_for_reap(&mut self, settle: Duration) -> bool {
+        self.state.mark_active_for_reap(settle)
     }
 
     /// Revive a zombie burst (`Reap → ReturnToIdle`). `true` iff a zombie was revived. Delegates to
@@ -2423,47 +2363,26 @@ mod tests {
         GlobPattern::compile(source).expect("test glob compiles")
     }
 
-    /// Test constructor preserving the pre-decomposition 6-arg call shape: folds `(config,
-    /// max_settle, events)` into the [`ProfileIdentity`] the real [`Profile::new`] now takes by
-    /// value, so every fixture's exact parameters survive the decomposition unchanged.
+    /// Folds `(scan, max_settle, events)` into the [`ProfileIdentity`] [`Profile::new`] takes.
     fn mk_profile(
-        resource: ResourceId, scan: SubtreeScan, max_settle: Duration, settle: Duration,
-        events: ClassSet, kind: Option<ResourceKind>,
+        resource: ResourceId, scan: SubtreeScan, max_settle: Duration, events: ClassSet,
+        kind: Option<ResourceKind>,
     ) -> Profile {
-        Profile::new(resource, ProfileIdentity::new(scan, max_settle, events), settle, kind)
+        Profile::new(resource, ProfileIdentity::new(scan, max_settle, events), kind)
     }
 
     #[test]
     fn new_profile_starts_idle() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(p.state(), ProfileState::Idle));
         assert!(p.baseline().is_none());
         assert!(!p.current_is_some());
         assert_eq!(p.max_settle(), MAX_SETTLE);
-        assert_eq!(p.settle, SETTLE);
         // Absorb state initialises empty: no window armed, zero folds.
         assert!(p.absorb_window().is_none(), "fresh Profile has no absorb window");
         assert_eq!(p.absorb_count(), 0, "fresh Profile has folded nothing");
-    }
-
-    /// `Profile::new` debug-asserts `settle <= max_settle`. The burst lifecycle needs the settle
-    /// (quiet-window) timer to expire before the burst deadline; otherwise every burst force-fires
-    /// without ever reaching a stable verdict. The config layer's `validate_settle` is the real
-    /// boundary (it enforces `max_settle >= 4 × settle`), so reaching construction with `settle >
-    /// max_settle` means a caller bypassed config validation — the constructor trips loudly in debug
-    /// rather than silently shipping a Profile that forces every burst.
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "must not exceed max_settle")]
-    fn profile_new_panics_when_settle_exceeds_max_settle() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        // max_settle = 5s, settle = 10s — the rejected-but-representable combination the config layer
-        // should have caught upstream.
-        let _ =
-            mk_profile(r, cfg(), Duration::from_secs(5), Duration::from_secs(10), NO_EVENTS, None);
     }
 
     /// `has_per_file_fds` defaults to false when `events` excludes both CONTENT and METADATA. The
@@ -2472,7 +2391,7 @@ mod tests {
     fn new_profile_initialises_has_per_file_fds_false_for_empty_events() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(!p.has_per_file_fds());
         assert_eq!(p.events(), ClassSet::EMPTY);
     }
@@ -2483,7 +2402,7 @@ mod tests {
     fn new_profile_has_per_file_fds_when_content_in_events() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::CONTENT, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::CONTENT, None);
         assert!(p.has_per_file_fds());
         assert_eq!(p.events(), ClassSet::CONTENT);
     }
@@ -2494,7 +2413,7 @@ mod tests {
     fn new_profile_has_per_file_fds_when_metadata_in_events() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::METADATA, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
         assert!(p.has_per_file_fds());
     }
 
@@ -2504,7 +2423,7 @@ mod tests {
     fn new_profile_has_per_file_fds_false_for_structure_only() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::STRUCTURE, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE, None);
         assert!(!p.has_per_file_fds());
     }
 
@@ -2520,48 +2439,36 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
 
-        let empty = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::EMPTY, None);
+        let empty = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::EMPTY, None);
         assert!(
             !empty.events_witness_quiescence(),
             "an empty events mask catches nothing — silence proves nothing",
         );
 
-        let structure = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::STRUCTURE, None);
+        let structure = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE, None);
         assert!(
             !structure.events_witness_quiescence(),
             "STRUCTURE alone misses IN_PLACE_WRITES (the scp regression)",
         );
 
-        let metadata = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::METADATA, None);
+        let metadata = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
         assert!(
             !metadata.events_witness_quiescence(),
             "METADATA alone drops IN_PLACE_WRITES at the per-Profile class filter",
         );
 
-        let in_place = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::IN_PLACE_WRITES, None);
+        let in_place = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::IN_PLACE_WRITES, None);
         assert!(
             in_place.events_witness_quiescence(),
             "IN_PLACE_WRITES subscribes to in-place writes — settle-silence proves quiescence",
         );
 
-        let structure_and_in_place = mk_profile(
-            r,
-            cfg(),
-            MAX_SETTLE,
-            SETTLE,
-            ClassSet::STRUCTURE | ClassSet::IN_PLACE_WRITES,
-            None,
-        );
+        let structure_and_in_place =
+            mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE | ClassSet::IN_PLACE_WRITES, None);
         assert!(structure_and_in_place.events_witness_quiescence());
 
-        let structure_and_metadata = mk_profile(
-            r,
-            cfg(),
-            MAX_SETTLE,
-            SETTLE,
-            ClassSet::STRUCTURE | ClassSet::METADATA,
-            None,
-        );
+        let structure_and_metadata =
+            mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE | ClassSet::METADATA, None);
         assert!(
             !structure_and_metadata.events_witness_quiescence(),
             "the predicate is the IN_PLACE_WRITES mask: without it, no settle-natural fire",
@@ -2577,7 +2484,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
-        let chain = Profile::new(r, ProfileIdentity::discovery(Arc::new(pattern)), SETTLE, None);
+        let chain = Profile::new(r, ProfileIdentity::discovery(Arc::new(pattern)), None);
         assert!(
             chain.events_witness_quiescence(),
             "STRUCTURE covers MEMBERSHIP_CHANGES — settle-silence witnesses the match set",
@@ -2590,7 +2497,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let c = cfg();
         let expected = compute_config_hash(&ScanConfig::from(c.clone()), MAX_SETTLE, NO_EVENTS);
-        let p = mk_profile(r, c, MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, c, MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.config_hash(), expected);
     }
 
@@ -2599,8 +2506,8 @@ mod tests {
     fn config_hash_partitions_by_events() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p_content = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::CONTENT, None);
-        let p_meta = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, ClassSet::METADATA, None);
+        let p_content = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::CONTENT, None);
+        let p_meta = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
         assert_ne!(p_content.config_hash(), p_meta.config_hash());
     }
 
@@ -2609,7 +2516,7 @@ mod tests {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let h = p.config_hash();
         let pid = profiles.attach(&mut tree, p);
 
@@ -2622,8 +2529,7 @@ mod tests {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let _pid =
-            profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let _pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
 
         assert!(!tree.try_reap(r), "Profile-anchored resource must not reap");
     }
@@ -2633,7 +2539,7 @@ mod tests {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let h = p.config_hash();
         let pid = profiles.attach(&mut tree, p);
 
@@ -2648,8 +2554,7 @@ mod tests {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let pid =
-            profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
 
         profiles.detach(&mut tree, pid);
         assert!(tree.try_reap(r));
@@ -2662,15 +2567,11 @@ mod tests {
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
 
-        let pid_a = profiles.attach(
-            &mut tree,
-            mk_profile(r, cfg(), Duration::from_secs(6), SETTLE, NO_EVENTS, None),
-        );
+        let pid_a = profiles
+            .attach(&mut tree, mk_profile(r, cfg(), Duration::from_secs(6), NO_EVENTS, None));
         // Different max_settle ⇒ different config_hash ⇒ distinct Profile.
-        let pid_b = profiles.attach(
-            &mut tree,
-            mk_profile(r, cfg(), Duration::from_secs(12), SETTLE, NO_EVENTS, None),
-        );
+        let pid_b = profiles
+            .attach(&mut tree, mk_profile(r, cfg(), Duration::from_secs(12), NO_EVENTS, None));
 
         let mut got: Vec<_> = profiles.at(r).collect();
         got.sort();
@@ -2686,10 +2587,8 @@ mod tests {
         let r1 = tree.ensure_root("a", ResourceRole::User);
         let r2 = tree.ensure_root("b", ResourceRole::User);
 
-        let p1 =
-            profiles.attach(&mut tree, mk_profile(r1, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
-        let p2 =
-            profiles.attach(&mut tree, mk_profile(r2, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let p1 = profiles.attach(&mut tree, mk_profile(r1, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let p2 = profiles.attach(&mut tree, mk_profile(r2, cfg(), MAX_SETTLE, NO_EVENTS, None));
         assert_ne!(p1, p2);
         assert_eq!(profiles.len(), 2);
     }
@@ -2701,11 +2600,9 @@ mod tests {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let r = tree.ensure_root("x", ResourceRole::User);
-        let _pid =
-            profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let _pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
         // Caller failed to `find` first; second attach hits debug_assert.
-        let _pid2 =
-            profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let _pid2 = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
     }
 
     /// [`ProfileMap::active_count`] reports the count of Profiles **not** in [`ProfileState::Idle`]
@@ -2720,8 +2617,7 @@ mod tests {
         assert_eq!(profiles.active_count(), 0, "empty ⇒ 0");
 
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let pid =
-            profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
         // Fresh Profile is `Idle` ⇒ uncounted. Distinguishes the counter from `len()` (which would
         // report 1 here).
         assert_eq!(profiles.active_count(), 0, "Idle Profile is excluded from active_count");
@@ -2765,7 +2661,7 @@ mod tests {
     fn rebase_baseline_settles_current_as_baseline() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
         assert!(p.baseline().is_none(), "no baseline pre-rebase");
         let current_hash = p.current().expect("current set").hash();
@@ -2783,7 +2679,7 @@ mod tests {
     fn rebase_baseline_consumes_survival_witness() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         // Recovery shape: a classified Dir carrying a live current and a survival witness (baseline
         // cleared at the prior loss).
         let snap = empty_dir_snapshot();
@@ -2811,7 +2707,7 @@ mod tests {
     fn install_dir_current_classifies_and_sets_current() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.kind(), None, "fresh Profile is unclassified");
         assert!(!p.current_is_some());
 
@@ -2830,7 +2726,7 @@ mod tests {
     fn install_file_current_classifies_and_sets_current() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("file", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         p.install_file_current(empty_leaf_entry());
 
@@ -2845,7 +2741,7 @@ mod tests {
     fn install_dir_current_reinstall_preserves_settled() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
         p.rebase_baseline();
         let settled = p.settled_hash();
@@ -2864,7 +2760,7 @@ mod tests {
     fn install_dir_current_carries_witness_from_unclassified() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.anchor = AnchorClassification::Unclassified { witness: Some(0x00c0_ffee) };
 
         p.install_dir_current(empty_dir_snapshot());
@@ -2888,7 +2784,7 @@ mod tests {
     fn install_dir_current_panics_on_file_kinded_profile_in_debug() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_file_current(empty_leaf_entry());
         // Boundary-bypass: a future caller skips the certifier's inline kind guard; the graft's
         // debug_assert fires.
@@ -2901,7 +2797,7 @@ mod tests {
     fn install_file_current_panics_on_dir_kinded_profile_in_debug() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
         p.install_file_current(empty_leaf_entry());
     }
@@ -2924,7 +2820,7 @@ mod tests {
             .max_depth(NonZeroU32::new(1))
             .build();
 
-        let p = mk_profile(r, cfg, MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg, MAX_SETTLE, NO_EVENTS, None);
 
         let actual: Vec<&str> = p.exclude_strings().iter().map(CompactString::as_str).collect();
         assert_eq!(actual, vec!["a", "m", "z"]);
@@ -2936,7 +2832,7 @@ mod tests {
     fn profile_new_exclude_strings_empty_for_no_excludes() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(p.exclude_strings().is_empty());
     }
 
@@ -2953,7 +2849,7 @@ mod tests {
             .max_depth(NonZeroU32::new(1))
             .build();
 
-        let p = mk_profile(r, cfg, MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let p = mk_profile(r, cfg, MAX_SETTLE, NO_EVENTS, None);
 
         let initial = Arc::strong_count(p.exclude_strings());
         let sibling_a = Arc::clone(p.exclude_strings());
@@ -3108,7 +3004,7 @@ mod tests {
         // BurstFinish doesn't influence the predicate.
         let draining_reap = ProfileState::Active(
             ActiveBurst::PreFire(unit_pre(PreFirePhase::Draining, tid(1))),
-            BurstFinish::Reap,
+            BurstFinish::Reap { settle: SETTLE },
         );
         assert!(draining_reap.is_draining());
 
@@ -3309,7 +3205,7 @@ mod tests {
         let c = CorrelationId::from;
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
         p.transition_state(pending(r));
@@ -3338,7 +3234,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let c = rids(2);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
 
         // Pre-fire park takes `dirty`, leaving the burst's store empty.
         let mut pre = batching_burst(tid(1), tid(2));
@@ -3376,7 +3272,7 @@ mod tests {
     fn park_burst_evidence_on_non_active_state_parks_nothing() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.park_burst_evidence();
         assert!(p.take_standing_obligation().is_empty(), "Idle parks nothing");
     }
@@ -3434,7 +3330,7 @@ mod tests {
         let base = std::time::Instant::now();
 
         // (i) Active(PreFire): window set AND in-flight burst retro-latched.
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(active_prefire());
         assert!(!p.state().burst_fold_latched(), "unlatched before arm");
         p.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
@@ -3445,7 +3341,7 @@ mod tests {
         assert!(p.state().burst_fold_latched(), "arm retro-latches the in-flight PreFire burst");
 
         // (ii) Idle: window stands for the next birth, nothing latches.
-        let mut idle = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut idle = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         idle.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         assert!(idle.absorb_window().is_some(), "window armed on Idle");
         assert!(
@@ -3454,7 +3350,7 @@ mod tests {
         );
 
         // (iii) Re-arm: last-writer-wins over mode AND expiry.
-        let mut q = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         q.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         q.arm_absorb(base + MAX_SETTLE, AbsorbMode::PersistUntil);
         assert_eq!(
@@ -3474,21 +3370,21 @@ mod tests {
         let base = std::time::Instant::now();
 
         // ConsumeOnFirst: count bumps, window retires.
-        let mut consume = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut consume = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         consume.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         consume.note_absorb_fold();
         assert_eq!(consume.absorb_count(), 1);
         assert!(consume.absorb_window().is_none(), "ConsumeOnFirst retires on the first fold");
 
         // PersistUntil: count bumps, window stands.
-        let mut persist = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut persist = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         persist.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         persist.note_absorb_fold();
         assert_eq!(persist.absorb_count(), 1);
         assert!(persist.absorb_window().is_some(), "PersistUntil survives the fold");
 
         // No window: count still bumps unconditionally, stays None.
-        let mut unarmed = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut unarmed = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         unarmed.note_absorb_fold();
         assert_eq!(
             unarmed.absorb_count(),
@@ -3507,7 +3403,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let base = std::time::Instant::now();
 
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(!p.absorb_window_live(base), "no window armed ⇒ never live");
 
         p.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
@@ -3526,7 +3422,7 @@ mod tests {
         let now = std::time::Instant::now();
         let past = now.checked_sub(SETTLE).expect("monotonic clock past origin");
 
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.arm_absorb(past, AbsorbMode::PersistUntil);
         assert_eq!(
             p.absorb_window(),
@@ -3543,10 +3439,9 @@ mod tests {
     fn profile_new_threads_kind_param() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let classified =
-            mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let classified = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         assert_eq!(classified.kind(), Some(ResourceKind::Dir));
-        let unprobed = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let unprobed = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(unprobed.kind(), None);
     }
 
@@ -3554,7 +3449,7 @@ mod tests {
     fn read_accessors_project_the_sum() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         // Fresh: Unclassified — every anchor projection empty.
         assert!(matches!(p.state(), ProfileState::Idle));
@@ -3588,7 +3483,7 @@ mod tests {
     fn transition_state_replaces_and_returns_prior() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         let prior = p.transition_state(pending(r));
         assert!(matches!(prior, ProfileState::Idle));
@@ -3610,8 +3505,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut profiles = ProfileMap::new();
-        let pid =
-            profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None));
+        let pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
         // A fresh Profile births steady Idle; the descent entry's `transition_state(Pending)` records
         // the +1.
         assert_eq!(profiles.nonsteady(), 0, "a fresh Profile births steady");
@@ -3650,7 +3544,7 @@ mod tests {
     fn clear_anchor_classification_unclassifies_and_captures_witness() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let snap = empty_dir_snapshot();
         let expected = TreeSnapshot::Dir(Arc::clone(&snap)).hash();
         // Active-mode Dir (state E): graft then settle the baseline.
@@ -3673,7 +3567,7 @@ mod tests {
     fn clear_anchor_classification_from_file_baseline_captures_leaf_hash() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("file", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let leaf = empty_leaf_entry();
         let expected = TreeSnapshot::File(leaf.clone()).hash();
         p.install_file_current(leaf);
@@ -3689,7 +3583,7 @@ mod tests {
     fn clear_anchor_classification_is_idempotent_preserving_witness() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         // Already-lost shape: classified but baseline cleared at the prior loss, only the survival
         // witness remains.
         p.anchor = AnchorClassification::Dir {
@@ -3714,7 +3608,7 @@ mod tests {
     fn materialize_anchor_classifies_from_pending() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
 
         p.materialize_anchor(ResourceKind::Dir);
@@ -3737,7 +3631,7 @@ mod tests {
     fn materialize_anchor_carries_survival_witness() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
         p.anchor = AnchorClassification::Unclassified { witness: Some(0xfeed_face) };
 
@@ -3759,7 +3653,7 @@ mod tests {
     fn materialize_anchor_panics_when_not_pending() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         // Fresh Profile is Idle, not Pending — precondition breach.
         p.materialize_anchor(ResourceKind::Dir);
     }
@@ -3770,7 +3664,7 @@ mod tests {
     fn materialize_anchor_panics_when_claim_held() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
         p.install_anchor_claim_held();
         p.materialize_anchor(ResourceKind::Dir);
@@ -3782,7 +3676,7 @@ mod tests {
     fn materialize_anchor_panics_when_already_classified() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
         p.anchor = AnchorClassification::Dir { current: None, settled: SettledState::Unset };
         p.materialize_anchor(ResourceKind::Dir);
@@ -3792,7 +3686,7 @@ mod tests {
     fn anchor_claim_setters_are_idempotent() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         p.install_anchor_claim_held();
         assert_eq!(p.anchor_claim(), AnchorClaim::Held);
@@ -3809,7 +3703,7 @@ mod tests {
     fn pre_fire_burst_mut_some_only_on_prefire_and_mutation_persists() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         assert!(p.pre_fire_burst_mut().is_none(), "Idle has no pre-fire");
         p.transition_state(pending(r));
@@ -3830,7 +3724,7 @@ mod tests {
     fn post_fire_burst_mut_some_only_on_postfire_and_mutation_persists() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         assert!(p.post_fire_burst_mut().is_none(), "Idle has no post-fire");
         p.transition_state(active_prefire());
@@ -3853,7 +3747,7 @@ mod tests {
     fn delegators_route_to_profile_state() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         // descent_state_mut: Some only on Pending; advancing persists.
         assert!(p.descent_state_mut().is_none());
@@ -3885,13 +3779,17 @@ mod tests {
         assert_eq!(p.take_probe(), Some(ProbeCorrelation::from(7)));
         assert_eq!(p.take_probe(), None, "delegate idled the slot");
 
-        // mark/clear_active_for_reap delegate the bool semantics.
-        let mut q = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
-        assert!(!q.mark_active_for_reap(), "Idle cannot be marked");
+        // mark/clear_active_for_reap delegate the bool semantics; the mark carries the floor.
+        let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        assert!(!q.mark_active_for_reap(SETTLE), "Idle cannot be marked");
         assert!(!q.clear_active_reap(), "Idle has nothing to clear");
         q.transition_state(active_prefire());
-        assert!(q.mark_active_for_reap(), "Active flips to Reap");
-        assert!(q.mark_active_for_reap(), "already-Reap is idempotent true");
+        assert!(q.mark_active_for_reap(SETTLE), "Active flips to Reap");
+        assert_eq!(
+            q.state().burst_finish(),
+            Some(BurstFinish::Reap { settle: SETTLE }),
+            "the zombie carries its departed Sub's settle",
+        );
         assert!(q.clear_active_reap(), "zombie revived");
         assert!(!q.clear_active_reap(), "nothing left to clear");
     }
@@ -3900,7 +3798,7 @@ mod tests {
     fn take_current_takes_leaves_settled_and_is_idempotent() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
         p.rebase_baseline();
         let settled = p.settled_hash();
@@ -3912,7 +3810,7 @@ mod tests {
         assert!(p.take_current().is_none(), "second take is idempotent");
 
         // Unclassified short-circuits to None.
-        let mut q = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(q.take_current().is_none(), "Unclassified has no current");
     }
 
@@ -4050,7 +3948,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
 
         for _ in 0..16 {
-            let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+            let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
             let mut rng = XorShift64(master.next_u64() | 1);
             assert_invariants(&p, "construction");
 
@@ -4135,12 +4033,12 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
 
-        let a = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let a = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(a.anchor, AnchorClassification::Unclassified { witness: None }));
         assert_eq!(a.kind(), None);
         assert_eq!(a.settled_hash(), None);
 
-        let c_dir = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let c_dir = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         assert!(matches!(
             c_dir.anchor,
             AnchorClassification::Dir { current: None, settled: SettledState::Unset }
@@ -4149,7 +4047,7 @@ mod tests {
         assert!(!c_dir.current_is_some());
         assert_eq!(c_dir.settled_hash(), None);
 
-        let c_file = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, Some(ResourceKind::File));
+        let c_file = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
         assert!(matches!(
             c_file.anchor,
             AnchorClassification::File { current: None, settled: SettledState::Unset }
@@ -4167,7 +4065,7 @@ mod tests {
     fn profile_new_unknown_kind_is_defensively_dead() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let _ = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
+        let _ = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
     }
 
     /// `settled_hash` is the one total drift reference across the sum: not-yet-settled ⇒ `None`;
@@ -4176,7 +4074,7 @@ mod tests {
     fn settled_hash_is_total_across_the_sum() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.settled_hash(), None, "Unclassified, no witness");
 
         let snap = empty_dir_snapshot();
@@ -4200,7 +4098,7 @@ mod tests {
     fn anchor_coherent_is_silent_on_reachable_shapes() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         p.debug_assert_anchor_coherent(); // Idle + Unclassified
         p.transition_state(pending(r));
@@ -4218,7 +4116,7 @@ mod tests {
     fn anchor_coherent_trips_on_classified_pending() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
         p.anchor = AnchorClassification::Dir { current: None, settled: SettledState::Unset };
         p.debug_assert_anchor_coherent();

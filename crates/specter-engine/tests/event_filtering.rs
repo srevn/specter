@@ -1016,7 +1016,7 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap)
+        Some(BurstFinish::Reap { .. })
     ));
 
     // Drain the settle timer to advance to Probing.
@@ -1057,7 +1057,7 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap)
+        Some(BurstFinish::Reap { .. })
     ));
 
     let t2 = t1 + SETTLE * 2;
@@ -1095,7 +1095,7 @@ fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceI
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap)
+        Some(BurstFinish::Reap { .. })
     ));
 
     let t2 = t1 + SETTLE * 2;
@@ -1196,11 +1196,11 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     let _ = e.step(Input::DetachSub(sid_p), Instant::now());
     assert!(matches!(
         e.profiles().get(pid_p).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap)
+        Some(BurstFinish::Reap { .. })
     ));
     assert!(!matches!(
         e.profiles().get(pid_q).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap)
+        Some(BurstFinish::Reap { .. })
     ));
 
     // Advance P to Probing.
@@ -1333,7 +1333,7 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(matches!(
         e.profiles().get(pid).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap)
+        Some(BurstFinish::Reap { .. })
     ));
 
     // Drain the settle timer to advance to Verifying.

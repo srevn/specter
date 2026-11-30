@@ -72,7 +72,6 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
                 MAX_SETTLE,
                 NO_EVENTS,
             ),
-            SETTLE,
             None,
         ),
     );

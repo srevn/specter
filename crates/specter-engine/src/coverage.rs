@@ -401,7 +401,6 @@ mod tests {
     use std::num::NonZeroU32;
     use std::time::Duration;
 
-    const SETTLE: Duration = Duration::from_millis(100);
     const MAX_SETTLE: Duration = Duration::from_secs(6);
     /// Coverage is orthogonal to the events filter; tests use an empty mask to keep `Profile::new`'s
     /// `has_per_file_fds` derivation off.
@@ -417,7 +416,7 @@ mod tests {
     /// config)`; the other identity axes are held constant so every test reads as a config-shape
     /// variation.
     fn profile_with(r: ResourceId, scan: SubtreeScan, max_settle: Duration) -> Profile {
-        Profile::new(r, ProfileIdentity::new(scan, max_settle, NO_EVENTS), SETTLE, None)
+        Profile::new(r, ProfileIdentity::new(scan, max_settle, NO_EVENTS), None)
     }
 
     /// [`profile_with`] at the canonical `MAX_SETTLE` — the dominant shape. Tests that need two
@@ -877,7 +876,7 @@ mod tests {
         let r = tree.ensure_root(segment, ResourceRole::User);
         mark(tree, r, ResourceKind::Dir);
         let pattern = Arc::new(PatternSpec::parse(pattern).expect("test pattern parses"));
-        (r, Profile::new(r, ProfileIdentity::discovery(pattern), SETTLE, None))
+        (r, Profile::new(r, ProfileIdentity::discovery(pattern), None))
     }
 
     fn child(tree: &mut Tree, parent: ResourceId, segment: &str, kind: ResourceKind) -> ResourceId {

@@ -680,7 +680,9 @@ impl Engine {
     pub(crate) fn on_settle_expired(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(p) = self.profiles.get(profile_id) else {
+        let (Some(p), Some(settle)) =
+            (self.profiles.get(profile_id), self.settle_floor(profile_id))
+        else {
             return;
         };
         let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
@@ -691,7 +693,6 @@ impl Engine {
         if !matches!(pre.phase, PreFirePhase::Batching { .. }) {
             return;
         }
-        let settle = p.settle;
 
         // saturating_duration_since handles `now < last` (test mockclock rewind / non-monotonic
         // clocks): returns Duration::ZERO, which satisfies `< settle` and triggers a reschedule.
@@ -801,7 +802,7 @@ impl Engine {
                     // No Subs left to rebase for; finish_burst_to_idle runs the burst-end
                     // Draining-sweep reconfirm then the deferred reap (a direct reap_profile would
                     // skip the sweep).
-                    BurstFinish::Reap => self.finish_burst_to_idle(profile_id, out),
+                    BurstFinish::Reap { .. } => self.finish_burst_to_idle(profile_id, out),
                 },
                 // An Effect the awaited run did not emit: an earlier run's, the Profile having fired
                 // again since.
@@ -1041,7 +1042,7 @@ impl Engine {
                     // `will_reap` is read off the matched `finish` (BurstFinish is Copy) before any
                     // &mut self call, so NLL ends the &Profile borrow here — the shape
                     // handle_gate_deadline already compiles.
-                    let will_reap = matches!(finish, BurstFinish::Reap);
+                    let will_reap = matches!(finish, BurstFinish::Reap { .. });
                     if will_reap {
                         self.cancel_owner_probe(pid, out);
                     } else {
@@ -1161,12 +1162,15 @@ impl Engine {
         &mut self, sub: SubId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
         for profile_id in self.subs.firing_profiles(sub) {
-            let Some(p) = self.profiles.get_mut(profile_id) else {
+            let Some(settle) = self.settle_floor(profile_id) else {
                 continue;
             };
             let (expiry, mode) = match duration {
                 Some(d) => (now + d, AbsorbMode::PersistUntil),
-                None => (now + p.settle, AbsorbMode::ConsumeOnFirst),
+                None => (now + settle, AbsorbMode::ConsumeOnFirst),
+            };
+            let Some(p) = self.profiles.get_mut(profile_id) else {
+                continue;
             };
             p.arm_absorb(expiry, mode);
             out.diagnostics.push(Diagnostic::AbsorbArmed { profile: profile_id, mode });
@@ -2067,7 +2071,7 @@ impl Engine {
     fn burst_is_zombie(&self, profile_id: ProfileId) -> bool {
         self.profiles
             .get(profile_id)
-            .is_some_and(|p| matches!(p.state().burst_finish(), Some(BurstFinish::Reap)))
+            .is_some_and(|p| matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })))
     }
 
     /// The verdict-terminal router: every *verdict / probe-failure dispatch arm* that concludes a
@@ -2223,7 +2227,7 @@ impl Engine {
             return;
         };
         let outstanding = run.outstanding();
-        let zombie = matches!(finish, BurstFinish::Reap);
+        let zombie = matches!(finish, BurstFinish::Reap { .. });
 
         // Engine→actuator effect-cancel emission — the single abandonment site, structural dual of
         // `cancel_owner_probe` for probes. Emitted *before* the phase change so the actuator sees
@@ -2282,7 +2286,9 @@ impl Engine {
     fn handle_post_fire_settle_expired(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(p) = self.profiles.get(profile_id) else {
+        let (Some(p), Some(settle)) =
+            (self.profiles.get(profile_id), self.settle_floor(profile_id))
+        else {
             return;
         };
         let ProfileState::Active(ActiveBurst::PostFire(post), _) = p.state() else {
@@ -2291,7 +2297,6 @@ impl Engine {
         if !matches!(post.phase, PostFirePhase::Settling { .. }) {
             return;
         }
-        let settle = p.settle;
 
         // saturating_duration_since handles `now < last` (test mockclock rewind / non-monotonic
         // clocks): returns Duration::ZERO, which satisfies `< settle` and triggers a reschedule.
@@ -2393,7 +2398,7 @@ impl Engine {
         // Burst carrying `BurstFinish::Reap` is on its way out. Any remaining Subs (none, by
         // construction of the directive's writers) would fire against a Sub registry that no longer
         // holds them — suppress emission entirely.
-        if matches!(p.state().burst_finish(), Some(BurstFinish::Reap)) {
+        if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
             return None;
         }
         let resource = p.resource();

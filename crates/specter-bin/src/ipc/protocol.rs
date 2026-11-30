@@ -455,9 +455,8 @@ pub(crate) struct ListRow {
     /// Cumulative B1-dedup suppressions. `None` for `mint` rows and non-attached rows.
     pub(crate) dedup_suppressed_count: Option<u64>,
     /// `Sub::settle().as_millis()` — the per-Sub debounce: the one the operator declared, or on a
-    /// `mint` row the discovery walk's. Distinct from `Profile.settle` (engine-recomputed as
-    /// `min(remaining_subs.settles)` across the Profile's attached Subs), the Profile-level fold.
-    /// `None` for non-attached rows.
+    /// `mint` row the discovery walk's. A Profile's windows open for the least over its Subs. `None`
+    /// for non-attached rows.
     pub(crate) settle_ms: Option<u64>,
     /// Which reaction kind this row's Sub carries — `spawn` (fires a program) or `mint` (a discovery
     /// template; its row's fire-stat `None`s are structural, not "never fired"). `None` for

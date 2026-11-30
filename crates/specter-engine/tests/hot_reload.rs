@@ -157,7 +157,10 @@ fn config_diff_mid_burst_remove_defers_reap() {
     diff.removed.push(CompactString::from("A"));
     let _ = e.step(Input::ConfigDiff(diff), t1);
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)),
+        matches!(
+            e.profiles().get(pid).unwrap().state().burst_finish(),
+            Some(BurstFinish::Reap { .. })
+        ),
         "reap deferred to burst end",
     );
 
@@ -255,12 +258,12 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
 }
 
 /// Settle-change rebind on a post-Seed Idle Profile: the SubId, the ProfileId, and the kernel watch
-/// all survive; `Profile.settle` is recomputed to the new value; the `SubRebound` diagnostic narrates
-/// the edge; no fresh probe or Unwatch is emitted. T2 in the validate-then-act plan. (The orthogonal
+/// all survive; the next window opens for the new settle; the `SubRebound` diagnostic narrates the
+/// edge; no fresh probe or Unwatch is emitted. T2 in the validate-then-act plan. (The orthogonal
 /// `has_fired`-preservation claim is pinned by [`specter_core::SubRegistry::rebind`]'s own unit test
 /// — driving a real fire here would over-couple the integration test to actuator-side mechanics.)
 #[test]
-fn config_diff_modified_params_settle_change_recomputes_profile_settle() {
+fn config_diff_modified_params_settle_change_moves_the_next_window() {
     let mut e = Engine::new();
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);
@@ -305,11 +308,6 @@ fn config_diff_modified_params_settle_change_recomputes_profile_settle() {
     assert_eq!(sub_after.profile(), pid, "rebind preserves the Sub's ProfileId");
     assert_eq!(sub_after.settle(), new_settle, "Sub.settle is the new value");
     assert_eq!(
-        e.profiles().get(pid).unwrap().settle,
-        new_settle,
-        "Profile.settle recomputed to the new min over live Subs",
-    );
-    assert_eq!(
         e.tree().get(r).unwrap().watch_demand(),
         watch_demand_before,
         "rebind doesn't touch kernel watches",
@@ -327,6 +325,15 @@ fn config_diff_modified_params_settle_change_recomputes_profile_settle() {
             .any(|d| matches!(d, Diagnostic::SubRebound { sub, .. } if *sub == sid)),
         "SubRebound emitted; got {:?}",
         out.diagnostics,
+    );
+    let _ = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        post_seed,
+    );
+    assert_eq!(
+        e.next_deadline(),
+        Some(post_seed + new_settle),
+        "the next window opens for the new settle",
     );
 }
 
@@ -736,12 +743,12 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A template's rebind refolds the floor of each Profile it reached over every Sub there — an
-/// operator's beside the minted one included — whatever the template's own settle did: a Sub it
-/// minted, rebound apart by its own name, comes back to the template's params on the template's next
-/// rebind, and its Profile's floor with it.
+/// A template's rebind reaches each Profile it minted onto: a Sub it minted, rebound apart by its
+/// own name, comes back to the template's params on the template's next rebind, and the next window
+/// that Profile opens is the least over every Sub there — an operator's beside the minted one
+/// included — whatever the template's own settle did.
 #[test]
-fn config_diff_modified_params_of_a_template_refolds_each_minted_floor() {
+fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     let mut e = Engine::new();
     let srv = pre_place_dir(&mut e, &["srv"]);
     let now = Instant::now();
@@ -763,18 +770,19 @@ fn config_diff_modified_params_of_a_template_refolds_each_minted_floor() {
     );
     let (_, joined, _) = attach_request(&mut e, operator, now);
     assert_eq!(joined, profile, "premise: the operator's Sub shares the minted Profile");
-    let floor = |e: &Engine| e.profiles().get(profile).map(|p| p.settle);
-
     let mut slow = watch.clone();
     slow.params.settle = SETTLE * 5;
     let _ = e.step(params_edit(slow.clone()), now);
-    assert_eq!(floor(&e), Some(SETTLE * 3), "folded over the operator's Sub");
 
     let mut apart = watch;
     apart.name = e.subs().get(minted).expect("live").name.clone();
     apart.params.settle = SETTLE / 2;
     let out = e.step(params_edit(apart), now);
-    assert_eq!(floor(&e), Some(SETTLE / 2), "premise: the minted Sub runs apart");
+    assert_eq!(
+        e.subs().settle_floor(profile),
+        Some(SETTLE / 2),
+        "premise: the minted Sub runs apart, below the operator's",
+    );
     assert_eq!(
         out.diagnostics.as_slice(),
         [Diagnostic::SubRebound { sub: minted, minted_by: Some(template) }],
@@ -792,6 +800,12 @@ fn config_diff_modified_params_of_a_template_refolds_each_minted_floor() {
         Some(SETTLE * 5),
         "the template's rebind restores the Sub it minted",
     );
-    assert_eq!(floor(&e), Some(SETTLE * 3), "and refolds its floor, the template's settle unmoved");
+    let _ =
+        e.step(Input::FsEvent { resource: x, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    assert_eq!(
+        e.next_deadline(),
+        Some(now + SETTLE * 3),
+        "the next window opens for the operator's Sub, the least once the minted Sub is restored",
+    );
     let _ = e.cancel_all_in_flight_probes();
 }

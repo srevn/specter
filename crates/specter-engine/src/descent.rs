@@ -1971,7 +1971,6 @@ mod tests {
                 MAX_SETTLE,
                 NO_EVENTS,
             ),
-            SETTLE,
             None,
         );
         assert!(matches!(p.state(), ProfileState::Idle));

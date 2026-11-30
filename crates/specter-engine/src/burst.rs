@@ -282,11 +282,12 @@ impl Engine {
             "start_seed_burst: Idle entry without the anchor claim (profile = {profile_id:?})",
         );
         // Re-borrow for captures; the precondition has already confirmed the Profile is live + Idle.
-        let Some(p) = self.profiles.get(profile_id) else {
+        let (Some(p), Some(settle)) =
+            (self.profiles.get(profile_id), self.settle_floor(profile_id))
+        else {
             return;
         };
         let resource = p.resource();
-        let settle = p.settle;
         let max_settle = p.max_settle();
         // Birth consult, on the borrow already in hand: a Seed burst born under a live `absorb`
         // window freezes the fold latch. A would-be first-fire / recovery-drift fire then folds; a
@@ -409,10 +410,11 @@ impl Engine {
             return;
         }
         // Re-borrow for captures; the precondition has already confirmed the Profile is live + Idle.
-        let Some(p) = self.profiles.get(profile_id) else {
+        let (Some(p), Some(settle)) =
+            (self.profiles.get(profile_id), self.settle_floor(profile_id))
+        else {
             return;
         };
-        let settle = p.settle;
         let max_settle = p.max_settle();
         // Birth consult, on the borrow already in hand: a Standard burst born under a live `absorb`
         // window freezes the fold latch, so its eventual fire folds into the baseline instead.
@@ -497,13 +499,14 @@ impl Engine {
         // is needed below. The precondition gate already emitted a diagnostic on any state mismatch
         // (e.g., a PostFire that should have routed through `absorb_event_into_fire_tail`); the inner
         // projection is the borrow-checker discipline for reading `pre.phase`.
-        let Some(p) = self.profiles.get(profile_id) else {
+        let (Some(p), Some(settle)) =
+            (self.profiles.get(profile_id), self.settle_floor(profile_id))
+        else {
             return;
         };
         let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
             return;
         };
-        let settle = p.settle;
 
         // Read phase before mutating self via `cancel_owner_probe`. The Cancel emission doesn't touch
         // `burst.phase`, but it does take `&mut self` and so invalidates the borrow on `burst`.
@@ -588,7 +591,7 @@ impl Engine {
         if !self.require_active_pre_fire(profile_id, BurstHelper::RetryDrivesBatching, out) {
             return;
         }
-        let Some(settle) = self.profiles.get(profile_id).map(|p| p.settle) else {
+        let Some(settle) = self.settle_floor(profile_id) else {
             return;
         };
         let settle_timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
@@ -1062,7 +1065,7 @@ impl Engine {
         if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToSettling, out) {
             return;
         }
-        let Some(settle) = self.profiles.get(profile_id).map(|p| p.settle) else {
+        let Some(settle) = self.settle_floor(profile_id) else {
             return;
         };
         let settle_timer =
@@ -1239,7 +1242,7 @@ impl Engine {
         // Profile's burst doesn't fire Effects against a Sub registry that no longer holds the
         // reference. `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm
         // above installed it as part of the same single reconcile).
-        if matches!(finish, BurstFinish::Reap) {
+        if matches!(finish, BurstFinish::Reap { .. }) {
             self.reap_profile(profile_id, ReapTrigger::DeferredFromBurst, out);
         }
     }
@@ -1336,13 +1339,12 @@ impl Engine {
         // proved `Active(PostFire(_))`, so no shape re-check guards them. `fold_latched` is the
         // restart's birth consult — the restart IS the next pre-fire burst's birth, so an `absorb`
         // window armed during post-fire (still live at `now`) folds the residual-carried events too.
-        let Some((settle, max_settle, fold_latched)) = self
-            .profiles
-            .get(profile_id)
-            .map(|p| (p.settle, p.max_settle(), p.absorb_window_live(now)))
+        let (Some(p), Some(settle)) =
+            (self.profiles.get(profile_id), self.settle_floor(profile_id))
         else {
             return;
         };
+        let (max_settle, fold_latched) = (p.max_settle(), p.absorb_window_live(now));
         // The restart is a pre-fire burst birth, so it begins from the drained standing obligation
         // like the other two constructors — `into_pre_fire_residual` merges the parked set under
         // the residual (the liveliest writers land last). Parks pair with burst finishes, so the
@@ -1505,11 +1507,12 @@ mod tests {
     )]
 
     use crate::Engine;
-    use specter_core::testkit::{covered, denied, dir_snap, dir_snap_nested};
+    use specter_core::testkit::{covered, denied, dir_snap, dir_snap_nested, empty_program};
     use specter_core::{
-        ActiveBurst, BurstIntent, ClassSet, DirSnapshot, EntryKind, Input, PreFirePhase, ProbeOp,
-        ProbeRequest, ProbeSlot, Profile, ProfileIdentity, ProfileState, ProofObligation,
-        ResourceKind, ResourceRole, StepOutput, SubtreeScan, TimerKind,
+        ActiveBurst, BurstIntent, ClassSet, DirSnapshot, EffectScope, EntryKind, Input,
+        PreFirePhase, ProbeOp, ProbeRequest, ProbeSlot, Profile, ProfileIdentity, ProfileState,
+        ProofObligation, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub, SubParams,
+        SubtreeScan, TimerKind,
     };
     use std::time::{Duration, Instant};
 
@@ -1522,6 +1525,15 @@ mod tests {
     /// pins opt into [`NO_EVENTS`] explicitly.
     const EVENTS_COMPLETE: ClassSet = ClassSet::CONTENT;
 
+    /// Attach `profile` with the Sub every production Profile holds, debouncing at [`SETTLE`]: a
+    /// burst reads its floor from the registry where it arms a window.
+    fn attach_with_sub(e: &mut Engine, profile: Profile) -> specter_core::ProfileId {
+        let pid = e.profiles.attach(&mut e.tree, profile);
+        let spawn = SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot);
+        e.subs.insert(Sub::declared(pid, "w".into(), SubParams { settle: SETTLE, spawn }));
+        pid
+    }
+
     /// Build an Engine with a single Profile anchored at `/anchor`, listing an empty directory.
     /// Returns the Engine + the `ProfileId`. The anchor claim's flag is set, without the Tree
     /// contribution no pin here reads, because the burst helpers' Idle entries assert it (an
@@ -1530,12 +1542,11 @@ mod tests {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("/anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
-        let pid = e.profiles.attach(
-            &mut e.tree,
+        let pid = attach_with_sub(
+            &mut e,
             Profile::new(
                 r,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, EVENTS_COMPLETE),
-                SETTLE,
                 None,
             ),
         );
@@ -2102,12 +2113,11 @@ mod tests {
         e.tree.set_kind(a, ResourceKind::Dir);
         let b = e.tree.ensure_child(root, "b", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(b, ResourceKind::Dir);
-        let pid = e.profiles.attach(
-            &mut e.tree,
+        let pid = attach_with_sub(
+            &mut e,
             Profile::new(
                 root,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, mask),
-                SETTLE,
                 None,
             ),
         );
@@ -2150,14 +2160,9 @@ mod tests {
                 })
             })
             .collect();
-        let pid = e.profiles.attach(
-            &mut e.tree,
-            Profile::new(
-                root,
-                ProfileIdentity::new(config, MAX_SETTLE, EVENTS_COMPLETE),
-                SETTLE,
-                None,
-            ),
+        let pid = attach_with_sub(
+            &mut e,
+            Profile::new(root, ProfileIdentity::new(config, MAX_SETTLE, EVENTS_COMPLETE), None),
         );
         list(&mut e, pid, listing);
         (e, pid, root, slots)
@@ -2471,8 +2476,8 @@ mod tests {
         let file_anchor =
             e.tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(file_anchor, ResourceKind::File);
-        let pid = e.profiles.attach(
-            &mut e.tree,
+        let pid = attach_with_sub(
+            &mut e,
             Profile::new(
                 file_anchor,
                 ProfileIdentity::new(
@@ -2480,7 +2485,6 @@ mod tests {
                     MAX_SETTLE,
                     EVENTS_COMPLETE,
                 ),
-                SETTLE,
                 Some(ResourceKind::File),
             ),
         );
@@ -2670,12 +2674,11 @@ mod tests {
         e.tree.set_kind(a, ResourceKind::Dir);
         let b = e.tree.ensure_child(sub, "b", ResourceRole::User).expect("live parent");
         e.tree.set_kind(b, ResourceKind::Dir);
-        let pid = e.profiles.attach(
-            &mut e.tree,
+        let pid = attach_with_sub(
+            &mut e,
             Profile::new(
                 root,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, EVENTS_COMPLETE),
-                SETTLE,
                 None,
             ),
         );

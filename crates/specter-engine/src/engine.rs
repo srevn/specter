@@ -29,8 +29,8 @@ use specter_core::{
 };
 // Registries.
 use specter_core::{
-    ClassSet, DISCOVERY_SETTLE, MintEntry, MintSpec, ProfileIdentity, Sub, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubParams, SubRegistry,
+    ClassSet, MintEntry, MintSpec, ProfileIdentity, Sub, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubParams, SubRegistry,
 };
 // Per-Resource bookkeeping.
 use specter_core::ResourceKind;
@@ -237,7 +237,6 @@ impl Engine {
                     &mut self.tree,
                     anchor,
                     &ProfileIdentity::new(scan, max_settle, events),
-                    params.settle,
                 );
                 self.register_sub(Sub::declared(profile, name, params), out);
                 (profile, origin)
@@ -248,7 +247,6 @@ impl Engine {
                     &mut self.tree,
                     anchor,
                     &ProfileIdentity::discovery(pattern),
-                    DISCOVERY_SETTLE,
                 );
                 let spec = MintSpec::new(scan, max_settle, events, params);
                 self.register_sub(Sub::template(profile, name, spec), out);
@@ -312,13 +310,8 @@ impl Engine {
         // A Profile takes its anchor's kind from the slot when it is founded, and the pass meets
         // slots the graft never kinded: one a reap took and the pass made anew.
         self.tree.set_kind(terminus, kind);
-        let (profile_id, origin) = find_or_create_profile(
-            &mut self.profiles,
-            &mut self.tree,
-            terminus,
-            spec.identity(),
-            spec.params().settle,
-        );
+        let (profile_id, origin) =
+            find_or_create_profile(&mut self.profiles, &mut self.tree, terminus, spec.identity());
         let sub = Sub::minted(profile_id, name, template, spec);
         self.register_sub(sub, out);
         match origin {
@@ -385,12 +378,11 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SubAttached { sub, name, minted_by });
     }
 
-    /// A Sub joins a Profile that already stood ([`Join`]): it may lower the settle floor; a zombie's
-    /// deferred reap is cancelled, its in-flight burst running on under the new Sub set; a parked
-    /// Profile re-arms its recovery descent — a join is the in-band equivalent of the operator
-    /// restart a park waits for, and a re-rejected watch re-parks, bounded by the attach rate. No
-    /// watch moves: the events mask folds into the identity hash, so the joiner shares the Profile's
-    /// mask.
+    /// A Sub joins a Profile that already stood ([`Join`]): a zombie's deferred reap is cancelled,
+    /// its in-flight burst running on under the new Sub set; a parked Profile re-arms its recovery
+    /// descent — a join is the in-band equivalent of the operator restart a park waits for, and a
+    /// re-rejected watch re-parks, bounded by the attach rate. No watch moves: the events mask folds
+    /// into the identity hash, so the joiner shares the Profile's mask.
     ///
     /// **An Idle discovery Profile reseeds**, cold. Only a template joins a chain Profile, and it
     /// arrives with no tree event: without one fresh certified walk it would starve until external
@@ -402,7 +394,6 @@ impl Engine {
     fn join_profile(
         &mut self, profile_id: ProfileId, join: Join, now: Instant, out: &mut StepOutput,
     ) {
-        recompute_profile_settle(&self.subs, &mut self.profiles, profile_id);
         match join {
             Join::Zombie => self.revive_zombie(profile_id, out),
             Join::Parked => self.start_pending_recovery(profile_id, out),
@@ -487,10 +478,27 @@ impl Engine {
         })
     }
 
+    /// The settle `profile_id`'s windows open for: the least of its Subs'
+    /// ([`SubRegistry::settle_floor`]), or, its last Sub gone mid-burst, that Sub's
+    /// ([`BurstFinish::Reap`]). Read where a timer or a window is armed, so a Sub that joins, leaves
+    /// or is rebound moves the next one and leaves an armed one as it is. `None` for a stale id; a
+    /// live Profile with neither is a breach of the attach and detach edges, loud in debug.
+    pub(crate) fn settle_floor(&self, profile_id: ProfileId) -> Option<Duration> {
+        let p = self.profiles.get(profile_id)?;
+        if let Some(BurstFinish::Reap { settle }) = p.state().burst_finish() {
+            return Some(settle);
+        }
+        let floor = self.subs.settle_floor(profile_id);
+        debug_assert!(
+            floor.is_some(),
+            "a live Profile holds a Sub, or its burst outlives the last (profile = {profile_id:?})",
+        );
+        floor
+    }
+
     /// Detach a Sub by id. The last Sub to leave a Profile reaps it, at once or at burst end
-    /// ([`DetachLifecycle`]); otherwise the Profile's settle floor is recomputed over the Subs that
-    /// remain. A stale id narrates [`Diagnostic::DetachUnknownSub`] and changes nothing; `reason`
-    /// rides the [`Diagnostic::SubDetached`] of a Sub that left.
+    /// ([`DetachLifecycle`]). A stale id narrates [`Diagnostic::DetachUnknownSub`] and changes
+    /// nothing; `reason` rides the [`Diagnostic::SubDetached`] of a Sub that left.
     ///
     /// Takes no `now`: nothing here schedules a timer or moves a burst, and a burst on a detached
     /// Profile runs on under its own schedule.
@@ -527,10 +535,9 @@ impl Engine {
         if self.profiles.get(profile_id).is_none() {
             return;
         }
+        // The Subs that remain hold the Profile as it stands: they share its identity, mask included,
+        // and a window reads its floor from them where it is armed.
         if !self.subs.at(profile_id).is_empty() {
-            // Every Sub on a Profile shares its `events` mask (it folds into `config_hash`), so only
-            // the settle floor can move.
-            recompute_profile_settle(&self.subs, &mut self.profiles, profile_id);
             return;
         }
 
@@ -540,14 +547,13 @@ impl Engine {
                 self.reap_profile(profile_id, ReapTrigger::Immediate, out);
             }
             Some(DetachLifecycle::DeferToBurstEnd) => {
-                // `recompute_profile_settle` is deliberately skipped — the Profile is about to drop
-                // on burst end, so the recompute would be wasted. A revival via fresh
-                // `attach_sub_inner` (zombie-revival branch) un-defers the reap and runs the
-                // recompute symmetrically.
+                // The burst runs on with no Sub to fold a floor from: it keeps the one this Sub set,
+                // the last of the Profile's.
+                let settle = removed.sub.settle();
                 let marked = self
                     .profiles
                     .get_mut(profile_id)
-                    .is_some_and(specter_core::Profile::mark_active_for_reap);
+                    .is_some_and(|p| p.mark_active_for_reap(settle));
                 debug_assert!(
                     marked,
                     "detach_sub_inner: DetachLifecycle::DeferToBurstEnd requires \
@@ -566,14 +572,8 @@ impl Engine {
     /// detach+attach path is that every anchor's `watch_demand` stays installed throughout the rebind
     /// — there is no brief "no watcher" window.
     ///
-    /// Each Profile the watch fires on has its settle floor refolded
-    /// ([`SubRegistry::firing_profiles`], [`recompute_profile_settle`]): `sub`'s own, or each one
-    /// its template minted onto, where an operator's Sub may sit beside a minted one. Each one, not
-    /// only where the template's settle moved: a minted Sub rebound by its own name runs apart from
-    /// its template until the template's next rebind restores it, so the template's settle does not
-    /// say whose moved. A template's own Profile has no floor an edit moves: it holds only templates,
-    /// which debounce at the discovery pair ([`Sub::settle`]). An armed settle timer keeps its
-    /// deadline; the next settle window uses the new floor.
+    /// An armed settle timer keeps its deadline; the next window each Profile the watch fires on
+    /// opens uses the new floor ([`Engine::settle_floor`]).
     ///
     /// On a stale [`SubId`] (the dispatcher just resolved it through `find_by_name`, so this is
     /// structurally unexpected), emits [`Diagnostic::RebindUnknownSub`] and changes nothing.
@@ -581,9 +581,6 @@ impl Engine {
         if self.subs.rebind(sub, params).is_none() {
             out.diagnostics.push(Diagnostic::RebindUnknownSub { sub });
             return;
-        }
-        for profile in self.subs.firing_profiles(sub) {
-            recompute_profile_settle(&self.subs, &mut self.profiles, profile);
         }
         out.diagnostics.push(Diagnostic::SubRebound {
             sub,
@@ -854,7 +851,7 @@ fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
 }
 
 /// Find the Profile at `(anchor, identity.config_hash())`, classifying how a Sub joins it, or found
-/// one whose settle floor is the attaching Sub's `settle`.
+/// one.
 ///
 /// A function of the two registries it writes, borrowing its identity, so a mint holds its template's
 /// spec across it — the Sub registry is left free — and the identity is cloned only into a Profile
@@ -865,28 +862,18 @@ fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
 /// read after.
 fn find_or_create_profile(
     profiles: &mut ProfileMap, tree: &mut Tree, anchor: ResourceId, identity: &ProfileIdentity,
-    settle: Duration,
 ) -> (ProfileId, ProfileOrigin) {
     if let Some(pid) = profiles.find(anchor, identity.config_hash()) {
         let join = match profiles.get(pid).map(Profile::state) {
-            Some(ProfileState::Active(_, BurstFinish::Reap)) => Join::Zombie,
+            Some(ProfileState::Active(_, BurstFinish::Reap { .. })) => Join::Zombie,
             Some(ProfileState::Parked) => Join::Parked,
             _ => Join::Live,
         };
         return (pid, ProfileOrigin::Existing(join));
     }
     let anchor_kind = tree.get(anchor).and_then(specter_core::Resource::kind);
-    let profile = Profile::new(anchor, identity.clone(), settle, anchor_kind);
+    let profile = Profile::new(anchor, identity.clone(), anchor_kind);
     (profiles.attach(tree, profile), ProfileOrigin::Fresh)
-}
-
-/// Refold `profile`'s settle floor ([`SubRegistry::settle_floor`]) after its Sub set, or the settle
-/// of a Sub on it, moved. A function of the registry it reads and the one it writes, as
-/// [`is_timer_referenced`] is of the one it reads.
-fn recompute_profile_settle(subs: &SubRegistry, profiles: &mut ProfileMap, profile: ProfileId) {
-    if let (Some(floor), Some(p)) = (subs.settle_floor(profile), profiles.get_mut(profile)) {
-        p.settle = floor;
-    }
 }
 
 /// Whether an attach or a mint found its Profile or founded it — read once, so no arm re-derives
@@ -1424,9 +1411,8 @@ mod tests {
         //   - emit no spurious Watch op for the anchor,
         //   - flip the directive back to `BurstFinish::ReturnToIdle` via `clear_active_reap`,
         //   - keep `anchor_claim` Held,
-        //   - recompute `Profile.settle` to B's settle (NOT min-update — A is gone, B is the only
-        //     live Sub),
-        //   - emit `Diagnostic::ReapPendingCancelled`.
+        //   - emit `Diagnostic::ReapPendingCancelled`,
+        //   - open the burst's next window for B's settle, not the floor A left the zombie.
         //
         // (No fire-history cleanup is asserted because there is none to assert: the history is
         // per-Sub (`FireHistory` on the Spawn reaction) and dies with the slotmap entry on detach.
@@ -1450,12 +1436,11 @@ mod tests {
         let _ = e.step(Input::DetachSub(sid_a), Instant::now());
         assert!(matches!(
             e.profiles().get(pid).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap),
+            Some(BurstFinish::Reap { .. }),
         ));
         assert_eq!(e.tree.get(r).unwrap().watch_demand(), 1);
 
-        // Revive with B (settle=200ms; deliberately larger than A's stale 50ms so the min-update
-        // would be visibly wrong).
+        // Revive with B (settle=200ms; deliberately apart from the 50ms A left the zombie).
         let attach_out =
             e.step(Input::AttachSub(revival_attach_req(r, "B", Duration::from_millis(200))), now);
         let sid_b =
@@ -1470,15 +1455,10 @@ mod tests {
         );
         let p = e.profiles().get(pid).unwrap();
         assert!(
-            !matches!(p.state().burst_finish(), Some(BurstFinish::Reap)),
+            !matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })),
             "BurstFinish flipped back to ReturnToIdle",
         );
         assert_eq!(p.anchor_claim(), AnchorClaim::Held, "anchor_claim stays Held");
-        assert_eq!(
-            p.settle,
-            Duration::from_millis(200),
-            "settle recomputed to B's (only live Sub) — min-update would yield 50ms",
-        );
         let anchor_watch_ops: Vec<_> = attach_out
             .watch_ops
             .iter()
@@ -1494,6 +1474,14 @@ mod tests {
                 Diagnostic::ReapPendingCancelled { profile } if *profile == pid,
             )),
             "ReapPendingCancelled emitted on revival",
+        );
+        let t = Instant::now();
+        let _ =
+            e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+        assert_eq!(
+            e.next_deadline(),
+            Some(t + Duration::from_millis(200)),
+            "the revived burst's window opens for B's settle",
         );
         let _ = e.cancel_all_in_flight_probes();
     }

@@ -1042,15 +1042,15 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
             e.profiles().get(pid_parent).unwrap().state(),
             ProfileState::Active(
                 ActiveBurst::PreFire(PreFireBurst { phase: PreFirePhase::Draining, .. }),
-                BurstFinish::Reap
+                BurstFinish::Reap { .. }
             ),
         ),
         "fixture: ancestor is Draining with a deferred Reap directive",
     );
-    assert_eq!(
+    assert!(matches!(
         e.profiles().get(pid_parent).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap),
-    );
+        Some(BurstFinish::Reap { .. }),
+    ));
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
 
@@ -1070,7 +1070,7 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
                     intent: BurstIntent::Standard,
                     ..
                 }),
-                BurstFinish::Reap
+                BurstFinish::Reap { .. }
             ),
         ),
         "ancestor reconfirms as Standard with the Reap directive preserved",

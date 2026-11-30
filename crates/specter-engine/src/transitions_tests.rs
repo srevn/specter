@@ -2342,7 +2342,10 @@ fn sensor_overflow_armed_verifying_reap_emits_cancel_only() {
     // Detach the sole Sub mid-burst → BurstFinish flips to Reap.
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(
-        matches!(e.profiles.get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)),
+        matches!(
+            e.profiles.get(pid).unwrap().state().burst_finish(),
+            Some(BurstFinish::Reap { .. })
+        ),
         "fixture: burst marked Reap by detaching the last Sub",
     );
 
@@ -2677,7 +2680,10 @@ fn seed_vanished_then_reap_releases_anchor_via_claim() {
 
     // Detach the Sub mid-burst → reap_pending = true.
     let _ = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(matches!(e.profiles.get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)));
+    assert!(matches!(
+        e.profiles.get(pid).unwrap().state().burst_finish(),
+        Some(BurstFinish::Reap { .. })
+    ));
 
     // Drive Seed Vanished to fire the reap.
     let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
@@ -2749,7 +2755,7 @@ fn detach_sub_active_profile_marks_reap_pending() {
     // Profile is Active(Seed Verifying) — Seed-burst still in flight.
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     let p = e.profiles.get(pid).expect("profile alive until burst ends");
-    assert!(matches!(p.state().burst_finish(), Some(BurstFinish::Reap)));
+    assert!(matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })));
     assert!(e.subs.at(pid).is_empty(), "no Subs remain after detaching the sole Sub");
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -2767,7 +2773,10 @@ fn reap_pending_burst_completion_skips_effects_and_reaps() {
 
     // Detach the Sub mid-burst.
     let _ = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(matches!(e.profiles.get(pid).unwrap().state().burst_finish(), Some(BurstFinish::Reap)));
+    assert!(matches!(
+        e.profiles.get(pid).unwrap().state().burst_finish(),
+        Some(BurstFinish::Reap { .. })
+    ));
 
     // Drain the settle timer to advance to Verifying.
     let t2 = t1 + SETTLE * 2;
@@ -2794,49 +2803,62 @@ fn reap_pending_burst_completion_skips_effects_and_reaps() {
     assert!(e.profiles.get(pid).is_none(), "Profile reaped at burst end");
 }
 
-#[test]
-fn detach_sub_settle_recomputed_when_subs_remain() {
-    // Profile with two Subs of different settle; detach the faster one; remaining Sub's settle wins.
+/// A Profile under two Subs, `fast` (50 ms) then `slow` (200 ms), its cold Seed's walk in flight.
+fn engine_with_fast_and_slow_subs()
+-> (Engine, specter_core::ProfileId, specter_core::SubId, specter_core::SubId, ResourceId) {
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let cfg = SubtreeScan::builder().build();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "fast".into(),
-            SubAttachAnchor::Resource(r),
-            cfg.clone(),
-            MAX_SETTLE,
-            Duration::from_millis(50),
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
-        now,
-    );
-    let sid_fast =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs.get(sid_fast).unwrap().profile();
-    let _ = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "slow".into(),
-            SubAttachAnchor::Resource(r),
-            cfg,
-            MAX_SETTLE,
-            Duration::from_millis(200),
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
-        now,
-    );
-    // Fast Sub's settle wins on attach.
-    assert_eq!(e.profiles.get(pid).unwrap().settle, Duration::from_millis(50));
+    let mut attach = |name: &str, settle: Duration| {
+        let out = e.step(
+            Input::AttachSub(SubAttachRequest::for_anchor(
+                name.into(),
+                SubAttachAnchor::Resource(r),
+                SubtreeScan::builder().build(),
+                MAX_SETTLE,
+                settle,
+                empty_program(),
+                EffectScope::SubtreeRoot,
+                NO_EVENTS,
+            )),
+            now,
+        );
+        specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded")
+    };
+    let fast = attach("fast", Duration::from_millis(50));
+    let slow = attach("slow", Duration::from_millis(200));
+    let pid = e.subs.get(fast).unwrap().profile();
+    (e, pid, fast, slow, r)
+}
 
-    // Detach the fast Sub. Remaining settle is the slow one's.
-    let _ = e.step(Input::DetachSub(sid_fast), Instant::now());
-    assert_eq!(e.profiles.get(pid).unwrap().settle, Duration::from_millis(200));
+#[test]
+fn detach_sub_leaves_the_next_window_to_the_subs_that_remain() {
+    // Detach the faster of two Subs: the next window the Profile opens is the slower one's.
+    let (mut e, _, fast, _, r) = engine_with_fast_and_slow_subs();
+    let _ = e.step(Input::DetachSub(fast), Instant::now());
+
+    let t = Instant::now();
+    let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+    assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+#[test]
+fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
+    // The last Sub to leave a running burst sets the floor it winds down at: here `fast`, the slower
+    // Sub having left first. No Sub remains for the registry to fold one from.
+    let (mut e, pid, fast, slow, r) = engine_with_fast_and_slow_subs();
+    let _ = e.step(Input::DetachSub(slow), Instant::now());
+    let _ = e.step(Input::DetachSub(fast), Instant::now());
+    assert_eq!(
+        e.profiles.get(pid).unwrap().state().burst_finish(),
+        Some(BurstFinish::Reap { settle: Duration::from_millis(50) }),
+    );
+
+    let t = Instant::now();
+    let _ = e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+    assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
     let _ = e.cancel_all_in_flight_probes();
 }
 
