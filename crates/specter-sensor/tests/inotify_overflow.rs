@@ -8,10 +8,10 @@
 //! slow. Easier: lower the queue cap by writing to that sysctl. Both paths require some privilege
 //! (root can write `/proc/sys/...`; non-root just needs to be patient).
 //!
-//! This test attempts the **non-root patient** path: it generates a large burst of structural events
-//! on a Dir watch without intervening drains, expects the kernel to overflow, and asserts that
-//! [`WatcherEvent::Overflow`] is emitted once, after the rest of its drain. If the burst doesn't
-//! trigger overflow within reasonable bounds, we skip cleanly.
+//! The tests take the **non-root patient** path: a large burst of structural events on a Dir watch,
+//! with no drain between, overflows the queue, and [`WatcherEvent::Overflow`] is emitted once, after
+//! the rest of its drain — whether a drain read the overflow, or an ask inside a run of them, which
+//! leaves it to the next drain. Where the cap is too high for a burst to reach, they skip cleanly.
 //!
 //! Linux only.
 
@@ -28,27 +28,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-/// Read the per-instance queue cap. `None` ⇒ skip.
+/// The queue cap past which the tests skip: they would make millions of files, and run for minutes.
+const GEN_CAP: usize = 25_000;
+
+/// The per-instance queue cap, where it is below [`GEN_CAP`]; `None` ⇒ skip.
 fn read_max_queued_events() -> Option<usize> {
-    std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
+    let Some(queue_cap) = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
         .ok()
         .and_then(|s| s.trim().parse().ok())
-}
-
-#[test]
-fn massive_event_burst_emits_overflow() {
-    // Cap at 25k events generated. If `max_queued_events` is higher, skip cleanly — the test would
-    // otherwise generate millions of child files and run for minutes.
-    const GEN_CAP: usize = 25_000;
-
-    let Some(queue_cap) = read_max_queued_events() else {
-        eprintln!(
-            "skipping inotify_overflow: cannot read \
-             /proc/sys/fs/inotify/max_queued_events"
-        );
-        return;
+    else {
+        eprintln!("skipping inotify_overflow: cannot read /proc/sys/fs/inotify/max_queued_events");
+        return None;
     };
-
     if queue_cap >= GEN_CAP {
         eprintln!(
             "skipping inotify_overflow: max_queued_events = {queue_cap}, \
@@ -56,25 +47,20 @@ fn massive_event_burst_emits_overflow() {
              /proc/sys/fs/inotify/max_queued_events` and rerun, or run on \
              a low-limit container."
         );
-        return;
+        return None;
     }
+    Some(queue_cap)
+}
 
+/// A watcher whose watch `r_dir` of a fresh directory has overflowed its queue: `queue_cap` and some
+/// more files made there with no drain, each raising an `IN_CREATE`. `None` ⇒ skip.
+fn overflowed(queue_cap: usize, r_dir: ResourceId) -> Option<(TempDir, InotifyWatcher)> {
     let tmp = TempDir::new().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = sm.insert(());
-
-    // Watch the dir with STRUCTURE — every child create fires `IN_CREATE`, queueing an event into
-    // the inotify instance.
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
-
-    // Burst: create `queue_cap + headroom` files without any drain intervening. The kernel queues
-    // each `IN_CREATE` on the per-instance queue; once it crosses `max_queued_events`, the kernel
-    // drops further events and emits the synthetic `IN_Q_OVERFLOW` record.
-    let target = queue_cap + 2_000;
-    for i in 0..target {
+    for i in 0..queue_cap + 2_000 {
         // `OpenOptions::create_new` minimizes per-file overhead vs `std::fs::write`. The kernel only
         // sees `IN_CREATE`.
         if std::fs::OpenOptions::new()
@@ -85,9 +71,21 @@ fn massive_event_burst_emits_overflow() {
         {
             // RLIMIT_NOFILE or disk pressure: bail and skip.
             eprintln!("skipping inotify_overflow: file creation failed at i={i}");
-            return;
+            return None;
         }
     }
+    Some((tmp, w))
+}
+
+#[test]
+fn massive_event_burst_emits_overflow() {
+    let Some(queue_cap) = read_max_queued_events() else {
+        return;
+    };
+    let r_dir = SlotMap::<ResourceId, ()>::with_key().insert(());
+    let Some((_tmp, mut w)) = overflowed(queue_cap, r_dir) else {
+        return;
+    };
 
     // Register the watcher's inotify fd with mio so the drain loop blocks via the reactor.
     let mut poll = Poll::new().expect("mio Poll");
@@ -125,9 +123,43 @@ fn massive_event_burst_emits_overflow() {
 
     assert!(
         overflow_seen,
-        "expected WatcherEvent::Overflow after burst of {target} events \
-         (max_queued_events = {queue_cap}); drained {total_events} events"
+        "expected WatcherEvent::Overflow after a burst past max_queued_events = {queue_cap}; \
+         drained {total_events} events"
     );
 
     drop(w);
+}
+
+/// An overflow a read inside a run of asks meets is told by the next drain, after the events of the
+/// records read with it, and by no drain after.
+#[test]
+fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
+    let Some(queue_cap) = read_max_queued_events() else {
+        return;
+    };
+    let mut sm = SlotMap::<ResourceId, ()>::with_key();
+    let (r_dir, r_other) = (sm.insert(()), sm.insert(()));
+    let Some((_tmp, mut w)) = overflowed(queue_cap, r_dir) else {
+        return;
+    };
+    std::thread::sleep(InotifyWatcher::PACE);
+    let other = TempDir::new().unwrap();
+    let outcome = w.watch(r_other, &Arc::from(other.path()), ClassSet::STRUCTURE);
+    assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch other: {outcome:?}");
+    assert!(w.owes(), "the ask read the queue, its overflow with it");
+
+    let mut buf: Vec<WatcherEvent> = Vec::new();
+    w.drain_ready(&mut buf).expect("drain");
+    let overflows = buf.iter().filter(|ev| matches!(ev, WatcherEvent::Overflow { .. })).count();
+    assert_eq!(overflows, 1, "told once: {buf:?}");
+    assert!(
+        matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
+        "after the events read with it: {buf:?}"
+    );
+    buf.clear();
+    w.drain_ready(&mut buf).expect("drain");
+    assert!(
+        !buf.iter().any(|ev| matches!(ev, WatcherEvent::Overflow { .. })),
+        "and by no drain after: {buf:?}"
+    );
 }

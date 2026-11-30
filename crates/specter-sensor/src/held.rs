@@ -181,8 +181,8 @@ impl BitOrAssign for Said {
     }
 }
 
-/// Each slot's notes over one drain, gathered into one set of flags a slot, the slots in the order
-/// they were first named: a drain reads its notes whole before it judges any, so a watch is judged
+/// Each slot's notes since a drain last took them, gathered into one set of flags a slot, the slots
+/// in the order they were first named: a drain judges a slot's notes whole, so a watch is judged
 /// once, against one stat, however many notes it raised.
 #[derive(Debug, Default)]
 pub(crate) struct Notes {
@@ -195,10 +195,7 @@ pub(crate) struct Notes {
 impl Notes {
     /// `r`'s watch raised a note carrying `flags`.
     pub(crate) fn gather(&mut self, r: ResourceId, flags: u32) {
-        if let Some(&i) = self.at.get(r)
-            && let Some((slot, gathered)) = self.gathered.get_mut(i)
-            && *slot == r
-        {
+        if let Some(gathered) = self.flags_mut(r) {
             *gathered |= flags;
         } else {
             self.at.insert(r, self.gathered.len());
@@ -206,9 +203,29 @@ impl Notes {
         }
     }
 
-    /// Each slot's flags, in the order the slots were first named; nothing is left gathered.
-    pub(crate) fn take(&mut self) -> std::vec::Drain<'_, (ResourceId, u32)> {
-        self.gathered.drain(..)
+    /// `r`'s notes so far say nothing: the watch that raised them went. The slot keeps its place,
+    /// for a note its next watch raises. Asked by inotify alone: a kqueue note is judged by the drain
+    /// that read it, before any watch can go.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn forget(&mut self, r: ResourceId) {
+        if let Some(gathered) = self.flags_mut(r) {
+            *gathered = 0;
+        }
+    }
+
+    /// Each slot's flags, in the order the slots were first named, but a slot's whose notes say
+    /// nothing; nothing is left gathered.
+    pub(crate) fn take(&mut self) -> impl Iterator<Item = (ResourceId, u32)> + '_ {
+        self.gathered.drain(..).filter(|&(_, flags)| flags != 0)
+    }
+
+    /// The flags gathered for `r`, where `gathered` holds it.
+    fn flags_mut(&mut self, r: ResourceId) -> Option<&mut u32> {
+        let &i = self.at.get(r)?;
+        match self.gathered.get_mut(i)? {
+            (slot, flags) if *slot == r => Some(flags),
+            _ => None,
+        }
     }
 }
 

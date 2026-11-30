@@ -14,7 +14,8 @@ use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
-use std::fs::{self, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -96,18 +97,63 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
     fs::set_permissions(&f, Permissions::from_mode(0o600)).unwrap();
-    queued(&w);
+    assert!(queued(&w, Duration::from_secs(2)), "a record is queued within two seconds");
     let mut buf: Vec<WatcherEvent> = Vec::new();
     assert_eq!(w.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
 }
 
-/// Wait, two seconds at most, until `w` holds a record.
-fn queued(w: &impl AsFd) {
+/// A record queued inside a run of calls — asks or let-gos — is read off the kernel's queue by the
+/// call a pace after it, and waits for the next drain, which hands it over and counts it though the
+/// queue holds no more of it: the watcher owes that drain, as no record is left to wake a poll for
+/// it. A let-go queues its own `IN_IGNORED` after its read.
+#[test]
+fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
+    for let_go in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        let mut w = InotifyWatcher::new().unwrap();
+        let mut sm = SlotMap::<ResourceId, ()>::with_key();
+        let (ra, rb) = (sm.insert(()), sm.insert(()));
+        for (r, path) in [(ra, &a), (rb, &b)] {
+            fs::write(path, "x").unwrap();
+            let outcome = w.watch(r, &Arc::from(path.as_path()), ClassSet::CONTENT);
+            assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch ok: {outcome:?}");
+        }
+
+        OpenOptions::new().append(true).open(&a).unwrap().write_all(b"y").unwrap();
+        assert!(queued(&w, Duration::from_secs(2)), "a record is queued within two seconds");
+        assert!(!w.owes(), "a record no read took is the kernel's");
+        std::thread::sleep(InotifyWatcher::PACE);
+        if let_go {
+            w.unwatch(rb);
+        } else {
+            let outcome = w.watch(rb, &Arc::from(b.as_path()), ClassSet::CONTENT);
+            assert!(matches!(outcome, WatchOutcome::Kept(_)), "b kept: {outcome:?}");
+            assert!(!queued(&w, Duration::ZERO), "the ask a pace after it read the record");
+        }
+        assert!(w.owes(), "the call a pace after it read the record; let go: {let_go}");
+
+        let mut buf: Vec<WatcherEvent> = Vec::new();
+        assert!(w.drain_ready(&mut buf).expect("drain") > 0, "the drain counts what the call read");
+        assert!(
+            matches!(
+                buf.as_slice(),
+                [WatcherEvent::Fs { resource, event: FsEvent::Changed(classes) }]
+                    if *resource == ra && classes.contains(ClassSet::CONTENT)
+            ),
+            "a's write, handed over: {buf:?}"
+        );
+        assert!(!w.owes(), "handed over once");
+    }
+}
+
+/// Whether `w` holds a record, waiting `within` at most.
+fn queued(w: &impl AsFd, within: Duration) -> bool {
     let mut poll = Poll::new().unwrap();
     let raw = w.as_fd().as_raw_fd();
     poll.registry().register(&mut SourceFd(&raw), Token(0), Interest::READABLE).expect("register");
     let mut events = Events::with_capacity(1);
-    poll.poll(&mut events, Some(Duration::from_secs(2))).expect("poll");
-    assert!(!events.is_empty(), "a record is queued within two seconds");
+    poll.poll(&mut events, Some(within)).expect("poll");
+    !events.is_empty()
 }

@@ -1,7 +1,7 @@
 //! The kernel watches an [`InotifyWatcher`](super::InotifyWatcher) holds, by slot and by watch
-//! descriptor.
+//! descriptor, and what each one's records said since a drain last took them.
 
-use crate::held::Held;
+use crate::held::{Held, Notes};
 use slotmap::SecondaryMap;
 use specter_core::ResourceId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,8 @@ pub(super) struct InotifyEntry {
 }
 
 /// Each slot's watch, and each watch descriptor's way back to its slot: a record names its watch by
-/// descriptor alone, carrying no userdata as a kqueue note does. The two maps move together.
+/// descriptor alone, carrying no userdata as a kqueue note does. The two maps move together, and
+/// what a watch's records said goes with the watch.
 #[derive(Debug, Default)]
 pub(super) struct Watches {
     by_resource: SecondaryMap<ResourceId, InotifyEntry>,
@@ -38,6 +39,9 @@ pub(super) struct Watches {
     highest_wd: libc::c_int,
     /// Slots whose watch another slot took, each owed its departure ([`Self::place`]).
     owed: Vec<ResourceId>,
+    /// What each slot's watch said in the records read since a drain last took them: reads inside a
+    /// run of calls gather them between drains.
+    notes: Notes,
 }
 
 impl Watches {
@@ -63,13 +67,15 @@ impl Watches {
 
     /// `r` holds `entry`'s watch from now, a watch that was not `r`'s. Where it was another slot's,
     /// that slot holds none, and is owed its departure: the inode left its name, and a departure
-    /// queued on the watch would now be read as `r`'s. The watch `r` held before routes nowhere:
-    /// its descriptor is returned, for the kernel's release.
+    /// queued on the watch would now be read as `r`'s. What that slot's notes said goes with the
+    /// watch it held, as does what `r`'s said. The watch `r` held before routes nowhere: its
+    /// descriptor is returned, for the kernel's release.
     pub(super) fn place(&mut self, r: ResourceId, entry: InotifyEntry) -> Option<libc::c_int> {
         self.withdraw(r);
         if let Some(from) = self.by_wd.insert(entry.wd, r) {
             debug_assert_ne!(from, r, "a placed watch is new to its slot");
             self.by_resource.remove(from);
+            self.notes.forget(from);
             self.owed.push(from);
         }
         let held = self.by_resource.insert(r, entry)?;
@@ -96,10 +102,32 @@ impl Watches {
         self.owed.drain(..)
     }
 
-    /// `r` is owed no departure: it holds a watch again, or none is wanted. A watch let go takes
-    /// what was queued on it with it, as a kqueue descriptor closing does.
+    /// A record of `wd`, carrying `mask`, was read: it is noted under the slot it is for
+    /// ([`Self::route`]).
+    pub(super) fn gather(&mut self, wd: libc::c_int, mask: u32) {
+        if let Some(r) = self.route(wd, mask) {
+            self.notes.gather(r, mask);
+        }
+    }
+
+    /// Hand `judge` each slot's notes since a drain last took them, in the order the slots were first
+    /// named, with the watch the slot holds: none where the kernel reaped it as its records were
+    /// read.
+    pub(super) fn take_notes(
+        &mut self, mut judge: impl FnMut(ResourceId, u32, Option<&mut InotifyEntry>),
+    ) {
+        for (r, mask) in self.notes.take() {
+            judge(r, mask, self.by_resource.get_mut(r));
+        }
+    }
+
+    /// `r` is owed nothing: it holds a watch again, or none is wanted. A watch let go takes what
+    /// was queued on it with it, as a kqueue descriptor closing does, and what a read took off the
+    /// queue for it too. A watch the kernel reaped is no watch let go: what its records said is the
+    /// drain's to tell ([`Self::route`]).
     fn withdraw(&mut self, r: ResourceId) {
         self.owed.retain(|&owed| owed != r);
+        self.notes.forget(r);
     }
 
     /// `wd` routes nowhere from now, and the records queued for it are dropped until its
@@ -114,7 +142,7 @@ impl Watches {
     /// and reaps the watch where the kernel removed it unasked (its inode deleted or unmounted, the
     /// departure read before it); and one the kernel queues after it, while another task's event on
     /// the inode races the removal.
-    pub(super) fn route(&mut self, wd: libc::c_int, mask: u32) -> Option<ResourceId> {
+    fn route(&mut self, wd: libc::c_int, mask: u32) -> Option<ResourceId> {
         if mask & libc::IN_IGNORED != 0 {
             if !self.draining.remove(&wd)
                 && let Some(r) = self.by_wd.remove(&wd)
@@ -194,6 +222,27 @@ mod tests {
         watches.place(c, entry(2));
         assert_eq!(watches.place(a, entry(3)), None);
         assert_eq!(watches.take_owed().count(), 0, "withdrawn as a is bound again");
+    }
+
+    /// What a watch's records said goes with the watch: a slot placed anew, let go or taken over
+    /// hands over nothing of it, while a slot whose watch stands hands over its own, and a slot
+    /// placed anew what its new watch says, in the place the slot was first named.
+    #[test]
+    fn a_watch_that_goes_takes_what_its_records_said_with_it() {
+        let [placed, let_go, taken, kept, asker] = slots();
+        let mut watches = Watches::default();
+        for (r, wd) in [(placed, 1), (let_go, 2), (taken, 3), (kept, 4)] {
+            watches.place(r, entry(wd));
+            watches.gather(wd, libc::IN_MODIFY);
+        }
+        assert_eq!(watches.place(placed, entry(5)), Some(1));
+        assert_eq!(watches.remove(let_go), Some(2));
+        assert_eq!(watches.place(asker, entry(3)), None);
+        watches.gather(5, libc::IN_ATTRIB);
+
+        let mut told = Vec::new();
+        watches.take_notes(|r, mask, entry| told.push((r, mask, entry.map(|entry| entry.wd))));
+        assert_eq!(told, [(placed, libc::IN_ATTRIB, Some(5)), (kept, libc::IN_MODIFY, Some(4))]);
     }
 
     /// At the descriptor counter's wrap, a released descriptor can come back to a new watch while

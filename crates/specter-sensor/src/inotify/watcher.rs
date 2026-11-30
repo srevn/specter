@@ -12,9 +12,9 @@
 //! - `inotify_fd` ([`OwnedFd`]) drops first → the kernel reaps every per-watch descriptor on this
 //!   instance (per `inotify(7)`) and queues the corresponding `IN_IGNORED` records on a stream no
 //!   consumer reads (benign).
-//! - `watches`, `notes`, `read_buf` — heap drops; no syscalls. The per-resource bookkeeping has no
-//!   kernel obligation of its own — closing the `inotify_fd` is the sole deregister signal for every
-//!   wd on it.
+//! - `watches`, `read_buf` — heap drops; no syscalls. The per-resource bookkeeping has no kernel
+//!   obligation of its own — closing the `inotify_fd` is the sole deregister signal for every wd on
+//!   it.
 //!
 //! # A slot's watch
 //!
@@ -27,7 +27,7 @@
 //! follows, the slot it leaves told so at the next drain.
 
 use crate::bind::{self, Kind, PressureWarning};
-use crate::held::{Held, Notes, Said};
+use crate::held::{Held, Said};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
@@ -36,13 +36,14 @@ use specter_core::{ClassSet, Departure, FsEvent, OverflowScope, ResourceId, Watc
 use std::convert::identity;
 use std::fs::File;
 use std::io;
+use std::mem;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Drain buffer size in bytes. Per `inotify(7)`, the per-event minimum is `sizeof(struct
-/// inotify_event) + NAME_MAX + 1` ≈ 273 bytes; 16 KiB drains a typical event burst in one `read()`
+/// Read buffer size in bytes. Per `inotify(7)`, the per-event minimum is `sizeof(struct
+/// inotify_event) + NAME_MAX + 1` ≈ 273 bytes; 16 KiB takes a typical event burst in one `read()`
 /// syscall and is well above the floor (the kernel returns `EINVAL` on a buffer too small for the
 /// next record).
 const READ_BUF_BYTES: usize = 16 * 1024;
@@ -62,10 +63,15 @@ pub struct InotifyWatcher {
 
     watches: Watches,
     pressure_warning: PressureWarning,
-    notes: Notes,
+    /// When a read last left the queue empty.
+    read_at: Instant,
+    /// How many records the reads since the last drain took off the queue: the drain's count.
+    read: usize,
+    /// Whether one of those records was an `IN_Q_OVERFLOW`, which the drain tells.
+    overflowed: bool,
 
-    /// Drain buffer for inotify event records. Sized at construction and reused across drains —
-    /// `drain_ready` performs no allocation on the hot path.
+    /// Read buffer for inotify event records. Sized at construction and reused across reads — a read
+    /// performs no allocation on the hot path.
     read_buf: Vec<u8>,
 }
 
@@ -80,7 +86,9 @@ impl InotifyWatcher {
             inotify_fd,
             watches: Watches::default(),
             pressure_warning: PressureWarning::new(),
-            notes: Notes::default(),
+            read_at: Instant::now(),
+            read: 0,
+            overflowed: false,
             read_buf: vec![0u8; READ_BUF_BYTES],
         })
     }
@@ -177,16 +185,57 @@ impl InotifyWatcher {
             tracing::warn!(wd, error = ?e, "inotify_rm_watch failed (non-EINVAL); kernel-side state may leak");
         }
     }
+
+    /// Read the queue where its pace has passed since a read last left it empty, so that a run of
+    /// calls longer than the queue's fill time loses no record: a reseed's thousands of binds, or
+    /// the let-gos of a large watch, which queue an `IN_IGNORED` each. What the read takes waits
+    /// for the next drain. A read that fails leaves the rest of the queue to that drain, which meets
+    /// the failure again and reports it.
+    fn read_when_due(&mut self) {
+        if self.read_at.elapsed() >= Self::PACE
+            && let Err(failure) = self.read_queue()
+        {
+            tracing::debug!(?failure, "inotify read inside a call failed; the drain reads again");
+        }
+    }
+
+    /// Read the queue to empty, each record noted under its watch's slot ([`Watches::gather`]) and
+    /// counted for the next drain. Loops on [`ffi::read_inotify`] (which under `IN_NONBLOCK` returns
+    /// `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`: the kernel merges no records
+    /// of two files, so one read can take thousands of one watch's. `EINTR` is retried inside the
+    /// FFI helper; any other error stops the read.
+    fn read_queue(&mut self) -> Result<(), WatchFailure> {
+        loop {
+            let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)
+                .map_err(|e| WatchFailure::from_io(&e))?;
+            if n_bytes == 0 {
+                break;
+            }
+            for rec in record::parse(&self.read_buf[..n_bytes]) {
+                self.read += 1;
+                if rec.mask & IN_Q_OVERFLOW != 0 {
+                    self.overflowed = true;
+                } else {
+                    self.watches.gather(rec.wd, rec.mask);
+                }
+            }
+        }
+        self.read_at = Instant::now();
+        Ok(())
+    }
 }
 
 impl FsWatcher for InotifyWatcher {
     /// inotify queues a record a change, merging one only into an equal record just before it
     /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
     /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
-    /// milliseconds, and read once a millisecond, never do.
+    /// milliseconds, and read once a millisecond, never do. A watch or a let-go reads the queue
+    /// itself where a pace has passed since its last read (`InotifyWatcher::read_when_due`), so no
+    /// run of them leaves it unread for longer.
     const PACE: Duration = Duration::from_millis(1);
 
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.read_when_due();
         let outcome = self.bind(r, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);
         outcome
@@ -194,25 +243,26 @@ impl FsWatcher for InotifyWatcher {
 
     /// Let go of `r`'s kernel watch ([`InotifyWatcher::release`]). Idempotent on stale ids.
     fn unwatch(&mut self, r: ResourceId) {
+        self.read_when_due();
         if let Some(wd) = self.watches.remove(r) {
             self.release(wd);
             tracing::debug!(?r, wd, "inotify unwatch");
         }
     }
 
-    /// A slot whose watch another took is owed its departure (`Watches::place`).
+    /// A slot whose watch another took is owed its departure (`Watches::place`), and the records a
+    /// read inside a call took off the queue wait for a drain, with no record left to wake a poll
+    /// for them.
     fn owes(&self) -> bool {
-        self.watches.owes()
+        self.watches.owes() || self.read > 0
     }
 
-    /// Loops on [`ffi::read_inotify`] (which under `IN_NONBLOCK` returns `Ok(0)` on an empty queue)
-    /// until the kernel signals `EAGAIN`, gathering each watch's records: the kernel merges no
-    /// records of two files, so one drain can read thousands of one watch's.
-    ///
-    /// A slot whose watch another took is told its departure first ([`Watches::place`]). An
-    /// `IN_Q_OVERFLOW` — the per-instance event queue overflowed — lifts to one
-    /// [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], after the drain's other events:
-    /// the engine reseeds every Profile in scope, and a reseed's whole read covers what they said.
+    /// Reads the queue to empty (`InotifyWatcher::read_queue`), then makes one event a slot of every
+    /// record read since the last drain, inside a call too. A slot whose watch another took is told
+    /// its departure first ([`Watches::place`]). An `IN_Q_OVERFLOW` — the per-instance event queue
+    /// overflowed — lifts to one [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], after
+    /// the drain's other events: the engine reseeds every Profile in scope, and a reseed's whole
+    /// read covers what they said.
     ///
     /// **Errors.** `EINTR` retry lives inside [`ffi::read_inotify`]. Any other syscall error
     /// classifies through [`WatchFailureExt::from_io`] and terminates the drain before it judges a
@@ -223,62 +273,44 @@ impl FsWatcher for InotifyWatcher {
             resource,
             event: FsEvent::Gone(Departure::Renamed),
         }));
-        let mut overflowed = false;
-        let mut read = 0;
-        loop {
-            let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)
-                .map_err(|e| WatchFailure::from_io(&e))?;
-            if n_bytes == 0 {
-                break;
-            }
-            for rec in record::parse(&self.read_buf[..n_bytes]) {
-                read += 1;
-                if rec.mask & IN_Q_OVERFLOW != 0 {
-                    overflowed = true;
-                } else if let Some(r) = self.watches.route(rec.wd, rec.mask) {
-                    self.notes.gather(r, rec.mask);
-                }
-            }
-        }
-        for (r, mask) in self.notes.take() {
-            // Read off the mask before the slot's watch is looked up: the `IN_IGNORED` that follows
-            // a delete-self or an unmount took the watch from its slot as the drain read it.
+        self.read_queue()?;
+        self.watches.take_notes(|resource, mask, entry| {
+            // Read off the mask before the slot's watch: the `IN_IGNORED` that follows a delete-self
+            // or an unmount took the watch from its slot as a read took it.
             let event = match normalize::gone(mask) {
                 Some(departure) => Some(FsEvent::Gone(departure)),
                 None => {
-                    let entry = self.watches.get_mut(r);
                     debug_assert!(
                         entry.is_some(),
-                        "an inotify record for {r:?}, which holds no watch"
+                        "an inotify record for {resource:?}, which holds no watch"
                     );
                     entry.and_then(|entry| entry.event(mask))
                 }
             };
-            if let Some(event) = event {
-                out.push(WatcherEvent::Fs { resource: r, event });
-            }
-        }
-        if overflowed {
+            out.extend(event.map(|event| WatcherEvent::Fs { resource, event }));
+        });
+        if mem::take(&mut self.overflowed) {
             out.push(WatcherEvent::Overflow { scope: OverflowScope::Global });
         }
         let total = out.len() - before;
         if total > 0 {
             tracing::trace!(total, "inotify drain complete");
         }
-        Ok(read)
+        Ok(mem::take(&mut self.read))
     }
 }
 
 impl InotifyEntry {
-    /// What the records a drain read for this watch, carrying `mask` between them, say of its inode,
-    /// where none is its unmount or its delete-self. A file is looked at by its name: the drain's
-    /// one stat of it, and the test of the name. A move-self is the inode's departure where the look
-    /// does not find it there, a look that fails keeping the record's word; where the name still
-    /// holds it, another of its names was moved, and the record is a link note. An attribute record
-    /// is the file's departure where the look finds another object at its name, or none — the record
-    /// a name unlinked while another link or a holder keeps the inode raises alone. A file whose
-    /// name holds it no more, and that drew neither, left it before and is still written: its records
-    /// are judged as though everything moved. A directory is looked at only at a move-self.
+    /// What the records read for this watch since the last drain, carrying `mask` between them, say
+    /// of its inode, where none is its unmount or its delete-self. A file is looked at by its name:
+    /// the drain's one stat of it, and the test of the name. A move-self is the inode's departure
+    /// where the look does not find it there, a look that fails keeping the record's word; where
+    /// the name still holds it, another of its names was moved, and the record is a link note. An
+    /// attribute record is the file's departure where the look finds another object at its name, or
+    /// none — the record a name unlinked while another link or a holder keeps the inode raises alone.
+    /// A file whose name holds it no more, and that drew neither, left it before and is still
+    /// written: its records are judged as though everything moved. A directory is looked at only at
+    /// a move-self.
     fn event(&mut self, mask: u32) -> Option<FsEvent> {
         let moved = mask & IN_MOVE_SELF != 0;
         let said = normalize::said(mask);
