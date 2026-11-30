@@ -59,28 +59,25 @@ use std::sync::Arc;
 /// total over exactly those three shapes. The response handler matches this directly.
 ///
 /// Computed by [`Engine::profile_probe_gate`] from the Profile's *current* state alongside the gated
-/// correlation, so it is the minimal non-derivable read. It is [`Copy`] and is captured *before*
-/// the slot is disarmed: disarm empties the slot but leaves the carrier's variant intact, so a route
-/// captured first stays valid through dispatch.
+/// correlation, in the one resolution the response makes of it. It is [`Copy`] and is captured
+/// *before* the slot is disarmed: disarm empties the slot but leaves the carrier's variant intact,
+/// so a route captured first stays valid through dispatch.
 ///
-/// `Verifying` carries `(intent, forced)` because those drive the per-intent fan-out and are not
-/// recoverable from the state variant alone. `Rebasing` carries `forced` — the post-fire mirror of
-/// `Verifying`'s — projected from [`specter_core::CeilingState::Reached`] at gate time, so the
-/// post-fire dispatch has the same fold input the pre-fire dispatch does without re-reading state
-/// past the gate. `Descent` needs no payload — the owner the handler already holds is the whole
+/// A proof route carries `target`, the walk's root and where its answer is committed: the `Verifying`
+/// phase's, or the anchor a rebase always walks. `Verifying` also carries `(intent, forced)`, read
+/// off the burst for the per-intent fan-out; `Rebasing` carries `forced` projected from
+/// [`specter_core::CeilingState::Reached`], so the post-fire dispatch folds the same input the
+/// pre-fire one does. `Descent` needs no payload — the owner the handler already holds is the whole
 /// routing decision.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProfileProbeRoute {
     /// Pending-path descent (Profile `Pending`). The handler routes on the owner it already holds;
     /// the outcome variant selects advance / rewind / fail.
     Descent,
-    /// Profile pre-fire stability probe. `intent` / `forced` are read off the `PreFireBurst` for
-    /// the per-intent dispatch fan-out.
-    Verifying { intent: BurstIntent, forced: bool },
-    /// Profile post-fire rebase probe. `forced` projects the post-fire
-    /// [`specter_core::CeilingState::Reached`] latch — the mirror of [`Self::Verifying`]'s pre-fire
-    /// `forced` bit — so the post-fire dispatch folds the same `forced` input symmetrically.
-    Rebasing { forced: bool },
+    /// Profile pre-fire stability probe.
+    Verifying { intent: BurstIntent, forced: bool, target: ResourceId },
+    /// Profile post-fire rebase probe.
+    Rebasing { forced: bool, target: ResourceId },
 }
 
 /// Engine-side proof-route payload. A `Verifying` / `Rebasing` probe — a `Subtree` / `AnchorFile`
@@ -259,19 +256,22 @@ impl Engine {
     pub(crate) fn profile_probe_gate(
         &self, profile_id: ProfileId,
     ) -> Option<(ProbeCorrelation, ProfileProbeRoute)> {
-        let state = self.profiles.get(profile_id)?.state();
-        let correlation = state.probe_correlation()?;
-        let route = match state {
+        let p = self.profiles.get(profile_id)?;
+        let correlation = p.state().probe_correlation()?;
+        let route = match p.state() {
             ProfileState::Pending(_) => Some(ProfileProbeRoute::Descent),
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
-                PreFirePhase::Verifying { .. } => {
-                    Some(ProfileProbeRoute::Verifying { intent: pre.intent, forced: pre.forced })
-                }
+                PreFirePhase::Verifying { target, .. } => Some(ProfileProbeRoute::Verifying {
+                    intent: pre.intent,
+                    forced: pre.forced,
+                    target: *target,
+                }),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
                 PostFirePhase::Rebasing(_) => Some(ProfileProbeRoute::Rebasing {
                     forced: matches!(post.ceiling, CeilingState::Reached),
+                    target: p.resource(),
                 }),
                 PostFirePhase::Awaiting { .. } | PostFirePhase::Settling { .. } => None,
             },

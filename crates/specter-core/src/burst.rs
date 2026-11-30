@@ -370,14 +370,14 @@ pub enum PreFirePhase {
     /// };
     /// ```
     Verifying { slot: ProbeSlot, target: ResourceId },
-    /// Self-stable; descendants pending. The stable snapshot lives on `Profile.current` —
-    /// `fire_or_seal` commits `current` to the stable response immediately before classification,
-    /// so the tree-reconcile / Watch side keeps a faithful baseline. The reconfirm probe (Draining
-    /// → Verifying, fired by the `finish_burst_to_idle` sweep once no covered descendant is still
-    /// in an Active Standard burst) folds its verdict through [`quiescence_verdict`] over the fresh
-    /// `(authority, forced)` pair — never against `Profile.current` — so the verdict does not depend
-    /// on the splice-mutated snapshot. Holding a duplicate `TreeSnapshot` on the variant would only
-    /// invite drift between the two references.
+    /// Self-stable; descendants pending. The stable snapshot lives on `Profile.current`, where the
+    /// concluding answer was committed when it arrived, so the tree-reconcile / Watch side keeps a
+    /// faithful baseline. The reconfirm probe (Draining → Verifying, fired by the
+    /// `finish_burst_to_idle` sweep once no covered descendant is still in an Active Standard burst)
+    /// folds its verdict through [`quiescence_verdict`] over the fresh `(authority, forced)` pair —
+    /// never against `Profile.current` — so the verdict does not depend on the splice-mutated
+    /// snapshot. Holding a duplicate `TreeSnapshot` on the variant would only invite drift between
+    /// the two references.
     Draining,
 }
 

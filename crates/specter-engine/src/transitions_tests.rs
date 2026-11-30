@@ -19,7 +19,7 @@
 use crate::Engine;
 use compact_str::CompactString;
 use specter_core::program::SpawnBody;
-use specter_core::testkit::{MockSensor, single_exec_program};
+use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, BurstFinish, BurstIntent,
     CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
@@ -1240,6 +1240,51 @@ fn hash_channel_carrier_survives_pre_fire_swaps_to_stable_resample() {
         ),
         "the fire transitions the burst into the post-fire tail",
     );
+}
+
+/// A walk that read all it was sent for is committed when it answers, before it is judged: the first
+/// sample of a structure-only burst concludes nothing, yet it is the view, and the directory it shows
+/// is watched. A walk that could not read what it was sent for changes nothing.
+#[test]
+fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
+    let mut e = Engine::new();
+    let anchor = e.tree.ensure_root("anchor", ResourceRole::User);
+    e.tree.set_kind(anchor, ResourceKind::Dir);
+    let t0 = Instant::now();
+    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, anchor, t0);
+    complete_seed_burst(&mut e, pid);
+    let _ = e.step(
+        Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t0,
+    );
+
+    let respond = |e: &mut Engine, at: Instant, snapshot, authority| {
+        crate::testkit::drain_due(e, at);
+        let correlation = e.pending_probe_for(pid).expect("the settle's walk is in flight");
+        let outcome = ProbeOutcome::SubtreeProven { snapshot, authority };
+        e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+    };
+
+    let read = dir_snap_nested(&[("d", covered_at(2, &[]))]);
+    let t1 = t0 + SETTLE * 2;
+    let out = respond(&mut e, t1, Arc::clone(&read), ProofAuthority::Authoritative);
+    assert!(out.effects().is_empty(), "a first sample concludes nothing");
+    assert_eq!(current_hash(&e, pid), Some(read.dir_hash()), "the answer is the view");
+    let d = e.tree.lookup(Some(anchor), "d").expect("the commit makes the directory's slot");
+    assert!(
+        out.watch_ops
+            .iter()
+            .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == d)),
+        "the directory the answer shows is watched from it; got {:?}",
+        out.watch_ops,
+    );
+
+    let unread = dir_snap_nested(&[("d", covered_at(2, &[])), ("late", covered_at(3, &[]))]);
+    let denied = Arc::from(std::path::Path::new("anchor/d"));
+    let out =
+        respond(&mut e, t1 + SETTLE * 2, unread, ProofAuthority::certify(BTreeSet::from([denied])));
+    assert!(out.watch_ops.is_empty(), "an unread answer asks for no watch: {:?}", out.watch_ops);
+    assert_eq!(current_hash(&e, pid), Some(read.dir_hash()), "an unread answer is not the view");
 }
 
 /// Field-discipline pin for `finalize_anchor_lost`: an anchor terminal event during Verifying cancels
@@ -4623,11 +4668,9 @@ fn rebase_authoritative_commits_baseline_and_finishes() {
     );
 }
 
-/// A `Retry` rebase response — produced by the walker refusing on some chain with `terminal: false`,
-/// or by the hash channel disagreeing at this sample — loops back through `transition_to_settling`:
-/// an unread region must never poison `current` — **no** `apply_snapshot` — and the carrier prior
-/// is withheld. The loop settle-spaces for another sample. The test exercises the walker-refusal
-/// origin; the channel disagreement origin folds identically.
+/// A rebase whose walker could not read a directory it had cause to folds to `Retry` and loops back
+/// through `transition_to_settling`, a settle-spaced sample later: its answer is never committed —
+/// an unread region must not poison `current` — and the baseline stays.
 #[test]
 fn rebase_retry_does_not_poison_current() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -4663,7 +4706,7 @@ fn rebase_retry_does_not_poison_current() {
     assert_eq!(
         current_hash(&e, pid),
         current_before,
-        "Retry must NOT apply_snapshot — an unread region cannot poison current",
+        "an unread answer is not committed — an unread region cannot poison current",
     );
     assert_eq!(baseline_hash(&e, pid), baseline_before, "Retry never rebases the baseline");
 }
@@ -5756,7 +5799,7 @@ fn enter_active_mode(
 
 #[test]
 fn dispatch_rebase_ok_consumes_survival_witness() {
-    let (mut e, pid, _sid, _anchor, now) = engine_with_attached_sub();
+    let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
     // Drain the attach-time Seed-Verifying probe before the manual `transition_state` clobber below
     // drops that armed state.
     let _ = e.cancel_all_in_flight_probes();
@@ -5790,16 +5833,11 @@ fn dispatch_rebase_ok_consumes_survival_witness() {
         "test setup: rebased snapshot must differ from the witness",
     );
     // An `Stable(StableReason::Natural)` rebase verdict is the consume-the-witness arm:
-    // apply_snapshot + rebase_baseline + finish. (The looping / ceiling-terminal arms are exercised
-    // by the rebase-loop tests.)
+    // rebase_baseline + finish, over the answer committed at its arrival. (The looping /
+    // ceiling-terminal arms are exercised by the rebase-loop tests.)
     let mut out = StepOutput::default();
-    e.dispatch_rebase_ok(
-        pid,
-        TreeSnapshot::Dir(rebased),
-        QuiescenceVerdict::Stable(StableReason::Natural),
-        now,
-        &mut out,
-    );
+    e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
+    e.dispatch_rebase_ok(pid, QuiescenceVerdict::Stable(StableReason::Natural), now, &mut out);
 
     let p = e.profiles.get(pid).expect("Profile lives");
     assert!(p.baseline().is_some(), "rebase settled the grafted current as the new baseline");
@@ -5839,10 +5877,10 @@ fn dispatch_quiescence_ok_stable_forced_emits_diagnostic_only_when_disagreed() {
 
         let snap = dir_tree_snap(vec![("a", EntryKind::File, 1)]);
         let mut out = StepOutput::default();
+        e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
+            .expect("the view takes the answer");
         e.dispatch_quiescence_ok(
             pid,
-            anchor,
-            TreeSnapshot::Dir(snap),
             QuiescenceVerdict::Stable(StableReason::Forced { hash_channel_disagreed: disagreed }),
             BurstIntent::Standard,
             now,
@@ -5874,8 +5912,7 @@ fn dispatch_quiescence_ok_stable_forced_emits_diagnostic_only_when_disagreed() {
 
 /// `dispatch_quiescence_ok` contract — pre-fire `Abandon` arm. The bounded ceiling already fired
 /// and the walker still refused on `first_unread`; the dispatch must emit exactly one
-/// [`Diagnostic::QuiescenceCeilingUnreadable`] carrying the unread path, finish the burst to Idle,
-/// and **not** commit (an unread region must never become the dedup / Seed baseline).
+/// [`Diagnostic::QuiescenceCeilingUnreadable`] carrying the unread path and finish the burst to Idle.
 #[test]
 fn dispatch_quiescence_ok_abandon_emits_unreadable_and_finishes() {
     let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
@@ -5893,12 +5930,9 @@ fn dispatch_quiescence_ok_abandon_emits_unreadable_and_finishes() {
     }
 
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/sealed"));
-    let snap = dir_tree_snap(vec![]);
     let mut out = StepOutput::default();
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(snap),
         QuiescenceVerdict::Abandon { first_unread: Arc::clone(&unread) },
         BurstIntent::Standard,
         now,
@@ -5938,7 +5972,7 @@ fn dispatch_quiescence_ok_abandon_emits_unreadable_and_finishes() {
 #[test]
 fn dispatch_rebase_ok_stable_forced_emits_exactly_one_ceiling_diagnostic() {
     for disagreed in [false, true] {
-        let (mut e, pid, _sid, _anchor, now) = engine_with_attached_sub();
+        let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
         let _ = e.cancel_all_in_flight_probes();
 
         let baseline = dir_tree_snap(vec![("seed", EntryKind::File, 1)]);
@@ -5958,9 +5992,10 @@ fn dispatch_rebase_ok_stable_forced_emits_exactly_one_ceiling_diagnostic() {
         let snap = dir_tree_snap(vec![("seed", EntryKind::File, 7)]);
         let snap_hash = snap.dir_hash();
         let mut out = StepOutput::default();
+        e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
+            .expect("the view takes the answer");
         e.dispatch_rebase_ok(
             pid,
-            TreeSnapshot::Dir(snap),
             QuiescenceVerdict::Stable(StableReason::Forced { hash_channel_disagreed: disagreed }),
             now,
             &mut out,
@@ -6024,10 +6059,9 @@ fn seed_recovery_seal_consumes_survival_witness() {
         "test setup: rebased snapshot must differ from the witness",
     );
     let mut out = StepOutput::default();
+    e.commit(pid, anchor, TreeSnapshot::Dir(rebased), &mut out).expect("the view takes the answer");
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(rebased),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
         now,
@@ -6080,10 +6114,10 @@ fn seed_recovery_fire_consumes_survival_witness_eagerly() {
         "test setup: post-graft current must differ from the witness to drift",
     );
     let mut out = StepOutput::default();
+    e.commit(pid, anchor, TreeSnapshot::Dir(regrafted), &mut out)
+        .expect("the view takes the answer");
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(regrafted),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
         now,
@@ -6170,10 +6204,10 @@ fn per_file_drift_dropped_on_recovery_emits_once_on_real_drift() {
         "test setup: recovered tree must differ from the pre-loss witness to drift",
     );
     let mut out = StepOutput::default();
+    e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
+        .expect("the view takes the answer");
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(recovered),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
         now,
@@ -6226,10 +6260,10 @@ fn per_file_drift_dropped_on_recovery_silent_on_byte_identical_recovery() {
         "test setup: recovered tree must be byte-identical to the witness",
     );
     let mut out = StepOutput::default();
+    e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
+        .expect("the view takes the answer");
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(recovered),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
         now,
@@ -6284,10 +6318,10 @@ fn per_file_drift_dropped_on_recovery_gated_by_per_stable_file_scope() {
         "test setup: recovered tree must differ from the witness (real drift)",
     );
     let mut out = StepOutput::default();
+    e.commit(pid, anchor, TreeSnapshot::Dir(recovered), &mut out)
+        .expect("the view takes the answer");
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(recovered),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
         now,
@@ -6513,10 +6547,10 @@ fn fire_history_is_per_sub_detach_drops_it_no_purge() {
     // proof that a detached Sub cannot be re-fired and that no purge is required to achieve it.
     let regrafted = dir_tree_snap(vec![]);
     let mut out = StepOutput::default();
+    e.commit(pid, anchor, TreeSnapshot::Dir(regrafted), &mut out)
+        .expect("the view takes the answer");
     e.dispatch_quiescence_ok(
         pid,
-        anchor,
-        TreeSnapshot::Dir(regrafted),
         QuiescenceVerdict::Stable(StableReason::Natural),
         BurstIntent::Seed,
         now,

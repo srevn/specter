@@ -339,7 +339,7 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
 /// Drive a fresh Seed to the `QuiescenceVerdict::Abandon` ceiling terminal so the Profile ends Idle
 /// with NO baseline (no FsEvents, expire the BurstDeadline so `forced=true`, answer the verify with
 /// a `ProofAuthority::Undischarged` authority — the fold projects this to `QuiescenceVerdict::Abandon
-/// { first_unread }`, and the dispatch runs `finish_burst_to_idle` WITHOUT `apply_snapshot` /
+/// { first_unread }`, and the dispatch runs `finish_burst_to_idle` with no commit and no
 /// `rebase_baseline`). Then inject a *single* `FsEvent` (Idle + `!baseline_is_some()` ⇒
 /// `start_seed_burst`) and drive a clean Seed proof to `Stable`. Asserts exactly one Effect — this
 /// pins the constructor-symmetry contract specifically: a fresh Seed re-opened by a single event
@@ -370,7 +370,7 @@ fn fresh_seed_after_forced_ceiling_single_event_fires_one() {
     );
     let corr = e.pending_probe_for(pid).expect("forced Seed verify probe still in flight");
     // `ProofAuthority::Undischarged` + forced ⇒ the fold projects to `QuiescenceVerdict::Abandon`
-    // (the ceiling terminal): finish to Idle, NO apply_snapshot, NO rebase_baseline.
+    // (the ceiling terminal): finish to Idle, NO commit, NO rebase_baseline.
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/unreadable"));
     let ceil_out = e.step(
         Input::ProbeResponse(ProbeResponse {

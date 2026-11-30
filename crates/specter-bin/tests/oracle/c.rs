@@ -318,12 +318,13 @@ fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
         );
 }
 
-/// The run makes `out/o1`; `d/` is unreadable from exit + 100 to exit + 6000, past the deadline.
+/// The run makes `out/o1`; `d/` is unreadable from fire + 100, before the exit's first read, to
+/// exit + 6000, past the deadline: no read after the exit is whole, so `out/` never enters the view.
 fn unreadable_after_the_exit() -> Scenario {
     primed(on(Watch::at("w").events(STRUCTURE).max_settle(4000)).with(Op::mkdir("w/d")))
         .at(At::fire(1, 50), Op::mkdir("w/out"))
         .at(At::fire(1, 60), Op::write("w/out/o1", 1))
-        .at(At::exit(1, 100), Op::chmod("w/d", 0o000))
+        .at(At::fire(1, 100), Op::chmod("w/d", 0o000))
         .at(At::exit(1, 6000), Op::chmod("w/d", 0o755))
         .at(At::exit(1, 7000), Op::write("w/out/late.txt", 1))
 }

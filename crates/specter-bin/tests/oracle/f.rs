@@ -146,14 +146,15 @@ fn f11_an_entry_made_just_after_the_forced_walks_read() {
     );
 }
 
-/// `d/` is unreadable from 2500 to 6000, past the deadline at 5000.
+/// `d/` is unreadable from 1500 to 6000, past the deadline at 5000: no read of the burst is whole,
+/// so `nd/` never enters the view.
 #[test]
 fn f12_a_forced_walk_the_walker_is_denied_structure_only() {
     on(Watch::at("w").events(STRUCTURE).max_settle(4000))
         .with(Op::mkdir("w/d"))
         .with(Op::write("w/d/f", 1))
         .at(1000, Op::mkdir("w/nd"))
-        .at(2500, Op::chmod("w/d", 0o000))
+        .at(1500, Op::chmod("w/d", 0o000))
         .at(6000, Op::chmod("w/d", 0o755))
         .at(7000, Op::write("w/nd/inner.txt", 1))
         .until(12_000)

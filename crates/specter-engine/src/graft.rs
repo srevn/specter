@@ -174,15 +174,16 @@ fn claim_departed(profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out:
 /// hash ([`splice`]); bring the claims under `target` to the view — the entries it dropped release
 /// theirs ([`release_deleted`]), those it added claim theirs as it lists them ([`claim_created`]),
 /// and those it still shows that the Tree holds departed ask again ([`claim_departed`]); and install
-/// the view ([`specter_core::Profile::install_dir_current`]). A splice that cannot reach `target`
-/// changes nothing.
+/// the view ([`specter_core::Profile::install_dir_current`]).
+///
+/// Returns the diff it applied, its entries read at `target`; `None` where the splice could not reach
+/// `target`, which changes nothing.
+#[must_use]
 pub(crate) fn graft(
     profile_id: ProfileId, target: ResourceId, answer: &Arc<DirSnapshot>, tree: &mut Tree,
     profiles: &mut ProfileMap, out: &mut StepOutput,
-) {
-    let Some(profile) = profiles.get(profile_id) else {
-        return;
-    };
+) -> Option<Diff> {
+    let profile = profiles.get(profile_id)?;
     let (anchor, prior) = (profile.resource(), profile.current_dir());
 
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
@@ -199,7 +200,7 @@ pub(crate) fn graft(
                 target,
                 cause,
             });
-            return;
+            return None;
         }
     };
     // Releases before claims: a name whose kind changed is a delete and a create of one segment,
@@ -209,9 +210,8 @@ pub(crate) fn graft(
     release_deleted(&diff, profile_id, target, tree, out);
     claim_created(&diff, profile, profile_id, target, answer, tree, out);
     claim_departed(profile_id, target, tree, out);
-    if let Some(p) = profiles.get_mut(profile_id) {
-        p.install_dir_current(view);
-    }
+    profiles.get_mut(profile_id)?.install_dir_current(view);
+    Some(diff)
 }
 
 #[cfg(test)]
@@ -564,7 +564,8 @@ mod tests {
         assert_eq!(prior, Some(response.dir_hash()));
 
         let mut out = StepOutput::default();
-        graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
+        graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+            .expect("the splice reaches the root");
         assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
         let current = profiles.get(pid).and_then(Profile::current_dir).expect("the view");
         assert!(Arc::ptr_eq(current, &response), "the answer is the view, its stamps with it");
@@ -572,12 +573,13 @@ mod tests {
 
     #[test]
     fn graft_writes_current_at_target() {
-        // No prior subtree at target ⇒ graft splices wholesale.
+        // No prior subtree at target ⇒ graft splices wholesale, and every entry it applied is new.
         let (mut tree, mut profiles, root, pid) = anchor(false);
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
 
         let mut out = StepOutput::default();
-        graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
+        let applied = graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
+        assert_eq!(applied, Some(Diff::all_created(&response)));
         let p = profiles.get(pid).unwrap();
         assert!(p.current().is_some());
         let current = p.current().unwrap();
@@ -595,7 +597,8 @@ mod tests {
         let (mut tree, mut profiles, root, pid) = anchor(true);
         let mut graft_response = |response| {
             let mut out = StepOutput::default();
-            graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
+            graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+                .expect("the splice reaches the root");
             out
         };
         let first = graft_response(dir_snap(100, vec![("f", leaf(EntryKind::File, 1))]));
@@ -652,8 +655,10 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        graft(structure, root, &answer(), &mut tree, &mut profiles, &mut out);
-        graft(content, other, &answer(), &mut tree, &mut profiles, &mut out);
+        for (pid, root) in [(structure, root), (content, other)] {
+            graft(pid, root, &answer(), &mut tree, &mut profiles, &mut out)
+                .expect("the splice reaches the root");
+        }
         let watched: Vec<_> = out
             .watch_ops
             .iter()
@@ -705,7 +710,8 @@ mod tests {
             ],
         );
         let mut seeded = StepOutput::default();
-        graft(pid, root, &view, &mut tree, &mut profiles, &mut seeded);
+        graft(pid, root, &view, &mut tree, &mut profiles, &mut seeded)
+            .expect("the splice reaches the root");
         let slot = |rel| lookup_descendant(&tree, root, rel).expect("a slot the view holds");
         let [target, below, refused, theirs, elsewhere] =
             ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
@@ -718,7 +724,8 @@ mod tests {
         tree.refuse(refused);
 
         let mut out = StepOutput::default();
-        graft(pid, target, &listing(), &mut tree, &mut profiles, &mut out);
+        graft(pid, target, &listing(), &mut tree, &mut profiles, &mut out)
+            .expect("the splice reaches the target");
         let watched: Vec<_> = out
             .watch_ops
             .iter()
@@ -745,9 +752,9 @@ mod tests {
         // "a"). A probe response arrives for target `b`. Splice navigates the tree chain anchor→a→b
         // successfully but cannot navigate the *snapshot*'s coverage path —
         // `prior.lookup_covered_dir("a")` returns `None` because "a" is `Uncovered`, not `Covered`
-        // — so splice returns CrossedUncovered. Graft must emit Diagnostic::SpliceCrossedUncovered
-        // AND keep the prior `current` unchanged so the anchor-rooted invariant on `Profile.current`
-        // is preserved.
+        // — so splice returns CrossedUncovered. Graft must emit Diagnostic::SpliceCrossedUncovered,
+        // apply no diff, AND keep the prior `current` unchanged so the anchor-rooted invariant on
+        // `Profile.current` is preserved.
         let (mut tree, mut profiles, root, pid) = anchor(false);
         let a_id = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         tree.set_kind(a_id, ResourceKind::Dir);
@@ -760,7 +767,8 @@ mod tests {
         let response = dir_snap(200, vec![]);
 
         let mut out = StepOutput::default();
-        graft(pid, b_id, &response, &mut tree, &mut profiles, &mut out);
+        let applied = graft(pid, b_id, &response, &mut tree, &mut profiles, &mut out);
+        assert_eq!(applied, None, "a splice that cannot reach its target applies nothing");
 
         let has_diag = out.diagnostics.iter().any(|d| {
             matches!(
@@ -857,7 +865,8 @@ mod tests {
         );
 
         let mut out = StepOutput::default();
-        graft(pid, root, &response, &mut tree, &mut profiles, &mut out);
+        graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+            .expect("the splice reaches the root");
 
         // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.lookup(root, "foo")`
         //    should now resolve to a NEW slot with a different id (generation increment).

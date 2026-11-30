@@ -565,10 +565,10 @@ impl Engine {
     /// burst the component-LCA of the preserved `dirty` captured paths + `ProofObligation::Chains`
     /// over those paths (the walker must freshly re-observe the dirty chains, refusing mtime-skip);
     /// a Seed or events-incomplete Standard burst the anchor + `ProofObligation::WholeSubtree` (every
-    /// frame re-read, no skip). This path does **not** `apply_snapshot` — an unread region must never
-    /// become `Profile.current` (the dedup / Seed baseline). The next verify either certifies
-    /// authoritatively (fire-or-pin) or remains undischarged (re-enter this helper) until the
-    /// `BurstDeadline` surfaces the terminal.
+    /// frame re-read, no skip). This path commits nothing: an answer that read all it was sent for
+    /// was committed when it arrived, and an unread region never becomes `Profile.current` (the dedup
+    /// / Seed baseline). The next verify either certifies authoritatively (fire-or-pin) or remains
+    /// undischarged (re-enter this helper) until the `BurstDeadline` surfaces the terminal.
     ///
     /// **Reachability.** This helper runs *only* on the non-terminal retry arms above; an `FsEvent`
     /// arriving during the verify routes through `event_drives_batching`, which Cancels and disarms
@@ -751,9 +751,9 @@ impl Engine {
     /// `has_active_standard_descendant` query has gone false (no covered descendant remains in an
     /// Active Standard burst).
     ///
-    /// `Draining` is a unit variant: the stable snapshot lives on `Profile.current` (committed by
-    /// `fire_or_seal`'s `apply_snapshot` immediately before classification), so no
-    /// `Arc<TreeSnapshot>` is duplicated on the phase variant.
+    /// `Draining` is a unit variant: the stable snapshot lives on `Profile.current`, where the
+    /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
+    /// the phase variant.
     ///
     /// The sole caller (`gated_fire`, on the deferred fire branch) is reached only from the Verifying
     /// probe response (slot disarmed before dispatch), so the prior phase is always `Verifying`.

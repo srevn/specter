@@ -64,11 +64,9 @@ fn it_ef_1_default_subtree_root_emits_per_file_watch_on_leaves() {
         "default subtree-root mask (STRUCTURE|CONTENT) sets has_per_file_fds",
     );
 
-    // The Seed probe fires one settle window after attach, not at attach. Drive the first Seed probe
-    // with one File child. graft runs against prior=None ⇒ `Diff::all_created` pure-create path.
-    // The first sample is `Retry` by construction (no prior certified hash) so it does not pin, but
-    // `apply_snapshot` still grafts: with has_per_file_fds=true the File child gets a Watch op on
-    // this very (first) response.
+    // Answer the cold Seed's walk with one File child. The commit grafts against prior=None ⇒
+    // `Diff::all_created` pure-create path: with has_per_file_fds=true the File child gets a Watch
+    // op on this very (first) response.
     let (corr, at) = assert_seed_verifying(&mut e, pid, t0);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = e.step(
@@ -1399,8 +1397,8 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
 #[test]
 fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // dispatch_rebase_vanished: post-fire rebase probe returns Vanished. `Profile.current` was
-    // populated by the pre-fire `dispatch_quiescence_ok` `StandardFire` graft (`apply_snapshot`)
-    // and contains the covered descendants. The rebase-failure path must release them too.
+    // populated by the commit of the pre-fire answer that fired, and contains the covered
+    // descendants. The rebase-failure path must release them too.
     //
     // Lifecycle: Idle → content change at root → Active(Verifying) → ProbeResponse::Ok (stable, same
     // snapshot) → emit_effects (one Effect for the SubtreeRoot Sub) → Active(Awaiting) →

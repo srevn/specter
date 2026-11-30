@@ -61,7 +61,7 @@ pub use scan_config::{
 pub use snapshot::EntryKind;
 pub use snapshot::tree::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryStat, LeafEntry, PriorDir, SpliceResult,
-    Stamp, TreeSnapshot, diff_dir_pair, diff_tree, splice, subtree_at_dir,
+    Stamp, TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, splice, subtree_at_dir,
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintEntry, MintNarration, MintSpec, MintState, Reaction,

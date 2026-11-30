@@ -1821,6 +1821,16 @@ impl Profile {
         }
     }
 
+    /// Borrow the live File `current` leaf — the [`Self::current_dir`] of a file anchor. `None` for
+    /// Dir-kinded, Unclassified, or current-absent anchors.
+    #[must_use]
+    pub const fn current_file(&self) -> Option<&crate::snapshot::tree::LeafEntry> {
+        match &self.anchor {
+            AnchorClassification::File { current: Some(leaf), .. } => Some(leaf),
+            _ => None,
+        }
+    }
+
     /// Borrow the settled Dir baseline's `Arc` directly — symmetric with [`Self::current_dir`] for
     /// the settled `Snapshot`. `None` unless the anchor is `Dir` in active mode.
     #[must_use]
@@ -1891,7 +1901,7 @@ impl Profile {
     /// witness) and its `Unclassified` arm (recovery has not completed) would each mis-answer it.
     ///
     /// `Unclassified ⇒ None` is correct on both counts above and, at the sole consumer — a Seed-Ok
-    /// past `apply_snapshot`, which has classified the anchor — unreachable.
+    /// past its commit, which has classified the anchor — unreachable.
     #[must_use]
     pub const fn survival_witness(&self) -> Option<u128> {
         match &self.anchor {

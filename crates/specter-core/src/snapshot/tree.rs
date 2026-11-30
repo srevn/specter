@@ -1064,7 +1064,7 @@ pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
 /// [`Diff`] over two parallel [`TreeSnapshot`] trees.
 ///
 /// Anchor-shape-dispatching surface: matches the [`TreeSnapshot`] variant pair to [`diff_dir_pair`]
-/// (Dir/Dir) or the private File/File walker. The production consumer is the engine's `emit_effects`
+/// (Dir/Dir) or [`diff_leaf`] (File/File). The production consumer is the engine's `emit_effects`
 /// (diffs owned `baseline()` / `current()` [`TreeSnapshot`]s on the driver thread); test fixtures
 /// also use it to diff over both anchor shapes. The typed Dir/Dir hot path
 /// (`specter_engine::graft::graft`) calls [`diff_dir_pair`] directly to skip the variant match.
@@ -1073,11 +1073,7 @@ pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
 pub fn diff_tree(baseline: &TreeSnapshot, current: &TreeSnapshot) -> Diff {
     match (baseline, current) {
         (TreeSnapshot::Dir(b), TreeSnapshot::Dir(c)) => diff_dir_pair(b, c),
-        (TreeSnapshot::File(b), TreeSnapshot::File(c)) => {
-            let mut out = Diff::default();
-            diff_file_pair(b, c, &mut out);
-            out
-        }
+        (TreeSnapshot::File(b), TreeSnapshot::File(c)) => diff_leaf(Some(b), c),
         // Kind mismatch (File vs Dir) at the anchor: structurally unreachable in v1 — Profile kind
         // is fixed at attach time and a kind change at the anchor surfaces as Vanished, not as a
         // diff. The empty Diff is the safe release behaviour; the debug_assert flags any future
@@ -1091,6 +1087,37 @@ pub fn diff_tree(baseline: &TreeSnapshot, current: &TreeSnapshot) -> Diff {
             Diff::default()
         }
     }
+}
+
+/// [`Diff`] of a file anchor's leaf `current` over `baseline`, the leaf it replaces: the leaf twin
+/// of [`diff_dir_pair`], and with no `baseline` of [`Diff::all_created`].
+///
+/// Each entry is at the anchor's own empty segment: `current` modified where it is the same object
+/// and moved, and `baseline` deleted and `current` created where the name holds another.
+#[must_use]
+pub fn diff_leaf(baseline: Option<&LeafEntry>, current: &LeafEntry) -> Diff {
+    let at_anchor = |leaf: &LeafEntry| EntryRef {
+        segment: CompactString::default(),
+        kind: leaf.kind(),
+        fs_id: leaf.fs_id,
+    };
+    let mut out = Diff::default();
+    match baseline {
+        Some(b) if b.fs_id == current.fs_id => {
+            if b.leaf_hash() != current.leaf_hash() {
+                out.modified.push(at_anchor(current));
+            }
+        }
+        // Kernel-identity change at the file Profile's anchor: same-segment kind/identity flip. Emit
+        // Deleted + Created (no Rename: a file Profile sees its anchor as one fact, not a moved
+        // name).
+        Some(b) => {
+            out.deleted.push(at_anchor(b));
+            out.created.push(at_anchor(current));
+        }
+        None => out.created.push(at_anchor(current)),
+    }
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -1402,32 +1429,6 @@ fn pair_renames(
     }
     for d in leftover_deleted {
         out.deleted.push(EntryRef { segment: d.rel, kind: d.kind, fs_id: d.fs_id });
-    }
-}
-
-fn diff_file_pair(b: &LeafEntry, c: &LeafEntry, out: &mut Diff) {
-    if b.fs_id == c.fs_id {
-        if b.leaf_hash() != c.leaf_hash() {
-            out.modified.push(EntryRef {
-                segment: CompactString::new(""),
-                kind: c.kind(),
-                fs_id: c.fs_id,
-            });
-        }
-    } else {
-        // Kernel-identity change at the file Profile's anchor: same-segment kind/identity flip. Emit
-        // Deleted + Created (no Rename: a file Profile sees its anchor as one fact, not a moved
-        // name).
-        out.deleted.push(EntryRef {
-            segment: CompactString::new(""),
-            kind: b.kind(),
-            fs_id: b.fs_id,
-        });
-        out.created.push(EntryRef {
-            segment: CompactString::new(""),
-            kind: c.kind(),
-            fs_id: c.fs_id,
-        });
     }
 }
 

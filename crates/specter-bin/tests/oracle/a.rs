@@ -100,7 +100,8 @@ fn a06_a_file_created_and_filled_structure_only() {
     );
 }
 
-/// A6, E13: ten bytes a file, from 1100.
+/// A6, E13: ten bytes a file, from 1100. `d/` is the view from the 2002 read, so each file made in
+/// it is heard: the window closes at 7900, and two agreeing reads follow.
 #[test]
 fn a06_a_directory_created_and_filled_structure_only() {
     w(STRUCTURE)
@@ -111,8 +112,8 @@ fn a06_a_directory_created_and_filled_structure_only() {
         .pins(
             "
             4 idle
-            8014 #1 held {d/{f00..f29=10}} diff c:[d,d/f00..d/f29]
-            9318 idle
+            8904 #1 held {d/{f00..f29=10}} diff c:[d,d/f00..d/f29]
+            10208 idle
             end: idle; view = disk; reference = disk
             ",
         );
