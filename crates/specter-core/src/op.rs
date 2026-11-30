@@ -402,11 +402,6 @@ impl WatchFailure {
     }
 }
 
-// `ProbeRequest::Subtree` carries baseline_subtree / obligation etc., so `Probe` dwarfs `Cancel`.
-// Boxing it would add an allocation per probe (every burst emits one `Probe`; `Cancel` is sparse)
-// for no gain: a `ProbeOp` lives in a `StepOutput::probe_ops` BTreeMap node, heap-allocated on insert
-// regardless of variant width — the size never rides an inline slot. Accept the delta explicitly.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ProbeOp {
     Probe { request: ProbeRequest },
@@ -438,12 +433,6 @@ impl ProbeOp {
 /// given up on), ends a plan parked between its steps with a `Failed` `EffectComplete`, and SIGTERMs
 /// the running child (if any), whose reap delivers its `EffectComplete` naturally. No run awaits
 /// those completions by then, so the engine narrates each as `EffectCompleteOutsideAwaiting`.
-///
-/// **Memory.** `Submit(Effect)` is the dominant variant width; the engine→actuator FIFO channel slot
-/// size is dictated by it. `Cancel { profile }` pays only the discriminant on top of an 8-byte
-/// `ProfileId`. Boxing `Submit` would add a heap allocation per emitted Effect for no gain — bursts
-/// emit Effects in batches; `Cancel` is sparse (gate-deadline only).
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum EffectOp {
     /// Engine emits an Effect for the actuator to coalesce + spawn.
