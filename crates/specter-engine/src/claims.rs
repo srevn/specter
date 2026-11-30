@@ -10,8 +10,8 @@
 //! 3. **Descent prefix.** `Profile.state = Pending(d)` ⇒ the Profile contributes
 //!    [`ContribKey::ProfileDescent`] at `d.current_prefix` with mask `STRUCTURE`.
 //! 4. **Covered descendants.** Claimed per slot as a graft's entries join the view, and released by
-//!    [`crate::reconcile::release_deleted`] as they leave it or at teardown
-//!    (`release_descendant_claim`); each contribution is keyed by [`ContribKey::ProfileDescendant`].
+//!    [`crate::graft::release_deleted`] as they leave it or at teardown (`release_descendant_claim`);
+//!    each contribution is keyed by [`ContribKey::ProfileDescendant`].
 //!
 //! A claim's flag and its contribution are written together, by one edge per direction. The anchor
 //! and watch-root parent claims install here, beside their releases, when the anchor goes live. The
@@ -22,7 +22,7 @@
 //! A release gives back the claim, never the slot. While the Profile lives its anchor's slot holds
 //! every ancestor, the parent and any descent prefix among them, and `reap_profile`'s reap of the
 //! anchor at detach cascades up through them; a covered descendant's slot goes with its entry
-//! ([`crate::reconcile::release_deleted`]).
+//! ([`crate::graft::release_deleted`]).
 //!
 //! The contribution map is the source of truth for refcounting; attribution is by key, not by
 //! registry walk, so a flag and its `claim_watch` / `release_watch` can be written in either order.
@@ -32,7 +32,7 @@
 //! to call from any site without first checking the claim.
 
 use crate::Engine;
-use crate::reconcile::release_deleted;
+use crate::graft::release_deleted;
 use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
 use specter_core::{
@@ -169,7 +169,7 @@ impl Engine {
     ///
     /// **Take-and-apply.** Atomically takes `Profile.current` (sets to `None`), synthesises a
     /// wholesale-deletion [`Diff`] over the taken snapshot via [`Diff::all_deleted`], and feeds it
-    /// to [`crate::reconcile::release_deleted`] (which releases each slot's
+    /// to [`crate::graft::release_deleted`] (which releases each slot's
     /// [`ContribKey::ProfileDescendant`] contribution by explicit key, then reaps any slot left with
     /// no remaining anchors).
     ///

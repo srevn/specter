@@ -28,7 +28,7 @@ use std::sync::Arc;
 /// across a flip is not reaped, and only this write takes its old kind away: a file's, once a symlink
 /// holds the name. The write is idempotent for the common (kind-stable) case.
 ///
-/// `pub(crate)` so every diff-entry-to-Resource resolution agrees with what reconcile produced.
+/// `pub(crate)` so every diff-entry-to-Resource resolution agrees with what graft produced.
 pub(crate) fn ensure_descendant(
     tree: &mut Tree, anchor: ResourceId, rel_path: &str, leaf_kind: EntryKind,
 ) -> Option<ResourceId> {
@@ -57,8 +57,8 @@ pub(crate) fn ensure_descendant(
 /// [`ensure_descendant`] — neither helper degrades to "return the anchor" for an empty relative
 /// path).
 ///
-/// `pub(crate)` so descendant-aware sites outside reconcile can resolve a relative path under an
-/// anchor without duplicating the component-walk.
+/// `pub(crate)` so descendant-aware sites outside graft can resolve a relative path under an anchor
+/// without duplicating the component-walk.
 ///
 /// **Empty-`rel_path` discipline.** `Diff` entry segments (`EntryRef.segment: CompactString`) are
 /// non-empty by walker construction in v1, but the type admits empty. Returning `Some(anchor)` on
@@ -78,7 +78,7 @@ pub(crate) fn lookup_descendant(
 }
 
 // ---------------------------------------------------------------------------
-// reconcile: the releases, the claims, and graft
+// the releases, the claims, and graft
 // ---------------------------------------------------------------------------
 
 /// The classes `profile`'s watch on `entry`, which `listing` holds, is asked with, where the entry
@@ -278,7 +278,7 @@ mod tests {
                 None,
             ),
         );
-        // The covered descendants reconciler reads `has_per_file_fds` off the Profile; `Profile::new`
+        // Claiming a covered descendant reads `has_per_file_fds` off the Profile; `Profile::new`
         // already derives it from the events mask, but this test still depends on the constructor's
         // contract — assert it inline so a future change shouts.
         debug_assert_eq!(profiles.get(pid).unwrap().has_per_file_fds(), per_file);

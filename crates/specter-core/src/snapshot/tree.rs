@@ -1037,7 +1037,7 @@ fn splice_dir(
 /// Cross-level rename detection: the per-level walk collects deltas keyed by `fs_id`; a
 /// `pair_renames` post-pass then pairs `Created` and `Deleted` across the whole walk into `Renamed`.
 ///
-/// This is the typed Dir/Dir surface — its production consumer is `specter_engine::reconcile::graft`
+/// This is the typed Dir/Dir surface — its production consumer is `specter_engine::graft::graft`
 /// (Dir prior + Dir response by construction: no variant dispatch, no wrapper-`Arc` clone). The
 /// [`TreeSnapshot`]-keyed [`diff_tree`] is the other production surface (anchor-shape dispatch,
 /// consumed by the engine's `emit_effects`); both are real paths, not test-only.
@@ -1067,7 +1067,7 @@ pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
 /// (Dir/Dir) or the private File/File walker. The production consumer is the engine's `emit_effects`
 /// (diffs owned `baseline()` / `current()` [`TreeSnapshot`]s on the driver thread); test fixtures
 /// also use it to diff over both anchor shapes. The typed Dir/Dir hot path
-/// (`specter_engine::reconcile::graft`) calls [`diff_dir_pair`] directly to skip the variant match.
+/// (`specter_engine::graft::graft`) calls [`diff_dir_pair`] directly to skip the variant match.
 /// Per-list ordering is [`diff_dir_pair`]'s — stable depth-first pre-order.
 #[must_use]
 pub fn diff_tree(baseline: &TreeSnapshot, current: &TreeSnapshot) -> Diff {
@@ -1291,9 +1291,8 @@ impl Diff {
     /// emits).
     ///
     /// Equivalent to `diff_tree(empty_dirsnapshot, snap)` without the empty `DirSnapshot` allocation.
-    /// Sole intended caller is `specter_engine::reconcile::graft`'s first-graft path
-    /// (`Profile.current == None` ⇒ every entry of the response is new from the engine's
-    /// perspective).
+    /// Sole intended caller is `specter_engine::graft::graft`'s first-graft path (`Profile.current ==
+    /// None` ⇒ every entry of the response is new from the engine's perspective).
     ///
     /// `modified` / `renamed` are empty by construction — there is no prior snapshot to pair entries
     /// against; see the module-level asymmetry rationale.

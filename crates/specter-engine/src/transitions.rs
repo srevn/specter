@@ -16,9 +16,9 @@
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
+use crate::graft::{ensure_descendant, graft, lookup_descendant};
 use crate::path::empty_path;
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
-use crate::reconcile::{ensure_descendant, graft, lookup_descendant};
 use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -594,8 +594,8 @@ impl Engine {
     /// for the "Dir → graft / File → inline write" dispatch shared by the three `dispatch_*_ok`
     /// helpers.
     ///
-    /// `TreeSnapshot::Dir` flows through [`crate::reconcile::graft`] (splice + reconcile + commit
-    /// via `Profile::install_dir_current`); `TreeSnapshot::File` writes inline through
+    /// `TreeSnapshot::Dir` flows through [`crate::graft::graft`] (the splice, the claims, and the
+    /// commit via `Profile::install_dir_current`); `TreeSnapshot::File` writes inline through
     /// [`specter_core::Profile::install_file_current`] (a Leaf has no descendants to materialise).
     ///
     /// **Kind agreement is a caller responsibility.** Production callers reach this helper only after

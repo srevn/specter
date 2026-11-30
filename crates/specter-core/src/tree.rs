@@ -264,10 +264,9 @@ impl Tree {
         }
     }
 
-    /// Set the probed kind on the slot. No-op for stale `id`. The engine calls this from
-    /// `reconcile::create_child`, `descent::dispatch`, and the entry-validate path inside reconcile
-    /// — every site that has just observed the inode and classified it. Mirrors the `Resource.kind`
-    /// field's `pub(crate)` visibility (see the rustdoc on [`crate::Resource`]).
+    /// Set the probed kind on the slot, from a read that has just observed its inode and classified
+    /// it. No-op for stale `id`. Mirrors the `Resource.kind` field's `pub(crate)` visibility (see
+    /// the rustdoc on [`crate::Resource`]).
     pub fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
         if let Some(r) = self.nodes.get_mut(id) {
             r.kind = kind;
