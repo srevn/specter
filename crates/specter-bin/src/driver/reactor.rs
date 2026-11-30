@@ -449,7 +449,8 @@ impl<W: FsWatcher> Reactor<W> {
     }
 
     /// When the watcher is due a drain its descriptor will not wake the poll for: `now` where it
-    /// owes an event of its own making, the pace's bound while its descriptor is out of the poll.
+    /// owes one ([`FsWatcher::owes`]: an event of its own making, or records a call of its read off
+    /// its queue), the pace's bound while its descriptor is out of the poll.
     /// [`Self::poll_and_drain`]'s caller bounds its poll by it.
     pub(super) fn watcher_due(&self, now: Instant) -> Option<Instant> {
         match self.watcher_wake {

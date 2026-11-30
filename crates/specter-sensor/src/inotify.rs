@@ -5,7 +5,8 @@
 //! - [`record`]: parser for the `inotify_event` record format.
 //! - [`translate`]: `(ClassSet, Kind) → mask`.
 //! - [`normalize`]: `(mask, kind) → FsEvent`.
-//! - [`watches`]: each slot's watch, and each watch descriptor's way back to its slot.
+//! - [`watches`]: each slot's watch, each watch descriptor's way back to its slot, and what each
+//!   watch's records said since a drain last took them.
 //! - [`watcher`]: state-bearing `FsWatcher` impl (engine-side).
 //! - [`config_watch`]: state-bearing `ConfigWatcher` impl (auto-reload).
 //!
