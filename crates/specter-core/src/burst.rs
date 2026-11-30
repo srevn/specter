@@ -2,8 +2,10 @@
 //! verdict a walk's answer folds to.
 
 use crate::ids::{CorrelationId, ResourceId, TimerId};
+use crate::input::FsEvent;
 use crate::op::ProofAuthority;
 use crate::probe::ProbeSlot;
+use crate::sub::ClassSet;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -47,6 +49,20 @@ pub enum Noted {
 }
 
 impl Noted {
+    /// What `event` at `path` says. A change that holds `structure` is a listing's, for a directory
+    /// registers no other class and a file never that one; any other change is a file's. So a slot
+    /// whose kind is not yet known is noted truly.
+    #[must_use]
+    pub const fn new(path: Arc<Path>, event: &FsEvent) -> Self {
+        match event {
+            FsEvent::Changed(classes) if classes.contains(ClassSet::STRUCTURE) => {
+                Self::Listing(path)
+            }
+            FsEvent::Changed(_) => Self::File(path),
+            FsEvent::Gone(_) => Self::Gone(path),
+        }
+    }
+
     /// The chain a walk reads afresh for what was said: the listing that moved, the file that
     /// changed, or the listing that held what left — its own name holds nothing to read.
     #[must_use]

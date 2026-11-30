@@ -16,9 +16,10 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, ChildEntry, ClassSet, ContribKey, Departure, DetachReason, Diagnostic, DirChild,
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
-    Input, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId,
-    ProfileState, ProofAuthority, ResourceId, ResourceKind, SpawnSpec, StepOutput, SubAttachAnchor,
-    SubId, SubtreeScan, TimerKind, WatchOp,
+    FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse,
+    Profile, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
+    SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TimerKind,
+    WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -31,7 +32,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Answer `pid`'s single in-flight probe with `proven(snap)` at `at`.
 fn respond(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant) -> StepOutput {
@@ -1775,6 +1776,61 @@ fn an_appearance_minted_onto_a_standing_profile_owes_its_fire() {
     assert!(
         e.subs().get(mid).unwrap().has_fired(),
         "the appearance owes the minted Sub its first fire",
+    );
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// A file that appears where a file Profile of the minted identity is running its command is noted
+/// into the run's tail as the file changed, not as a listing: the line says `content`.
+#[test]
+fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
+    let mut e = Engine::new();
+    let data = pre_place_dir(&mut e, &["data"]);
+    let now = Instant::now();
+    let template = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_req("disc", "/data/*") };
+    let (_, pid, _) = attach_request(&mut e, template, now);
+    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+
+    let o = e.tree_mut().ensure_child(data, "o", ResourceRole::User).expect("a live parent");
+    e.tree_mut().set_kind(o, ResourceKind::File);
+    let (_, co_pid) = attach(
+        &mut e,
+        "operator",
+        SubAttachAnchor::Resource(o),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
+    let at = seed_to_idle_with(&mut e, co_pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+
+    // The file is written: the operator's command runs.
+    let _ = e.step(Input::FsEvent { resource: o, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
+    let at = at + SETTLE * 2;
+    drain_due(&mut e, at);
+    let written = LeafEntry::synthetic(EntryKind::File, 5, UNIX_EPOCH, FsIdentity::synthetic(1, 0));
+    let correlation = e.pending_probe_for(co_pid).expect("the operator's read in flight");
+    let fired = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: co_pid,
+            correlation,
+            outcome: anchor_ok(written),
+        }),
+        at,
+    );
+    assert_eq!(fired.effects().len(), 1, "the change runs the operator's command");
+
+    let (out, _) =
+        burst_and_respond(&mut e, pid, data, &dir_snap(&[("o", EntryKind::File, 1)]), at);
+    assert_eq!(minted_entries(&out), [("/data/o".to_string(), MintEntry::Appeared)]);
+    assert!(
+        out.diagnostics.contains(&Diagnostic::EventAbsorbedByFireTail {
+            profile: co_pid,
+            resource: o,
+            event: FsEvent::Changed(ClassSet::CONTENT),
+        }),
+        "the appearance is a file changed: {:?}",
+        out.diagnostics,
     );
     let _ = e.cancel_all_in_flight_probes();
 }

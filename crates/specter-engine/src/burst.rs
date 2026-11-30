@@ -121,13 +121,13 @@ impl Engine {
     ///   response pins the baseline silently. Nothing asked the burst for quiet, so its window is
     ///   closed, and a `settle` spent before its read would amortise nothing: the cold path reads
     ///   at once.
-    /// - **`Some(chain)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed:
+    /// - **`Some(noted)` ⇔ triggered re-Seed.** Witnessed kernel activity stands behind this Seed:
     ///   a driving `FsEvent` reached an `Idle + !baseline_is_some()` Profile (the post-recovery
     ///   isolated change reached via the `Abandon` ceiling terminal), or an anchor went live under
     ///   an observed appearance of its own — a discovery mint classified as one, or a descent whose
-    ///   witnessed-activity latch was set (`seed_at_anchor` threads the anchor as the trigger). The
-    ///   trigger joins `dirty` so `seed_owes_first_fire` sees the activity witness it owes a fire
-    ///   on, and opens the window, which later notes move as they do a Standard burst's.
+    ///   witnessed-activity latch was set (`seed_at_anchor` notes the appearance at the anchor).
+    ///   The trigger's chain joins `dirty` so `seed_owes_first_fire` sees the activity witness it
+    ///   owes a fire on, and opens the window, which later notes move as they do a Standard burst's.
     ///
     /// **The deadline arms in both arms**: it bounds a triggered Seed's window and a cold walk that
     /// runs past `max_settle` (slow disk, NFS) alike — reached while that walk is in flight, its
@@ -162,7 +162,7 @@ impl Engine {
     /// `EffectComplete::Ok` does NOT call this helper; post-Effect rebase routes through
     /// `transition_to_rebasing`.
     pub(crate) fn start_seed_burst(
-        &mut self, profile_id: ProfileId, trigger: Option<Arc<Path>>, now: Instant,
+        &mut self, profile_id: ProfileId, trigger: Option<Noted>, now: Instant,
         out: &mut StepOutput,
     ) {
         if !self.require_idle(profile_id, BurstHelper::StartSeedBurst, out) {
@@ -231,7 +231,7 @@ impl Engine {
                 // `dirty` noting it as the activity witness for `seed_owes_first_fire`. Shape mirrors
                 // `start_standard_burst` exactly.
                 let timer = self.timers.schedule(now + settle, profile_id, TimerKind::Settle);
-                dirty.insert(trigger);
+                dirty.insert(trigger.chain());
                 (PreFirePhase::Batching { timer }, Some(Opened { at: now, by: Unsettled::Event }))
             }
         };

@@ -82,20 +82,10 @@ impl Engine {
             return;
         }
         // Noted once, the same to every Profile the event reaches, off an `Arc::clone` of the slot's
-        // materialised path — an O(1) refcount bump, total by construction (the slot is live). A
-        // change that holds `structure` is a listing's, for a directory registers no other class
-        // and a file never that one; any other change is a file's. So a slot whose kind is not yet
-        // known is noted truly. The kind, which gives a departure its class, is read off the live
-        // slot too: the departure's own dispatch below can reap it. An unprobed slot reads as
-        // File-shape (`kind_or_file`).
-        let path = Arc::clone(r.path());
-        let noted = match event {
-            FsEvent::Changed(classes) if classes.contains(ClassSet::STRUCTURE) => {
-                Noted::Listing(path)
-            }
-            FsEvent::Changed(_) => Noted::File(path),
-            FsEvent::Gone(_) => Noted::Gone(path),
-        };
+        // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
+        // kind, which gives a departure its class, is read off the live slot too: the departure's
+        // own dispatch below can reap it. An unprobed slot reads as File-shape (`kind_or_file`).
+        let noted = Noted::new(Arc::clone(r.path()), &event);
         let resource_kind = r.kind_or_file();
 
         let carriers = self.classify_event_carriers(resource);
@@ -1087,10 +1077,10 @@ impl Engine {
                 if p.baseline_is_some() {
                     self.start_standard_burst(profile_id, &chain, now, out);
                 } else {
-                    // Thread the named entry into the Seed's provenance so an isolated post-recovery
+                    // Thread what was said into the Seed's provenance so an isolated post-recovery
                     // change (Idle+!baseline reached via the `Abandon` ceiling terminal) is witnessed
                     // — symmetric with `start_standard_burst`.
-                    self.start_seed_burst(profile_id, Some(chain), now, out);
+                    self.start_seed_burst(profile_id, Some(noted.clone()), now, out);
                 }
                 Driven::Opened
             }

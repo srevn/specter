@@ -274,9 +274,9 @@ impl Engine {
     /// The Profile is found or created at `terminus` under the spec's minted identity. A fresh one
     /// seeds at its anchor with the entry's witness: an enumeration pins cold, an appearance owes
     /// its first fire. One that already stood takes the join, and an appearance is noted into
-    /// whatever burst it runs as the anchor's listing moved — a STRUCTURE event at the anchor, which
-    /// is what an appearance is — so its verdict fires instead of pinning cold; a Pending or Parked
-    /// Profile drops the note, its descent keeping its own witness.
+    /// whatever burst it runs as what it is at the anchor — a directory's listing moved, a file
+    /// changed — so its verdict fires instead of pinning cold; a Pending or Parked Profile drops
+    /// the note, its descent keeping its own witness.
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the Sub's own `SubAttached`.
     pub(crate) fn mint_sub(
@@ -309,15 +309,16 @@ impl Engine {
             ProfileOrigin::Fresh => self.seed_at_anchor(profile_id, entry.into(), now, out),
             ProfileOrigin::Existing(join) => {
                 self.join_profile(profile_id, join, now, out);
-                if entry == MintEntry::Appeared
-                    && self.drive_burst(profile_id, &Noted::Listing(Arc::clone(&path)), now, out)
-                        == Driven::Folded
-                {
-                    out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
-                        profile: profile_id,
-                        resource: terminus,
-                        event: FsEvent::Changed(ClassSet::STRUCTURE),
-                    });
+                if entry == MintEntry::Appeared {
+                    let event = appearance(kind);
+                    let noted = Noted::new(Arc::clone(&path), &event);
+                    if self.drive_burst(profile_id, &noted, now, out) == Driven::Folded {
+                        out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
+                            profile: profile_id,
+                            resource: terminus,
+                            event,
+                        });
+                    }
                 }
             }
         }
@@ -427,9 +428,10 @@ impl Engine {
     ///    that install adds nothing).
     /// 3. Start the Seed burst, selected by `witness`. `Cold` opens the cold arm (`Verifying` at
     ///    construction). `Appeared` is drained into its two readers, one per kind of reaction: every
-    ///    template on the Profile closes its enumeration ([`Self::prefix_appeared`]), and the anchor
-    ///    threads as the trigger, so the Seed opens `Batching`-first and a firing Sub's stable
-    ///    verdict owes the first fire. The trigger's only job is landing in the Seed's `dirty`, where
+    ///    template on the Profile closes its enumeration ([`Self::prefix_appeared`]), and the
+    ///    appearance is the trigger, noted as what it is at the anchor — a directory's listing moved,
+    ///    a file changed — so the Seed opens `Batching`-first and a firing Sub's stable verdict owes
+    ///    the first fire. The trigger's only job is landing in the Seed's `dirty`, where
     ///    `seed_owes_first_fire` finds the witness — every Seed probe targets the anchor regardless.
     ///    The settle window debounces only what the anchor's own watch delivers — a file's writes,
     ///    a directory's direct entries; below a directory nothing is watched until the verdict's
@@ -440,7 +442,8 @@ impl Engine {
     pub(crate) fn seed_at_anchor(
         &mut self, profile_id: ProfileId, witness: SeedWitness, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
+        let Some((anchor, kind)) = self.profiles.get(profile_id).map(|p| (p.resource(), p.kind()))
+        else {
             return;
         };
         self.tree.promote_scaffold(anchor, specter_core::ResourceRole::User);
@@ -450,7 +453,7 @@ impl Engine {
             SeedWitness::Cold => None,
             SeedWitness::Appeared => {
                 self.prefix_appeared(profile_id);
-                Some(self.anchor_path(anchor))
+                Some(Noted::new(self.anchor_path(anchor), &appearance(kind.unwrap_or_default())))
             }
         };
         self.start_seed_burst(profile_id, trigger, now, out);
@@ -908,6 +911,16 @@ impl From<DescentWitness> for SeedWitness {
             DescentWitness::Unobserved | DescentWitness::Absent => Self::Cold,
         }
     }
+}
+
+/// The event an appearance at an anchor of `kind` stands for: the change a watch already there would
+/// have reported — a file's bytes, `content`; any other's listing, `structure`.
+const fn appearance(kind: ResourceKind) -> FsEvent {
+    FsEvent::Changed(if matches!(kind, ResourceKind::File) {
+        ClassSet::CONTENT
+    } else {
+        ClassSet::STRUCTURE
+    })
 }
 
 /// What a target names once the attach's gate has admitted it ([`Engine::admit_attach_target`]).
