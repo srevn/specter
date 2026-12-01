@@ -407,3 +407,83 @@ fn a16_a_file_created_under_a_per_file_watch() {
             ",
         );
 }
+
+/// `f` made at 1000, the watcher's queue overflowing at 1500 inside the window and losing nothing,
+/// and `f` appended at 1800.
+#[test]
+fn an_overflow_inside_the_window_then_an_append() {
+    w(DEFAULT)
+        .at(1000, Op::write("w/f", 1))
+        .overflow(1500)
+        .at(1800, Op::append("w/f", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            1502 #1 held {f=1} diff c:[f]
+            1804 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f` made at 1000; at 2004, after the closing read sent at 2002 has read and before its answer,
+/// `g` made and its note lost to an overflow.
+#[test]
+fn an_overflow_losing_a_change_made_after_the_closing_read_read() {
+    w(DEFAULT)
+        .at(1000, Op::write("w/f", 1))
+        .at(2004, Op::write("w/g", 1))
+        .overflow(2004)
+        .run()
+        .pins(
+            "
+            4 idle
+            3008 #1 held {f=1 g=1} diff c:[f,g]
+            3310 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `d1/f` appended at 1000; at 1500 `d2/g`, which the burst was not told of, appended in place and
+/// its note lost to an overflow.
+#[test]
+fn an_overflow_losing_an_append_off_the_bursts_chains() {
+    w(DEFAULT)
+        .with(Op::mkdir("w/d1"))
+        .with(Op::write("w/d1/f", 1))
+        .with(Op::mkdir("w/d2"))
+        .with(Op::write("w/d2/g", 1))
+        .at(1000, Op::append("w/d1/f", 1))
+        .at(1500, Op::append("w/d2/g", 1))
+        .overflow(1500)
+        .run()
+        .pins(
+            "
+            4 idle
+            2504 #1 held {d1/{f=2} d2/{g=2}} diff m:[d1/f,d2/g]
+            2806 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f` made at 1000 and appended at 1500; at 2502, after the closing read sent at 2500 has read and
+/// before its answer, an overflow that loses nothing.
+#[test]
+fn an_overflow_after_the_closing_read_read_losing_nothing() {
+    w(DEFAULT)
+        .at(1000, Op::write("w/f", 1))
+        .at(1500, Op::append("w/f", 1))
+        .overflow(2502)
+        .run()
+        .pins(
+            "
+            4 idle
+            3506 #1 held {f=2} diff c:[f]
+            3808 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}

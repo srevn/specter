@@ -868,6 +868,37 @@ fn an_overflow_losing_a_change_on_a_per_file_watch_that_ran() {
         );
 }
 
+/// Two watches that have run, an outer at `w` and an inner at `w/in`; `in/x` made at 5000, and its
+/// note lost to an overflow.
+#[test]
+fn an_overflow_losing_a_change_under_an_inner_and_an_outer_watch() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/in"))
+        .watch(Watch::at("w").events(DEFAULT))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT))
+        .at(1000, Op::write("w/in/trig", 1))
+        .at(5000, Op::write("w/in/x", 1))
+        .overflow(5000)
+        .run()
+        .pins(
+            "
+            4 w idle
+            6 in idle
+            2004 in #1 held {trig=1} diff c:[trig]
+            2306 in idle
+            2308 w #1 held {in/{trig=1}} diff c:[in/trig]
+            2610 w idle
+            6004 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
+            6004 in #2 held {trig=1 x=1} diff c:[x]
+            6306 w idle
+            6306 in idle
+            end w: idle; view = disk; reference = disk
+            end in: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch
 /// detached at 1200, while its burst is under way.
 #[test]
