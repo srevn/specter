@@ -914,9 +914,9 @@ fn kept(paths: &[&str]) -> PathSet {
 fn keeping_a_file_takes_the_earlier_entry_or_none() {
     let view = listing(1, [("a", file(2, 10)), ("b", file(1, 11)), ("d", file(2, 13))]);
     let earlier = listing(1, [("a", file(1, 10)), ("c", file(1, 12)), ("d", file(1, 13))]);
-    let got = keeping(&view, &earlier, &kept(&["a", "b", "c"]), Path::new("/w"));
+    let got = keeping(&view, Some(&earlier), &kept(&["a", "b", "c"]), Path::new("/w"));
     assert_eq!(
-        got.entries(),
+        got.expect("the view stands").entries(),
         listing(1, [("a", file(1, 10)), ("c", file(1, 12)), ("d", file(2, 13))]).entries(),
         "`a` the earlier leaf, `b` gone, `c` back, `d` unkept and the view's",
     );
@@ -952,7 +952,8 @@ fn keeping_a_directory_keeps_the_earlier_names_and_the_views_content() {
             ),
         )],
     );
-    let got = keeping(&view, &earlier, &kept(&["d"]), Path::new("/w"));
+    let got =
+        keeping(&view, Some(&earlier), &kept(&["d"]), Path::new("/w")).expect("the view stands");
     assert_eq!(
         got.lookup_covered_dir("d").expect("`d` is listed").entries(),
         listing(2, [("a", file(2, 10)), ("gone", file(1, 12)), ("swapped", file(1, 13))]).entries(),
@@ -967,7 +968,8 @@ fn keeping_below_a_directory_the_earlier_tree_lacks_takes_only_its_own_entry() {
         listing(1, [("d", dir(2, 0, Some(listing(2, [("a", file(1, 10)), ("b", file(1, 11))]))))]);
     let made_again = listing(1, [("d", dir(3, 0, Some(listing(3, [("a", file(1, 9))]))))]);
     for earlier in [listing(1, []), made_again] {
-        let got = keeping(&view, &earlier, &kept(&["d/a"]), Path::new("/w"));
+        let got = keeping(&view, Some(&earlier), &kept(&["d/a"]), Path::new("/w"))
+            .expect("the view stands");
         let d = got.lookup_covered_dir("d").expect("`d` is the view's");
         assert_eq!(d.root_meta().fs_id(), FsIdentity::synthetic(2, 0));
         assert_eq!(d.entries(), listing(2, [("b", file(1, 11))]).entries(), "`a` alone goes");
@@ -1006,9 +1008,10 @@ fn keeping_leaves_the_views_own_listing_where_nothing_changes() {
         (kept(&["x/absent"]), "an entry neither holds, below a directory the earlier tree lacks"),
         (outside, "a path outside the base"),
     ] {
-        assert!(Arc::ptr_eq(&keeping(&view, &earlier, &paths, base), &view), "{what}");
+        let got = keeping(&view, Some(&earlier), &paths, base).expect("the view stands");
+        assert!(Arc::ptr_eq(&got, &view), "{what}");
     }
-    let got = keeping(&view, &earlier, &kept(&["y"]), base);
+    let got = keeping(&view, Some(&earlier), &kept(&["y"]), base).expect("the view stands");
     assert!(!Arc::ptr_eq(&got, &view));
     assert!(Arc::ptr_eq(got.lookup_covered_dir("x").expect("`x` is listed"), &x));
     assert!(Arc::ptr_eq(got.lookup_covered_dir("z").expect("`z` is listed"), &z));
@@ -1021,16 +1024,18 @@ fn keeping_the_anchor_itself() {
     let made_again = listing(9, [("a", file(1, 8))]);
     let base = Path::new("/w");
     assert_eq!(
-        keeping(&view, &same, &kept(&[""]), base).entries(),
+        keeping(&view, Some(&same), &kept(&[""]), base).expect("one directory").entries(),
         listing(1, [("a", file(2, 10)), ("c", file(1, 12))]).entries(),
         "the anchor's names and identities are the earlier tree's",
     );
-    assert!(Arc::ptr_eq(&keeping(&view, &made_again, &kept(&[""]), base), &made_again));
-    assert_eq!(
-        keeping(&view, &made_again, &kept(&["a"]), base).entries(),
-        listing(1, [("b", file(1, 11))]).entries(),
-        "below an anchor made again, the earlier tree holds nothing",
-    );
+    for (earlier, what) in [(Some(&made_again), "an anchor made again"), (None, "absence")] {
+        assert!(keeping(&view, earlier, &kept(&[""]), base).is_none(), "{what} stands whole");
+        assert_eq!(
+            keeping(&view, earlier, &kept(&["a"]), base).expect("the view stands").entries(),
+            listing(1, [("b", file(1, 11))]).entries(),
+            "below {what}, the earlier tree holds nothing",
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

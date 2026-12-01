@@ -983,7 +983,8 @@ impl AnchorPayload for Arc<crate::snapshot::tree::DirSnapshot> {
         TreeSnapshot::Dir(self.clone())
     }
     fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self {
-        crate::snapshot::tree::keeping(self, earlier, kept, base)
+        crate::snapshot::tree::keeping(self, Some(earlier), kept, base)
+            .unwrap_or_else(|| Self::clone(earlier))
     }
 }
 

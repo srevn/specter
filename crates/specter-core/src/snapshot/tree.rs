@@ -1014,22 +1014,25 @@ fn splice_dir(
 // keeping
 // ---------------------------------------------------------------------------
 
-/// `view`, with each path of `kept` put back to what `earlier` holds there.
+/// `view`, with each path of `kept` put back to what `earlier` holds there; `None` where `base`
+/// itself is kept and `earlier` holds no listing of `view`'s own directory, whose state it keeps
+/// whole.
 ///
-/// The paths are read under `base`, the path both trees are rooted at; one outside it, or not UTF-8,
-/// keys nothing. Along a kept path the two trees are descended together while each holds a listing
-/// of one directory, by name and identity; below a directory `earlier` holds no listing of, it holds
-/// nothing, and `view`'s listing is descended alone. Where `view` holds no listing on the way, the
-/// path is not in it, and its entry stands. A kept path takes `earlier`'s entry there, or none; a
-/// directory both list as one keeps `earlier`'s names and identities, each entry both hold keeping
-/// `view`'s content. `base` itself kept, over an anchor made again, is `earlier` whole.
+/// `earlier` is the earlier tree at `base`, or none where nothing stood there. The paths are read
+/// under `base`; one outside it, or not UTF-8, keys nothing. Along a kept path the two trees are
+/// descended together while each holds a listing of one directory, by name and identity — at `base`
+/// too, so an anchor made again is another directory; below a directory `earlier` holds no listing
+/// of, it holds nothing, and `view`'s listing is descended alone. Where `view` holds no listing on
+/// the way, the path is not in it, and its entry stands. A kept path takes `earlier`'s entry there,
+/// or none; a directory both list as one keeps `earlier`'s names and identities, each entry both
+/// hold keeping `view`'s content.
 ///
 /// A listing no kept path changes is `view`'s own `Arc`; one it changes is rebuilt and its hash
 /// folded again whole, so the cost is the fanouts the kept paths run through, never the tree's.
 #[must_use]
 pub fn keeping(
-    view: &Arc<DirSnapshot>, earlier: &Arc<DirSnapshot>, kept: &PathSet, base: &Path,
-) -> Arc<DirSnapshot> {
+    view: &Arc<DirSnapshot>, earlier: Option<&Arc<DirSnapshot>>, kept: &PathSet, base: &Path,
+) -> Option<Arc<DirSnapshot>> {
     // Each path by its names below `base`, in the set's component order, so `base` itself, which
     // has none, comes first.
     let kept: Vec<Vec<&str>> =
@@ -1038,11 +1041,11 @@ pub fn keeping(
         Some((root, below)) if root.is_empty() => (true, below),
         _ => (false, kept.as_slice()),
     };
-    let one = view.root_meta.fs_id == earlier.root_meta.fs_id;
-    if members && !one {
-        return Arc::clone(earlier);
+    let earlier = earlier.filter(|earlier| earlier.root_meta.fs_id == view.root_meta.fs_id);
+    if members && earlier.is_none() {
+        return None;
     }
-    keep_listing(view, one.then_some(earlier), below, 0, members)
+    Some(keep_listing(view, earlier, below, 0, members))
 }
 
 /// [`keeping`] over `view`'s listing of one directory: `earlier` is the earlier tree's listing of
