@@ -386,6 +386,7 @@ pub enum PreFirePhase {
     ///
     /// ```
     /// use specter_core::{Named, PreFirePhase, ProbeSlot, ProofObligation, Reach, ResourceId};
+    /// use std::time::Instant;
     /// let _ = PreFirePhase::Verifying {
     ///     reach: Reach::Close,
     ///     slot: ProbeSlot::empty(),
