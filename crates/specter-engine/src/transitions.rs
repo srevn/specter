@@ -7,7 +7,7 @@
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
-use crate::graft::{Committed, Over, graft};
+use crate::graft::{Committed, Over, claim_departed, graft};
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::watch::reask_watch;
 use compact_str::CompactString;
@@ -48,9 +48,8 @@ impl Engine {
     ///    Descent prefix and parent watches register STRUCTURE-only, so carrier dispatch is
     ///    unfiltered.
     /// 3. Per covering Profile:
-    ///    - A departure at the anchor is the anchor's loss, whatever its mask
-    ///      ([`Self::finalize_anchor_lost_and_descend`]) — uniform across static, mixed, and minted
-    ///      Profiles.
+    ///    - A departure at the anchor is the anchor's, whatever its mask ([`Self::depart_anchor`])
+    ///      — uniform across static, mixed, and minted Profiles.
     ///    - Any other event whose classes — a departure's by [`departure_class`] — the Profile's
     ///      `events` hold none of drops with `EventClassDropped` before driving the burst, at the
     ///      anchor as below it.
@@ -122,43 +121,42 @@ impl Engine {
                 continue;
             };
 
-            // An anchor's departure is its loss, which no mask opts out of.
-            if is_anchor && matches!(event, FsEvent::Gone(_)) {
-                self.finalize_anchor_lost_and_descend(profile_id, out);
-                continue;
-            }
-
-            // An event whose classes the Profile's `events` hold none of drops here, before
-            // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it: a
-            // slot two claims share reports the classes either registered.
-            if !profile_events.intersects(classes) {
+            let driven = if is_anchor && matches!(event, FsEvent::Gone(_)) {
+                // An anchor's departure, which no mask opts out of.
+                self.depart_anchor(profile_id, out)
+            } else if !profile_events.intersects(classes) {
+                // An event whose classes the Profile's `events` hold none of drops here, before
+                // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
+                // a slot two claims share reports the classes either registered.
                 out.diagnostics.push(Diagnostic::EventClassDropped {
                     resource,
                     event,
                     profile: profile_id,
                 });
                 continue;
-            }
-
-            // Proof-relevance guard: of a boundary — a directory the shape lists but does not descend
-            // into; never the anchor, which is Interior — the proof object folds only its identity,
-            // where its parent lists it, so no change at one can move it. Such a change drops before
-            // `drive_burst`: it neither opens a burst, which could only conclude on its baseline,
-            // nor extends one. A departure moves that identity, and drives: a discovery terminus's
-            // deletion drives the discovery burst beside its parent chain directory's own STRUCTURE
-            // event.
-            if matches!(event, FsEvent::Changed(_)) && matches!(class, CoverageClass::Boundary) {
+            } else if matches!(event, FsEvent::Changed(_))
+                && matches!(class, CoverageClass::Boundary)
+            {
+                // Proof-relevance guard: of a boundary — a directory the shape lists but does not
+                // descend into; never the anchor, which is Interior — the proof object folds only
+                // its identity, where its parent lists it, so no change at one can move it. Such a
+                // change drops before `drive_burst`: it neither opens a burst, which could only
+                // conclude on its baseline, nor extends one. A departure moves that identity, and
+                // drives: a discovery terminus's deletion drives the discovery burst beside its
+                // parent chain directory's own STRUCTURE event.
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
                     resource,
                     event,
                     profile: profile_id,
                 });
                 continue;
-            }
-
-            // A change that passes the filter, or a covered descendant's departure, drives the burst;
-            // the next probe response reconciles a departed slot through the diff-against-prior pass.
-            if self.drive_burst(profile_id, &noted, Said::Event, now, out) == Driven::Folded {
+            } else {
+                // A change that passes the filter, or a covered descendant's departure, drives the
+                // burst; the next probe response reconciles a departed slot through the
+                // diff-against-prior pass.
+                self.drive_burst(profile_id, &noted, Said::Event, now, out)
+            };
+            if driven == Driven::Folded {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                     profile: profile_id,
                     resource,
@@ -553,8 +551,9 @@ impl Engine {
     /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `profile_id`'s
     /// view: a directory's through [`graft`], which brings the claims under `target` to it; a file
     /// anchor's leaf in place ([`specter_core::Profile::install_file_current`]), its diff of the
-    /// two leaves, or of the leaf alone where the view held none. Returns what it committed; `None`
-    /// where the splice could not reach `target`, which changes nothing.
+    /// two leaves, or of the leaf alone where the view held none, and its watch asked for again where
+    /// it departed ([`claim_departed`]). Returns what it committed; `None` where the splice could
+    /// not reach `target`, which changes nothing.
     ///
     /// The answer's kind is the Profile's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
@@ -572,6 +571,7 @@ impl Engine {
                 let diff = diff_leaf(prior.as_ref(), &leaf);
                 let over = Over::of(prior.map(TreeSnapshot::File), p.baseline());
                 p.install_file_current(leaf.clone());
+                claim_departed(profile_id, target, &mut self.tree, out);
                 Some(Committed { diff, over, answer: TreeSnapshot::File(leaf) })
             }
         }
@@ -1055,18 +1055,17 @@ impl Engine {
     }
 
     /// Finalize the loss of a Profile's anchor: cancel any in-flight probe, release the anchor's
-    /// `watch_demand` contribution, drop the stale `baseline` / `current` snapshots, and finish the
-    /// burst to Idle if Active.
+    /// `watch_demand` contribution, drop the view — the baseline stands, for the anchor's return to
+    /// be measured against — and finish the burst to Idle if Active.
     ///
     /// **The single anchor-loss coordinator, reachable only through the two loss wrappers.** Every
-    /// loss route funnels here: the five observed-loss sites through
-    /// [`Self::finalize_anchor_lost_and_descend`] (which re-enters descent after this returns), the
-    /// three probe-`Failed` dispatches and `refused`'s anchor purge through
-    /// [`Self::finalize_anchor_lost_and_park`] (no descent — their failure modes would loop it; the
-    /// park is the honest terminal). The probe-dispatch callers reach this with their slot already
-    /// disarmed (`take_owner_probe` ran before dispatch), so the `cancel_owner_probe` below is a
-    /// no-op there — no wire Cancel; for the event/rejection routes it cancels a genuinely in-flight
-    /// Verifying/Rebasing probe.
+    /// loss route funnels here: an observed loss through [`Self::finalize_anchor_lost_and_descend`]
+    /// (which re-enters descent after this returns), a probe's failure and a refused anchor watch
+    /// through [`Self::finalize_anchor_lost_and_park`] (no descent — their failure modes would loop
+    /// it; the park is the honest terminal). The probe-dispatch callers reach this with their slot
+    /// already disarmed (`take_owner_probe` ran before dispatch), so the `cancel_owner_probe` below
+    /// is a no-op there — no wire Cancel; for the event/rejection routes it cancels a genuinely
+    /// in-flight Verifying/Rebasing probe.
     ///
     /// **`watch_root_parent` is intentionally preserved.** It is both the descent prefix the
     /// observed-loss wrapper re-enters against immediately, and — for the parked terminals — the
@@ -1123,6 +1122,26 @@ impl Engine {
         }
     }
 
+    /// `profile_id`'s anchor left its name — an event said so, or a bind found another object there,
+    /// or none — as what the Profile is doing takes it. While its run is awaited it is the run's:
+    /// the command may have made it, and the rebase sent at the run's end reads the anchor's path,
+    /// a replaced anchor as any change the run made, whose commit asks for its watch again, and a
+    /// gone one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
+    /// ([`Self::finalize_anchor_lost_and_descend`]).
+    pub(crate) fn depart_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> Driven {
+        match self.profiles.get(profile_id).map(Profile::state) {
+            Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
+                if matches!(post.phase, PostFirePhase::Awaiting { .. }) =>
+            {
+                Driven::Folded
+            }
+            _ => {
+                self.finalize_anchor_lost_and_descend(profile_id, out);
+                Driven::Dropped
+            }
+        }
+    }
+
     /// Observed-loss terminal: [`Self::finalize_anchor_lost`], then re-enter pending descent at the
     /// anchor's recovery parent *inside the loss step itself* — witnessed, so what the anchor returns
     /// with is measured against the baseline the loss left, or, where it was never read, against
@@ -1137,11 +1156,11 @@ impl Engine {
     /// strand the Profile), and there is no anchorless window in which the next save's early
     /// tmp-create event could re-capture the dying inode.
     ///
-    /// Callers are the five observed-loss sites: the anchor-terminal event path, the kind-mismatch
-    /// certifier arm, and the three probe-`Vanished` dispatches. The three probe-`Failed` dispatches
-    /// and `refused`'s anchor purge take the sibling wrapper [`Self::finalize_anchor_lost_and_park`]
-    /// — descending there would loop tightly (probe → fail; materialize → watch → reject) against a
-    /// condition the descent cannot fix.
+    /// An observed loss takes this wrapper: an anchor's departure no run takes
+    /// ([`Self::depart_anchor`]), a walk's answer of another kind, a walk that found nothing at the
+    /// anchor. A probe's failure and a refused anchor watch take the sibling wrapper
+    /// [`Self::finalize_anchor_lost_and_park`] — descending there would loop tightly (probe → fail;
+    /// materialize → watch → reject) against a condition the descent cannot fix.
     pub(crate) fn finalize_anchor_lost_and_descend(
         &mut self, profile_id: ProfileId, out: &mut StepOutput,
     ) {
@@ -1479,14 +1498,13 @@ impl Engine {
         self.restart_or_finish(profile_id, now, out);
     }
 
-    /// (Rebase, Vanished). Anchor disappeared between fire and rebase. Symmetric path with
-    /// `dispatch_pre_fire_vanished`: route through [`Self::finalize_anchor_lost_and_descend`]. A
-    /// command whose effect atomically replaces its own anchor lands here, or at the loss while it
-    /// runs, and its anchor's return is measured against the baseline: one that makes its anchor
-    /// again on every run runs again on every run. Diagnostic carries the burst's actual intent so
-    /// logs can distinguish Seed-driven (drift) vs Standard-driven Rebasing; the lookup falls back
-    /// to `Standard` only on a stale-Profile or non-Active defensive path (the routing in
-    /// `on_probe_response` guarantees `Active(Rebasing)` at entry).
+    /// (Rebase, Vanished). The anchor's name holds nothing when the rebase reads it — its departure
+    /// while the command ran was the run's ([`Self::depart_anchor`]) — so the anchor is lost now,
+    /// through [`Self::finalize_anchor_lost_and_descend`] as `dispatch_pre_fire_vanished`'s, and
+    /// its return is measured against the baseline the run's end left. Diagnostic carries the burst's
+    /// actual intent so logs can distinguish Seed-driven (drift) vs Standard-driven Rebasing; the
+    /// lookup falls back to `Standard` only on a stale-Profile or non-Active defensive path (the
+    /// routing in `on_probe_response` guarantees `Active(Rebasing)` at entry).
     fn dispatch_rebase_vanished(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if self.profiles.get(profile_id).is_none() {
             return;

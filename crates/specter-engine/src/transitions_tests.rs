@@ -2584,6 +2584,28 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
     let _ = e.cancel_all_in_flight_probes();
 }
 
+/// While its command runs, an anchor a bind finds another object at is the run's: the burst awaits
+/// its run, whose rebase reads the anchor's path — where at rest the same answer loses it.
+#[test]
+fn an_anchor_found_another_object_while_its_command_runs_is_the_runs() {
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    let fired = drive_to_first_effect(&mut e, pid, root, now);
+    assert_eq!(fired.effects().len(), 1, "fixture: the run is out");
+    let other =
+        specter_core::EntryStat::Dir(DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(9, 0)));
+
+    let _ = e.step(
+        MockSensor::watch_response(root, None, specter_core::WatchOutcome::Placed(other)),
+        now + SETTLE * 3,
+    );
+
+    assert!(matches!(
+        e.profiles.get(pid).unwrap().state(),
+        ProfileState::Active(ActiveBurst::PostFire(post), _)
+            if matches!(post.phase, PostFirePhase::Awaiting { .. })
+    ));
+}
+
 // ---- P11.0: anchor_claim drives reap correctness ----
 
 #[test]

@@ -388,14 +388,16 @@ impl Engine {
     }
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
-    /// none: an anchor is lost, and an entry is noted gone, as `said`, which a walk reads at the
-    /// listing that held it ([`specter_core::Named::chains`]).
+    /// none: an anchor departs ([`Self::depart_anchor`]), and an entry is noted gone, as `said`,
+    /// which a walk reads at the listing that held it ([`specter_core::Named::chains`]).
     fn departed(
         &mut self, viewer: Viewer, said: Said, resource: ResourceId, now: Instant,
         out: &mut StepOutput,
     ) {
         match viewer {
-            Viewer::Anchor(pid) => self.finalize_anchor_lost_and_descend(pid, out),
+            Viewer::Anchor(pid) => {
+                self.depart_anchor(pid, out);
+            }
             Viewer::Entry(pid) => self.unread(pid, resource, Noted::Gone, said, now, out),
         }
     }

@@ -189,17 +189,23 @@ fn claim_created(
 /// Ask again for the watch of each slot at or under `base` the Tree holds departed — its object left
 /// its name, or an overflow lost word of it — while `profile_id`'s view kept the entry: a commit
 /// that still shows it claims it again, at the mask it holds there, and the slot's mark is what asks
-/// ([`Tree::claim`]). Identity cannot tell two objects under one name apart where the file system
-/// hands a freed inode number back, so an entry made again diffs as modified, or not at all, and no
-/// claim of it leaves or arrives.
-fn claim_departed(profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput) {
-    let key = ContribKey::ProfileDescendant(profile_id);
-    let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
+/// ([`Tree::claim`]). The anchor is such a slot where its departure was its run's: the rebase's
+/// commit shows what holds its name now. Identity cannot tell two objects under one name apart where
+/// the file system hands a freed inode number back, so an entry made again diffs as modified, or
+/// not at all, and no claim of it leaves or arrives.
+pub(crate) fn claim_departed(
+    profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
+) {
+    let keys = [ContribKey::ProfileAnchor(profile_id), ContribKey::ProfileDescendant(profile_id)];
+    let departed: SmallVec<[(ResourceId, ContribKey, ClassSet); 4]> = tree
         .departed()
         .filter(|&r| r == base || tree.ancestors(r).any(|above| above == base))
-        .filter_map(|r| Some((r, *tree.get(r)?.contributions().get(&key)?)))
+        .filter_map(|r| {
+            let claims = tree.get(r)?.contributions();
+            keys.into_iter().find_map(|key| Some((r, key, *claims.get(&key)?)))
+        })
         .collect();
-    for (r, mask) in departed {
+    for (r, key, mask) in departed {
         claim_watch(tree, r, key, mask, out);
     }
 }

@@ -10,7 +10,8 @@
 //! - The `gate_deadline` recovery path force-transitions to Rebasing when the actuator hangs; late
 //!   completions diagnose.
 //! - `reap_pending` mid-Awaiting reaps without re-probing.
-//! - Anchor loss during Awaiting / Rebasing finishes the burst cleanly.
+//! - An anchor gone while the command runs is the run's, lost at its rebase; gone during Rebasing,
+//!   it finishes the burst at once.
 //! - A burst that concludes on its baseline runs nothing and skips Awaiting: a fresh Seed's first
 //!   read, and a Standard burst over the tree its last run left.
 
@@ -26,7 +27,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    anchor_dir, attach_structure_only, complete_effect_to_rebasing, drain_due,
+    anchor_dir, answer_walk, attach_structure_only, complete_effect_to_rebasing, drain_due,
     first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -567,50 +568,45 @@ fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
 }
 
 #[test]
-fn fire_cycle_anchor_loss_during_awaiting_drops_burst() {
-    // Drive to Awaiting; inject anchor terminal event; finalize_anchor_lost releases anchor, finishes
-    // burst → Parked (root anchor — no recovery parent). Inject late EffectComplete → diagnoses
-    // outside Awaiting.
+fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
+    // Drive to Awaiting; the anchor's terminal event is the run's: the burst awaits its run, whose
+    // completion sends the rebase, and the rebase that finds nothing at the anchor loses it — the
+    // root anchor parks (no recovery parent), the baseline the run's end left kept across the loss.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let snap = dir_snap(&[]);
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
     let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
-    // Anchor terminal event → finalize_anchor_lost → finish_burst_to_idle.
-    let lost_out = e.step(
+    let departed = e.step(
         Input::FsEvent { resource: r, event: FsEvent::Gone(Departure::Removed) },
         seed_done + Duration::from_millis(15),
     );
-    // No probe Cancel emitted (Awaiting has no probe in flight).
-    let cancels =
-        lost_out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Cancel { .. })).count();
-    assert_eq!(cancels, 0, "no probe in flight during Awaiting; nothing to cancel");
-    // Root anchor — no recovery parent, so the loss wrapper's fallback parks; the baseline is kept
-    // across the loss.
+    assert!(
+        departed.diagnostics.contains(&Diagnostic::EventAbsorbedByFireTail {
+            profile: pid,
+            resource: r,
+            event: FsEvent::Gone(Departure::Removed),
+        }),
+        "the departure is the run's",
+    );
+    assert!(matches!(
+        e.profiles().get(pid).unwrap().state(),
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+            if matches!(post.phase, PostFirePhase::Awaiting { .. }),
+    ));
+
+    let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
+    let _ = answer_walk(&mut e, pid, ProbeOutcome::Vanished, seed_done + Duration::from_millis(21));
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
     assert_eq!(
         e.profiles().get(pid).unwrap().baseline(),
-        &Baseline::Snapshot(TreeSnapshot::Dir(snap)),
-        "baseline kept across the loss",
-    );
-
-    // Late EffectComplete → diagnoses (Profile is Parked, not Awaiting).
-    let late_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
-        seed_done + Duration::from_millis(20),
-    );
-    assert!(
-        late_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
-                if *s == sid && *p == pid,
-        )),
-        "late completion after anchor loss diagnoses",
+        &Baseline::Snapshot(TreeSnapshot::Dir(changed)),
+        "the baseline the run's end left is kept across the loss",
     );
 }
 

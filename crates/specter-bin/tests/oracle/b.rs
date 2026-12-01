@@ -126,24 +126,42 @@ fn b02_a_command_saving_a_file_an_inner_watch_holds() {
     );
 }
 
-/// `trig` at 1000; half a second into each run the command replaces the watched directory with one
-/// holding `out`.
+/// `trig` at 1000 and `late` at 10000; half a second into each run the command replaces the watched
+/// directory with one holding `out`.
 #[test]
 fn b02_a_command_making_its_anchor_again_on_each_run() {
-    let triggered = w(DEFAULT).at(1000, Op::write("w/trig", 1));
+    let triggered = w(DEFAULT)
+        .at(1000, Op::write("w/trig", 1))
+        .at(10_000, Op::write("w/late", 1))
+        .until(15_000);
     on_each_run(triggered, 500, &replacing("w", &["out"])).run().pins(
         "
         4 idle
         2004 #1 held {trig=1} diff c:[trig]
-        2504 pending
-        3510 #2 held {out=1} diff c:[out]
-        4010 pending
-        5016 #3 held {out=1} diff c:[out]
-        5516 pending
-        6522 #4 held {out=1} diff c:[out]
-        7022 pending
-        8028 #5 held {out=1} diff c:[out]
-        8330 idle
+        4006 idle
+        11004 #2 held {late=1 out=1} diff c:[late]
+        13006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A file watch on `f`, appended at 1000 and at 10000, whose command saves `f` 100 ms into each run.
+#[test]
+fn b02_a_command_saving_the_file_it_watches() {
+    let watched = Scenario::new()
+        .with(Op::write("f", 10))
+        .watch(Watch::at("f"))
+        .at(1000, Op::append("f", 1))
+        .at(10_000, Op::append("f", 1))
+        .until(15_000);
+    on_each_run(watched, 100, &saved("f")).run().pins(
+        "
+        4 idle
+        2002 #1 held file=11 diff m:[.]
+        4004 idle
+        11002 #2 held file=6 diff m:[.]
+        13004 idle
         end: idle; view = disk; reference = disk
         ",
     );
