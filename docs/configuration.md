@@ -124,7 +124,9 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   reload that adds or replaces it, at `enable` — do not run its actions. A
   match that appears later runs them once it settles. A prefix the daemon
   saw absent delivers what it holds, when it appears, as matches that
-  appeared: they run.
+  appeared: they run. A match at a path another watch already watches with
+  the same scan settings, `events` and `max_settle` shares that watch's
+  record of what ran there: it runs at the next change, not for appearing.
 - **What is skipped.** A match that is a symlink or a special file anchors
   nothing; the first one is named (`discovery_unsupported_anchor_kind`).
 - **A directory the daemon may not read** on the way to the matches is
