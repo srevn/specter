@@ -22,8 +22,7 @@ impl Engine {
     ///
     /// - a chain Profile reconciles its match set ([`Self::reconcile_matches`]), and pins;
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
-    ///   ([`specter_core::Profile::note_suppressed`]); a forced one runs, since its pin would drop
-    ///   what was said after its read was sent, which no burst it restarts carries;
+    ///   ([`specter_core::Profile::note_suppressed`]);
     /// - a burst born under an `absorb` window ([`specter_core::ProfileState::burst_fold_latched`])
     ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
     ///   that would have run;
@@ -34,13 +33,12 @@ impl Engine {
     ///   pins where none started.
     ///
     /// Held in `Draining`, the burst still owes all it read. Otherwise it ends here, and first
-    /// discharges what its conclusion proved ([`Self::discharge`]): what is left crosses the fire
-    /// to the burst it restarts, or a pin moves the baseline to the view ([`Self::rebase_baseline`])
-    /// and finishes the burst.
+    /// discharges what its conclusion proved ([`Self::discharge`]): what is left crosses the fire,
+    /// or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and the burst ends
+    /// ([`Self::restart_or_finish`]), restarting on it.
     pub(crate) fn conclude(
         &mut self, profile_id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) {
-        let forced = matches!(reason, StableReason::Forced(_));
         let Some(p) = self.profiles.get_mut(profile_id) else {
             return;
         };
@@ -48,7 +46,7 @@ impl Engine {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             self.reconcile_matches(profile_id, now, out);
             None
-        } else if !p.differs() && !forced {
+        } else if !p.differs() {
             p.note_suppressed();
             None
         } else if p.state().burst_fold_latched() {
@@ -66,14 +64,14 @@ impl Engine {
             self.transition_to_draining(profile_id, out);
             return;
         } else {
-            self.emit(profile_id, forced, now, out)
+            self.emit(profile_id, matches!(reason, StableReason::Forced(_)), now, out)
         };
         self.discharge(profile_id, reason);
         match run {
             Some(run) => self.transition_to_awaiting(profile_id, run, now, out),
             None => {
                 self.rebase_baseline(profile_id);
-                self.finish_burst_to_idle(profile_id, out);
+                self.restart_or_finish(profile_id, now, out);
             }
         }
     }

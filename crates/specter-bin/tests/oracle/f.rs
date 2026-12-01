@@ -222,9 +222,8 @@ fn f11_an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
         .pins(
             "
             4 idle
-            5002 #1 forced held {late=1} view {} diff ∅
-            6306 #2 held {late=1} diff c:[late]
-            6608 idle
+            6006 #1 held {late=1} diff c:[late]
+            6308 idle
             end: idle; view = disk; reference = disk
             ",
         );

@@ -297,13 +297,8 @@ impl Engine {
         if !self.require_active(profile_id, BurstHelper::Note, out) {
             return Driven::Dropped;
         }
-        let Some(settle) = self.settle_floor(profile_id) else {
-            return Driven::Dropped;
-        };
-        let Some(p) = self.profiles.get_mut(profile_id) else {
-            return Driven::Dropped;
-        };
-        if let Some(post) = p.post_fire_burst_mut() {
+        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
+        {
             return match (said, &post.phase) {
                 (Said::Event, PostFirePhase::Awaiting { .. }) | (Said::Other, _) => Driven::Folded,
                 (Said::Own, _) => {
@@ -317,7 +312,11 @@ impl Engine {
                 }
             };
         }
-        let Some(pre) = p.pre_fire_burst_mut() else {
+        let Some(settle) = self.settle_floor(profile_id) else {
+            return Driven::Dropped;
+        };
+        let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
+        else {
             unreachable!("note: Profile {profile_id:?} not Active after require_active proved it");
         };
         pre.named.note(noted.clone());
@@ -836,17 +835,19 @@ impl Engine {
         }
     }
 
-    /// The burst ends where a walk's answer ended it — never a teardown, whose world changed under
-    /// it. What it leaves the next ([`Profile::take_burst_residual`]) restarts a burst in place,
-    /// where it holds anything and the burst is no zombie; otherwise the burst finishes
-    /// ([`Self::finish_burst_to_idle`]), and a zombie's reap takes what was parked with its Profile.
+    /// The burst ends where a walk's answer, or a conclusion that started no run, ended it — never
+    /// a teardown, whose world changed under it. What it leaves the next
+    /// ([`Profile::take_burst_residual`]) restarts a burst in place, where it holds anything and
+    /// the burst is no zombie; otherwise the burst finishes ([`Self::finish_burst_to_idle`]), and a
+    /// zombie's reap takes what was parked with its Profile.
     ///
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes ([`specter_core::Residual::into_pre_fire`]): a rebase that could not read has just
-    /// parked the whole subtree. The move is in place — the post-fire burst replaced by a pre-fire
-    /// one, its [`BurstFinish`] riding across — so no claim is released or installed, and no
-    /// `finish_burst_to_idle` sweep releases a draining ancestor the burst holds. The restart rests
-    /// for its first read, settle-debounced and deadline-bounded as any burst, so it cannot livelock.
+    /// parked the whole subtree. The move is in place — the burst, on either side of the fire,
+    /// replaced by a pre-fire one, its [`BurstFinish`] riding across — so no claim is released or
+    /// installed, and no `finish_burst_to_idle` sweep releases a draining ancestor the burst holds.
+    /// The restart rests for its first read, settle-debounced and deadline-bounded as any burst, so
+    /// it cannot livelock.
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
     /// finishes nothing. The walk's slot is consumed first, as that helper asks.
@@ -858,9 +859,6 @@ impl Engine {
             "restart_or_finish: probe slot still armed — the caller must consume it first \
              (take_owner_probe on a response path); profile = {profile_id:?}",
         );
-        let Some(settle) = self.settle_floor(profile_id) else {
-            return;
-        };
         let Some(p) = self.profiles.get_mut(profile_id) else {
             return;
         };
@@ -871,6 +869,14 @@ impl Engine {
             self.finish_burst_to_idle(profile_id, out);
             return;
         }
+        // A Profile with no Sub has no floor to rest a restart on, which `settle_floor` asserts
+        // unreachable: the burst finishes.
+        let (Some(settle), Some(p)) =
+            (self.settle_floor(profile_id), self.profiles.get_mut(profile_id))
+        else {
+            self.finish_burst_to_idle(profile_id, out);
+            return;
+        };
         // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
         // folds the burst it restarts.
         let (max_settle, fold_latched) = (p.max_settle(), p.absorb_window_live(now));
