@@ -1078,6 +1078,23 @@ fn diff_tree_dir_hash_short_circuit() {
 }
 
 #[test]
+fn diff_tree_across_a_kind_change_deletes_the_old_anchor_and_creates_the_new() {
+    fn segments(entries: &[EntryRef]) -> Vec<&str> {
+        entries.iter().map(|e| e.segment.as_str()).collect()
+    }
+    let listed = TreeSnapshot::Dir(make_dir(
+        meta(1, 1, 0),
+        0,
+        BTreeMap::from_iter([(name("a"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)))]),
+    ));
+    let filed = TreeSnapshot::File(leaf(EntryKind::File, 1, 1, 9, 0));
+    let d = diff_tree(&listed, &filed);
+    assert_eq!((segments(&d.deleted), segments(&d.created)), (vec!["a"], vec![""]));
+    let d = diff_tree(&filed, &listed);
+    assert_eq!((segments(&d.deleted), segments(&d.created)), (vec![""], vec!["a"]));
+}
+
+#[test]
 fn diff_tree_single_leaf_modified() {
     let a = TreeSnapshot::Dir(make_dir(
         meta(1, 1, 0),

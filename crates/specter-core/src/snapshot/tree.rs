@@ -64,7 +64,7 @@ use crate::ids::ResourceId;
 use crate::snapshot::EntryKind;
 use crate::tree::Tree;
 use compact_str::CompactString;
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -1202,22 +1202,20 @@ pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
 /// also use it to diff over both anchor shapes. The typed Dir/Dir hot path
 /// (`specter_engine::graft::graft`) calls [`diff_dir_pair`] directly to skip the variant match.
 /// Per-list ordering is [`diff_dir_pair`]'s — stable depth-first pre-order.
+///
+/// Where the anchor's name holds an object of the other kind, the old object is deleted and the new
+/// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
+/// the anchor's own leaf at its empty segment.
 #[must_use]
 pub fn diff_tree(baseline: &TreeSnapshot, current: &TreeSnapshot) -> Diff {
     match (baseline, current) {
         (TreeSnapshot::Dir(b), TreeSnapshot::Dir(c)) => diff_dir_pair(b, c),
         (TreeSnapshot::File(b), TreeSnapshot::File(c)) => diff_leaf(Some(b), c),
-        // Kind mismatch (File vs Dir) at the anchor: structurally unreachable in v1 — Profile kind
-        // is fixed at attach time and a kind change at the anchor surfaces as Vanished, not as a
-        // diff. The empty Diff is the safe release behaviour; the debug_assert flags any future
-        // contract drift in tests.
-        _ => {
-            debug_assert!(
-                false,
-                "diff_tree: File↔Dir mismatch at the anchor is unreachable in v1; \
-                 anchor kind changes are reported via Vanished, not diff",
-            );
-            Diff::default()
+        (TreeSnapshot::Dir(b), TreeSnapshot::File(c)) => {
+            Diff { created: smallvec![at_anchor(c)], ..Diff::all_deleted(b) }
+        }
+        (TreeSnapshot::File(b), TreeSnapshot::Dir(c)) => {
+            Diff { deleted: smallvec![at_anchor(b)], ..Diff::all_created(c) }
         }
     }
 }
@@ -1229,11 +1227,6 @@ pub fn diff_tree(baseline: &TreeSnapshot, current: &TreeSnapshot) -> Diff {
 /// and moved, and `baseline` deleted and `current` created where the name holds another.
 #[must_use]
 pub fn diff_leaf(baseline: Option<&LeafEntry>, current: &LeafEntry) -> Diff {
-    let at_anchor = |leaf: &LeafEntry| EntryRef {
-        segment: CompactString::default(),
-        kind: leaf.kind(),
-        fs_id: leaf.fs_id,
-    };
     let mut out = Diff::default();
     match baseline {
         Some(b) if b.fs_id == current.fs_id => {
@@ -1251,6 +1244,11 @@ pub fn diff_leaf(baseline: Option<&LeafEntry>, current: &LeafEntry) -> Diff {
         None => out.created.push(at_anchor(current)),
     }
     out
+}
+
+/// A file anchor's own leaf as a diff entry: at the anchor's empty segment.
+fn at_anchor(leaf: &LeafEntry) -> EntryRef {
+    EntryRef { segment: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
 }
 
 #[derive(Clone, Debug)]
