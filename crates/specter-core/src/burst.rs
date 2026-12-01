@@ -226,8 +226,11 @@ impl Named {
     }
 }
 
-/// What a burst's closing reads read beyond what [`Named`] holds: the chains of these paths, or the
-/// whole subtree.
+/// Paths owed something, or the whole subtree.
+///
+/// A burst owes them a read by every closing read, beyond what [`Named`] holds, each path's chain
+/// read afresh; a run that failed them owes them a run, the baseline keeping their state
+/// ([`PostFireBurst::failed`]).
 #[derive(Debug)]
 pub enum Owed {
     Paths(PathSet),
@@ -241,7 +244,7 @@ impl Default for Owed {
 }
 
 impl Owed {
-    /// Owe `paths` a read as well; the whole subtree holds them already.
+    /// Owe `paths` as well; the whole subtree holds them already.
     pub fn owe(&mut self, paths: PathSet) {
         if let Self::Paths(owed) = self {
             owed.union(paths);

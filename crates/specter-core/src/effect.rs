@@ -1,7 +1,7 @@
 //! `Effect`, [`EffectCompletion`], and friends.
 //!
-//! No baseline/current snapshot on `Effect`: the engine re-probes after `EffectComplete::Ok` rather
-//! than trust a snapshot taken at emission time. A diff is carried only when the Sub's program
+//! No baseline/current snapshot on `Effect`: the engine re-probes after a run's last completion
+//! rather than trust a snapshot taken at emission time. A diff is carried only when the Sub's program
 //! references diff-derived placeholders (Subtree, optional) or the fire is per-stable-file
 //! (mandatory).
 //!
