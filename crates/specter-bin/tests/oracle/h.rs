@@ -76,6 +76,27 @@ fn h03_a_per_file_watchs_anchor_lost_and_restored() {
         );
 }
 
+/// The same watch's anchor replaced at 4000 by a directory holding `n`: what the anchor returns with
+/// is measured against the tree its last run left, so `n` runs.
+#[test]
+fn h03_a_per_file_watchs_anchor_replaced_by_one_holding_a_file() {
+    replacing("w", &["n"])
+        .into_iter()
+        .fold(per_file().at(1000, Op::write("w/b", 1)), |s, op| s.at(4000, op))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a.txt=1 b=1} per-file[b]
+            2306 idle
+            4000 pending
+            5006 #2 held {n=1} per-file[n]
+            5308 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A per-file glob whose match appears after the first pass; files arrive in it.
 fn a_match_appearing(watch: Watch) -> Scenario {
     Scenario::new()
