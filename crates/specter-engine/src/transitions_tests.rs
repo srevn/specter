@@ -1644,7 +1644,7 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
         );
         let root_path = e.tree.path_of(root).expect("anchor path resolves");
         assert!(
-            pre.named.chains().any(|path| path == root_path),
+            pre.named.chains().contains(&root_path),
             "the burst is told the anchor event's path, a chain its closing read reads — not \
              silently dropped",
         );

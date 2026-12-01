@@ -20,7 +20,6 @@ use specter_engine::testkit::{
     rebase_post_fire_to_idle, reconfirm_probed, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -796,8 +795,8 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
         };
         assert_eq!(
-            pre.named.chains().collect::<Vec<_>>(),
-            [Arc::clone(&r_path)],
+            pre.named.chains().iter().collect::<Vec<_>>(),
+            [&r_path],
             "{pid:?} is told the shared resource's path on its own: its closing read's one chain",
         );
     }
@@ -813,7 +812,7 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
         };
         assert!(
-            pre.named.chains().any(|path| path == r_path),
+            pre.named.chains().contains(&r_path),
             "{pid:?} is still told the shared resource's path after a mid-burst event — no global \
              filter poisons a co-resident Profile",
         );

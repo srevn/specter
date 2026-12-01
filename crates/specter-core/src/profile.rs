@@ -2789,12 +2789,13 @@ mod tests {
     /// be absolute, as production's are: an LCA is shared from the root down, so a relative path is
     /// a fixture bug, caught loudly in dev/CI and inert in release.
     fn path_set(paths: &[&str]) -> PathSet {
-        let mut set = PathSet::new();
-        set.extend(paths.iter().map(|path| {
-            debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
-            Arc::from(Path::new(path))
-        }));
-        set
+        paths
+            .iter()
+            .map(|path| {
+                debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
+                Arc::from(Path::new(path))
+            })
+            .collect()
     }
 
     /// What `set` holds, in its order.

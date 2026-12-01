@@ -139,16 +139,17 @@ fn listing_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
 /// inert in release (the same discipline as [`dir_snap`]'s single-component-name check).
 #[must_use]
 pub fn path_set(paths: &[&str]) -> PathSet {
-    let mut set = PathSet::new();
-    set.extend(paths.iter().map(|path| {
-        debug_assert!(
-            path.starts_with('/'),
-            "path_set: '{path}' must be an absolute path \
-             (production captures a root-materialised Arc<Path>)",
-        );
-        Arc::from(Path::new(path))
-    }));
-    set
+    paths
+        .iter()
+        .map(|path| {
+            debug_assert!(
+                path.starts_with('/'),
+                "path_set: '{path}' must be an absolute path \
+                 (production captures a root-materialised Arc<Path>)",
+            );
+            Arc::from(Path::new(path))
+        })
+        .collect()
 }
 
 /// A `Subtree` outcome whose walk discharged its obligation.

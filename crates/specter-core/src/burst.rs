@@ -76,7 +76,7 @@ impl Noted {
 /// Its paths are the chains a walk must read afresh, and their component-LCA bounds where the walk
 /// may root. `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every
 /// member shares whatever leading components the first and the last share.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PathSet(BTreeSet<Arc<Path>>);
 
 impl PathSet {
@@ -103,6 +103,13 @@ impl PathSet {
         self.0.contains(path)
     }
 
+    /// Add every path `other` holds, the two merged in order ([`BTreeSet::append`]): a path added
+    /// alone is a search by its components, and ten thousand of them hold an engine step for
+    /// milliseconds where a merge walks the two once.
+    pub fn union(&mut self, mut other: Self) {
+        self.0.append(&mut other.0);
+    }
+
     /// Every path, in component order.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
         self.0.iter()
@@ -120,12 +127,6 @@ impl PathSet {
             0 => Some(Arc::clone(first)),
             below => first.ancestors().nth(below).map(Arc::from),
         }
-    }
-}
-
-impl Extend<Arc<Path>> for PathSet {
-    fn extend<I: IntoIterator<Item = Arc<Path>>>(&mut self, paths: I) {
-        self.0.extend(paths);
     }
 }
 
@@ -177,9 +178,9 @@ impl Named {
 
     /// Note all `other` says as well.
     pub fn union(&mut self, other: Self) {
-        self.listings.extend(other.listings);
-        self.files.extend(other.files);
-        self.gone.extend(other.gone);
+        self.listings.union(other.listings);
+        self.files.union(other.files);
+        self.gone.union(other.gone);
     }
 
     /// Nothing said.
@@ -210,8 +211,9 @@ impl Named {
 
     /// The chain a walk reads afresh for each thing said: the listing that moved, the file that
     /// changed, the listing that held what left — its own name holds nothing to read.
-    pub fn chains(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
-        self.look_chains().chain(self.files.iter().map(Arc::clone))
+    #[must_use]
+    pub fn chains(&self) -> PathSet {
+        self.look_chains().chain(self.files.iter().map(Arc::clone)).collect()
     }
 
     /// The chains of what a look takes ([`Self::take`]): the listings that moved, and those that
@@ -240,9 +242,9 @@ impl Default for Owed {
 
 impl Owed {
     /// Owe `paths` a read as well; the whole subtree holds them already.
-    pub fn owe(&mut self, paths: impl IntoIterator<Item = Arc<Path>>) {
+    pub fn owe(&mut self, paths: PathSet) {
         if let Self::Paths(owed) = self {
-            owed.extend(paths);
+            owed.union(paths);
         }
     }
 
@@ -721,7 +723,7 @@ pub fn reopens(
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.differences(diff, prior, answer, proof);
     let Sort { by, owed, .. } = sort;
-    by.map(|by| Reopened { by, owed })
+    by.map(|by| Reopened { by, owed: owed.into_iter().collect() })
 }
 
 /// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
@@ -739,7 +741,9 @@ struct Sort<'a> {
     /// What the burst owes every later closing read.
     owes: &'a Owed,
     by: Option<Unsettled>,
-    owed: PathSet,
+    /// What nothing announced, as found: made a set once, where it is returned, for one path inserted
+    /// at a time is a search apiece.
+    owed: Vec<Arc<Path>>,
 }
 
 impl<'a> Sort<'a> {
@@ -759,7 +763,7 @@ impl<'a> Sort<'a> {
                 .collect(),
             owes,
             by: None,
-            owed: PathSet::new(),
+            owed: Vec::new(),
         }
     }
 
@@ -884,7 +888,7 @@ impl<'a> Sort<'a> {
         match self.owes {
             Owed::Paths(_) => {
                 let owed = self.at(rel);
-                self.owed.insert(owed);
+                self.owed.push(owed);
                 ControlFlow::Continue(())
             }
             Owed::Whole => ControlFlow::Break(()),
@@ -1106,7 +1110,8 @@ impl PreFireBurst {
         match &self.owed {
             Owed::Paths(owed) => {
                 let mut read = unwatched();
-                read.owe(owed.iter().map(Arc::clone).chain(self.named.chains()));
+                read.owe(owed.clone());
+                read.owe(self.named.chains());
                 read
             }
             Owed::Whole => Owed::Whole,
@@ -1377,7 +1382,7 @@ impl ActiveBurst {
                 evidence
             }
             Self::PostFire(post) => {
-                Owed::Paths(std::mem::take(&mut post.final_window_residual).chains().collect())
+                Owed::Paths(std::mem::take(&mut post.final_window_residual).chains())
             }
         }
     }
@@ -1473,12 +1478,13 @@ mod tests {
     /// be absolute, as production's are: an LCA is shared from the root down, so a relative path is
     /// a fixture bug, caught loudly in dev/CI and inert in release.
     fn path_set(paths: &[&str]) -> PathSet {
-        let mut set = PathSet::new();
-        set.extend(paths.iter().map(|path| {
-            debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
-            Arc::from(Path::new(path))
-        }));
-        set
+        paths
+            .iter()
+            .map(|path| {
+                debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
+                Arc::from(Path::new(path))
+            })
+            .collect()
     }
 
     /// What `set` holds, in its order.

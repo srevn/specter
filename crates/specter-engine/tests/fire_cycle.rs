@@ -362,8 +362,8 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
                 && matches!(pre.deadline, Deadline::Armed(_)) =>
         {
             assert_eq!(
-                pre.named.chains().collect::<Vec<_>>(),
-                [child_path],
+                pre.named.chains().iter().collect::<Vec<_>>(),
+                [&child_path],
                 "the restarted burst is told the residual alone: its closing read's one chain",
             );
             assert_eq!(
@@ -466,7 +466,7 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
                 && pre.intent == BurstIntent::Standard =>
         {
             assert!(
-                pre.named.chains().any(|path| path == child_path),
+                pre.named.chains().contains(&child_path),
                 "the restarted burst is told the residual, its closing read's chains",
             );
         }

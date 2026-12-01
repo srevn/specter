@@ -715,7 +715,7 @@ mod tests {
             );
             let b_path = e.tree().path_of(b_id).expect("b path resolves");
             assert!(
-                pre.named.chains().any(|path| path == b_path),
+                pre.named.chains().contains(&b_path),
                 "the burst is told b's path, a chain its closing read reads",
             );
         }
