@@ -428,8 +428,8 @@ pub enum Diagnostic {
     RebaseCeilingForced { profile: ProfileId, intent: BurstIntent, observed_change: bool },
     /// The post-fire twin of [`Self::QuiescenceCeilingUnreadable`]: the rebase ceiling fired and
     /// the walk of the post-command tree still could not read a directory it had cause to,
-    /// `first_unread` the first. The baseline is never rebased blind: it stays as it was, and the
-    /// next burst re-proves the final window.
+    /// `first_unread` the first. The baseline is never rebased blind: it stays where the run's end
+    /// left it, and the next burst re-proves the final window.
     RebaseCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
     /// The pre-fire forced terminal's mask-blindspot refinement of
     /// [`Self::QuiescenceCeilingForcedDespiteChange`], where `retries` consecutive reads found the

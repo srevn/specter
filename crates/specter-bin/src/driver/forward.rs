@@ -445,8 +445,9 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?intent,
             ?first_unread,
             "post-fire rebase ceiling reached on an unreadable response (the walk could not read \
-             first_unread, a directory it had cause to read); refused to rebase blind, prior \
-             baseline kept, burst finished to Idle (self-recovers once readable, or excluded)",
+             first_unread, a directory it had cause to read); refused to rebase blind, baseline \
+             left where the run's end left it, burst finished to Idle (self-recovers once \
+             readable, or excluded)",
         ),
         Diagnostic::ChangeOutsideEventMask { profile, intent, retries } => tracing::warn!(
             ?profile,

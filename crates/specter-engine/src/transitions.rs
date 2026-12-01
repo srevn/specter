@@ -1909,11 +1909,12 @@ impl Engine {
 
     /// (Rebase, unread) — the rebase had cause to read `denied` and could not, so nothing is
     /// committed. At its ceiling: [`Diagnostic::RebaseCeilingUnreadable`], and the baseline is never
-    /// rebased blind — it stays, and the residual parks rather than restarting into the region the
-    /// walk could not read (a recovery's baseline is safe to keep: the recovery fire already sealed
-    /// its witness into a snapshot, so the next event routes Standard). Before it: the next read, a
-    /// settle window later ([`Engine::transition_to_settling`]); a zombie burst, which has no
-    /// consumer for the baseline the read would settle, finishes instead.
+    /// rebased blind — it stays where the run's end left it, and the residual parks rather than
+    /// restarting into the region the walk could not read (a recovery's baseline is safe to keep:
+    /// the recovery fire already sealed its witness into a snapshot, so the next event routes
+    /// Standard). Before it: the next read, a settle window later
+    /// ([`Engine::transition_to_settling`]); a zombie burst, which has no consumer for the baseline
+    /// the read would settle, finishes instead.
     fn dispatch_rebase_unread(
         &mut self, profile_id: ProfileId, denied: &NonEmptyPathSet, forced: bool, now: Instant,
         out: &mut StepOutput,
@@ -1961,12 +1962,13 @@ impl Engine {
     /// `dispatch_pre_fire_failed`). `Transient` mirrors the post-fire `Undischarged` consequence:
     /// settle-space the next sample through `Rebasing → Settling` ([`Self::transition_to_settling`])
     /// while the `RebaseCeiling` holds (`!forced`), or — once it forces — park the final-window
-    /// residual and finish to Idle, the prior baseline **frozen** in place, never rebased blind (the
-    /// same refusal-plus-park the `RebaseCeilingUnreadable` / `Abandon` arm carries). A zombie
-    /// (`Reap`) burst short-circuits the unforced loop-back to the finish — no consumer exists for
-    /// the baseline the loop would walk to certify (mirroring `handle_gate_deadline`'s zombie route).
-    /// Diagnostic carries the burst's actual intent (Standard fallback on the same defensive path
-    /// noted on the `Vanished` sibling; read before the consequence for the same reason).
+    /// residual and finish to Idle, the baseline **frozen** where the run's end left it, never
+    /// rebased blind (the same refusal-plus-park the `RebaseCeilingUnreadable` / `Abandon` arm
+    /// carries). A zombie (`Reap`) burst short-circuits the unforced loop-back to the finish — no
+    /// consumer exists for the baseline the loop would walk to certify (mirroring
+    /// `handle_gate_deadline`'s zombie route). Diagnostic carries the burst's actual intent (Standard
+    /// fallback on the same defensive path noted on the `Vanished` sibling; read before the
+    /// consequence for the same reason).
     fn dispatch_rebase_failed(
         &mut self, profile_id: ProfileId, failure: ProbeFailure, forced: bool, now: Instant,
         out: &mut StepOutput,
