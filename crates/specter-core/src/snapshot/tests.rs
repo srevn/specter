@@ -557,49 +557,6 @@ fn dir_hash_distinguishes_covered_empty_from_uncovered_same_fs_id() {
 }
 
 // ---------------------------------------------------------------------------
-// TreeSnapshot::stable_against
-// ---------------------------------------------------------------------------
-
-#[test]
-fn stable_against_self_dir() {
-    let d = make_dir(meta(1, 100, 1), 0, BTreeMap::new());
-    let s = TreeSnapshot::Dir(d);
-    assert!(s.stable_against(&s));
-}
-
-#[test]
-fn stable_against_self_file() {
-    let s = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 1, 0));
-    assert!(s.stable_against(&s));
-}
-
-#[test]
-fn stable_against_distinct_dir_hashes_false() {
-    // Two snapshots with distinct entries hash to distinct values; the stability verdict says they
-    // are not observably the same.
-    let mut entries_a: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-    entries_a.insert(name("foo"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)));
-    let a = TreeSnapshot::Dir(make_dir(meta(1, 100, 1), 0, entries_a));
-    let b = TreeSnapshot::Dir(make_dir(meta(1, 100, 1), 0, BTreeMap::new()));
-    assert!(!a.stable_against(&b));
-}
-
-#[test]
-fn stable_against_distinct_leaf_hashes_false() {
-    let a = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 1, 0));
-    let b = TreeSnapshot::File(leaf(EntryKind::File, 11, 1, 1, 0));
-    assert!(!a.stable_against(&b));
-}
-
-#[test]
-fn stable_against_kind_mismatch_false() {
-    let a = TreeSnapshot::Dir(make_dir(meta(1, 100, 1), 0, BTreeMap::new()));
-    let b = TreeSnapshot::File(leaf(EntryKind::File, 0, 0, 0, 0));
-    assert!(!a.stable_against(&b));
-    assert!(!b.stable_against(&a));
-}
-
-// ---------------------------------------------------------------------------
 // TreeSnapshot::subtree_at
 // ---------------------------------------------------------------------------
 

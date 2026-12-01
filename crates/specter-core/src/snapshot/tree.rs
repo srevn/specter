@@ -675,19 +675,6 @@ impl TreeSnapshot {
         }
     }
 
-    /// Stability verdict. One `dir_hash` (or `leaf_hash`) comparison; O(1) after the cache is filled.
-    ///
-    /// Kind mismatch (File vs Dir) is never stable — kind changes route through `Vanished` at the
-    /// probe layer; this arm is defence-in-depth.
-    #[must_use]
-    pub fn stable_against(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::File(a), Self::File(b)) => a.leaf_hash() == b.leaf_hash(),
-            (Self::Dir(a), Self::Dir(b)) => a.dir_hash() == b.dir_hash(),
-            _ => false,
-        }
-    }
-
     /// Walk this snapshot down to the directory at `target`, following the segment chain
     /// `tree.parent(target) → ... → anchor`. Returns `None` for any of:
     ///
