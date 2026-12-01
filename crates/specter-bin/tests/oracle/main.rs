@@ -45,6 +45,18 @@ fn per_watcher<T>(kqueue: T, inotify: T) -> T {
     if cfg!(target_os = "linux") { inotify } else { kqueue }
 }
 
+/// What replaces the directory `dir` with a new one holding `files`, one byte each: the new one made
+/// beside it, the old one removed, the new one moved to its name. The new object holds an inode
+/// number before the old one's is freed, so no file system can hand that number back to the name,
+/// as ext4 would to a `mkdir` after `rm -rf`.
+fn replacing(dir: &str, files: &[&str]) -> Vec<Op> {
+    let new = format!("{dir}.new");
+    std::iter::once(Op::mkdir(new.as_str()))
+        .chain(files.iter().map(|file| Op::write(format!("{new}/{file}"), 1)))
+        .chain([Op::remove_all(dir), Op::rename(new.as_str(), dir)])
+        .collect()
+}
+
 /// `w/<prefix>01`, `02`, … `n`, one byte each, the first at `from` and one every `step` ms.
 fn creates(scenario: Scenario, prefix: &str, from: u64, step: u64, n: usize) -> Scenario {
     scenario.each(from, step, (1..=n).map(|i| Op::write(format!("w/{prefix}{i:02}"), 1)))

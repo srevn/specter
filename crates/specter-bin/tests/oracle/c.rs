@@ -1,6 +1,6 @@
 //! C: from the command's exit to rest.
 
-use super::{DEFAULT, STRUCTURE, on, primed, w};
+use super::{DEFAULT, STRUCTURE, on, primed, replacing, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
@@ -327,6 +327,57 @@ fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
         );
 }
 
+/// Two watches of one mask at `w`, on one Profile: `trig` at 1000, whose run fails for the first
+/// watch alone; `new` made at 6000.
+#[test]
+fn c11_a_run_failing_for_one_of_two_watches_of_one_mask() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w").named("one"))
+        .watch(Watch::at("w").named("two"))
+        .at(1000, Op::write("w/trig", 1))
+        .command(1, Command::default().failed())
+        .at(6000, Op::write("w/new", 1))
+        .run()
+        .pins(
+            "
+            4 one idle
+            2004 one #1 held {trig=1} diff c:[trig]
+            2004 two #1 held {trig=1} diff c:[trig]
+            2306 one idle
+            7004 one #2 held {new=1 trig=1} diff c:[new]
+            7004 two #2 held {new=1 trig=1} diff c:[new]
+            7306 one idle
+            end one: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The watch runs once at `prime.txt`; at 4000 `w` is replaced by a directory holding `n`, and the
+/// run the restored anchor starts fails; `later` made at 9000.
+#[test]
+fn c11_a_failed_run_on_an_anchor_lost_and_restored() {
+    replacing("w", &["n"])
+        .into_iter()
+        .fold(primed(w(DEFAULT)), |s, op| s.at(4000, op))
+        .command(2, Command::default().failed())
+        .at(9000, Op::write("w/later", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {prime.txt=1} diff c:[prime.txt]
+            2306 idle
+            4000 pending
+            5006 #2 held {n=1} diff -
+            5308 idle
+            10004 #3 held {later=1 n=1} diff c:[later]
+            10306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// The run makes `out/o1`; `d/` is unreadable from fire + 100, before the exit's first read, to
 /// exit + 6000, past the deadline: no read after the exit is whole, so `out/` never enters the view.
 fn unreadable_after_the_exit() -> Scenario {
@@ -416,6 +467,20 @@ fn c13_an_inner_watchs_tail_under_an_outer_structure_only() {
         3410 w idle
         end w: idle; view = disk; reference = disk
         end in: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The watcher's queue overflows a millisecond after the exit, inside the exit's read.
+#[test]
+fn an_overflow_inside_the_exits_read() {
+    super::b::running_for_two_seconds().overflow(At::exit(1, 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {trig=1} diff c:[trig]
+        5009 #2 held {out=1 trig=1} diff c:[out,trig]
+        5311 idle
+        end: idle; view = disk; reference = disk
         ",
     );
 }

@@ -310,6 +310,26 @@ fn a13_a_writer_past_max_settle_structure_only() {
         );
 }
 
+/// A13's writer goes on to 15 000, past three `max_settle`s.
+#[test]
+fn a13_a_writer_past_max_settle_three_times_structure_only() {
+    on(Watch::at("w").events(STRUCTURE).max_settle(4000))
+        .with(Op::write("w/big.bin", 0))
+        .at(1000, Op::write("w/trigger.txt", 1))
+        .every(1000, 15_000, 200, &Op::append("w/big.bin", 1))
+        .until(22_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
+            5304 idle
+            end: idle; disk {big.bin=71 trigger.txt=1}; view {big.bin=22 trigger.txt=1}; reference \
+            {big.bin=22 trigger.txt=1}
+            ",
+        );
+}
+
 /// `log.txt` appended to 3999: the settle's walk is emitted at 4999, and the deadline (5000) falls
 /// while it is read.
 fn deadline() -> Scenario {

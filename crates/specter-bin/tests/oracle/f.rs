@@ -150,6 +150,86 @@ fn f11_an_entry_made_just_after_the_forced_walks_read() {
     );
 }
 
+/// F11, F10: `f15` lands at 5002, after the forced walk's read, and the writer goes on every 300 ms
+/// to 7402, while the command writes `out` 50 ms into its run.
+#[test]
+fn f11_an_entry_made_just_after_the_forced_walks_read_the_writer_going_on() {
+    forced(DEFAULT, 14)
+        .at(5002, Op::write("w/f15", 1))
+        .at(At::fire(1, 50), Op::write("w/out", 1))
+        .each(5302, 300, (16..=23).map(|i| Op::write(format!("w/f{i}"), 1)))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+            5304 idle
+            8406 #2 held {f01..f23=1 out=1} diff c:[f17..f23]
+            8708 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f15` lands at 5002, after the forced walk's read; the command lasts two seconds, and `f15` is
+/// appended a millisecond before its exit and again at 7100.
+#[test]
+fn f11_an_entry_made_just_after_the_forced_walks_read_appended_across_the_exit() {
+    forced(DEFAULT, 14)
+        .at(5002, Op::write("w/f15", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 1999), Op::append("w/f15", 1))
+        .at(7100, Op::append("w/f15", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+            7004 idle
+            8102 #2 held {f01..f14=1 f15=3} diff m:[f15]
+            8404 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `late` made at 5001, as the forced walk reads, and appended a millisecond later, before the fire's
+/// commit binds its watch.
+#[test]
+fn f11_a_write_between_the_forced_walks_read_and_the_watch() {
+    forced(DEFAULT, 14)
+        .at(5001, Op::write("w/late", 1))
+        .at(At::read("w/late", 1), Op::append("w/late", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f14=1 late=2} view {f01..f14=1 late=1} diff c:[f01..f14,late]
+            5304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `tmp` made every 400 ms from 1000 and removed 200 ms after each, through the deadline at 5000,
+/// so the forced walk reads the tree the watch rests on; `late` made at 5002, after that read.
+#[test]
+fn f11_an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
+    on(Watch::at("w").max_settle(4000))
+        .every(1000, 4600, 400, &Op::write("w/tmp", 1))
+        .every(1200, 4800, 400, &Op::remove("w/tmp"))
+        .at(5002, Op::write("w/late", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {late=1} view {} diff ∅
+            5304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// `d/` is unreadable from 1500 to 6000, past the deadline at 5000, so the burst's closing reads
 /// are denied and it abandons at 5002. The look at `nd/`'s arrival read before `d/` closed: `nd/`
 /// is in the view and watched, so its write at 7000 runs, with what the abandoned burst named.

@@ -1,6 +1,6 @@
 //! H: the cases met beyond the matrix.
 
-use super::{DEFAULT, STRUCTURE, on, w};
+use super::{DEFAULT, STRUCTURE, on, primed, replacing, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 
 /// A per-file Sub alone, structure-only, over `a.txt`.
@@ -199,6 +199,62 @@ fn h08_an_inner_watchs_first_run_under_an_outer() {
         );
 }
 
+/// An outer watch at `w`, and an inner one waiting at `w/in`: `in` made at 1000 and `in/a` at 1100;
+/// the inner watch's first command lasts two seconds and writes `in/out` 100 ms in.
+#[test]
+fn h08_an_inner_watchs_anchor_appearing_under_an_outer() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w").events(DEFAULT))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT))
+        .at(1000, Op::mkdir("w/in"))
+        .at(1100, Op::write("w/in/a", 1))
+        .command_of("in", 1, Command::lasting(2000))
+        .at(At::fire_of("in", 1, 100), Op::write("w/in/out", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            2104 w #1 held {in/{a=1}} diff c:[in,in/a]
+            2104 in #1 held {a=1} diff -
+            2406 w idle
+            4106 in idle
+            end w: idle; view = disk; reference = disk
+            end in: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A watch waiting at `w/m`, settling in 100 ms, and a pattern `w/*` of its identity: `m` made at
+/// 1000, and the watch's first command over in 10 ms, before the pattern's pass mints a Sub onto
+/// its Profile; `m/a` made at 3000.
+#[test]
+fn h12_a_match_minted_onto_a_standing_profile() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w/m").named("m").settle(100))
+        .watch(Watch::pattern("w/*"))
+        .at(1000, Op::mkdir("w/m"))
+        .command(1, Command::lasting(10))
+        .at(3000, Op::write("w/m/a", 1))
+        .run()
+        .pins(
+            "
+            4 w/* idle
+            1104 m #1 held {} diff -
+            1116 m idle
+            1154 w/* idle
+            1256 w/*@w/m #1 held {} diff ∅
+            1558 m idle
+            3104 m #2 held {a=1} diff c:[a]
+            3104 w/*@w/m #2 held {a=1} diff c:[a]
+            3406 m idle
+            end m: idle; view = disk; reference = disk
+            end w/*: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A glob over `*.log`: `app.log`, matched, grows every 100 ms while files the glob does not match
 /// arrive every 300 ms, each a pass of the chain.
 #[test]
@@ -326,18 +382,18 @@ fn h10_a_rotated_log_under_two_watches_of_one_mask() {
     );
 }
 
-/// `w/build` watched, replaced at 4500 — a new directory made, the old one removed, the new one moved
-/// to its name — and a file made in it at 9000; under an outer watch at `w` or alone.
+/// `w/build` watched, replaced at 4500, and a file made in it at 9000; under an outer watch at `w`
+/// or alone.
 fn rebuilt(watches: impl IntoIterator<Item = Watch>) -> Scenario {
-    replaced(
-        watches
-            .into_iter()
-            .fold(Scenario::new().with(Op::mkdir("w")).with(Op::mkdir("w/build")), Scenario::watch)
-            .at(1000, Op::write("w/build/first", 0)),
-        |s, op| s.at(4500, op),
-    )
-    .at(9000, Op::write("w/build/second", 0))
-    .until(13_000)
+    let built = watches
+        .into_iter()
+        .fold(Scenario::new().with(Op::mkdir("w")).with(Op::mkdir("w/build")), Scenario::watch)
+        .at(1000, Op::write("w/build/first", 0));
+    replacing("w/build", &[])
+        .into_iter()
+        .fold(built, |s, op| s.at(4500, op))
+        .at(9000, Op::write("w/build/second", 0))
+        .until(13_000)
 }
 
 /// H10's control: the rebuilt directory under its own watch alone.
@@ -386,15 +442,6 @@ fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
         end outer: idle; view = disk; reference = disk
         ",
     );
-}
-
-/// `w/build` replaced by `place`: a new directory made beside it, the old one removed, the new one
-/// moved to its name. The new object holds an inode number before the old one's is freed, so no file
-/// system can hand that number back to the name, as ext4 would to a `mkdir` after `rm -rf`.
-fn replaced(scenario: Scenario, place: impl Fn(Scenario, Op) -> Scenario) -> Scenario {
-    [Op::mkdir("w/build.new"), Op::remove_all("w/build"), Op::rename("w/build.new", "w/build")]
-        .into_iter()
-        .fold(scenario, place)
 }
 
 /// A watch at `x/build/out`; `build` holds `aaa` and `zzz` beside the anchor unless `alone`. The
@@ -541,7 +588,9 @@ fn h10_an_inner_anchor_replaced_before_the_outer_commits_it() {
         .with(Op::write("w/build/f", 1))
         .watch(Watch::at("w/build").named("inner"))
         .watch(Watch::at("w").named("outer").attached(1000));
-    replaced(inner_and_outer, |s, op| s.after_drain(At::read_by("outer", "w/build", 1), op))
+    replacing("w/build", &[])
+        .into_iter()
+        .fold(inner_and_outer, |s, op| s.after_drain(At::read_by("outer", "w/build", 1), op))
         .at(4000, Op::write("w/build/g", 1))
         .until(8000)
         .run()
@@ -757,4 +806,59 @@ fn a_watched_directory_made_again_in_two_drains_per_file() {
         end: idle; view = disk; reference = disk
         ",
     );
+}
+
+/// `x` made at 1000 under a watch that has never run, and its note lost to an overflow.
+#[test]
+fn an_overflow_losing_a_change_on_a_watch_that_never_ran() {
+    w(DEFAULT).at(1000, Op::write("w/x", 1)).overflow(1000).run().pins(
+        "
+        4 idle
+        1002 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A per-file watch that has run; `x` made at 5000, and its note lost to an overflow.
+#[test]
+fn an_overflow_losing_a_change_on_a_per_file_watch_that_ran() {
+    primed(on(Watch::at("w").per_file().events(DEFAULT)))
+        .at(5000, Op::write("w/x", 1))
+        .overflow(5000)
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {prime.txt=1} per-file[prime.txt]
+            2306 idle
+            5002 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch
+/// detached at 1200, while its burst is under way.
+#[test]
+fn an_inner_watch_detached_mid_burst_under_an_outer() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::write("w/a", 1))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/in/b", 1))
+        .watch(Watch::at("w").events(DEFAULT))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT).detached(1200))
+        .at(1000, Op::write("w/in/x", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            6 in idle
+            2004 in gone
+            2006 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
+            2308 w idle
+            end w: idle; view = disk; reference = disk
+            ",
+        );
 }
