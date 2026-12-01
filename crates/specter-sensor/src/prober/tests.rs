@@ -87,7 +87,7 @@ fn no_obligation() -> ProofObligation {
     chains_from(set)
 }
 
-/// Default arg pack for `probe_subtree` calls: `captured_with = 0`, no baseline, no obligation. Use
+/// Default arg pack for `probe_subtree` calls: `captured_with = 0`, no prior, no obligation. Use
 /// the explicit form when the test wants to exercise mtime-skip / the obligation.
 fn psub(path: &std::path::Path, cfg: &ScanConfig) -> ProbeOutcome {
     probe_subtree(path, path, cfg, 0, None, &no_obligation())
@@ -460,13 +460,13 @@ fn probe_subtree_max_depth_emits_uncovered_at_boundary() {
 
 // ---------------------------------------------------------------- walk: mtime-skip
 //
-// The mtime-skip path: equal `(mtime, inode, device)` between `baseline.root_meta()` and the freshly
-// `lstat`ed directory ⇒ return `Arc::clone(baseline)`. These tests pin the exact-match success case
+// The mtime-skip path: equal `(mtime, inode, device)` between `prior.root_meta()` and the freshly
+// `lstat`ed directory ⇒ return `Arc::clone(prior)`. These tests pin the exact-match success case
 // and each defeat case.
 
 /// Probe `target_path` once with `cfg`, take the resulting Arc, and re-probe with that Arc as
-/// `baseline_subtree`. Returns `(first, second)` for `Arc::ptr_eq` comparison.
-fn probe_then_reprobe_with_baseline(
+/// `prior`. Returns `(first, second)` for `Arc::ptr_eq` comparison.
+fn probe_then_reprobe_with_prior(
     target: &std::path::Path, cfg: &ScanConfig,
 ) -> (Arc<DirSnapshot>, ProbeOutcome) {
     let first = probe_subtree(target, target, cfg, 0, None, &no_obligation());
@@ -482,14 +482,11 @@ fn mtime_skip_returns_arc_clone_when_root_meta_matches() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-    let (baseline, second) = probe_then_reprobe_with_baseline(tmp.path(), &cfg);
+    let (prior, second) = probe_then_reprobe_with_prior(tmp.path(), &cfg);
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("second probe failed");
     };
-    assert!(
-        Arc::ptr_eq(&baseline, &arc2),
-        "mtime-skip should hand back the baseline Arc unchanged"
-    );
+    assert!(Arc::ptr_eq(&prior, &arc2), "mtime-skip should hand back the prior Arc unchanged");
 }
 
 #[test]
@@ -498,14 +495,14 @@ fn mtime_skip_does_not_match_when_mtime_differs() {
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
-    // Forge a baseline with a different mtime; walker enumerates fresh.
+    // Forge a prior with a different mtime; walker enumerates fresh.
     let forged = Arc::new(DirSnapshot::new(
-        DirMeta::synthetic(std::time::UNIX_EPOCH, baseline.root_meta().fs_id()),
-        baseline.captured_with(),
-        baseline.entries().clone(),
+        DirMeta::synthetic(std::time::UNIX_EPOCH, prior.root_meta().fs_id()),
+        prior.captured_with(),
+        prior.entries().clone(),
     ));
     let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
@@ -520,19 +517,19 @@ fn mtime_skip_does_not_match_when_inode_differs() {
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
     let forged = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(
-            baseline.root_meta().mtime(),
+            prior.root_meta().mtime(),
             FsIdentity::synthetic(
-                baseline.root_meta().fs_id().inode().wrapping_add(1),
-                baseline.root_meta().fs_id().device(),
+                prior.root_meta().fs_id().inode().wrapping_add(1),
+                prior.root_meta().fs_id().device(),
             ),
         ),
-        baseline.captured_with(),
-        baseline.entries().clone(),
+        prior.captured_with(),
+        prior.entries().clone(),
     ));
     let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
@@ -547,19 +544,19 @@ fn mtime_skip_does_not_match_when_device_differs() {
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
     let forged = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(
-            baseline.root_meta().mtime(),
+            prior.root_meta().mtime(),
             FsIdentity::synthetic(
-                baseline.root_meta().fs_id().inode(),
-                baseline.root_meta().fs_id().device().wrapping_add(1),
+                prior.root_meta().fs_id().inode(),
+                prior.root_meta().fs_id().device().wrapping_add(1),
             ),
         ),
-        baseline.captured_with(),
-        baseline.entries().clone(),
+        prior.captured_with(),
+        prior.entries().clone(),
     ));
     let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
@@ -569,7 +566,7 @@ fn mtime_skip_does_not_match_when_device_differs() {
 }
 
 #[test]
-fn mtime_skip_recursive_propagates_via_subtree_baseline() {
+fn mtime_skip_recursive_propagates_via_subtree_prior() {
     // Top-level mtime matches AND child-subdir's mtime matches ⇒ child Arc re-used (recursive
     // Arc::ptr_eq through the BTreeMap).
     let tmp = TempDir::new().unwrap();
@@ -577,17 +574,16 @@ fn mtime_skip_recursive_propagates_via_subtree_baseline() {
     std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
-    let prior_sub_arc =
-        Arc::clone(baseline.lookup_covered_dir("sub").expect("sub subtree present"));
-    let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
+    let prior_sub_arc = Arc::clone(prior.lookup_covered_dir("sub").expect("sub subtree present"));
+    let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
         panic!("re-probe failed");
     };
-    // Top is the baseline Arc (mtime matched) ⇒ ptr_eq.
-    assert!(Arc::ptr_eq(&baseline, &top));
+    // Top is the prior Arc (mtime matched) ⇒ ptr_eq.
+    assert!(Arc::ptr_eq(&prior, &top));
     // The child subtree is shared transitively (it lives inside `top`).
     let new_sub_arc = Arc::clone(top.lookup_covered_dir("sub").expect("sub subtree present"));
     assert!(Arc::ptr_eq(&prior_sub_arc, &new_sub_arc));
@@ -601,19 +597,19 @@ fn chains_with_path_in_set_refuses_skip() {
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
     // Chains = {target_path} — refuse the skip even though mtime matches.
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(tmp.path()));
     let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("re-probe failed");
     };
     assert!(
-        !Arc::ptr_eq(&baseline, &arc2),
+        !Arc::ptr_eq(&prior, &arc2),
         "an obligation chain on the target path should defeat mtime-skip"
     );
 }
@@ -625,18 +621,18 @@ fn chains_with_descendant_in_set_refuses_skip_at_target() {
     std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
     // Chains = {tmp/sub/file.c}: descendant; root must enumerate so we can recurse into `sub`.
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(tmp.path().join("sub").join("file.c")));
     let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("re-probe failed");
     };
-    assert!(!Arc::ptr_eq(&baseline, &arc2));
+    assert!(!Arc::ptr_eq(&prior, &arc2));
 }
 
 #[test]
@@ -645,18 +641,18 @@ fn chains_with_unrelated_path_does_not_affect_skip() {
     std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
     // Path outside target's subtree — skip applies normally.
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(Path::new("/totally/unrelated/path")));
     let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
         panic!("re-probe failed");
     };
-    assert!(Arc::ptr_eq(&baseline, &arc2));
+    assert!(Arc::ptr_eq(&prior, &arc2));
 }
 
 #[test]
@@ -670,19 +666,19 @@ fn chains_propagate_through_recursion_to_descendant() {
     std::fs::write(tmp.path().join("dir_c/x.c"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
     let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
-    let prior_dir_c_arc = Arc::clone(baseline.lookup_covered_dir("dir_c").unwrap());
+    let prior_dir_c_arc = Arc::clone(prior.lookup_covered_dir("dir_c").unwrap());
     let mut obligation = BTreeSet::new();
     obligation.insert(Arc::from(tmp.path().join("dir_a").join("dir_b")));
     let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(obligation));
+        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(obligation));
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
         panic!("re-probe failed");
     };
     // dir_c was untouched and not under a chain path; the recursion should mtime-skip and reuse the
-    // baseline Arc.
+    // prior Arc.
     let new_dir_c_arc = Arc::clone(top.lookup_covered_dir("dir_c").unwrap());
     assert!(Arc::ptr_eq(&prior_dir_c_arc, &new_dir_c_arc));
 }
@@ -690,17 +686,17 @@ fn chains_propagate_through_recursion_to_descendant() {
 // ---------------------------------------------------------------- walk: leaf-hash cache transfer
 //
 // When mtime-skip fails for a directory but a child leaf is observably unchanged, the walker
-// constructs the fresh leaf via `LeafEntry::from_metadata_or_inherit`, which answers the baseline
-// leaf itself where the fresh `lstat` reads what it holds. Under eager construction that leaf's hash
-// is byte-equal to what fresh computation would produce (both are pure functions of the fields), so
+// constructs the fresh leaf via `LeafEntry::from_metadata_or_inherit`, which answers the prior leaf
+// itself where the fresh `lstat` reads what it holds. Under eager construction that leaf's hash is
+// byte-equal to what fresh computation would produce (both are pure functions of the fields), so
 // the inheritance is unobservable at the hash level; these tests pin the integration shape and the
-// gate's negative arm — a baseline whose fields disagree must NOT leak its hash into the
-// freshly-stat'd output.
+// gate's negative arm — a prior whose fields disagree must NOT leak its hash into the freshly-stat'd
+// output.
 
-/// Forge a baseline whose `a.c` entry has the contents `leaf_override` (defaulting to the disk file's
+/// Forge a prior whose `a.c` entry has the contents `leaf_override` (defaulting to the disk file's
 /// own leaf). `root_meta`'s mtime is set to `UNIX_EPOCH` to defeat the walker's top-level mtime-skip,
 /// forcing the per-child cache-transfer path to run.
-fn baseline_at_unix_epoch(
+fn prior_at_unix_epoch(
     real: &Arc<DirSnapshot>, leaf_override: Option<LeafEntry>,
 ) -> Arc<DirSnapshot> {
     let real_leaf = match real.entries().get("a.c").expect("fixture has a.c") {
@@ -718,7 +714,7 @@ fn baseline_at_unix_epoch(
 }
 
 #[test]
-fn cache_transfer_matches_baseline_hash_on_identity_match() {
+fn cache_transfer_matches_prior_hash_on_identity_match() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("a.c"), b"hello").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
@@ -726,13 +722,13 @@ fn cache_transfer_matches_baseline_hash_on_identity_match() {
     let ProbeOutcome::SubtreeProven { snapshot: real, .. } = first else {
         panic!("first probe failed");
     };
-    let baseline_leaf_hash = match real.entries().get("a.c").unwrap() {
+    let prior_leaf_hash = match real.entries().get("a.c").unwrap() {
         ChildEntry::Leaf(l) => l.leaf_hash(),
         ChildEntry::Dir(_) => panic!(),
     };
 
-    let baseline = baseline_at_unix_epoch(&real, None);
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
+    let prior = prior_at_unix_epoch(&real, None);
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!("re-probe failed");
     };
@@ -742,8 +738,8 @@ fn cache_transfer_matches_baseline_hash_on_identity_match() {
     };
     assert_eq!(
         fresh.leaf_hash(),
-        baseline_leaf_hash,
-        "identity-matching baseline must yield the same leaf_hash",
+        prior_leaf_hash,
+        "identity-matching prior must yield the same leaf_hash",
     );
 }
 
@@ -760,10 +756,10 @@ fn cache_transfer_skipped_when_leaf_identity_changes() {
         ChildEntry::Leaf(l) => l.clone(),
         ChildEntry::Dir(_) => panic!(),
     };
-    // Forge an identity-mismatched override (size differs by 1). The baseline's hash differs from
-    // the canonical hash of the disk's fields; the walker must NOT inherit the baseline's stale hash
-    // — the freshly-stat'd leaf must report its true (real-fields) hash, equal to
-    // `real_leaf.leaf_hash()` and unequal to the mismatched baseline's hash.
+    // Forge an identity-mismatched override (size differs by 1). The prior's hash differs from the
+    // canonical hash of the disk's fields; the walker must NOT inherit the prior's stale hash — the
+    // freshly-stat'd leaf must report its true (real-fields) hash, equal to `real_leaf.leaf_hash()`
+    // and unequal to the mismatched prior's hash.
     let stamp = real_leaf.stamp().expect("a.c is a regular file");
     let mismatch = LeafEntry::synthetic(
         real_leaf.kind(),
@@ -772,9 +768,9 @@ fn cache_transfer_skipped_when_leaf_identity_changes() {
         real_leaf.fs_id(),
     );
     let mismatch_hash = mismatch.leaf_hash();
-    let baseline = baseline_at_unix_epoch(&real, Some(mismatch));
+    let prior = prior_at_unix_epoch(&real, Some(mismatch));
 
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = result else {
         panic!("re-probe failed");
     };
@@ -793,7 +789,7 @@ fn cache_transfer_skipped_when_leaf_identity_changes() {
 #[test]
 fn cache_transfer_threads_through_recursion() {
     // Bumping both root and sub mtimes forces enumeration at every level; the deep leaf still has
-    // the right hash via the threaded baseline subtree.
+    // the right hash via the threaded prior subtree.
     let tmp = TempDir::new().unwrap();
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::write(tmp.path().join("sub/file.c"), b"hello").unwrap();
@@ -803,12 +799,12 @@ fn cache_transfer_threads_through_recursion() {
         panic!("first probe failed");
     };
     let real_sub = Arc::clone(real.lookup_covered_dir("sub").unwrap());
-    let baseline_leaf_hash = match real_sub.entries().get("file.c").unwrap() {
+    let prior_leaf_hash = match real_sub.entries().get("file.c").unwrap() {
         ChildEntry::Leaf(l) => l.leaf_hash(),
         ChildEntry::Dir(_) => panic!(),
     };
 
-    let baseline_sub = Arc::new(DirSnapshot::new(
+    let prior_sub = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(std::time::UNIX_EPOCH, real_sub.root_meta().fs_id()),
         real_sub.captured_with(),
         real_sub.entries().clone(),
@@ -816,15 +812,15 @@ fn cache_transfer_threads_through_recursion() {
     let mut root_entries = real.entries().clone();
     root_entries.insert(
         CompactString::new("sub"),
-        ChildEntry::Dir(DirChild::Covered(Arc::clone(&baseline_sub))),
+        ChildEntry::Dir(DirChild::Covered(Arc::clone(&prior_sub))),
     );
-    let baseline = Arc::new(DirSnapshot::new(
+    let prior = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(std::time::UNIX_EPOCH, real.root_meta().fs_id()),
         real.captured_with(),
         root_entries,
     ));
 
-    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &no_obligation());
+    let result = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = result else {
         panic!("re-probe failed");
     };
@@ -833,7 +829,7 @@ fn cache_transfer_threads_through_recursion() {
         ChildEntry::Leaf(l) => l,
         ChildEntry::Dir(_) => panic!(),
     };
-    assert_eq!(fresh.leaf_hash(), baseline_leaf_hash, "deep leaf hash must match baseline");
+    assert_eq!(fresh.leaf_hash(), prior_leaf_hash, "deep leaf hash must match prior");
 }
 
 // ---------------------------------------------------------------- walk: DirSnapshot construction
@@ -1263,15 +1259,14 @@ fn a_listed_directory_its_children_refuse_stands_and_is_named() {
     std::fs::create_dir(&r).unwrap();
     std::fs::write(r.join("f"), b"x").unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let (baseline, _) = proven(psub(tmp.path(), &cfg));
+    let (prior, _) = proven(psub(tmp.path(), &cfg));
     let _list_only = Mode::set(&r, 0o444);
 
-    let walk =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&r.join("f")));
+    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chain(&r.join("f")));
     let (snapshot, authority) = proven(walk);
 
     assert!(Arc::ptr_eq(
-        baseline.lookup_covered_dir("r").unwrap(),
+        prior.lookup_covered_dir("r").unwrap(),
         snapshot.lookup_covered_dir("r").expect("the earlier listing stands"),
     ));
     assert_eq!(named(&authority), [r.as_path()]);
@@ -1297,12 +1292,12 @@ fn a_moved_listing_it_cannot_read_stands_and_is_named() {
     let mut entries = real.entries().clone();
     entries
         .insert(CompactString::new("d"), ChildEntry::Dir(DirChild::Covered(Arc::clone(&moved_d))));
-    let baseline = Arc::new(DirSnapshot::new(real.root_meta(), real.captured_with(), entries));
+    let prior = Arc::new(DirSnapshot::new(real.root_meta(), real.captured_with(), entries));
     let _locked = Mode::set(&d, 0o000);
 
     // The chain names a sibling: the root is read, and `d` lies off every chain.
     let sibling = tmp.path().join("other.c");
-    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&sibling));
+    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chain(&sibling));
     let (snapshot, authority) = proven(walk);
 
     assert!(Arc::ptr_eq(
@@ -1321,7 +1316,7 @@ fn a_directory_its_listing_records_denied_stays_denied_unnamed() {
     std::fs::create_dir(&d).unwrap();
     let _locked = Mode::set(&d, 0o000);
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let (baseline, first) = proven(psub(tmp.path(), &cfg));
+    let (prior, first) = proven(psub(tmp.path(), &cfg));
     assert_eq!(named(&first), [d.as_path()], "first met, it is named");
 
     let walk = probe_subtree(
@@ -1329,7 +1324,7 @@ fn a_directory_its_listing_records_denied_stays_denied_unnamed() {
         tmp.path(),
         &cfg,
         0,
-        Some(&baseline),
+        Some(&prior),
         &ProofObligation::WholeSubtree,
     );
     let (snapshot, authority) = proven(walk);
@@ -1346,8 +1341,8 @@ fn a_directory_replaced_by_one_it_cannot_read_is_denied_and_named() {
     let d = tmp.path().join("d");
     std::fs::create_dir(&d).unwrap();
     let cfg = ScanConfig::from(SubtreeScan::builder().build());
-    let (baseline, _) = proven(psub(tmp.path(), &cfg));
-    let old_id = baseline.lookup_covered_dir("d").unwrap().root_meta().fs_id();
+    let (prior, _) = proven(psub(tmp.path(), &cfg));
+    let old_id = prior.lookup_covered_dir("d").unwrap().root_meta().fs_id();
     // The replacement exists beside the old directory before it takes the name, so the two cannot
     // share an inode.
     let staged = tmp.path().join("d.new");
@@ -1356,7 +1351,7 @@ fn a_directory_replaced_by_one_it_cannot_read_is_denied_and_named() {
     let new_id = FsIdentity::from_metadata(&std::fs::symlink_metadata(&d).unwrap());
     let _locked = Mode::set(&d, 0o000);
 
-    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chain(&d));
+    let walk = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chain(&d));
     let (snapshot, authority) = proven(walk);
 
     assert_ne!(old_id, new_id);
@@ -1497,31 +1492,30 @@ fn match_chain_mtime_skip_compounds_on_chain_dirs() {
     // directly under the anchor forces the root frame to enumerate (deterministically — no
     // mtime-granularity dependence, and an absent leaf is observed-absent so nothing degrades) while
     // the unchanged chain dir below stays skippable: its frame must come back `Arc`-ptr-identical
-    // to the baseline's.
+    // to the prior's.
     let tmp = TempDir::new().unwrap();
     std::fs::create_dir_all(tmp.path().join("app1/log")).unwrap();
     let cfg = chain_cfg("/srv/app*/log");
     let first = psub(tmp.path(), &cfg);
-    let ProbeOutcome::SubtreeProven { snapshot: baseline, .. } = first else {
+    let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
         panic!("first probe failed");
     };
-    let prior_app1 = Arc::clone(baseline.lookup_covered_dir("app1").expect("chain dir present"));
+    let prior_app1 = Arc::clone(prior.lookup_covered_dir("app1").expect("chain dir present"));
 
     let mut chain = BTreeSet::new();
     chain.insert(Arc::from(tmp.path().join("absent")));
-    let second =
-        probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&baseline), &chains_from(chain));
+    let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(chain));
     let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
         panic!("re-probe failed");
     };
     assert!(
-        !Arc::ptr_eq(&baseline, &top),
+        !Arc::ptr_eq(&prior, &top),
         "the obligation runs through the root frame — it must re-enumerate",
     );
     let new_app1 = Arc::clone(top.lookup_covered_dir("app1").expect("chain dir present"));
     assert!(
         Arc::ptr_eq(&prior_app1, &new_app1),
-        "the unchanged off-obligation chain dir re-uses its baseline frame",
+        "the unchanged off-obligation chain dir re-uses its prior frame",
     );
 }
 
@@ -2113,7 +2107,7 @@ fn deep_tree_walks_on_worker_without_stack_overflow() {
         anchor_path: root,
         scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
         captured_with: 0,
-        baseline_subtree: None,
+        prior: None,
         obligation: ProofObligation::WholeSubtree,
     });
 

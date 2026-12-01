@@ -72,17 +72,16 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     // The shape the engine emits for every closing read of a mask that misses a class, and for a
     // Seed's: anchor-rooted, WholeSubtree-obligated. Only the view varies — the Seed's read has none;
     // each later read carries the one the answer before it committed.
-    let whole =
-        |corr: u64, baseline: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
-            owner: p,
-            correlation: ProbeCorrelation::from(corr),
-            target_path: Arc::clone(&target),
-            anchor_path: Arc::clone(&target),
-            scan_config: Arc::clone(&scan_config),
-            captured_with: 0,
-            baseline_subtree: baseline,
-            obligation: ProofObligation::WholeSubtree,
-        };
+    let whole = |corr: u64, prior: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
+        owner: p,
+        correlation: ProbeCorrelation::from(corr),
+        target_path: Arc::clone(&target),
+        anchor_path: Arc::clone(&target),
+        scan_config: Arc::clone(&scan_config),
+        captured_with: 0,
+        prior,
+        obligation: ProofObligation::WholeSubtree,
+    };
     // What a commit of `answer` over `prior` reopens, the burst told `told`.
     let sorted = |prior: &Arc<specter_core::DirSnapshot>,
                   answer: &Arc<specter_core::DirSnapshot>,

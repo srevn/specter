@@ -686,7 +686,7 @@ impl World {
                     anchor_path: anchor,
                     scan_config: Arc::clone(profile.config_shared()),
                     captured_with: profile.config_hash(),
-                    baseline_subtree: None,
+                    prior: None,
                     obligation: ProofObligation::WholeSubtree,
                 },
                 TreeSnapshot::File(_) => ProbeRequest::AnchorFile {

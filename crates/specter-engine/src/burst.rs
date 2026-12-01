@@ -726,12 +726,12 @@ impl Engine {
     /// `emit_owner_probe` resolves the target (the anchor — the post-fire side carries no probe
     /// target on its variant) and reads the correlation back off the slot.
     ///
-    /// **`baseline_subtree` is shipped but not skip-trusted.** The probe ships `Profile.current` as
-    /// `baseline_subtree`, but its obligation is `WholeSubtree` (the command just mutated the tree
-    /// — no trustworthy prior), so the walker re-reads the whole anchor subtree regardless of mtime
-    /// and the response certifies the *post-command* tree. An idempotent command still pays the walk;
-    /// that cost is the price of soundness (an in-place descendant edit need not bump an ancestor
-    /// mtime, so a chains/mtime skip would re-clone a stale subtree and certify a false quiet).
+    /// **`prior` is shipped but not skip-trusted.** The probe ships `Profile.current` as `prior`,
+    /// but its obligation is `WholeSubtree` (the command just mutated the tree — no trustworthy
+    /// prior), so the walker re-reads the whole anchor subtree regardless of mtime and the response
+    /// certifies the *post-command* tree. An idempotent command still pays the walk; that cost is
+    /// the price of soundness (an in-place descendant edit need not bump an ancestor mtime, so a
+    /// chains/mtime skip would re-clone a stale subtree and certify a false quiet).
     ///
     /// **Fire-tail residual reset, every entry.** `final_window_residual` (the events
     /// `absorb_event_into_fire_tail` captured) is cleared at *every* entry. Under `WholeSubtree` it

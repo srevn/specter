@@ -162,10 +162,10 @@ pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
 }
 
 /// The walk of the directory at `target_path` under `config`, measured from `anchor_path`, over
-/// `baseline`, the Profile's earlier listing of it.
+/// `prior`, the Profile's earlier listing of it.
 pub(super) fn probe_subtree(
     target_path: &Path, anchor_path: &Path, config: &ScanConfig, captured_with: u64,
-    baseline: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
+    prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
 ) -> ProbeOutcome {
     let root_meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
         Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
@@ -180,7 +180,7 @@ pub(super) fn probe_subtree(
         obligation,
         root_dev: root_meta.fs_id().device(),
     };
-    let prior = PriorDir::root(baseline, root_meta.fs_id());
+    let prior = PriorDir::root(prior, root_meta.fs_id());
     let mut denied = BTreeSet::new();
     let reached = match ctx.mtime_skip(target_path, root_meta, prior) {
         Some(listing) => Ok(Reached::Listed(Arc::clone(listing))),

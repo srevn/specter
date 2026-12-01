@@ -322,7 +322,7 @@ pub(super) fn run_probe(req: &ProbeRequest) -> ProbeOutcome {
             anchor_path,
             scan_config,
             captured_with,
-            baseline_subtree,
+            prior,
             obligation,
             ..
         } => probe_subtree(
@@ -330,7 +330,7 @@ pub(super) fn run_probe(req: &ProbeRequest) -> ProbeOutcome {
             anchor_path,
             scan_config,
             *captured_with,
-            baseline_subtree.as_ref(),
+            prior.as_ref(),
             obligation,
         ),
         ProbeRequest::Descent { target_path, segment, .. } => probe_descent(target_path, segment),

@@ -55,7 +55,7 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_transient_with_none() {
             anchor_path: Arc::clone(&root),
             scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
             captured_with: 0,
-            baseline_subtree: None,
+            prior: None,
             obligation: ProofObligation::WholeSubtree,
         });
         let response = rx.recv_timeout(Duration::from_secs(10));

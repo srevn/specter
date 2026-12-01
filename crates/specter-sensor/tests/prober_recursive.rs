@@ -57,7 +57,7 @@ fn segments(
         anchor_path,
         scan_config: Arc::new(cfg),
         captured_with: 0,
-        baseline_subtree: None,
+        prior: None,
         obligation: ProofObligation::WholeSubtree,
     });
     let resp = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {

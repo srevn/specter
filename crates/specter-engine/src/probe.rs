@@ -426,9 +426,9 @@ impl Engine {
     ///    armed-iff-emitted property), and resolve the target from the same match.
     /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
     ///    head segment; Verify / Rebase kind-dispatch — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
-    ///    with the Profile's `(config, config_hash)`, `baseline_subtree`, and the proof obligation:
-    ///    the one the `Verifying` phase holds, built with its root when the walk was sent; the
-    ///    Rebase's `WholeSubtree` — the command just wrote the tree, so nothing may be skipped.
+    ///    with the Profile's `(config, config_hash)`, `prior`, and the proof obligation: the one
+    ///    the `Verifying` phase holds, built with its root when the walk was sent; the Rebase's
+    ///    `WholeSubtree` — the command just wrote the tree, so nothing may be skipped.
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
         // `Copy` carrier classification: which carrier, and — for the pre-fire carrier — its root
         // and a borrow of the obligation the phase holds, all read off state. The borrow is tied to
@@ -510,7 +510,7 @@ impl Engine {
                 _ => {
                     let scan_config = Arc::clone(p.config_shared());
                     let captured_with = p.config_hash();
-                    let baseline_subtree = p
+                    let prior = p
                         .current_dir()
                         .and_then(|root| subtree_at_dir(root, anchor, target, &self.tree));
                     let obligation = match carrier {
@@ -547,7 +547,7 @@ impl Engine {
                         anchor_path,
                         scan_config,
                         captured_with,
-                        baseline_subtree,
+                        prior,
                         obligation,
                     }
                 }
