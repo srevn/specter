@@ -793,11 +793,17 @@ fn directory_made_again(again: u64) -> Scenario {
         .until(9000)
 }
 
-/// Where the file system the world roots at hands the freed number back (ext4), the look's commit
-/// shows nothing at `d` and the burst rests a walk sooner than where `d` is first seen.
+/// Where `d` is made again under its freed number, the look's commit shows nothing at `d` and the
+/// burst rests a walk sooner than where `d` is first seen. On a file system that hands the number
+/// back (ext4), whether `d` takes it is not the row's to say: another test's allocation between the
+/// removal and the making can take it first.
 #[test]
 fn a_watched_directory_made_again_at_once_per_file() {
-    let rest = if hands_a_freed_number_back() { "2002 idle" } else { "2004 idle" };
+    let answer = directory_made_again(1000).run();
+    let rest = match answer.to_string().lines().nth(1) {
+        Some("2002 idle") if hands_a_freed_number_back() => "2002 idle",
+        _ => "2004 idle",
+    };
     let pin = [
         "4 idle",
         rest,
@@ -805,11 +811,12 @@ fn a_watched_directory_made_again_at_once_per_file() {
         "6306 idle",
         "end: idle; view = disk; reference = disk",
     ];
-    directory_made_again(1000).run().pins(&pin.join("\n"));
+    answer.pins(&pin.join("\n"));
 }
 
 /// Whether the file system the world roots at hands a freed inode number back to a directory made
-/// again at once in the same parent, as [`directory_made_again`] does it.
+/// again at once in the same parent, as [`directory_made_again`] does it: in any of 16 tries, since
+/// one try can lose the number to another test's allocation.
 fn hands_a_freed_number_back() -> bool {
     use std::os::unix::fs::MetadataExt;
     let parent = tempfile::tempdir().expect("a scratch directory beside the world's root");
@@ -820,7 +827,7 @@ fn hands_a_freed_number_back() -> bool {
         std::fs::remove_dir(&d).expect("removed");
         number
     };
-    made() == made()
+    (0..16).any(|_| made() == made())
 }
 
 #[test]

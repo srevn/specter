@@ -358,14 +358,16 @@ fn c11_a_run_failing_for_one_of_two_watches_of_one_mask() {
 }
 
 /// The watch runs once at `prime.txt`; at 4000 `w` is replaced by a directory holding `n`, and the
-/// run the restored anchor starts fails; `later` made at 9000.
+/// run the restored anchor starts fails; `later` is moved in at 9000. `later` is made outside `w`
+/// before `prime.txt`'s number is freed, so no file system can hand it that number, which would pair
+/// the two as a rename in the third run's diff.
 #[test]
 fn c11_a_failed_run_on_an_anchor_lost_and_restored() {
     replacing("w", &["n"])
         .into_iter()
-        .fold(primed(w(DEFAULT)), |s, op| s.at(4000, op))
+        .fold(primed(w(DEFAULT)).with(Op::write("later", 1)), |s, op| s.at(4000, op))
         .command(2, Command::default().failed())
-        .at(9000, Op::write("w/later", 1))
+        .at(9000, Op::rename("later", "w/later"))
         .run()
         .pins(
             "
