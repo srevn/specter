@@ -1,7 +1,8 @@
 use super::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, LeafEntry, PriorDir, SpliceResult, TreeSnapshot,
-    diff_dir_pair, diff_tree, splice, subtree_at_dir,
+    diff_dir_pair, diff_tree, keeping, splice, subtree_at_dir,
 };
+use crate::burst::PathSet;
 use crate::diag::SpliceFailureCause;
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::fs_id::FsIdentity;
@@ -12,6 +13,7 @@ use crate::tree::Tree;
 use compact_str::CompactString;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -884,6 +886,150 @@ fn splice_target_chain_through_uncovered_returns_crossed_uncovered() {
     assert!(
         matches!(s, SpliceResult::CrossedUncovered(SpliceFailureCause::IntermediateUncovered)),
         "uncovered intermediate ⇒ IntermediateUncovered (got {s:?})",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// keeping
+// ---------------------------------------------------------------------------
+
+/// A file of `size` bytes whose identity is `inode`.
+fn file(size: u64, inode: u64) -> ChildEntry {
+    ChildEntry::Leaf(leaf(EntryKind::File, size, 1, inode, 0))
+}
+
+/// A listing of the directory whose identity is `inode`.
+fn listing<'a>(
+    inode: u64, entries: impl IntoIterator<Item = (&'a str, ChildEntry)>,
+) -> Arc<DirSnapshot> {
+    make_dir(meta(1, inode, 0), 0, entries.into_iter().map(|(n, e)| (name(n), e)).collect())
+}
+
+/// `paths` below `/w`, the base every `keeping` pin reads them under.
+fn kept(paths: &[&str]) -> PathSet {
+    paths.iter().map(|path| Arc::from(Path::new("/w").join(path))).collect()
+}
+
+#[test]
+fn keeping_a_file_takes_the_earlier_entry_or_none() {
+    let view = listing(1, [("a", file(2, 10)), ("b", file(1, 11)), ("d", file(2, 13))]);
+    let earlier = listing(1, [("a", file(1, 10)), ("c", file(1, 12)), ("d", file(1, 13))]);
+    let got = keeping(&view, &earlier, &kept(&["a", "b", "c"]), Path::new("/w"));
+    assert_eq!(
+        got.entries(),
+        listing(1, [("a", file(1, 10)), ("c", file(1, 12)), ("d", file(2, 13))]).entries(),
+        "`a` the earlier leaf, `b` gone, `c` back, `d` unkept and the view's",
+    );
+}
+
+#[test]
+fn keeping_a_directory_keeps_the_earlier_names_and_the_views_content() {
+    let view = listing(
+        1,
+        [(
+            "d",
+            dir(
+                2,
+                0,
+                Some(listing(
+                    2,
+                    [("a", file(2, 10)), ("new", file(1, 11)), ("swapped", file(1, 14))],
+                )),
+            ),
+        )],
+    );
+    let earlier = listing(
+        1,
+        [(
+            "d",
+            dir(
+                2,
+                0,
+                Some(listing(
+                    2,
+                    [("a", file(1, 10)), ("gone", file(1, 12)), ("swapped", file(1, 13))],
+                )),
+            ),
+        )],
+    );
+    let got = keeping(&view, &earlier, &kept(&["d"]), Path::new("/w"));
+    assert_eq!(
+        got.lookup_covered_dir("d").expect("`d` is listed").entries(),
+        listing(2, [("a", file(2, 10)), ("gone", file(1, 12)), ("swapped", file(1, 13))]).entries(),
+        "one object keeps the view's content; a name the earlier tree lacks goes, one it alone holds \
+         returns, another object under a name is the earlier one",
+    );
+}
+
+#[test]
+fn keeping_below_a_directory_the_earlier_tree_lacks_takes_only_its_own_entry() {
+    let view =
+        listing(1, [("d", dir(2, 0, Some(listing(2, [("a", file(1, 10)), ("b", file(1, 11))]))))]);
+    let made_again = listing(1, [("d", dir(3, 0, Some(listing(3, [("a", file(1, 9))]))))]);
+    for earlier in [listing(1, []), made_again] {
+        let got = keeping(&view, &earlier, &kept(&["d/a"]), Path::new("/w"));
+        let d = got.lookup_covered_dir("d").expect("`d` is the view's");
+        assert_eq!(d.root_meta().fs_id(), FsIdentity::synthetic(2, 0));
+        assert_eq!(d.entries(), listing(2, [("b", file(1, 11))]).entries(), "`a` alone goes");
+    }
+}
+
+#[test]
+fn keeping_leaves_the_views_own_listing_where_nothing_changes() {
+    let x = listing(4, [("s", file(1, 20))]);
+    let z = listing(6, [("t", file(1, 21))]);
+    let view = listing(
+        1,
+        [
+            ("f", file(1, 10)),
+            ("same", file(1, 11)),
+            ("x", dir(4, 0, Some(Arc::clone(&x)))),
+            ("y", file(2, 12)),
+            ("z", dir(6, 0, Some(Arc::clone(&z)))),
+        ],
+    );
+    let earlier = listing(
+        1,
+        [
+            ("f", dir(5, 0, Some(listing(5, [("g", file(1, 13))])))),
+            ("same", file(1, 11)),
+            ("y", file(1, 12)),
+            ("z", dir(6, 0, Some(listing(6, [("t", file(1, 21))])))),
+        ],
+    );
+    let base = Path::new("/w");
+    let outside: PathSet = std::iter::once(Arc::from(Path::new("/elsewhere/y"))).collect();
+    for (paths, what) in [
+        (kept(&["f/g"]), "a path the view holds no listing on the way to"),
+        (kept(&["same"]), "an entry both hold alike"),
+        (kept(&["z/t"]), "an entry both hold alike, below a directory both list"),
+        (kept(&["x/absent"]), "an entry neither holds, below a directory the earlier tree lacks"),
+        (outside, "a path outside the base"),
+    ] {
+        assert!(Arc::ptr_eq(&keeping(&view, &earlier, &paths, base), &view), "{what}");
+    }
+    let got = keeping(&view, &earlier, &kept(&["y"]), base);
+    assert!(!Arc::ptr_eq(&got, &view));
+    assert!(Arc::ptr_eq(got.lookup_covered_dir("x").expect("`x` is listed"), &x));
+    assert!(Arc::ptr_eq(got.lookup_covered_dir("z").expect("`z` is listed"), &z));
+}
+
+#[test]
+fn keeping_the_anchor_itself() {
+    let view = listing(1, [("a", file(2, 10)), ("b", file(1, 11))]);
+    let same = listing(1, [("a", file(1, 10)), ("c", file(1, 12))]);
+    let made_again = listing(9, [("a", file(1, 8))]);
+    let base = Path::new("/w");
+    assert_eq!(
+        keeping(&view, &same, &kept(&[""]), base).entries(),
+        listing(1, [("a", file(2, 10)), ("c", file(1, 12))]).entries(),
+        "the anchor's names and identities are the earlier tree's",
+    );
+    assert!(Arc::ptr_eq(&keeping(&view, &made_again, &kept(&[""]), base), &made_again));
+    assert_eq!(
+        keeping(&view, &made_again, &kept(&["a"]), base).entries(),
+        listing(1, [("b", file(1, 11))]).entries(),
+        "below an anchor made again, the earlier tree holds nothing",
     );
 }
 

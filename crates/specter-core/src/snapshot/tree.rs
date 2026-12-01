@@ -55,6 +55,7 @@
 //! - Splice and graft build *new* `Arc<DirSnapshot>`s — never mutate-through-Arc — so engine and
 //!   walker can share `Arc<DirSnapshot>` handles without locks.
 
+use crate::burst::PathSet;
 use crate::diag::SpliceFailureCause;
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::fs_id::{FsIdentity, encode_into};
@@ -64,7 +65,9 @@ use crate::snapshot::EntryKind;
 use crate::tree::Tree;
 use compact_str::CompactString;
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -1005,6 +1008,146 @@ fn splice_dir(
     // observation as prior, with one child subtree spliced in", and `captured_with` is constant
     // within a Profile by construction.
     Ok(Arc::new(DirSnapshot::new(prior.root_meta, prior.captured_with, new_entries)))
+}
+
+// ---------------------------------------------------------------------------
+// keeping
+// ---------------------------------------------------------------------------
+
+/// `view`, with each path of `kept` put back to what `earlier` holds there.
+///
+/// The paths are read under `base`, the path both trees are rooted at; one outside it, or not UTF-8,
+/// keys nothing. Along a kept path the two trees are descended together while each holds a listing
+/// of one directory, by name and identity; below a directory `earlier` holds no listing of, it holds
+/// nothing, and `view`'s listing is descended alone. Where `view` holds no listing on the way, the
+/// path is not in it, and its entry stands. A kept path takes `earlier`'s entry there, or none; a
+/// directory both list as one keeps `earlier`'s names and identities, each entry both hold keeping
+/// `view`'s content. `base` itself kept, over an anchor made again, is `earlier` whole.
+///
+/// A listing no kept path changes is `view`'s own `Arc`; one it changes is rebuilt and its hash
+/// folded again whole, so the cost is the fanouts the kept paths run through, never the tree's.
+#[must_use]
+pub fn keeping(
+    view: &Arc<DirSnapshot>, earlier: &Arc<DirSnapshot>, kept: &PathSet, base: &Path,
+) -> Arc<DirSnapshot> {
+    // Each path by its names below `base`, in the set's component order, so `base` itself, which
+    // has none, comes first.
+    let kept: Vec<Vec<&str>> =
+        kept.iter().filter_map(|path| names(path.strip_prefix(base).ok()?)).collect();
+    let (members, below) = match kept.split_first() {
+        Some((root, below)) if root.is_empty() => (true, below),
+        _ => (false, kept.as_slice()),
+    };
+    let one = view.root_meta.fs_id == earlier.root_meta.fs_id;
+    if members && !one {
+        return Arc::clone(earlier);
+    }
+    keep_listing(view, one.then_some(earlier), below, 0, members)
+}
+
+/// [`keeping`] over `view`'s listing of one directory: `earlier` is the earlier tree's listing of
+/// it, or none where that tree holds none; `kept` is the paths below it, in component order, by their
+/// names from the `depth`th on; and `members` keeps `earlier`'s names and identities.
+fn keep_listing(
+    view: &Arc<DirSnapshot>, earlier: Option<&Arc<DirSnapshot>>, kept: &[Vec<&str>], depth: usize,
+    members: bool,
+) -> Arc<DirSnapshot> {
+    let mut entries = Cow::Borrowed(&view.entries);
+    if let Some(earlier) = earlier.filter(|_| members) {
+        keep_members(&mut entries, view, earlier);
+    }
+    for group in kept.chunk_by(|a, b| a[depth] == b[depth]) {
+        let name = group[0][depth];
+        // A path that ends at `name` sorts before those below it.
+        let here = group[0].len() == depth + 1;
+        let below = &group[usize::from(here)..];
+        let held = earlier.and_then(|listing| listing.entries.get(name));
+        let entry = match (entries.get(name), held) {
+            (
+                Some(ChildEntry::Dir(DirChild::Covered(dir))),
+                Some(ChildEntry::Dir(DirChild::Covered(same))),
+            ) if dir.root_meta.fs_id == same.root_meta.fs_id => {
+                let listing = keep_listing(dir, Some(same), below, depth + 1, here);
+                if Arc::ptr_eq(&listing, dir) {
+                    continue;
+                }
+                Some(ChildEntry::Dir(DirChild::Covered(listing)))
+            }
+            (current, held) if here => {
+                if current == held {
+                    continue;
+                }
+                held.cloned()
+            }
+            (Some(ChildEntry::Dir(DirChild::Covered(dir))), _) => {
+                let listing = keep_listing(dir, None, below, depth + 1, false);
+                if Arc::ptr_eq(&listing, dir) {
+                    continue;
+                }
+                Some(ChildEntry::Dir(DirChild::Covered(listing)))
+            }
+            _ => continue,
+        };
+        put(&mut entries, name, entry);
+    }
+    match entries {
+        Cow::Borrowed(_) => Arc::clone(view),
+        Cow::Owned(entries) => {
+            Arc::new(DirSnapshot::new(view.root_meta, view.captured_with, entries))
+        }
+    }
+}
+
+/// Give `entries`, `view`'s listing, `earlier`'s names and identities: an entry both hold as one
+/// object keeps its own, any other is `earlier`'s, or none.
+fn keep_members(
+    entries: &mut Cow<'_, BTreeMap<CompactString, ChildEntry>>, view: &DirSnapshot,
+    earlier: &DirSnapshot,
+) {
+    for (name, entry) in &view.entries {
+        match earlier.entries.get(name) {
+            Some(held) if held.kind() == entry.kind() && held.fs_id() == entry.fs_id() => {}
+            held => put(entries, name, held.cloned()),
+        }
+    }
+    for (name, held) in &earlier.entries {
+        if !view.entries.contains_key(name) {
+            put(entries, name, Some(held.clone()));
+        }
+    }
+}
+
+/// `entries` with `name` holding `entry`, or nothing.
+fn put(
+    entries: &mut Cow<'_, BTreeMap<CompactString, ChildEntry>>, name: &str,
+    entry: Option<ChildEntry>,
+) {
+    let entries = entries.to_mut();
+    match entry {
+        Some(entry) => match entries.get_mut(name) {
+            Some(held) => *held = entry,
+            None => {
+                entries.insert(CompactString::new(name), entry);
+            }
+        },
+        None => {
+            entries.remove(name);
+        }
+    }
+}
+
+/// The names `rel`, a path below a tree's root, runs through; `None` where one is not a plain UTF-8
+/// name.
+fn names(rel: &Path) -> Option<Vec<&str>> {
+    rel.components()
+        .map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => None,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
