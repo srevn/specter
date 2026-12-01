@@ -3,8 +3,8 @@
 //! a parent that stabilises while a covered descendant is mid-Standard-burst enters `Draining`, and
 //! the `finish_burst_to_idle` sweep re-evaluates the fresh covered-descendant query for every
 //! Draining Profile — releasing it, onto a timer already due that takes its reconfirm read, exactly
-//! when no covered descendant remains in an Active Standard burst, robust under mid-burst topology
-//! moves (interpose / reap) and across a restart from what a rebase leaves.
+//! when no covered descendant holds it, robust under mid-burst topology moves (interpose / reap)
+//! and across a restart from what a rebase leaves.
 
 use specter_core::testkit::{dir_snap, empty_program, proven};
 use specter_core::{
@@ -70,13 +70,12 @@ fn two_profiles_one_resource_share_watch_demand() {
 #[test]
 fn parent_stays_gated_across_child_fire_tail_restart() {
     // A parent that stabilised while a covered child was mid-Standard-burst sits in `Draining`; its
-    // exit is the fresh `coverage::has_active_standard_descendant` sweep run at every
-    // `finish_burst_to_idle` — a query, not a cached counter. The parent must NOT reconfirm while
-    // the child cycles Verifying → Awaiting → Rebasing → (residual restart) → Batching → Verifying:
-    // the child never leaves the Active Standard burst — the residual restart is an in-place
-    // PostFire→PreFire move, so there is no finish-then-start flicker for the sweep to misread as a
-    // gap — and the parent reconfirms exactly once, at the restarted burst's single
-    // `finish_burst_to_idle`.
+    // exit is the fresh `coverage::has_holding_descendant` sweep run at every `finish_burst_to_idle`
+    // — a query, not a cached counter. The parent must NOT reconfirm while the child cycles Verifying
+    // → Awaiting → Rebasing → (residual restart) → Batching → Verifying: the child's burst never
+    // stops holding it — the residual restart is an in-place PostFire→PreFire move, so there is no
+    // finish-then-start flicker for the sweep to misread as a gap — and the parent reconfirms exactly
+    // once, at the restarted burst's single `finish_burst_to_idle`.
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(src, ResourceKind::Dir);
@@ -161,9 +160,9 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // Parent verifies and stabilises while the child is still mid-Standard-burst → `Draining` (gated
     // by the covered child): its read shows `a.rs`, which its baseline lacks, for the first time,
     // reopening its window; its closing read a settle on shows nothing new, and the gate diverts it
-    // to Draining because `has_active_standard_descendant` is true.
+    // to Draining because `has_holding_descendant` is true.
     assert!(
-        e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_child).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
     let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
@@ -180,7 +179,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // reopening its window, and its closing read a settle on fires. The parent is parked in Draining
     // holding only its `BurstDeadline`, so the child's reads leave the parent untouched.
     assert!(
-        e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_child).unwrap().holds_ancestors(),
         "child still gates the parent before it stabilises",
     );
     let v_c = conclude_with(
@@ -236,9 +235,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     );
 
     // Authoritative ⇒ commit + rebase_baseline; a residual that holds something + ReturnToIdle ⇒
-    // restart_or_finish restarts. THE key assertion: the child never leaves the Active Standard burst
-    // (no finish-then-start flicker), so the parent must not reconfirm in this step and stays
-    // Draining.
+    // restart_or_finish restarts. THE key assertion: the child's burst never stops holding (no
+    // finish-then-start flicker), so the parent must not reconfirm in this step and stays Draining.
     let t_restart = t_absorb + Duration::from_millis(5);
     let restart_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -260,8 +258,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
         "child restarted a fresh debounced burst from the residual",
     );
     assert!(
-        e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
-        "the restarted burst is still an Active Standard burst (stays counted)",
+        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        "the restarted burst still holds its ancestor",
     );
     assert!(
         !reconfirm_probed(&restart_out, pid_parent) && parent_is_draining(&e),
@@ -371,10 +369,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     let fired = verify(&mut e, parent, &changed, reached);
     let effect = fired.out.effects().first().expect("the parent fires past the running child");
     assert!(!effect.forced, "its read met the window closed: the run is not forced");
-    assert!(
-        e.profiles().get(child).unwrap().state().in_active_standard_burst(),
-        "the child is still running",
-    );
+    assert!(e.profiles().get(child).unwrap().holds_ancestors(), "the child is still running");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -382,12 +377,12 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
 fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // A covered child is mid-Standard-burst; its Draining ancestor's covering chain is rewritten by
     // a hot-reload attach that interposes a new covering Profile between them. The ancestor's
-    // Draining exit is the fresh `coverage::{has_active_standard_descendant, chain_reaches}` query
-    // recomputed at every `finish_burst_to_idle`, so the interpose changes the covering chain's
-    // *path* but not the *truth* of the query: the ancestor reconfirms iff no covered descendant is
-    // in an Active Standard burst at the child's finish — topology-move-invariant by construction,
-    // with no cached counter to desync. So the mid-burst interpose is inert: the ancestor reconfirms
-    // when the child finishes, no panic, no strand.
+    // Draining exit is the fresh `coverage::{has_holding_descendant, chain_reaches}` query recomputed
+    // at every `finish_burst_to_idle`, so the interpose changes the covering chain's *path* but not
+    // the *truth* of the query: the ancestor reconfirms iff no covered descendant holds it at the
+    // child's finish — topology-move-invariant by construction, with no cached counter to desync.
+    // So the mid-burst interpose is inert: the ancestor reconfirms when the child finishes, no panic,
+    // no strand.
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(src, ResourceKind::Dir);
@@ -453,7 +448,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // folds to `Stable`, and the child still being mid-burst routes the parent through
     // `transition_to_draining` instead of firing.
     assert!(
-        e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_child).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
     let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
@@ -496,7 +491,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     );
     // Interposed Profile is in its own Seed burst — not Standard, so it does not itself gate the
     // parent.
-    assert!(!e.profiles().get(pid_mid).unwrap().state().in_active_standard_burst());
+    assert!(!e.profiles().get(pid_mid).unwrap().holds_ancestors());
 
     // Drive the child through its full fire cycle: its read shows `b.rs`, which its baseline lacks,
     // for the first time, and its closing read a settle on fires. The parent is parked in Draining
@@ -504,7 +499,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // settle timer, so the child's settle drain disturbs neither. No reconfirm until the child
     // finishes.
     assert!(
-        e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_child).unwrap().holds_ancestors(),
         "child still gates the Draining parent before it stabilises",
     );
     let child_changed = dir_snap(&[("b.rs", EntryKind::File, 2)]);
@@ -666,7 +661,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // `Stable`, and P still being mid-burst routes A through `transition_to_draining` instead of
     // firing.
     assert!(
-        e.profiles().get(pid_p).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_p).unwrap().holds_ancestors(),
         "P gates A (via the intermediate B) before A stabilises",
     );
     let a_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
@@ -699,7 +694,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // Draining Profile; A is found and reconfirmed even though P's chain no longer reaches it. (A
     // chain-coupled trigger would strand A here forever.)
     assert!(
-        e.profiles().get(pid_p).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_p).unwrap().holds_ancestors(),
         "P still gates the Draining A before it stabilises",
     );
     let p_changed = dir_snap(&[("p.rs", EntryKind::File, 3)]);
@@ -922,7 +917,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     // nothing new, and the child still being mid-burst routes the parent through
     // `transition_to_draining` instead of firing.
     assert!(
-        e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
+        e.profiles().get(pid_child).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
     let parent_tree = dir_snap(&[("a.rs", EntryKind::File, 1)]);

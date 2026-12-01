@@ -26,9 +26,9 @@ impl Engine {
     /// - a burst born under an `absorb` window ([`specter_core::ProfileState::burst_fold_latched`])
     ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
     ///   that would have run;
-    /// - before its deadline, a covered descendant still in a burst holds it in `Draining`
-    ///   ([`crate::coverage::has_active_standard_descendant`]), whose finish rests it for the closing
-    ///   read that concludes it again;
+    /// - before its deadline, a covered descendant that may still run a command holds it in
+    ///   `Draining` ([`crate::coverage::has_holding_descendant`]), whose finish rests it for the
+    ///   closing read that concludes it again;
     /// - otherwise each Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
     ///   pins where none started.
     ///
@@ -54,7 +54,7 @@ impl Engine {
             p.note_absorb_fold();
             None
         } else if !self.deadline_reached(profile_id)
-            && crate::coverage::has_active_standard_descendant(
+            && crate::coverage::has_holding_descendant(
                 &self.tree,
                 &self.profiles,
                 profile_id,

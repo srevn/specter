@@ -5548,14 +5548,14 @@ mod props {
             );
         }
 
-        /// `prop_single_profile_never_has_active_standard_descendant` — the derived I4 floor. A
+        /// `prop_single_profile_never_has_holding_descendant` — the derived I4 floor. A
         /// single-Profile engine has no covered descendant, so the fresh reconfirm query that gates
-        /// `Engine::conclude`'s run (`coverage::has_active_standard_descendant`) must stay false
-        /// after *any* input sequence. This also pins the query's self-exclusion: the lone Profile
-        /// is the ancestor under test and must never count itself, through every burst phase the
-        /// random actions drive it into.
+        /// `Engine::conclude`'s run (`coverage::has_holding_descendant`) must stay false after *any*
+        /// input sequence. This also pins the query's self-exclusion: the lone Profile is the
+        /// ancestor under test and must never count itself, through every burst phase the random
+        /// actions drive it into.
         #[test]
-        fn prop_single_profile_never_has_active_standard_descendant(
+        fn prop_single_profile_never_has_holding_descendant(
             actions in prop::collection::vec(arb_action(), 0..16),
         ) {
             let (mut e, sid, r, mut t, mut last) =
@@ -5564,7 +5564,7 @@ mod props {
             for action in actions {
                 let _ = run_action(&mut e, sid, r, action, &mut t, &mut last);
                 if e.profiles.get(pid).is_some() {
-                    prop_assert!(!crate::coverage::has_active_standard_descendant(
+                    prop_assert!(!crate::coverage::has_holding_descendant(
                         &e.tree,
                         &e.profiles,
                         pid,

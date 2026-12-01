@@ -245,10 +245,10 @@ fn h08_an_inner_watchs_anchor_appearing_under_an_outer() {
         .pins(
             "
             4 w idle
-            2104 w #1 held {in/{a=1}} diff c:[in,in/a]
             2104 in #1 held {a=1} diff c:[a]
-            2406 w idle
             4106 in idle
+            4108 w #1 held {in/{a=1 out=1}} diff c:[in,in/a,in/out]
+            4410 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",
@@ -460,9 +460,9 @@ fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
         2110 outer idle
         4500 inner pending
         5004 inner #2 held {} diff d:[first]
-        5004 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
         5306 inner idle
-        5306 outer idle
+        5308 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
+        5610 outer idle
         9504 inner #3 held {second=0} diff c:[second]
         9806 inner idle
         9808 outer #3 held {build/{second=0}} diff c:[build/second]
@@ -628,9 +628,9 @@ fn h10_an_inner_anchor_replaced_before_the_outer_commits_it() {
             6 inner idle
             1002 inner pending
             2006 inner #1 held {} diff d:[f]
-            2006 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
             2308 inner idle
-            2308 outer idle
+            2310 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
+            2612 outer idle
             5004 inner #2 held {g=1} diff c:[g]
             5306 inner idle
             5308 outer #2 held {build/{g=1}} diff c:[build/g]
@@ -889,10 +889,10 @@ fn an_overflow_losing_a_change_under_an_inner_and_an_outer_watch() {
             2306 in idle
             2308 w #1 held {in/{trig=1}} diff c:[in/trig]
             2610 w idle
-            6004 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
             6004 in #2 held {trig=1 x=1} diff c:[x]
-            6306 w idle
             6306 in idle
+            6308 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
+            6610 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",
@@ -916,9 +916,9 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
             "
             4 w idle
             6 in idle
+            2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
             2004 in gone
-            2006 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
-            2308 w idle
+            2306 w idle
             end w: idle; view = disk; reference = disk
             ",
         );

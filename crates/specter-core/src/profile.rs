@@ -6,8 +6,8 @@
 //! `attach`/`detach` are the only mutators of either index.
 
 use crate::burst::{
-    ActiveBurst, AwaitVerdict, BurstIntent, Owed, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, Residual, TimerKind,
+    ActiveBurst, AwaitVerdict, Owed, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    Residual, TimerKind,
 };
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
@@ -346,33 +346,10 @@ impl ProfileState {
         }
     }
 
-    /// True iff the state is an Active **Standard** burst, in *any* phase — pre-fire (`Batching |
-    /// Verifying | Draining`) or post-fire (`Awaiting | Rebasing`). Wildcard-free, mirroring
-    /// [`Self::is_draining`].
-    ///
-    /// This is the per-Profile half of the Standard-descendant coverage query. A Standard descendant
-    /// covers its ancestor for the burst's *entire* lifetime — pre-fire through post-fire, across a
-    /// restart — so spanning both pre- and post-fire here evaluates that lifetime fresh: the
-    /// descendant counts as covering its ancestor from burst start until `finish_burst_to_idle`,
-    /// whatever phase it is in. A restarted burst is `intent: Standard` by construction
-    /// ([`crate::Residual::into_pre_fire`]), so it stays counted with no special accounting. Seed
-    /// bursts return `false` — they never contribute coverage.
-    ///
-    /// Read through [`crate::ProfileState::in_active_standard_burst`] → `.state()` exactly as
-    /// [`Self::is_draining`] is (no `Profile` delegate — the accessor convention is
-    /// `.state().<pred>()`).
-    #[must_use]
-    pub const fn in_active_standard_burst(&self) -> bool {
-        match self {
-            Self::Active(burst, _) => matches!(burst.intent(), BurstIntent::Standard),
-            Self::Idle | Self::Parked | Self::Pending(_) => false,
-        }
-    }
-
     /// True iff the live pre-fire burst carries the fold latch — the read side of the cascade, the
     /// engine's verdict-time override consult (`PreFireBurst::fold_latched`). Read via `.state()`,
-    /// exactly as [`Self::is_draining`] / [`Self::in_active_standard_burst`] (no `Profile` delegate
-    /// — the accessor convention is `.state().<pred>()`).
+    /// exactly as [`Self::is_draining`] (no `Profile` delegate — the accessor convention is
+    /// `.state().<pred>()`).
     ///
     /// `Active(PreFire) ⇒` the burst's latch; every other state ⇒ `false`. The latch lives on
     /// [`PreFireBurst`] only, so post-fire folds to `false` structurally — and the sole consult site
@@ -1134,12 +1111,11 @@ pub struct AbsorbWindow {
 /// (the kind ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The
 /// burst state machine needs no such wrapper: it is the plain module-private [`ProfileState`] field
 /// `state`, read via [`Self::state`] and transitioned via [`Self::transition_state`] / the typed-move
-/// accessors — its variants (`Idle | Pending | Active`) and their payloads (`DescentState`, the
-/// `ActiveBurst` split) are themselves the single source of every burst invariant. What releases a
-/// `Draining` burst is a *fresh query* ([`crate::ProfileState::in_active_standard_burst`] over the
-/// live tree), not a cached counter. A Sub's runs are counted on the Sub ([`crate::FireHistory`]);
-/// what a burst decides for every Sub of the Profile — a fold, a conclusion that owed no run — is
-/// counted here.
+/// accessors — its variants (`Idle | Parked | Pending | Active`) and their payloads (`DescentState`,
+/// the `ActiveBurst` split) are themselves the single source of every burst invariant. What releases
+/// a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over the live tree), not a cached
+/// counter. A Sub's runs are counted on the Sub ([`crate::FireHistory`]); what a burst decides for
+/// every Sub of the Profile — a fold, a conclusion that owed no run — is counted here.
 #[derive(Debug)]
 pub struct Profile {
     /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
@@ -1169,7 +1145,7 @@ pub struct Profile {
     /// construction (the [`ActiveBurst`] split type-bans cross-phase field leaks), so no wrapper or
     /// sidecar counter is needed. Read via [`Self::state`], transitioned via
     /// [`Self::transition_state`] / the typed-move accessors. What releases a `Draining` burst is a
-    /// fresh query over the live tree ([`ProfileState::in_active_standard_burst`]), not cached here.
+    /// fresh query over the live tree ([`Self::holds_ancestors`]), not cached here.
     state: ProfileState,
     /// Deferred-release obligations to the Tree refcount aggregate (`anchor_claim`,
     /// `watch_root_parent`). Drift = refcount leak. Read via [`Self::anchor_claim`] /
@@ -1530,6 +1506,32 @@ impl Profile {
     #[must_use]
     pub const fn state(&self) -> &ProfileState {
         &self.state
+    }
+
+    /// Whether this Profile holds its covering ancestors' fire back: its burst runs a command, or
+    /// may. Past its fire it does, whatever fired it, until the burst ends; a restart is in place,
+    /// so the hold carries into it. Before its fire it does where something asked it for quiet
+    /// ([`PreFireBurst::opened`]), unless nothing it concludes can run one: a pattern's burst
+    /// reconciles its matches, a zombie's ([`BurstFinish::Reap`]) has no Sub, and one born under
+    /// `absorb` ([`ProfileState::burst_fold_latched`]) folds.
+    ///
+    /// A hold that drops before its burst ends — its last Sub detached, or `absorb` armed while it
+    /// settles — is swept by nothing: an ancestor already draining for it is released at that burst's
+    /// end, as while it held.
+    #[must_use]
+    pub fn holds_ancestors(&self) -> bool {
+        match &self.state {
+            ProfileState::Active(ActiveBurst::PostFire(_), _) => true,
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle) => {
+                pre.opened.is_some()
+                    && !pre.fold_latched.is_latched()
+                    && self.config().match_chain().is_none()
+            }
+            ProfileState::Active(ActiveBurst::PreFire(_), BurstFinish::Reap { .. })
+            | ProfileState::Idle
+            | ProfileState::Parked
+            | ProfileState::Pending(_) => false,
+        }
     }
 
     #[must_use]
@@ -2707,8 +2709,8 @@ mod tests {
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
-        ActiveBurst, AwaitVerdict, BurstIntent, Named, Noted, Owed, PathSet, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, TimerKind,
+        ActiveBurst, AwaitVerdict, BurstIntent, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, TimerKind, Unsettled,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
     use crate::op::ProofObligation;
@@ -2864,6 +2866,52 @@ mod tests {
         ] {
             assert!(!state.is_draining(), "expected !is_draining for {state:?}");
         }
+    }
+
+    /// [`Profile::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
+    /// before its fire holds where something asked it for quiet, but for a zombie's, one born to
+    /// fold and a pattern's; a Profile at rest holds no one.
+    #[test]
+    fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let pattern = Arc::new(PatternSpec::parse("/srv/*/log").expect("test pattern parses"));
+        let subtree = || mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let chain = || Profile::new(r, ProfileIdentity::discovery(Arc::clone(&pattern)), None);
+        let asked = || PreFireBurst {
+            opened: Some(Opened { at: Instant::now(), by: Unsettled::Event }),
+            ..batching_burst(tid(1), tid(2))
+        };
+        let folding = || {
+            let mut pre = asked();
+            pre.latch_fold();
+            pre
+        };
+        let pre = |pre: PreFireBurst, finish| {
+            ProfileState::Active(ActiveBurst::PreFire(Box::new(pre)), finish)
+        };
+        let post = |finish| {
+            let awaiting = PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) };
+            let post = PostFireBurst::new(BurstIntent::Standard, awaiting, Residual::default());
+            ProfileState::Active(ActiveBurst::PostFire(Box::new(post)), finish)
+        };
+        let (live, zombie) = (BurstFinish::ReturnToIdle, BurstFinish::Reap { settle: SETTLE });
+        let holds = |mut p: Profile, state| {
+            p.transition_state(state);
+            p.holds_ancestors()
+        };
+
+        assert!(holds(subtree(), post(live)), "a run in flight holds");
+        assert!(holds(subtree(), post(zombie)), "a zombie's run in flight holds: its command runs");
+        assert!(holds(subtree(), pre(asked(), live)), "a burst asked for quiet holds");
+        assert!(
+            !holds(subtree(), pre(batching_burst(tid(1), tid(2)), live)),
+            "a cold one does not"
+        );
+        assert!(!holds(subtree(), pre(asked(), zombie)), "a zombie's burst runs nothing");
+        assert!(!holds(subtree(), pre(folding(), live)), "a burst born to fold runs nothing");
+        assert!(!holds(chain(), pre(asked(), live)), "a pattern's burst runs no command");
+        assert!(!subtree().holds_ancestors(), "a Profile at rest holds no one");
     }
 
     /// `descent_state` borrows the inner state in `Pending`, returns `None` for every other variant.

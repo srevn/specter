@@ -225,8 +225,8 @@ impl Engine {
     /// is a listing's or a departure, its window's close otherwise. No walk is sent here: a look
     /// starts by its timer, popped after the drain that named it, so it covers every listing that
     /// drain named. No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh query
-    /// ([`crate::coverage::has_active_standard_descendant`]) over the live tree, so a burst start
-    /// contributes nothing to maintain.
+    /// ([`crate::coverage::has_holding_descendant`]) over the live tree, so a burst start contributes
+    /// nothing to maintain.
     pub(crate) fn start_standard_burst(
         &mut self, profile_id: ProfileId, trigger: Noted, now: Instant, out: &mut StepOutput,
     ) {
@@ -606,8 +606,8 @@ impl Engine {
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
     /// the burst ([`Self::transition_to_batching`]) once this Profile's fresh
-    /// `has_active_standard_descendant` query has gone false (no covered descendant remains in an
-    /// Active Standard burst), and its timer, already due, takes the reconfirm read.
+    /// `has_holding_descendant` query has gone false (no covered descendant holds it), and its timer,
+    /// already due, takes the reconfirm read.
     ///
     /// `Draining` is a unit variant: the stable snapshot lives on `Profile.current`, where the
     /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
@@ -763,16 +763,16 @@ impl Engine {
     /// it lives at the assert.
     ///
     /// **Draining-exit driver.** After the focal Profile is Idle, sweep *every* currently-`Draining`
-    /// Profile and re-evaluate the pure query [`crate::coverage::has_active_standard_descendant`];
-    /// rest each whose query is now false ([`Self::transition_to_batching`]): its window has closed,
-    /// so its timer is due, and the reconfirm read is taken where it pops, in this tick or the next
-    /// — this helper reads no clock. The reconfirm condition can only flip false at *some*
-    /// descendant's burst finish, so re-checking all Draining Profiles at every finish is sufficient
-    /// — and, unlike walking the finishing Profile's covering chain, it cannot strand a Draining
-    /// ancestor that a mid-burst topology move took off that chain. The exit is then bounded-latency
-    /// (it waits for the gating descendant's own guaranteed, deadline-bounded finish), never a
-    /// permanent strand. The reconfirm read's answer is folded on its own, so the verdict does not
-    /// depend on the splice-mutated `Profile.current`.
+    /// Profile and re-evaluate the pure query [`crate::coverage::has_holding_descendant`]; rest each
+    /// whose query is now false ([`Self::transition_to_batching`]): its window has closed, so its
+    /// timer is due, and the reconfirm read is taken where it pops, in this tick or the next — this
+    /// helper reads no clock. A hold drops where its burst finishes, so re-checking all Draining
+    /// Profiles at every finish releases each — and, unlike walking the finishing Profile's covering
+    /// chain, it cannot strand a Draining ancestor that a mid-burst topology move took off that
+    /// chain; a hold that drops earlier waits for its burst's finish ([`Profile::holds_ancestors`]).
+    /// The exit is then bounded-latency (it waits for the gating descendant's own guaranteed,
+    /// deadline-bounded finish), never a permanent strand. The reconfirm read's answer is folded on
+    /// its own, so the verdict does not depend on the splice-mutated `Profile.current`.
     ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
     /// (the last Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after
@@ -804,18 +804,17 @@ impl Engine {
              must consume it first (cancel_owner_probe on an anchor's loss; \
              take_owner_probe on a response path); profile = {profile_id:?}",
         );
-        // Consume the prior burst via `map_state` and read its `BurstFinish` directive out. `intent`
-        // is not read here — the Draining sweep below is intent-agnostic.
+        // Consume the prior burst via `map_state` and read its `BurstFinish` directive out.
         //
         // The Active arm installs `Idle` *inside* the transform, so the focal Profile is `Idle` for
-        // the rest of the helper — the load-bearing exclusion from its own
-        // `has_active_standard_descendant` query (it is no longer in an Active Standard burst) now
-        // holds structurally, not by post-swap sequencing. `finish` is captured here, not re-read
-        // after the swap, so the reap decision is locked in at burst-end entry; the consumed burst
-        // (whose `ProbeSlot` the cancel-first precondition guarantees disarmed) drops as the
-        // closure's `_` discards it. The Idle / Pending arm reinstalls the prior unchanged in the
-        // same single reconcile — no Idle-swap-then-restore — yielding `None`; the outer `None` is
-        // a stale id. Either flattens to "nothing to drain or reap" → return.
+        // the rest of the helper — the load-bearing exclusion from its own `has_holding_descendant`
+        // query (an Idle Profile holds no one) now holds structurally, not by post-swap sequencing.
+        // `finish` is captured here, not re-read after the swap, so the reap decision is locked in
+        // at burst-end entry; the consumed burst (whose `ProbeSlot` the cancel-first precondition
+        // guarantees disarmed) drops as the closure's `_` discards it. The Idle / Pending arm
+        // reinstalls the prior unchanged in the same single reconcile — no Idle-swap-then-restore —
+        // yielding `None`; the outer `None` is a stale id. Either flattens to "nothing to drain or
+        // reap" → return.
         let Some(finish) = self
             .profiles
             .map_state(profile_id, |prior| match prior {
@@ -830,9 +829,8 @@ impl Engine {
             return;
         };
 
-        // Intent-agnostic Draining sweep. The reconfirm condition `has_active_standard_descendant(A)`
-        // can only flip false at *some* descendant's burst finish; rather than walk the finishing
-        // Profile's (possibly topology-moved) covering chain, re-evaluate the pure query for *every*
+        // Draining sweep. Rather than walk the finishing Profile's (possibly topology-moved) covering
+        // chain, re-evaluate the pure query `has_holding_descendant(A)` for *every*
         // currently-Draining Profile. The focal Profile is already Idle (above), so it is correctly
         // excluded from its own predicate. Pass 1 is pure reads (`&Tree` + `&ProfileMap`, all shared
         // — borrow-clean against the inner `&self.profiles` re-borrow); Draining is a rare, tiny
@@ -843,7 +841,7 @@ impl Engine {
             .iter()
             .filter_map(|(id, a)| {
                 (a.state().is_draining()
-                    && !crate::coverage::has_active_standard_descendant(
+                    && !crate::coverage::has_holding_descendant(
                         &self.tree,
                         &self.profiles,
                         id,

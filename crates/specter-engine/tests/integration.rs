@@ -3,9 +3,9 @@
 //! Two suites:
 //! - **P3-era primitives**: the `covers` predicate against a real `Tree` + `ProfileMap`. Its
 //!   transitive derivation (`nearest_covering_ancestor`) and the reconfirm query built on it
-//!   (`has_active_standard_descendant`) are engine-internal, so their units live inline in
-//!   `coverage::tests`; a `Draining` burst's release is exercised end-to-end through the burst
-//!   lifecycle in `tests/multi_profile.rs`.
+//!   (`has_holding_descendant`) are engine-internal, so their units live inline in `coverage::tests`;
+//!   a `Draining` burst's release is exercised end-to-end through the burst lifecycle in
+//!   `tests/multi_profile.rs`.
 //! - **P4 lifecycle**: full `Idle ↔ Active(Burst)` flows driven through `Engine::attach_sub` and
 //!   `Engine::step` against a `MockSensor`-style harness (assertions read from `StepOutput`).
 

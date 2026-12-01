@@ -360,8 +360,7 @@ pub struct PreFireBurst {
 /// flight — a [`ProbeSlot`] with what the walk was sent for and when — so a verify in flight without
 /// a correlation or a target is unconstructable and I5 ("at most one outstanding probe") is a
 /// representability property of the single slot. `Draining` holds nothing: its exit is a fresh query
-/// over the live tree ([`crate::ProfileState::in_active_standard_burst`]), swept at every
-/// `finish_burst_to_idle`.
+/// over the live tree ([`crate::Profile::holds_ancestors`]), swept at every `finish_burst_to_idle`.
 #[derive(Debug)]
 pub enum PreFirePhase {
     /// No walk in flight: the burst rests for a read of `reach` until `timer`, armed at the instant
@@ -410,10 +409,9 @@ pub enum PreFirePhase {
     },
     /// Self-stable; descendants pending. The stable snapshot lives on `Profile.current`, where the
     /// concluding answer was committed when it arrived, so the tree-reconcile / Watch side keeps a
-    /// faithful baseline. The reconfirm read, taken once no covered descendant is still in an Active
-    /// Standard burst, folds its own answer, so the verdict does not depend on the splice-mutated
-    /// snapshot. Holding a duplicate `TreeSnapshot` on the variant would only invite drift between
-    /// the two references.
+    /// faithful baseline. The reconfirm read, taken once no covered descendant holds it, folds its
+    /// own answer, so the verdict does not depend on the splice-mutated snapshot. Holding a duplicate
+    /// `TreeSnapshot` on the variant would only invite drift between the two references.
     Draining,
 }
 
@@ -440,11 +438,7 @@ pub enum Reach {
 ///
 /// `intent: BurstIntent` survives post-fire so `dispatch_rebase_{unread,vanished,failed}` can tag
 /// their diagnostics with it (Seed-driven drift rebases and Standard-driven post-fire rebases both
-/// reach PostFire, and the diagnostic distinguishes them). It is also the field
-/// [`crate::ProfileState::in_active_standard_burst`] reads — the reconfirm query treats a post-fire
-/// Standard burst as still covering its ancestors for the burst's full lifetime. The restart is
-/// **not** gated on it: the reconfirm is a fresh query, not a per-origin refcount, so a Seed origin
-/// restarts just as a Standard one does.
+/// reach PostFire, and the diagnostic distinguishes them).
 ///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
@@ -1251,19 +1245,6 @@ impl ActiveBurst {
         match self {
             Self::PreFire(pre) => pre.timer_token(kind),
             Self::PostFire(post) => post.timer_token(kind),
-        }
-    }
-
-    /// The burst's [`BurstIntent`]. `intent` is a field on **both** [`PreFireBurst`] and
-    /// [`PostFireBurst`] (it survives the fire transition); this is the lifecycle-side projection
-    /// that reads it without re-enumerating the cross-pairs — same wildcard-free PreFire/PostFire
-    /// shape as [`Self::timer_token`]. Sole consumer:
-    /// [`crate::ProfileState::in_active_standard_burst`].
-    #[must_use]
-    pub const fn intent(&self) -> BurstIntent {
-        match self {
-            Self::PreFire(pre) => pre.intent,
-            Self::PostFire(post) => post.intent,
         }
     }
 

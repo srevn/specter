@@ -1393,8 +1393,8 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     drain_due(&mut e, t2);
 
     // The first read shows `a.rs` for the first time, which reopens the window; the read a settle
-    // on folds to `Stable`. No covered descendant is in an Active Standard burst, so the burst fires
-    // one Effect for the SubtreeRoot Sub → transition_to_awaiting.
+    // on folds to `Stable`. No covered descendant holds it, so the burst fires one Effect for the
+    // SubtreeRoot Sub → transition_to_awaiting.
     let changed =
         dir_snap_nested(&[("subdir", covered_at(99, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
     let v = conclude_with(&mut e, pid, || proven(Arc::clone(&changed)), t2);

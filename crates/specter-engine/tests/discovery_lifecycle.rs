@@ -1693,9 +1693,9 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// Draining-gate filter, transitivity direction: a mid-burst **minted** Standard descendant still
-/// drains the covering user Profile, its chain resolving *through* the discovery Profile —
-/// `chain_reaches` stays shape-agnostic.
+/// Draining-gate filter, transitivity direction: a mid-burst **minted** descendant still drains the
+/// covering user Profile, its chain resolving *through* the discovery Profile — `chain_reaches` stays
+/// shape-agnostic.
 #[test]
 fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let mut e = Engine::new();
@@ -1742,7 +1742,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let out = respond(&mut e, outer_pid, &dir_snap(&[]), t2);
     assert!(
         is_draining(&e, outer_pid),
-        "a minted Standard descendant gates the outer Profile through the discovery hop",
+        "a minted descendant holds the outer Profile through the discovery hop",
     );
     assert!(out.effects().is_empty(), "deferred, not fired");
     let _ = e.cancel_all_in_flight_probes();
