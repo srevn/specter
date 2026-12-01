@@ -16,8 +16,8 @@ inverts that contract:
   comparison. Reaction cost scales with the size of the change, not the
   size of the watched tree.
 - **Self-event absorption** — the reaction itself usually writes inside
-  the watched tree; Specter folds those events into the post-fire rebase
-  rather than treating them as a fresh burst.
+  the watched tree; nothing that changes while it runs fires it again,
+  and a change made after it exits fires it once more.
 - **Hot config reload** — SIGHUP, an operator IPC verb, or edit-and-save
   against a watched config path.
 - **Watching non-existent paths** — watched paths (and discovery pattern

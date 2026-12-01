@@ -90,7 +90,7 @@ inherited parent environment.
 | `SPECTER_RENAMED_FROM`  | mirrors `${specter.renamed_from}` (newline-separated, empty when no diff) |
 | `SPECTER_RENAMED_TO`    | mirrors `${specter.renamed_to}` (newline-separated, empty when no diff) |
 | `SPECTER_EVENT_KIND`    | `dir-subtree` or `file`                                              |
-| `SPECTER_FORCED`        | `0` or `1` — `1` when the burst crossed `max_settle` before settling |
+| `SPECTER_FORCED`        | `0` or `1` — `1` when the tree was still changing at `max_settle`    |
 | `SPECTER_CORRELATION`   | per-Effect monotonic decimal id                                      |
 | `SPECTER_DIFF_PATH`     | tab-separated diff file (set only when the watch's actions reference diff-derived placeholders or `scope = "per-stable-file"`; shared across every step of a multi-step plan; removed once the plan exits) |
 
