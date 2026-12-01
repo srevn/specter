@@ -3,7 +3,9 @@
 
 use super::answer::Answer;
 use compact_str::CompactString;
-use specter_core::{ClassSet, EffectOutcome, EffectScope, SubtreeScan, Termination};
+use specter_core::{
+    ClassSet, Effect, EffectOutcome, EffectScope, EffectTarget, SubtreeScan, Termination,
+};
 use specter_sensor::testkit::kernel;
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -18,7 +20,8 @@ pub struct Scenario {
     pub(super) tree: Vec<Op>,
     pub(super) watches: Vec<Watch>,
     pub(super) changes: Vec<Change>,
-    pub(super) commands: Vec<(u32, Command)>,
+    pub(super) commands: Vec<(Option<CompactString>, u32, Command)>,
+    pub(super) overflows: Vec<At>,
     pub(super) until: u64,
     pub(super) under: Option<PathBuf>,
 }
@@ -30,6 +33,7 @@ impl Default for Scenario {
             watches: Vec::new(),
             changes: Vec::new(),
             commands: Vec::new(),
+            overflows: Vec::new(),
             until: 14_000,
             under: None,
         }
@@ -86,11 +90,27 @@ impl Scenario {
             .fold(self, |s, (op, t)| s.at(t, op))
     }
 
+    /// At `at` the watcher's queue overflows: the notes that instant's drain reads are lost, and
+    /// one overflow is stepped in their place, as inotify delivers `IN_Q_OVERFLOW` for what it
+    /// dropped.
+    #[must_use]
+    pub fn overflow(mut self, at: impl Into<At>) -> Self {
+        self.overflows.push(at.into());
+        self
+    }
+
     /// How the first watch's `k`-th command (1-based) runs; a command not given lasts
     /// [`Command::default`].
     #[must_use]
     pub fn command(mut self, k: u32, command: Command) -> Self {
-        self.commands.push((k, command));
+        self.commands.push((None, k, command));
+        self
+    }
+
+    /// How the `k`-th command of the Sub shown as `sub` runs.
+    #[must_use]
+    pub fn command_of(mut self, sub: &str, k: u32, command: Command) -> Self {
+        self.commands.push((Some(sub.into()), k, command));
         self
     }
 
@@ -126,6 +146,7 @@ pub struct Watch {
     pub(super) scope: EffectScope,
     pub(super) scan: SubtreeScan,
     pub(super) attached: Option<At>,
+    pub(super) detached: Option<At>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +178,7 @@ impl Watch {
             scope: EffectScope::SubtreeRoot,
             scan: SubtreeScan::builder().build(),
             attached: None,
+            detached: None,
         }
     }
 
@@ -202,6 +224,14 @@ impl Watch {
     #[must_use]
     pub fn attached(mut self, at: impl Into<At>) -> Self {
         self.attached = Some(at.into());
+        self
+    }
+
+    /// Detach at `at`, as the driver's reload of a config that no longer holds the watch: after the
+    /// instant's timers, before its attaches.
+    #[must_use]
+    pub fn detached(mut self, at: impl Into<At>) -> Self {
+        self.detached = Some(at.into());
         self
     }
 }
@@ -439,15 +469,21 @@ pub struct Command {
 pub(super) enum Exit {
     Ok,
     Failed,
+    /// Failed for the Effect a per-file run hands it for this file, and `Ok` for every other.
+    FailedFor(&'static str),
 }
 
 impl Exit {
-    /// How each Effect of the command completes: a failure is an exit status of 1.
-    pub(super) const fn outcome(self) -> EffectOutcome {
-        match self {
-            Self::Ok => EffectOutcome::Ok,
-            Self::Failed => EffectOutcome::Failed(Termination::Exit(1)),
-        }
+    /// How `effect` completes: a failure is an exit status of 1.
+    pub(super) fn outcome(self, effect: &Effect) -> EffectOutcome {
+        let failed = match self {
+            Self::Ok => false,
+            Self::Failed => true,
+            Self::FailedFor(file) => {
+                matches!(&effect.target, EffectTarget::PerFile { segment, .. } if segment == file)
+            }
+        };
+        if failed { EffectOutcome::Failed(Termination::Exit(1)) } else { EffectOutcome::Ok }
     }
 }
 
@@ -467,6 +503,13 @@ impl Command {
     #[must_use]
     pub const fn failed(mut self) -> Self {
         self.exits = Exit::Failed;
+        self
+    }
+
+    /// Fails the Effect a per-file run hands it for `file` alone.
+    #[must_use]
+    pub const fn failed_for(mut self, file: &'static str) -> Self {
+        self.exits = Exit::FailedFor(file);
         self
     }
 }

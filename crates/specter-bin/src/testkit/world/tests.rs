@@ -1,4 +1,4 @@
-use super::{Op, Scenario, Watch};
+use super::{Command, Op, Scenario, Watch};
 
 /// One append to a watched file, under the default mask.
 fn append() -> Scenario {
@@ -46,4 +46,33 @@ fn a_change_after_the_drain_is_stepped_an_instant_later() {
             end: idle; view = disk; reference = disk
             ",
         );
+}
+
+/// The trace's completions are the pin: an answer shows an Effect's outcome only through what the
+/// engine makes of it.
+#[test]
+fn a_command_failing_for_one_file_fails_that_files_effect_alone() {
+    let answer = Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w").per_file())
+        .at(1000, Op::write("w/a", 1))
+        .at(1000, Op::write("w/b", 1))
+        .command(1, Command::default().failed_for("a"))
+        .until(4000)
+        .run();
+    let exits: Vec<&str> = answer
+        .trace()
+        .iter()
+        .filter_map(|line| Some(line.split_once(" exits ")?.1.split_once(':')?.0))
+        .collect();
+    assert_eq!(exits, ["Failed for a", "Ok for b"]);
+}
+
+/// The trace is the pin: the reseed an overflow starts reads what the notes it lost said.
+#[test]
+fn an_overflow_loses_the_notes_of_its_instant() {
+    let answer = append().overflow(1000).run();
+    let trace = answer.trace();
+    assert!(trace.iter().any(|line| line.starts_with("1000 lost to an overflow: ")));
+    assert!(!trace.iter().any(|line| line.starts_with("1000 event ")));
 }

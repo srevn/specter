@@ -11,10 +11,14 @@
 //! the driver's own loop (`driver::forward::answer_watch_ops`), each refusal stepped in the forward
 //! of the step that asked. A forward is observed whole: a rest it passes through is no arrival, since
 //! nothing outside the forward could see it. A command is not spawned: its completion is stepped
-//! when the scenario says it ends, and a gate's cancel reaches nothing. The reactor's wake is not
-//! modelled: a note is stepped in the instant it was raised. A walk emitted at t is read by the
-//! walker at t + 1 and answered at t + 2; one cancelled or displaced before its read is never read,
-//! and one read before its cancel is answered, for the engine's gate to drop.
+//! when the scenario says it ends, and a gate's cancel reaches nothing. A run's Effects all complete
+//! as its command ends, and a run fired while the Sub's last one is in flight starts at once, where
+//! the actuator runs a Sub's plans one at a time. An overflow is the scenario's
+//! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
+//! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
+//! The reactor's wake is not modelled: a note is stepped in the instant it was raised. A walk emitted
+//! at t is read by the walker at t + 1 and answered at t + 2; one cancelled or displaced before its
+//! read is never read, and one read before its cancel is answered, for the engine's gate to drop.
 //!
 //! # The clock
 //!
@@ -49,10 +53,11 @@ use scenario::{Change, Placed, Target};
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectScope,
-    EffectTarget, Input, PatternSpec, Placeholder, ProbeCorrelation, ProbeFailure, ProbeOp,
-    ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority, ProofObligation,
-    ResourceId, SendError, SpawnSpec, StateLabel, Sub, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubId, SubParams, TreeSnapshot, WatchFailure,
+    EffectTarget, Input, OverflowScope, PatternSpec, Placeholder, ProbeCorrelation, ProbeFailure,
+    ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority,
+    ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub, SubAttachAnchor,
+    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubRegistryDiff, TreeSnapshot,
+    WatchFailure,
 };
 use specter_engine::Engine;
 use specter_sensor::{
@@ -85,7 +90,8 @@ struct World {
     /// Notes the watcher queued after an instant's drain, which the next instant steps first.
     queued: Vec<WatcherEvent>,
     completions: Vec<Completion>,
-    commands: BTreeMap<u32, Command>,
+    /// How each Sub's `k`-th command runs, by the name the answer shows it under.
+    commands: BTreeMap<(CompactString, u32), Command>,
     marks: Marks,
     tracked: Vec<Tracked>,
     /// Every Sub attached, by the name the answer shows it under.
@@ -191,27 +197,38 @@ struct Tracked {
     gone: bool,
 }
 
-/// What the scenario has still to make or attach.
+/// What the scenario has still to make, attach or detach, and the overflows still to come.
 struct Ahead {
     changes: Vec<Change>,
     attaches: Vec<Watch>,
+    /// Each watch to detach, by name, and when.
+    detaches: Vec<(CompactString, At)>,
+    overflows: Vec<At>,
 }
 
 impl World {
     fn run(scenario: Scenario) -> Answer {
-        let Scenario { tree, watches, changes, commands, until, under } = scenario;
+        let Scenario { tree, watches, changes, commands, overflows, until, under } = scenario;
         let first = watches.first().expect("a scenario holds a watch").name.clone();
-        let mut world = Self::new(under.as_deref(), first, commands.into_iter().collect());
+        let commands = commands
+            .into_iter()
+            .map(|(sub, k, command)| ((sub.unwrap_or_else(|| first.clone()), k), command))
+            .collect();
+        let mut world = Self::new(under.as_deref(), first, commands);
         for op in &tree {
             world.make(op);
         }
+        let detaches = watches
+            .iter()
+            .filter_map(|watch| Some((watch.name.clone(), watch.detached.clone()?)))
+            .collect();
         let (attaches, now): (Vec<Watch>, Vec<Watch>) =
             watches.into_iter().partition(|watch| watch.attached.is_some());
         assert!(!now.is_empty(), "a watch attaches before the origin");
         for watch in &now {
             world.attach(watch);
         }
-        let mut ahead = Ahead { changes, attaches };
+        let mut ahead = Ahead { changes, attaches, detaches, overflows };
         while let Some(t) = world.next(&ahead, until) {
             world.instant(t, &mut ahead);
         }
@@ -221,7 +238,10 @@ impl World {
         world.into_answer()
     }
 
-    fn new(under: Option<&Path>, first: CompactString, commands: BTreeMap<u32, Command>) -> Self {
+    fn new(
+        under: Option<&Path>, first: CompactString,
+        commands: BTreeMap<(CompactString, u32), Command>,
+    ) -> Self {
         let (watcher, _) = specter_sensor::default_watcher(specter_sensor::WALK_DESCRIPTORS)
             .expect("the platform's watcher opens");
         let root = Root::new(under);
@@ -256,6 +276,8 @@ impl World {
             .iter()
             .map(|change| &change.at)
             .chain(ahead.attaches.iter().filter_map(|watch| watch.attached.as_ref()))
+            .chain(ahead.detaches.iter().map(|(_, at)| at))
+            .chain(&ahead.overflows)
             .filter_map(|at| self.resolve(at))
             .inspect(|&t| assert!(t >= after, "something came due at {t}, an instant stepped"));
         let t = (!self.queued.is_empty())
@@ -274,13 +296,13 @@ impl World {
     }
 
     /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
-    /// its inputs: the watcher's notes; the walks' answers; the timers; a reload's attach; the
-    /// completions. A change is made before the drain or after it, and the walker reads between the
-    /// drain and the answers.
+    /// its inputs: the watcher's notes; the walks' answers; the timers; a reload's detach and attach;
+    /// the completions. A change is made before the drain or after it, and the walker reads between
+    /// the drain and the answers.
     fn instant(&mut self, t: u64, ahead: &mut Ahead) {
         self.clock.now = t;
         self.make_due(ahead, Placed::BeforeDrain);
-        self.drain();
+        self.drain(ahead);
         self.make_due(ahead, Placed::AfterDrain);
         self.read_walks(ahead);
         let answers: Vec<Read> =
@@ -292,6 +314,14 @@ impl World {
             let input =
                 Input::TimerExpired { profile: timer.profile, kind: timer.kind, id: timer.id };
             self.step(&format!("timer {:?}", timer.kind), input);
+        }
+        let detaches: Vec<CompactString> = ahead
+            .detaches
+            .extract_if(.., |(_, at)| self.resolve(at) == Some(t))
+            .map(|(name, _)| name)
+            .collect();
+        for name in detaches {
+            self.detach(name);
         }
         let attaches: Vec<Watch> = ahead
             .attaches
@@ -328,13 +358,21 @@ impl World {
     }
 
     /// The watcher's notes, in the order of the driver's sensor drain
-    /// (`EngineDriver::drain_sensor_inputs`): the events as they came, then the overflows.
-    fn drain(&mut self) {
+    /// (`EngineDriver::drain_sensor_inputs`): the events as they came, then the overflows. At an
+    /// overflow the scenario places, every event is lost and the overflow stands for them.
+    fn drain(&mut self, ahead: &mut Ahead) {
+        let t = self.clock.now;
+        let overflowed =
+            ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(t)).count() > 0;
         let mut notes = std::mem::take(&mut self.queued);
         self.watcher.drain_ready(&mut notes).expect("the watcher drains");
         let mut overflows = Vec::new();
         for note in notes {
             match note {
+                WatcherEvent::Fs { resource, event } if overflowed => {
+                    let at = self.slot(resource);
+                    self.note(&format!("lost to an overflow: {event:?} @ {at}"));
+                }
                 WatcherEvent::Fs { resource, event } => {
                     let at = self.slot(resource);
                     self.step(
@@ -344,6 +382,9 @@ impl World {
                 }
                 WatcherEvent::Overflow { scope } => overflows.push(scope),
             }
+        }
+        if overflowed {
+            overflows.push(OverflowScope::Global);
         }
         for scope in overflows {
             self.step("an overflow", Input::SensorOverflow { scope });
@@ -396,9 +437,13 @@ impl World {
     fn complete(&mut self, Completion { sub, k, effects, command, .. }: Completion) {
         self.marks.exits.insert((sub.clone(), k), self.clock.now);
         for effect in &effects {
-            let completion = EffectCompletion::of(effect, command.exits.outcome());
-            let what = format!("{sub} #{k} exits {:?}", command.exits);
-            self.step(&what, Input::EffectComplete(completion));
+            let outcome = command.exits.outcome(effect);
+            let file = match &effect.target {
+                EffectTarget::PerFile { segment, .. } => format!(" for {segment}"),
+                EffectTarget::Subtree { .. } => String::new(),
+            };
+            let what = format!("{sub} #{k} exits {}{file}", variant(&outcome));
+            self.step(&what, Input::EffectComplete(EffectCompletion::of(effect, outcome)));
         }
     }
 
@@ -434,6 +479,17 @@ impl World {
             },
         };
         self.step(&format!("attach {}", watch.name), Input::AttachSub(request));
+    }
+
+    /// Detach the watch named `name`, as the reload of a config that no longer holds it steps it.
+    fn detach(&mut self, name: CompactString) {
+        self.step(
+            &format!("detach {name}"),
+            Input::ConfigDiff(SubRegistryDiff {
+                removed: vec![name],
+                ..SubRegistryDiff::default()
+            }),
+        );
     }
 
     /// Step `input`, answer its watch ops through the driver's own loop, and take the rest where
@@ -522,11 +578,7 @@ impl World {
                     .collect(),
             ),
         };
-        let command = if sub == self.marks.first {
-            self.commands.get(&k).copied().unwrap_or_default()
-        } else {
-            Command::default()
-        };
+        let command = self.commands.get(&(sub.clone(), k)).copied().unwrap_or_default();
         notes.push(format!("{sub} #{k} fires, for {} ms", command.lasts));
         self.marks.fires.insert((sub.clone(), k), self.clock.now);
         let t = self.clock.since_origin().expect("a run comes after the origin");
