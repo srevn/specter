@@ -1,6 +1,6 @@
 //! B: while the command runs.
 
-use super::{DEFAULT, on, replacing, w};
+use super::{DEFAULT, STRUCTURE, on, replacing, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 
 /// Another program appends while a six-second command runs.
@@ -191,6 +191,62 @@ fn b07_a_per_file_run_failing_for_one_file() {
             7004 #2 held {a=1 b=1 c=1} per-file[c]
             7306 idle
             end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The same in a directory new to the burst: `d/a` and `d/b` made at 1000, the run failing for `d/a`;
+/// `c` made at 6000.
+#[test]
+fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
+    on(Watch::at("w").per_file().events(DEFAULT))
+        .at(1000, Op::mkdir("w/d"))
+        .at(1000, Op::write("w/d/a", 1))
+        .at(1000, Op::write("w/d/b", 1))
+        .command(1, Command::default().failed_for("d/a"))
+        .at(6000, Op::write("w/c", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
+            2306 idle
+            7004 #2 held {c=1 d/{a=1 b=1}} per-file[c]
+            7306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A per-file watch on `structure` alone, which holds no watch of its files, beside a second watch
+/// of `w`: `a` and `b` made at 1000. The per-file command moves `a` out of `w` 100 ms into its
+/// two-second run, which fails for it; the second watch's command is over at 300 ms, and its read
+/// commits `w` without `a` while that run is in flight. `c` made at 6000.
+#[test]
+fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
+    on(Watch::at("w").per_file().events(STRUCTURE))
+        .watch(Watch::at("w").named("w2"))
+        .at(1000, Op::write("w/a", 1))
+        .at(1000, Op::write("w/b", 1))
+        .command(1, Command::lasting(2000).failed_for("a"))
+        .at(At::fire(1, 100), Op::rename("w/a", "a"))
+        .command_of("w2", 1, Command::lasting(300))
+        .at(6000, Op::write("w/c", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            4 w2 idle
+            2004 w #1 held {a=1 b=1} per-file[a,b]
+            2004 w2 #1 held {a=1 b=1} diff c:[a,b]
+            2306 w2 idle
+            4006 w idle
+            7004 w #2 held {b=1 c=1} per-file[c]
+            7004 w2 #2 held {b=1 c=1} diff c:[c]
+            7306 w idle
+            7306 w2 idle
+            end w: idle; view = disk; reference = disk
+            end w2: idle; view = disk; reference = disk
             ",
         );
 }
