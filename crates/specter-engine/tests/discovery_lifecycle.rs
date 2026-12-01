@@ -634,7 +634,10 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
     let mut e = Engine::new();
     let srv = pre_place_dir(&mut e, &["srv"]);
     let now = Instant::now();
-    let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    // A template whose mask hears a listing, so a minted Profile hears one at its own anchor.
+    let template =
+        SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_req("disc", "/srv/*/log") };
+    let (sid, pid, _) = attach_request(&mut e, template, now);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
     let _ = respond(&mut e, pid, &chain, now);
     settle_minted_seeds(&mut e, sid, now);
@@ -1715,16 +1718,18 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     );
     let outer_base = dir_snap_nested(&[("apps", covered_at(1, &[]))]);
     let seed_done = seed_to_idle(&mut e, outer_pid, &outer_base, now);
-    let (tpl_sid, disc_pid) = attach_discovery(&mut e, "disc", "/srv/apps/*/log", seed_done);
+    // A template whose mask hears a listing, so a minted Profile hears one at its own anchor.
+    let template =
+        SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_req("disc", "/srv/apps/*/log") };
+    let (tpl_sid, disc_pid, _) = attach_request(&mut e, template, seed_done);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
     let _ = respond(&mut e, disc_pid, &chain, seed_done);
     settle_minted_seeds(&mut e, tpl_sid, seed_done);
     let a = e.tree().lookup(Some(apps), "a").expect("chain dir");
     let log = e.tree().lookup(Some(a), "log").expect("minted anchor");
 
-    // One event at the minted anchor opens all three bursts (anchor bypass for the minted one), each
-    // with a look at once. Answer the outer's look, then its closing read, while the minted look is
-    // still in flight.
+    // One event at the minted anchor opens all three bursts, each with a look at once. Answer the
+    // outer's look, then its closing read, while the minted look is still in flight.
     let t1 = seed_done + Duration::from_millis(10);
     let _ =
         e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);

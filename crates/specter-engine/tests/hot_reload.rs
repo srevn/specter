@@ -279,7 +279,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
             SETTLE,
             empty_program(),
             EffectScope::SubtreeRoot,
-            NO_EVENTS,
+            ClassSet::DEFAULT_SUBTREE_ROOT,
         )),
         now,
     );
@@ -298,7 +298,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
         new_settle,
         empty_program(),
         EffectScope::SubtreeRoot,
-        NO_EVENTS,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
     ));
     let watch_demand_before = e.tree().get(r).unwrap().watch_demand();
 
@@ -758,7 +758,10 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     let mut e = Engine::new();
     let srv = pre_place_dir(&mut e, &["srv"]);
     let now = Instant::now();
-    let watch = discovery_req("disc", "/srv/*");
+    let watch = SubAttachRequest {
+        events: ClassSet::DEFAULT_SUBTREE_ROOT,
+        ..discovery_req("disc", "/srv/*")
+    };
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
     let _ = respond(&mut e, discovery, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
     let minted = e.subs().minted(template).next().expect("one match");
@@ -772,7 +775,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
         SETTLE * 3,
         empty_program(),
         EffectScope::SubtreeRoot,
-        NO_EVENTS,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
     );
     let (_, joined, _) = attach_request(&mut e, operator, now);
     assert_eq!(joined, profile, "premise: the operator's Sub shares the minted Profile");

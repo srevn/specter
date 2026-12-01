@@ -240,11 +240,10 @@ pub fn attach_structure_only(
 /// Drive a Standard burst from `start_event` to a fire, answering each read with the next of
 /// `responses`, and return the output of the read that fired.
 ///
-/// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now`; it
-/// opens a burst on any mask that holds `structure`, and the anchor's class-filter bypass opens one
-/// on a narrower mask. Each read is drained `SETTLE * 2` after the last and answered where it is
-/// sent — the first the look the change owes, each later one the window's close: well past the
-/// timer's instant, without reaching the deadline at `now + MAX_SETTLE`.
+/// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now`, on a
+/// mask that holds `structure`. Each read is drained `SETTLE * 2` after the last and answered where
+/// it is sent — the first the look the change owes, each later one the window's close: well past
+/// the timer's instant, without reaching the deadline at `now + MAX_SETTLE`.
 ///
 /// A read that shows what the window reopens for — an entry for the first time, a change no event
 /// announced — is followed by another, and so is a look, so the canonical shapes are `[s, s]` for

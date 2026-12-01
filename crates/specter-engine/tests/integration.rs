@@ -346,7 +346,7 @@ fn force_fire_emits_effect_with_forced_true() {
         "build",
         SubAttachAnchor::Resource(r),
         cfg_recursive(),
-        NO_EVENTS,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
         MAX_SETTLE,
         t0,
     );

@@ -1353,7 +1353,7 @@ mod tests {
             settle,
             specter_core::testkit::single_exec_program(std::iter::empty()),
             specter_core::EffectScope::SubtreeRoot,
-            ClassSet::EMPTY,
+            ClassSet::DEFAULT_SUBTREE_ROOT,
         )
     }
 

@@ -51,17 +51,17 @@ impl Engine {
     ///    leaving its name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]).
     ///    Descent prefix and parent watches register STRUCTURE-only, so carrier dispatch is
     ///    unfiltered.
-    /// 3. Per-covering-Profile dispatch with class-aware filter:
-    ///    - Anchor events bypass the filter unconditionally — lifecycle signal continuity trumps
-    ///      user opt-out.
-    ///    - A descendant's event whose classes — a departure's by [`departure_class`] — the Profile's
-    ///      `events` hold none of drops with `EventClassDropped` BEFORE driving the burst.
+    /// 3. Per covering Profile:
+    ///    - A departure at the anchor is the anchor's loss, whatever its mask
+    ///      ([`Self::finalize_anchor_lost_and_descend`]) — uniform across static, mixed, and minted
+    ///      Profiles.
+    ///    - Any other event whose classes — a departure's by [`departure_class`] — the Profile's
+    ///      `events` hold none of drops with `EventClassDropped` before driving the burst, at the
+    ///      anchor as below it.
     ///    - A mask-admitted change at a slot the Profile holds as a boundary — a directory its shape
     ///      lists but does not descend into — cannot move its proof object, and drops with
     ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
-    ///    - A departure at the anchor → [`Self::finalize_anchor_lost_and_descend`] — anchor loss is
-    ///      uniform across static, mixed, and minted Profiles. Anything else that passes the filter
-    ///      → `drive_burst`.
+    ///    - What passes drives the burst (`drive_burst`).
     pub(crate) fn on_fs_event(
         &mut self, resource: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
     ) {
@@ -126,11 +126,16 @@ impl Engine {
                 continue;
             };
 
-            // Anchor events bypass the class filter unconditionally (lifecycle: anchor disappearance
-            // recovery, anchor reappearance detection, etc.). Descendant events whose classes the
-            // Profile's `events` hold none of drop here, before `drive_burst` tells the pre-fire or
-            // post-fire burst.
-            if !is_anchor && !profile_events.intersects(classes) {
+            // An anchor's departure is its loss, which no mask opts out of.
+            if is_anchor && matches!(event, FsEvent::Gone(_)) {
+                self.finalize_anchor_lost_and_descend(profile_id, out);
+                continue;
+            }
+
+            // An event whose classes the Profile's `events` hold none of drops here, before
+            // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it: a
+            // slot two claims share reports the classes either registered.
+            if !profile_events.intersects(classes) {
                 out.diagnostics.push(Diagnostic::EventClassDropped {
                     resource,
                     event,
@@ -155,22 +160,14 @@ impl Engine {
                 continue;
             }
 
-            match event {
-                FsEvent::Gone(_) if is_anchor => {
-                    self.finalize_anchor_lost_and_descend(profile_id, out);
-                }
-                // A change that passes the filter, or a covered descendant's departure, drives the
-                // burst; the next probe response reconciles a departed slot through the
-                // diff-against-prior pass.
-                FsEvent::Gone(_) | FsEvent::Changed(_) => {
-                    if self.drive_burst(profile_id, &noted, now, out) == Driven::Folded {
-                        out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
-                            profile: profile_id,
-                            resource,
-                            event,
-                        });
-                    }
-                }
+            // A change that passes the filter, or a covered descendant's departure, drives the burst;
+            // the next probe response reconciles a departed slot through the diff-against-prior pass.
+            if self.drive_burst(profile_id, &noted, now, out) == Driven::Folded {
+                out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
+                    profile: profile_id,
+                    resource,
+                    event,
+                });
             }
         }
     }

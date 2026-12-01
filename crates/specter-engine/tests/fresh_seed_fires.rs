@@ -185,8 +185,8 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
     );
     assert!(!e.profiles().get(pid).unwrap().baseline_is_some(), "fresh attach has no baseline yet");
 
-    // Witness real activity: an anchor content change inside the Seed's first read. Anchor events
-    // bypass the class filter, so it is noted, its window opened, and the read is kept.
+    // Witness real activity: an anchor content change inside the Seed's first read, which its mask
+    // holds, so it is noted, its window opened, and the read is kept.
     let act_at = now + Duration::from_millis(1);
     let act_out =
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, act_at);
@@ -248,10 +248,10 @@ fn fresh_seed_with_activity_fires_exactly_one_effect() {
 /// to its Seed-with-activity shape.
 ///
 /// `attach_structure_only` gives a `STRUCTURE`-only mask: in-place `CONTENT` writes are invisible
-/// (no per-file FDs wired, and the per-Profile class filter drops descendant CONTENT events even if
-/// they arrived), so no event announces them and a read that finds one is a surprise. Anchor events
-/// bypass the class filter, so a single anchor `content` change inside the Seed's first read is noted
-/// with the read kept and its window opened — a Seed whose `owes_proof_from` is `true`.
+/// (no per-file FDs wired, and the per-Profile class filter drops CONTENT events even if they
+/// arrived), so no event announces them and a read that finds one is a surprise. A single anchor
+/// `structure` change inside the Seed's first read is noted with the read kept and its window opened
+/// — a Seed whose `owes_proof_from` is `true`.
 ///
 /// The three settle-spaced reads, the kept first read the first: read1=S1 (over no view ⇒ the window
 /// reopens), read2=S2 ≠ S1 (the leaf moved, a surprise), read3=S2 (nothing new ⇒ the window stays
@@ -263,10 +263,10 @@ fn fresh_seed_with_activity_growing_leaf_fires_one() {
     let now = Instant::now();
     let (sid, pid) = attach_structure_only(&mut e, r, now);
 
-    // Anchor event inside the Seed's first read: bypasses the class filter, is noted with its window
-    // opened (the Seed owes a quiescence proof), and keeps the read in flight.
+    // Anchor event inside the Seed's first read: noted with its window opened (the Seed owes a
+    // quiescence proof), and the read kept in flight.
     e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) },
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         now + Duration::from_millis(1),
     );
     assert!(

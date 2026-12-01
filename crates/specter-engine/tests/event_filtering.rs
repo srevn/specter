@@ -1,14 +1,14 @@
 //! Engine-level integration tests for the event-filtering primitive. Each test exercises the
 //! user-facing invariants without spinning up a real kqueue: the entry filter, the mask-fork (mask
-//! ∈ `config_hash`), the anchor-bypass, the descent-prefix STRUCTURE-only contribution, and the E2E
-//! #3 closure path (`subtree-root × default events ⇒ has_per_file_fds = true ⇒ per-file FDs on
-//! covered Leaves).
+//! ∈ `config_hash`), the anchor's departure past the filter, the descent-prefix STRUCTURE-only
+//! contribution, and the E2E #3 closure path (`subtree-root × default events ⇒ has_per_file_fds =
+//! true ⇒ per-file FDs on covered Leaves).
 //!
 //! Where the equivalent shape lives in `transitions_tests.rs`, this file is the **integration**
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
 //! than dispatch handlers in isolation.
 
-use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven};
+use specter_core::testkit::{anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, proven};
 use specter_core::{
     AnchorClaim, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta, DirSnapshot,
     EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
@@ -17,7 +17,7 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     anchor_dir, assert_seed_verifying, attach, attach_returning, complete_effect_to_rebasing,
-    drain_due, pre_place_dir, seed_to_idle, verify,
+    drain_due, pre_place_dir, seed_to_idle, seed_to_idle_with, verify,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -244,65 +244,42 @@ fn it_ef_2b_profile_events_invariant_across_sub_attach_detach() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
+/// Two watches on one file, of a `content` and a `metadata` mask, share its slot, whose watch
+/// registers both: a chmod at the anchor drives only the Profile whose mask holds `metadata`, and
+/// the other drops it — at the anchor as below it
+/// (`it_ef_6_two_profiles_on_a_shared_slot_each_hear_their_own_classes`).
 #[test]
 fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
-    // Concrete chmod scenario: Sub A wants CONTENT, Sub B wants METADATA. After a `metadata` change
-    // at the anchor, Profile B drives a burst; Profile A's class filter would drop it… EXCEPT anchor
-    // events bypass the filter unconditionally. So both Profiles drive bursts — the differentiation
-    // happens at probe time / dedup, not at routing.
-    //
-    // This test pins the routing semantics (both Profiles get the event because of the anchor-bypass)
-    // and the registration semantics (METADATA-only kernel mask wouldn't even fire a metadata change
-    // for the CONTENT Sub if the class filter applied — but it doesn't, due to the anchor-bypass).
-    //
-    // The descendant case (where the filter DOES apply) is covered in
-    // `it_ef_6_descendant_metadata_drops_on_content_only_sub`.
     let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "build");
-    let cfg = SubtreeScan::builder().build();
-    let t0_a = Instant::now();
-    let (_sid_a, pid_a, _) = attach_returning(
-        &mut e,
-        "make",
-        SubAttachAnchor::Resource(root),
-        cfg.clone(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        t0_a,
-    );
-    let t0_b = Instant::now();
-    let (_sid_b, pid_b, _) = attach_returning(
-        &mut e,
-        "audit",
-        SubAttachAnchor::Resource(root),
-        cfg,
-        ClassSet::METADATA,
-        MAX_SETTLE,
-        t0_b,
-    );
-    // Drive both Seeds → Idle.
-    let snap = dir_snap(&[]);
-    let _ = seed_to_idle(&mut e, pid_a, &snap, t0_a);
-    let _ = seed_to_idle(&mut e, pid_b, &snap, t0_b);
+    let root = anchor_dir(&mut e, "build.log");
+    e.tree_mut().set_kind(root, ResourceKind::File);
+    let t0 = Instant::now();
+    let [make, audit] =
+        [("make", ClassSet::CONTENT), ("audit", ClassSet::METADATA)].map(|(name, mask)| {
+            let at = SubAttachAnchor::Resource(root);
+            let scan = SubtreeScan::builder().build();
+            let (_, pid, _) = attach_returning(&mut e, name, at, scan, mask, MAX_SETTLE, t0);
+            let _ = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t0);
+            pid
+        });
 
-    // A metadata change at the anchor — anchor events bypass class filter for both Profiles. Both
-    // should drive bursts.
     let out = e.step(
         Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::METADATA) },
-        Instant::now(),
+        t0 + SETTLE,
     );
     assert!(
-        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
-        "anchor events bypass class filter for ALL covering Profiles",
+        out.diagnostics.iter().any(
+            |d| matches!(d, Diagnostic::EventClassDropped { profile, .. } if *profile == make)
+        ),
+        "the content watch drops the chmod at its own anchor: {:?}",
+        out.diagnostics,
     );
-
-    // Both Profiles transition Idle → Active(Standard, Settling).
-    for pid in [pid_a, pid_b] {
-        assert!(
-            matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)),
-            "anchor metadata change drives a burst on Profile {pid:?} regardless of mask",
-        );
-    }
+    assert!(matches!(e.profiles().get(make).unwrap().state(), ProfileState::Idle));
+    assert!(
+        matches!(e.profiles().get(audit).unwrap().state(), ProfileState::Active(_, _)),
+        "the metadata watch drives a burst",
+    );
+    let _ = e.cancel_all_in_flight_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────

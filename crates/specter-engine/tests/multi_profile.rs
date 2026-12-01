@@ -95,9 +95,9 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // B1 dedup on the restarted burst).
     let child_snap = dir_snap(&[("bar", EntryKind::File, 9)]);
 
-    // Parent: recursive @ /src, NO_EVENTS — must NOT receive descendant events (the test's later
-    // residual-absorb step drives only the child). No watch speaks for its subtree, so every closing
-    // read reads it whole. Driven inline below.
+    // Parent: recursive @ /src, `metadata` alone — its own anchor's change drives it, and the content
+    // events below it do not (the test's later residual-absorb step drives only the child). No watch
+    // speaks for its subtree, so every closing read reads it whole. Driven inline below.
     let out_p = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "parent".into(),
@@ -107,7 +107,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
             SETTLE,
             empty_program(),
             EffectScope::SubtreeRoot,
-            NO_EVENTS,
+            ClassSet::METADATA,
         )),
         now,
     );
@@ -142,7 +142,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // Both Seeds consumed their settle windows above; rebase the Standard timeline past them.
     let t1 = child_seed_done + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::METADATA) }, t1);
 
     // Drain settle timers → both Profiles reach their Verifying probe.
     let t2 = t1 + SETTLE * 2;
@@ -548,10 +548,9 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // unreachable from the finisher. A chain-coupled trigger would strand A forever; the sweep
     // re-checks A directly and reconfirms it.
     //
-    // Event isolation is by the anchor-bypass / class-filter rule, not by coverage tricks: a
-    // `content` change is CONTENT-class, and a NO_EVENTS Profile only bursts from an event at its
-    // *own anchor* (descendant events of an unmatched class are dropped). So the `foo` event drives
-    // only P, and the `src` event only A.
+    // Event isolation is by the class filter, not by coverage tricks: a `content` change is
+    // CONTENT-class, which `B`'s NO_EVENTS mask drops wherever it lands, and `A`'s depth leaves `foo`
+    // uncovered. So the `foo` event drives only P, and the `src` event only A.
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(src, ResourceKind::Dir);
@@ -745,7 +744,7 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             SETTLE,
             empty_program(),
             EffectScope::SubtreeRoot,
-            NO_EVENTS,
+            DEFAULT_EVENTS,
         )),
         now,
     );
@@ -762,7 +761,7 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
             SETTLE,
             empty_program(),
             EffectScope::SubtreeRoot,
-            NO_EVENTS,
+            DEFAULT_EVENTS,
         )),
         now,
     );
@@ -862,7 +861,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
             SETTLE,
             empty_program(),
             EffectScope::SubtreeRoot,
-            NO_EVENTS,
+            DEFAULT_EVENTS,
         )),
         now,
     );

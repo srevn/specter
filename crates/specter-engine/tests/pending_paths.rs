@@ -804,7 +804,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
         SETTLE,
         empty_program(),
         EffectScope::SubtreeRoot,
-        NO_EVENTS,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
     );
     let attach_b_out = e.step(Input::AttachSub(req_b), now);
     let sid_b =

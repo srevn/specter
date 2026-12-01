@@ -482,7 +482,7 @@ fn kind_mismatched_response_routes_through_finalize_anchor_lost_debug() {
         SETTLE,
         empty_program(),
         EffectScope::SubtreeRoot,
-        NO_EVENTS,
+        ClassSet::METADATA,
     );
     let now = Instant::now();
     let attach_out = e.step(Input::AttachSub(req), now);
@@ -1291,32 +1291,63 @@ fn stale_probe_response_emits_exactly_one_diagnostic() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// Anchor events bypass the class filter unconditionally. Profile has events = EMPTY (nothing in
-/// the mask); a `metadata` change at the anchor still drives the lifecycle path (burst start), and
-/// no `EventClassDropped` is emitted. This guards the lifecycle-continuity invariant: anchor events
-/// never get filtered out by user mask choice.
+/// A change at the anchor is read against the Profile's mask like any other. A content-only watch
+/// of a directory registers no listing of its own: where another claim on the slot registered
+/// `structure`, the anchor's listing reaches the Profile and drops with `EventClassDropped`, driving
+/// nothing. Its departure alone passes unread, for it is the anchor's loss.
 #[test]
-fn fs_event_metadatachanged_at_anchor_bypasses_class_filter() {
-    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
+fn fs_event_at_the_anchor_is_read_against_its_mask() {
+    let mut e = Engine::new();
+    let r = e.tree.ensure_root("anchor", ResourceRole::User);
+    e.tree.set_kind(r, ResourceKind::Dir);
+    let req = SubAttachRequest::for_anchor(
+        "test-sub".into(),
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        MAX_SETTLE,
+        SETTLE,
+        empty_program(),
+        EffectScope::SubtreeRoot,
+        ClassSet::CONTENT,
+    );
+    let out = e.step(Input::AttachSub(req), Instant::now());
+    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
+    let pid = e.subs.get(sid).unwrap().profile();
     complete_seed_burst(&mut e, pid);
+
     let out = e.step(
-        Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::METADATA) },
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        Instant::now(),
+    );
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::EventClassDropped { profile, .. } if *profile == pid)),
+        "a listing at the anchor drops for a mask without structure: {:?}",
+        out.diagnostics,
+    );
+    assert!(
+        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
+        "and drives nothing"
+    );
+
+    let out = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Gone(Departure::Removed) },
         Instant::now(),
     );
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
-        "anchor events bypass the class filter",
+        "the anchor's departure passes the filter",
     );
     assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Active(_, _)),
-        "a metadata change at the anchor drives a burst even on EMPTY mask",
+        e.profiles.get(pid).unwrap().current().is_none(),
+        "the departure is the anchor's loss, whatever the mask",
     );
 }
 
 /// Descendant events whose class is not in the covering Profile's `events_union` drop with
-/// `EventClassDropped` BEFORE driving the burst. Profile has events = EMPTY ⇒
-/// `intersects(any_class) == false`, so a `metadata` change on a covered descendant drops cleanly
-/// without state mutation.
+/// `EventClassDropped` BEFORE driving the burst. The fixture's mask holds `structure` and `content`,
+/// so a `metadata` change on a covered descendant drops cleanly without state mutation.
 #[test]
 fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
@@ -1817,7 +1848,7 @@ fn effect_emission_carries_diff_when_needs_diff() {
         SETTLE,
         diff_program(), // references ${specter.created}
         EffectScope::SubtreeRoot,
-        NO_EVENTS,
+        DEFAULT_EVENTS,
     );
     let out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
@@ -2796,7 +2827,7 @@ fn engine_with_fast_and_slow_subs()
                 settle,
                 empty_program(),
                 EffectScope::SubtreeRoot,
-                NO_EVENTS,
+                DEFAULT_EVENTS,
             )),
             now,
         );
@@ -4040,7 +4071,7 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         SETTLE,
         empty_program(),
         EffectScope::SubtreeRoot,
-        ClassSet::CONTENT,
+        DEFAULT_EVENTS,
     );
     let attach_out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
@@ -4194,7 +4225,7 @@ fn post_fire_settling_reschedules_on_absorbed_event() {
         SETTLE,
         empty_program(),
         EffectScope::SubtreeRoot,
-        ClassSet::CONTENT,
+        DEFAULT_EVENTS,
     );
     let attach_out = e.step(Input::AttachSub(req), Instant::now());
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
