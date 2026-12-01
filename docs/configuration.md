@@ -36,7 +36,7 @@ everything else has a default.
 | `actions`    | —                    | What runs when the watch settles. See below.       |
 | `enabled`    | `true`               | `false` ⇒ inert at runtime; toggle without deleting.|
 | `settle`     | `200ms`              | Quiet window after the last change; a new entry counts when the watch first sees it. |
-| `max_settle` | `1h`                 | Fires even if changes keep arriving, where the tree differs from its last run's; on Linux an event-queue overflow restarts the wait. |
+| `max_settle` | `1h`                 | Fires even if changes keep arriving, where the tree differs from its last run's. |
 | `scope`      | `subtree-root`       | `subtree-root` \| `per-stable-file`.               |
 | `events`     | (depends on scope)   | Event mask — see below.                            |
 | `pattern`    | unset (match-all)    | Glob filter.                                       |

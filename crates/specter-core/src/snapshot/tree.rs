@@ -540,7 +540,7 @@ impl ChildEntry {
 // DirSnapshot
 // ---------------------------------------------------------------------------
 
-/// One directory's snapshot. Recursive via `ChildEntry::Dir`'s `Option<Arc<DirSnapshot>>`. The `Arc`
+/// One directory's snapshot. Recursive via [`DirChild::Covered`]'s `Arc<DirSnapshot>`. The `Arc`
 /// discipline lets splice and the walker's mtime-skip share subtrees across snapshots without
 /// copying.
 ///
