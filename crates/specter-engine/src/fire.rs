@@ -199,7 +199,9 @@ impl Engine {
 ///
 /// Each entry resolves to the slot `graft` materialized for it, or, where the Tree no longer holds
 /// one, to one [`ensure_descendant`] materializes under reconcile's own rules, so no file goes unrun
-/// for want of a slot.
+/// for want of a slot. A listed entry lacks its slot where another watch's commit reaped it — a slot
+/// this watch holds no claim on, as a per-file watch on `structure` holds none on its files — and
+/// the entry came back under its own number before this watch read it as created.
 fn stable_file_targets<'a>(
     tree: &'a mut Tree, anchor: ResourceId, diff: &'a Diff,
 ) -> impl Iterator<Item = (ResourceId, &'a CompactString)> {

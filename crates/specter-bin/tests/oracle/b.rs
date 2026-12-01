@@ -252,6 +252,41 @@ fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() 
         );
 }
 
+/// A per-file watch on `structure` alone holds no watch of its files, beside a second watch of `w`
+/// that is detached once it has read: `a` there at the attach, `t` made at 1000. Half a second into
+/// the per-file command's three-second run `a` moves out of `w`, and the second watch commits `w`
+/// without it, reaping its slot; `a` moves back at 2000, under its own number, before the per-file
+/// watch reads. At 6000 `a` is appended and `c` made: `a` is in the per-file watch's diff, its slot
+/// made again for the run.
+#[test]
+fn b07_a_per_file_target_whose_slot_another_watch_reaped() {
+    on(Watch::at("w").per_file().events(STRUCTURE))
+        .with(Op::write("w/a", 1))
+        .watch(Watch::at("w").named("w2").detached(At::fire(1, 1000)))
+        .at(1000, Op::write("w/t", 1))
+        .command(1, Command::lasting(3000))
+        .command_of("w2", 1, Command::lasting(300))
+        .at(At::fire(1, 500), Op::rename("w/a", "a"))
+        .at(At::fire(1, 2000), Op::rename("a", "w/a"))
+        .at(6000, Op::append("w/a", 1))
+        .at(6000, Op::write("w/c", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            4 w2 idle
+            2004 w #1 held {a=1 t=1} per-file[t]
+            2004 w2 #1 held {a=1 t=1} diff c:[t]
+            2306 w2 idle
+            3506 w2 gone
+            5006 w idle
+            7004 w #2 held {a=2 c=1 t=1} per-file[a,c]
+            7306 w idle
+            end w: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// `trig` at 1000; the command lasts two seconds and writes `out` 100 ms in.
 pub(super) fn running_for_two_seconds() -> Scenario {
     w(DEFAULT)
