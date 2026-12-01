@@ -6,8 +6,8 @@
 //! `attach`/`detach` are the only mutators of either index.
 
 use crate::burst::{
-    ActiveBurst, AwaitVerdict, BurstIntent, Owed, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, TimerKind,
+    ActiveBurst, AwaitVerdict, BurstIntent, Owed, PathSet, PostFireBurst, PostFirePhase,
+    PreFireBurst, PreFirePhase, TimerKind,
 };
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
@@ -19,6 +19,7 @@ use crate::tree::Tree;
 use compact_str::CompactString;
 use slotmap::{SecondaryMap, SlotMap};
 use smallvec::SmallVec;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -948,12 +949,15 @@ enum SettledState<S> {
 /// need without re-wrapping a [`TreeSnapshot`] just to read it. Implemented once per concrete anchor
 /// payload (`LeafEntry` for File anchors, `Arc<DirSnapshot>` for Dir anchors); keeps the per-kind
 /// hash route and the owned re-wrap localised instead of fanned out across the accessors.
-trait AnchorPayload {
+trait AnchorPayload: Clone {
     /// Anchor-rooted digest — `LeafEntry::leaf_hash` for File, `DirSnapshot::dir_hash` for Dir.
     fn payload_hash(&self) -> u128;
     /// Owned [`TreeSnapshot`] re-wrap (`Arc` bump for Dir, copy for File). The sum stores the inner
     /// payload, never a `TreeSnapshot`, so the owned-projection accessors mint the wrapper on demand.
     fn rewrap(&self) -> TreeSnapshot;
+    /// `self`, a view, with each path of `kept`, read under `base`, put back to what `earlier` holds
+    /// there ([`crate::keeping`]).
+    fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self;
 }
 
 impl AnchorPayload for crate::snapshot::tree::LeafEntry {
@@ -962,6 +966,10 @@ impl AnchorPayload for crate::snapshot::tree::LeafEntry {
     }
     fn rewrap(&self) -> TreeSnapshot {
         TreeSnapshot::File(self.clone())
+    }
+    /// A file anchor's leaf is kept or not, whole: no path lies below it.
+    fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self {
+        if kept.contains(base) { earlier.clone() } else { self.clone() }
     }
 }
 
@@ -972,9 +980,30 @@ impl AnchorPayload for Arc<crate::snapshot::tree::DirSnapshot> {
     fn rewrap(&self) -> TreeSnapshot {
         TreeSnapshot::Dir(self.clone())
     }
+    fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self {
+        crate::snapshot::tree::keeping(self, earlier, kept, base)
+    }
 }
 
 impl<S: AnchorPayload> SettledState<S> {
+    /// Become `view`, but for `kept`: each path there keeps the state this reference holds, and the
+    /// whole subtree kept leaves it as it is. Nothing kept consumes a witness.
+    fn rebase(&mut self, view: &S, kept: &Owed, base: &Path) {
+        let Owed::Paths(kept) = kept else {
+            return;
+        };
+        *self = Self::Snapshot(match self {
+            Self::Snapshot(earlier) => view.keeping(earlier, kept, base),
+            Self::Unset | Self::Witness(_) if kept.is_empty() => view.clone(),
+            Self::Unset | Self::Witness(_) => {
+                // A path is kept where an Effect was handed it, and a per-file Sub is handed no file
+                // where no tree stands to diff against.
+                debug_assert!(false, "a path kept over a reference that holds no tree: {kept:?}");
+                return;
+            }
+        });
+    }
+
     /// The settled anchor-rooted hash, or `None` when no settled reference exists yet
     /// ([`Self::Unset`]). `Snapshot` digests its payload; `Witness` returns the retained pre-loss
     /// hash directly. This is also the witness a clear captures: the value that must survive into
@@ -1364,38 +1393,36 @@ impl Profile {
         }
     }
 
-    /// Settle the live `current` snapshot as the new baseline: `settled := Snapshot(current)`. Any
-    /// survival witness is *consumed* — the `Witness → Snapshot` move is the structural end of the
-    /// loss→recovery window (no separate witness-clear step exists).
+    /// Move the baseline to the live `current` view, but for what the live burst keeps of it: a
+    /// post-fire burst keeps what its run failed ([`PostFireBurst::failed`]), each such path keeping
+    /// the state the baseline holds there, and a run that failed whole leaves the baseline as it
+    /// is; at any other moment — a pin — nothing is kept. `base` is the anchor's path, which those
+    /// paths are read under. Where nothing is kept a survival witness is *consumed*: the `Witness →
+    /// Snapshot` move is the structural end of the loss→recovery window.
     ///
-    /// Called only at a **terminal pin**, where `current.is_some()` holds — a rebase that settled,
-    /// or a Seed's recovery pin — and never on a looping arm: the survival witness must outlive an
-    /// unbounded re-batch / rebase loop and be consumed only at the eventual terminal pin.
-    pub fn rebase_baseline(&mut self) {
+    /// The anchor holds a view wherever it is called, and it is never called on a looping arm: a
+    /// survival witness must outlive an unbounded re-batch or rebase loop and be consumed only where
+    /// a burst concludes.
+    pub fn rebase_baseline(&mut self, base: &Path) {
+        let nothing = Owed::default();
+        let kept = match &self.state {
+            ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.failed,
+            ProfileState::Active(ActiveBurst::PreFire(_), _)
+            | ProfileState::Idle
+            | ProfileState::Parked
+            | ProfileState::Pending(_) => &nothing,
+        };
         match &mut self.anchor {
-            AnchorClassification::Dir { current, settled } => {
-                debug_assert!(
-                    current.is_some(),
-                    "rebase_baseline: Dir current must be set at every post-graft caller",
-                );
-                if let Some(c) = current {
-                    *settled = SettledState::Snapshot(Arc::clone(c));
-                }
+            AnchorClassification::Dir { current: Some(view), settled } => {
+                settled.rebase(view, kept, base);
             }
-            AnchorClassification::File { current, settled } => {
-                debug_assert!(
-                    current.is_some(),
-                    "rebase_baseline: File current must be set at every post-graft caller",
-                );
-                if let Some(c) = current {
-                    *settled = SettledState::Snapshot(c.clone());
-                }
+            AnchorClassification::File { current: Some(view), settled } => {
+                settled.rebase(view, kept, base);
             }
-            AnchorClassification::Unclassified { .. } => {
-                debug_assert!(
-                    false,
-                    "rebase_baseline: called on an Unclassified anchor (no current to settle)",
-                );
+            AnchorClassification::Dir { current: None, .. }
+            | AnchorClassification::File { current: None, .. }
+            | AnchorClassification::Unclassified { .. } => {
+                debug_assert!(false, "rebase_baseline: no current view to move the baseline to");
             }
         }
     }
@@ -2268,7 +2295,7 @@ mod tests {
     use crate::scan_config::compute_config_hash;
     use crate::scan_config::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
-    use crate::snapshot::tree::{DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
+    use crate::snapshot::tree::{ChildEntry, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
     use crate::tree::Tree;
     use compact_str::CompactString;
     use std::collections::BTreeMap;
@@ -2561,7 +2588,7 @@ mod tests {
         assert!(p.baseline().is_none(), "no baseline pre-rebase");
         let current_hash = p.current().expect("current set").hash();
 
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
 
         assert_eq!(
             p.baseline().expect("baseline settled").hash(),
@@ -2584,7 +2611,7 @@ mod tests {
         };
         assert_eq!(p.settled_hash(), Some(0xdead_beef), "witness pre-rebase");
 
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
 
         assert_eq!(
             p.settled_hash(),
@@ -2592,6 +2619,87 @@ mod tests {
             "rebase replaces the witness with the settled current hash",
         );
         assert!(p.baseline().is_some(), "active mode after rebase");
+    }
+
+    /// `profile` holding a post-fire burst whose run failed `failed`.
+    fn run_failed(profile: &mut Profile, failed: Owed) {
+        let mut post = awaiting_post(run(1, 1));
+        post.failed = failed;
+        profile.transition_state(ProfileState::Active(
+            ActiveBurst::PostFire(Box::new(post)),
+            BurstFinish::ReturnToIdle,
+        ));
+    }
+
+    /// A run that failed whole leaves the baseline as it is; one that failed for a file keeps that
+    /// file's state, and the rest of the baseline moves to the view.
+    #[test]
+    fn rebase_baseline_keeps_what_the_run_failed() {
+        let leaf = |size, inode| {
+            ChildEntry::Leaf(LeafEntry::synthetic(
+                EntryKind::File,
+                size,
+                UNIX_EPOCH,
+                FsIdentity::synthetic(inode, 0),
+            ))
+        };
+        let listing = |f, g| {
+            Arc::new(DirSnapshot::new(
+                DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
+                0,
+                BTreeMap::from_iter([(CompactString::new("f"), f), (CompactString::new("g"), g)]),
+            ))
+        };
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let base = Path::new("/anchor");
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.install_dir_current(listing(leaf(1, 10), leaf(1, 11)));
+        p.rebase_baseline(base);
+        p.install_dir_current(listing(leaf(2, 10), leaf(2, 11)));
+
+        run_failed(&mut p, Owed::Whole);
+        p.rebase_baseline(base);
+        assert_eq!(
+            p.baseline_dir().expect("a baseline").entries(),
+            listing(leaf(1, 10), leaf(1, 11)).entries(),
+            "a run that failed whole leaves the baseline",
+        );
+
+        run_failed(&mut p, Owed::Paths(path_set(&["/anchor/f"])));
+        p.rebase_baseline(base);
+        assert_eq!(
+            p.baseline_dir().expect("a baseline").entries(),
+            listing(leaf(1, 10), leaf(2, 11)).entries(),
+            "`f` keeps its state, `g` moves to the view",
+        );
+    }
+
+    /// A file anchor's leaf is kept where its own path is, and moves to the view where it is not.
+    #[test]
+    fn rebase_baseline_keeps_a_file_anchors_leaf_whole() {
+        let leaf = |size| {
+            LeafEntry::synthetic(EntryKind::File, size, UNIX_EPOCH, FsIdentity::synthetic(10, 0))
+        };
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let base = Path::new("/anchor");
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
+        p.install_file_current(leaf(1));
+        p.rebase_baseline(base);
+        p.install_file_current(leaf(2));
+
+        run_failed(&mut p, Owed::Paths(path_set(&["/anchor"])));
+        p.rebase_baseline(base);
+        assert_eq!(p.baseline(), Some(TreeSnapshot::File(leaf(1))), "its own path, kept");
+
+        run_failed(&mut p, Owed::Paths(path_set(&["/elsewhere"])));
+        p.rebase_baseline(base);
+        assert_eq!(
+            p.baseline(),
+            Some(TreeSnapshot::File(leaf(2))),
+            "a path elsewhere keys nothing"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2638,7 +2746,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
         let settled = p.settled_hash();
 
         // Second graft with a fresh (equal-content) snapshot.
@@ -3382,7 +3490,7 @@ mod tests {
         let snap = empty_dir_snapshot();
         let h = TreeSnapshot::Dir(Arc::clone(&snap)).hash();
         p.install_dir_current(snap);
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
         p.install_anchor_claim_held();
 
         assert_eq!(p.anchor_claim(), AnchorClaim::Held);
@@ -3465,7 +3573,7 @@ mod tests {
         let expected = TreeSnapshot::Dir(Arc::clone(&snap)).hash();
         // Active-mode Dir (state E): graft then settle the baseline.
         p.install_dir_current(snap);
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
 
         p.clear_anchor_classification();
 
@@ -3487,7 +3595,7 @@ mod tests {
         let leaf = empty_leaf_entry();
         let expected = TreeSnapshot::File(leaf.clone()).hash();
         p.install_file_current(leaf);
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
 
         p.clear_anchor_classification();
 
@@ -3714,7 +3822,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
         let settled = p.settled_hash();
 
         let taken = p.take_current();
@@ -3906,7 +4014,7 @@ mod tests {
                     4 => {
                         // Precondition: a live current to settle.
                         if p.current_is_some() {
-                            p.rebase_baseline();
+                            p.rebase_baseline(Path::new("/anchor"));
                             assert_invariants(&p, "rebase_baseline");
                         }
                     }
@@ -3996,7 +4104,7 @@ mod tests {
         p.install_dir_current(snap);
         assert_eq!(p.settled_hash(), None, "grafted but not settled (Unset)");
 
-        p.rebase_baseline();
+        p.rebase_baseline(Path::new("/anchor"));
         assert_eq!(p.settled_hash(), Some(h), "active baseline digest");
 
         p.clear_anchor_classification();

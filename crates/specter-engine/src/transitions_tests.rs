@@ -5324,8 +5324,9 @@ fn enter_survival_mode(
     e: &mut Engine, pid: specter_core::ProfileId, witness_snap: Arc<DirSnapshot>,
 ) {
     let p = e.profiles.get_mut(pid).expect("Profile lives");
+    let base = e.tree.path_of(p.resource()).expect("the anchor resolves a path");
     p.install_dir_current(witness_snap);
-    p.rebase_baseline();
+    p.rebase_baseline(&base);
     p.take_current();
     p.clear_anchor_classification();
 }
@@ -5337,8 +5338,9 @@ fn enter_active_mode(
     current_snap: Arc<DirSnapshot>,
 ) {
     let p = e.profiles.get_mut(pid).expect("Profile lives");
+    let base = e.tree.path_of(p.resource()).expect("the anchor resolves a path");
     p.install_dir_current(baseline_snap);
-    p.rebase_baseline();
+    p.rebase_baseline(&base);
     p.install_dir_current(current_snap);
 }
 

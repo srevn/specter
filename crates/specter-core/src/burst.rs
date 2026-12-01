@@ -452,6 +452,10 @@ pub enum Reach {
 pub struct PostFireBurst {
     pub intent: BurstIntent,
     pub phase: PostFirePhase,
+    /// What of the run's input its failed Effects were handed: the file of each failed per-file
+    /// Effect, or the whole subtree where a subtree Effect failed or the gate gave the run up. The
+    /// baseline moves over none of it ([`crate::Profile::rebase_baseline`]).
+    pub failed: Owed,
     /// The final-window restart seed — what was said during the post-fire tail (`Awaiting |
     /// Rebasing | Settling`), noted in `absorb_event_into_fire_tail` in `drive_burst`'s post-fire
     /// arm. Single-purpose: when the rebase concludes — on its first fully read answer, at its
@@ -1220,13 +1224,13 @@ impl PostFireBurst {
 
     /// Construct a post-fire burst — the single construction seam.
     ///
-    /// Born fresh, always: `ceiling` is [`CeilingState::NotStarted`] (no ceiling timer armed yet,
-    /// no terminal latched) and `last_event_time` is `None` (the absorb tail reckons from its own
-    /// first absorbed event, not from the fire instant). Those invariant-bearing fields take no
-    /// parameter precisely because *no* construction path may seed them — the only mutations are
-    /// the cat-a engine helpers (`arm_rebase_loop_ceiling`, `reach_rebase_loop_ceiling`,
-    /// `transition_to_settling`, `absorb_event_into_fire_tail` — each documented at its production
-    /// writer), the no-bypass discipline applied to construction.
+    /// Born fresh, always: its run has failed nothing, `ceiling` is [`CeilingState::NotStarted`]
+    /// (no ceiling timer armed yet, no terminal latched) and `last_event_time` is `None` (the absorb
+    /// tail reckons from its own first absorbed event, not from the fire instant). Those
+    /// invariant-bearing fields take no parameter precisely because *no* construction path may seed
+    /// them — the only mutations are the cat-a engine helpers (`arm_rebase_loop_ceiling`,
+    /// `reach_rebase_loop_ceiling`, `transition_to_settling`, `absorb_event_into_fire_tail` — each
+    /// documented at its production writer), the no-bypass discipline applied to construction.
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
@@ -1236,6 +1240,7 @@ impl PostFireBurst {
         Self {
             intent,
             phase,
+            failed: Owed::Paths(PathSet::new()),
             final_window_residual,
             last_event_time: None,
             ceiling: CeilingState::NotStarted,

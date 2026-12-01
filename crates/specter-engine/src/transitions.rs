@@ -1456,6 +1456,24 @@ impl Engine {
         }
     }
 
+    /// Move `profile_id`'s baseline to its view, but for what its live burst keeps
+    /// ([`specter_core::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
+    /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
+    /// left as it is rather than moved over it.
+    fn rebase_baseline(&mut self, profile_id: ProfileId) {
+        let Some(p) = self.profiles.get_mut(profile_id) else {
+            return;
+        };
+        let Some(base) = self.tree.path_of(p.resource()) else {
+            debug_assert!(
+                false,
+                "a live Profile's anchor resolves a path (profile = {profile_id:?})"
+            );
+            return;
+        };
+        p.rebase_baseline(&base);
+    }
+
     /// Seal `baseline := current` silently and finish the burst — the shared terminus for a
     /// non-firing commit.
     ///
@@ -1466,9 +1484,7 @@ impl Engine {
     /// to.
     fn seal_baseline_silently(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         self.warn_perfile_dropped_on_recovery(profile_id, out);
-        if let Some(p) = self.profiles.get_mut(profile_id) {
-            p.rebase_baseline();
-        }
+        self.rebase_baseline(profile_id);
         self.finish_burst_to_idle(profile_id, out);
     }
 
@@ -1719,10 +1735,8 @@ impl Engine {
         &mut self, profile_id: ProfileId, mode: EmitMode<'_>, now: Instant, out: &mut StepOutput,
     ) {
         let run = self.emit_effects(profile_id, mode, now, out);
-        if matches!(mode, EmitMode::SeedDrift { .. })
-            && let Some(p) = self.profiles.get_mut(profile_id)
-        {
-            p.rebase_baseline();
+        if matches!(mode, EmitMode::SeedDrift { .. }) {
+            self.rebase_baseline(profile_id);
         }
         match run {
             Some(run) => self.transition_to_awaiting(profile_id, run, now, out),
@@ -1857,9 +1871,7 @@ impl Engine {
     fn dispatch_rebase_read(
         &mut self, profile_id: ProfileId, forced: bool, now: Instant, out: &mut StepOutput,
     ) {
-        if let Some(p) = self.profiles.get_mut(profile_id) {
-            p.rebase_baseline();
-        }
+        self.rebase_baseline(profile_id);
         // Narrated before the exit, so the stream names the ceiling ahead of any restart it produces.
         if forced {
             let intent = self.rebase_burst_intent(profile_id);
