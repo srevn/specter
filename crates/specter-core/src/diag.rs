@@ -43,7 +43,7 @@ pub enum BurstHelper {
     StartSeedBurst,
     /// `Engine::start_standard_burst` — Idle → `Active(PreFire(Standard))`.
     StartStandardBurst,
-    /// `Engine::note` — what an event or a finding said, in a pre-fire burst.
+    /// `Engine::note` — what an event or a finding said, in a burst.
     Note,
     /// `Engine::transition_to_batching` — the burst rests until its next read.
     TransitionToBatching,
@@ -56,12 +56,6 @@ pub enum BurstHelper {
     /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, or the gate gave it
     /// up, and its one read is sent.
     TransitionToRebasing,
-    /// `Engine::absorb_event_into_fire_tail` — post-fire FsEvent absorb.
-    AbsorbEventIntoFireTail,
-    /// `Engine::restart_burst_from_fire_tail_residual` — post-rebase residual restart
-    /// (`Active(PostFire)` → `Active(PreFire(Batching))` typed move; the watched anchor is preserved
-    /// across the move, no refcount edge changes).
-    RestartBurstFromFireTailResidual,
 }
 
 /// Structural cause behind a [`Diagnostic::SpliceCrossedUncovered`] emission.
@@ -351,11 +345,9 @@ pub enum Diagnostic {
     /// view and converges on the next probe. No cause is reachable through legitimate state; each
     /// signals an upstream target / Tree lifecycle regression.
     SpliceCrossedUncovered { profile: ProfileId, target: ResourceId, cause: SpliceFailureCause },
-    /// `FsEvent` arrived while the Profile's burst was past its fire, in any [`crate::PostFirePhase`]
-    /// — the post-fire tail of a burst. The engine absorbs the event into the fire-tail residual
-    /// rather than driving a second burst against an in-flight one. While the command runs it is
-    /// the run's: the rebase's whole read takes the disk state into the new baseline, but for what
-    /// the run failed. Once the rebase is sent, the burst it restarts is told it. Informational.
+    /// `FsEvent` arrived while the Profile's command runs ([`crate::PostFirePhase::Awaiting`]): it
+    /// may be the command's own write, so it is the run's, noted nowhere, and the rebase's whole
+    /// read takes it into the baseline, but for what the run failed. Informational.
     EventAbsorbedByFireTail { profile: ProfileId, resource: ResourceId, event: FsEvent },
     /// `AwaitGateDeadline` timer elapsed before all outstanding `EffectComplete`s arrived on a live
     /// (non-Reap) burst — the actuator likely has a hung child or a slow command. The engine fails

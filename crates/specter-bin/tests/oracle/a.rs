@@ -301,9 +301,9 @@ fn a13_a_writer_past_max_settle_structure_only() {
             "
             4 idle
             5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
-            5304 idle
-            end: idle; disk {big.bin=35 trigger.txt=1}; view {big.bin=22 trigger.txt=1}; reference \
-            {big.bin=22 trigger.txt=1}
+            9306 #2 forced held {big.bin=35 trigger.txt=1} diff m:[big.bin]
+            10610 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -321,9 +321,11 @@ fn a13_a_writer_past_max_settle_three_times_structure_only() {
             "
             4 idle
             5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
-            5304 idle
-            end: idle; disk {big.bin=71 trigger.txt=1}; view {big.bin=22 trigger.txt=1}; reference \
-            {big.bin=22 trigger.txt=1}
+            9306 #2 forced held {big.bin=42 trigger.txt=1} diff m:[big.bin]
+            13610 #3 forced held {big.bin=64 trigger.txt=1} diff m:[big.bin]
+            16918 #4 held {big.bin=71 trigger.txt=1} diff m:[big.bin]
+            17220 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -358,9 +360,8 @@ fn a14_the_deadline_inside_a_walk_then_an_append_every_400_ms() {
         "
         4 idle
         5001 #1 forced held {log.txt=9} view {log.txt=8} diff m:[log.txt]
-        5303 idle
-        9403 #2 forced held {log.txt=20} diff m:[log.txt]
-        9705 idle
+        9305 #2 forced held {log.txt=19} diff m:[log.txt]
+        9607 idle
         12803 #3 held {log.txt=26} diff m:[log.txt]
         13105 idle
         end: idle; view = disk; reference = disk
@@ -379,7 +380,7 @@ fn a15_an_agreeing_answer_at_the_deadline_structure_only() {
             "
             4 idle
             9002 #1 forced held {big.bin=30 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
-            9304 idle
+            10306 idle
             end: idle; view = disk; reference = disk
             ",
         );

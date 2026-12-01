@@ -9,6 +9,7 @@ use crate::probe::ProbeSlot;
 use crate::snapshot::EntryKind;
 use crate::snapshot::tree::{ChildEntry, LeafEntry, TreeSnapshot};
 use crate::sub::ClassSet;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
@@ -28,9 +29,9 @@ use std::time::{Duration, Instant};
 /// the [`Window`] the answer met.
 ///
 /// **Post-fire** (`Awaiting | Rebasing`): the run, then the rebase — one `WholeSubtree` read of the
-/// *post-command* tree, a cut that proves nothing and is not read again. Nothing of the pre-fire
-/// burst's window crosses the fire. Its one accumulator, the fire-tail residual, holds what was said
-/// since the rebase was sent, which the burst it restarts is told.
+/// *post-command* tree, a cut that proves nothing and is not read again. What the pre-fire burst
+/// left unproven crosses the fire as the [`Residual`], with no window; it grows by what is said past
+/// the fire that the command cannot have written, and the burst it restarts is born from it.
 ///
 /// Each side is boxed: a burst is the one large state a Profile holds, and holds only while it runs,
 /// so an idle Profile is the size of its other states.
@@ -228,7 +229,7 @@ impl Named {
 /// A burst owes them a read by every closing read, beyond what [`Named`] holds, each path's chain
 /// read afresh; a run that failed them owes them a run, the baseline keeping their state
 /// ([`PostFireBurst::failed`]).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Owed {
     Paths(PathSet),
     Whole,
@@ -309,8 +310,10 @@ impl FoldLatch {
 /// said: a commit that reopened the window, or a directory a walk could not read. A look's answer
 /// is never folded.
 ///
-/// Every field but `phase` lives the burst's whole pre-fire life; the typed move to [`PostFireBurst`]
-/// keeps `intent` alone.
+/// Every field but `phase` lives the burst's whole pre-fire life. Where it ends, what it leaves the
+/// next is its [`Residual`]: its `named` and `owed`, as its conclusion discharged them
+/// ([`Self::discharge`]) or a park emptied them, carried across the fire with no window, or into
+/// the burst it restarts with its window.
 #[derive(Debug)]
 pub struct PreFireBurst {
     /// The burst's bound. Reached, the next answer of a closing read that read is the burst's last.
@@ -324,7 +327,8 @@ pub struct PreFireBurst {
     /// What every closing read of this burst reads beyond [`Self::named`]: all its walks covered,
     /// what a commit showed that no event announced, what an earlier burst parked, and the whole
     /// subtree where its view is not to be stood on — none yet, or one in doubt from its birth or
-    /// since an overflow. It only grows.
+    /// since an overflow. It only grows while the burst reads; its conclusion discharges what it
+    /// proved.
     pub owed: Owed,
     /// The directories this burst's walks had cause to read and could not, since a closing read last
     /// read all it was sent for: each is named once, as it joins. A look leaves it: it is not sent
@@ -428,24 +432,22 @@ pub enum Reach {
 /// Post-fire lifecycle — the run, then the rebase over the *post-command* tree.
 ///
 /// The rebase is one read of the whole subtree at the anchor: its answer is a cut, not a proof, and
-/// it is not read again. Nothing of the pre-fire burst's decision crosses the boundary
-/// ([`PreFireBurst::into_post_fire`] keeps its `intent` alone): the stale pre-fire deadline timer
-/// lazy-drops via [`PostFireBurst::timer_token`]'s `Settle | BurstDeadline` arm, and the residual
-/// opens empty. No probe target on the post-fire side: `Rebasing` always targets the Profile's anchor
-/// (the variant carries the `ProbeSlot` only).
+/// it is not read again. Of the pre-fire burst, its `intent` crosses the boundary, and what it left
+/// unproven, as the [`Residual`] — no window: a read taken before the command ran proves nothing of
+/// the tree after it. The stale pre-fire deadline timer lazy-drops via
+/// [`PostFireBurst::timer_token`]'s `Settle | BurstDeadline` arm. No probe target on the post-fire
+/// side: `Rebasing` always targets the Profile's anchor (the variant carries the `ProbeSlot` only).
 ///
 /// `intent: BurstIntent` survives post-fire so `dispatch_rebase_{unread,vanished,failed}` can tag
 /// their diagnostics with it (Seed-driven drift rebases and Standard-driven post-fire rebases both
 /// reach PostFire, and the diagnostic distinguishes them). It is also the field
 /// [`crate::ProfileState::in_active_standard_burst`] reads — the reconfirm query treats a post-fire
-/// Standard burst as still covering its ancestors for the burst's full lifetime. The fire-tail
-/// residual restart is **not** gated on it: the reconfirm is a fresh query, not a per-origin
-/// refcount, so a Seed origin restarts just as a Standard one does.
+/// Standard burst as still covering its ancestors for the burst's full lifetime. The restart is
+/// **not** gated on it: the reconfirm is a fresh query, not a per-origin refcount, so a Seed origin
+/// restarts just as a Standard one does.
 ///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
-/// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller. The
-/// post-command tree is a *different tree* than the one the pre-fire burst observed, so no pre-fire
-/// fold input carries across the fire.
+/// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
 #[derive(Debug)]
 pub struct PostFireBurst {
     pub intent: BurstIntent,
@@ -454,14 +456,12 @@ pub struct PostFireBurst {
     /// Effect, or the whole subtree where a subtree Effect failed or the gate gave the run up. The
     /// baseline moves over none of it ([`crate::Profile::rebase_baseline`]).
     pub failed: Owed,
-    /// What was said since the rebase was sent, noted by `absorb_event_into_fire_tail` in
-    /// `drive_burst`'s post-fire arm and emptied at the `Rebasing` entry ([`Self::reset_residual`]):
-    /// what was said while the command ran is the run's, and its rebase reads it whole. Once the
-    /// rebase answers, read or not, a `ReturnToIdle` burst with a residual restarts a fresh debounced
-    /// Standard burst told it (`into_pre_fire_residual` moves it whole); a zombie (`Reap`) burst or
-    /// an empty residual finishes. The restarted burst's window opens at the rebase's answer, not
-    /// at what was said: at most one `settle` of extra latency.
-    pub final_window_residual: Named,
+    /// What the burst it restarts is born from: what the pre-fire burst left unproven, and what is
+    /// said past the fire that the command cannot have written — what the fire's own binds found
+    /// before the command spawned, and anything said once its run is over. What was said while the
+    /// command ran is the run's, and is noted nowhere. The rebase's answer keeps every path it holds
+    /// out of the baseline.
+    pub residual: Residual,
 }
 
 /// Post-fire phase discriminator.
@@ -474,8 +474,8 @@ pub struct PostFireBurst {
 ///
 /// `Rebasing` carries a [`ProbeSlot`]: the rebase's liveness *and* identity live on the phase, so a
 /// rebase in flight without its correlation is unconstructable. An answer that read all it was sent
-/// for moves the baseline to `current`, but for what the run failed; one that could not commits
-/// nothing and parks the whole subtree. Either ends the burst.
+/// for moves the baseline to `current`, but for what the run failed and what the residual holds;
+/// one that could not commits nothing and parks the whole subtree. Either ends the burst.
 #[derive(Debug)]
 pub enum PostFirePhase {
     Awaiting {
@@ -491,6 +491,21 @@ pub enum PostFirePhase {
     /// let _: PostFirePhase = PostFirePhase::Rebasing;
     /// ```
     Rebasing(ProbeSlot),
+}
+
+/// What a burst leaves the burst it restarts: what was said that no walk has read, what is owed a
+/// read no conclusion proved, and when its window last opened, if anything opened it.
+///
+/// A conclusion leaves what it did not prove ([`PreFireBurst::discharge`]): what was said since its
+/// closing read was sent, and all it owes where a read found motion no event had said. A fire carries
+/// that across with no window ([`PreFireBurst::into_post_fire`]), and the post-fire burst adds what
+/// is said that the command cannot have written ([`PostFireBurst::residual`]). A walk that read
+/// nothing leaves nothing: its park holds what it owed.
+#[derive(Debug, Default)]
+pub struct Residual {
+    pub named: Named,
+    pub owed: Owed,
+    pub opened: Option<Opened>,
 }
 
 /// The Effects one fire emitted, as the consecutive correlations it minted for them, and how many
@@ -1037,18 +1052,36 @@ impl PreFireBurst {
         self.fold_latched.latch();
     }
 
+    /// The burst concluded by `reason`, and ends: its closing read proved all it owes, but where a
+    /// read found motion no event had said ([`Unsettled::Surprise`]) and the deadline cut its window
+    /// short — nothing will announce the next motion there, so it stays owed, for the burst it
+    /// restarts.
+    pub fn discharge(&mut self, reason: StableReason) {
+        if reason != StableReason::Forced(Unsettled::Surprise) {
+            self.owed = Owed::default();
+        }
+    }
+
+    /// What the burst leaves the burst it restarts, taken: what it was told and owes, as its
+    /// conclusion discharged them or a park emptied them, and its window.
+    fn take_residual(&mut self) -> Residual {
+        Residual {
+            named: std::mem::take(&mut self.named),
+            owed: std::mem::take(&mut self.owed),
+            opened: self.opened.take(),
+        }
+    }
+
     /// Typed move from pre-fire to post-fire — the fire transition.
     ///
-    /// Drops, by leaving them out of the [`PostFireBurst::new`] construction this delegates to:
+    /// What the burst leaves crosses as the residual, with no window: a window measures quiet since
+    /// a read, and the run stands between this burst's reads and the next. The rest is dropped, by
+    /// being left out of the [`PostFireBurst::new`] construction:
     /// - `deadline` — an armed timer lazy-drops by [`PostFireBurst::timer_token`]'s `None` arm once
     ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
     /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase. Rebasing always targets the anchor.
-    /// - `named`, `owed` and `unread` — pre-fire-only. Post-fire opens a *fresh, empty*
-    ///   `final_window_residual` (the fire-tail residual); what a forced fire left unread is not
-    ///   owed across it.
-    /// - `opened`, `next_read` and `surprised` — the pre-fire window and pace, which nothing after
-    ///   the fire reads.
+    /// - `unread`, `next_read` and `surprised` — the pre-fire reads' own record and pace.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
     ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
     ///   fail-stopping a routing bug. Post-fire has no latch.
@@ -1059,7 +1092,7 @@ impl PreFireBurst {
     ///
     /// Sole production caller: `transition_to_awaiting` in `burst.rs`.
     #[must_use]
-    pub fn into_post_fire(self, run: Run, gate_deadline: TimerId) -> PostFireBurst {
+    pub fn into_post_fire(mut self, run: Run, gate_deadline: TimerId) -> PostFireBurst {
         debug_assert!(
             !self.fold_latched.is_latched(),
             "into_post_fire: fold-latched burst must not fire — a latched \
@@ -1069,7 +1102,7 @@ impl PreFireBurst {
         PostFireBurst::new(
             self.intent,
             PostFirePhase::Awaiting { run, gate_deadline },
-            Named::default(),
+            Residual { opened: None, ..self.take_residual() },
         )
     }
 }
@@ -1115,18 +1148,35 @@ impl PostFireBurst {
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
-    pub const fn new(
-        intent: BurstIntent, phase: PostFirePhase, final_window_residual: Named,
-    ) -> Self {
-        Self { intent, phase, failed: Owed::Paths(PathSet::new()), final_window_residual }
+    pub const fn new(intent: BurstIntent, phase: PostFirePhase, residual: Residual) -> Self {
+        Self { intent, phase, failed: Owed::Paths(PathSet::new()), residual }
     }
 
-    /// Empty the fire-tail residual at the `Rebasing` entry: what was said while the command ran is
-    /// the run's, and the `WholeSubtree` walk the entry sends reads it, so a burst restarts only on
-    /// what is said after that. [`PreFireBurst`] has no analogue: no edge drops a fire-bearing
-    /// burst's paths.
-    pub fn reset_residual(&mut self) {
-        self.final_window_residual = Named::default();
+    /// What the baseline keeps where it moves now ([`crate::Profile::rebase_baseline`]): at the run's
+    /// last completion, what the run failed, the view being the tree the fire was decided on; at
+    /// the rebase's answer, also every path the residual holds as it was said — a listing, a file,
+    /// a departure, each its own entry — and all it owes: the burst it restarts reads them, and runs
+    /// where they differ.
+    #[must_use]
+    pub(crate) fn kept(&self) -> Cow<'_, Owed> {
+        match &self.phase {
+            PostFirePhase::Awaiting { .. } => Cow::Borrowed(&self.failed),
+            PostFirePhase::Rebasing(_) => {
+                let Residual { named, owed, .. } = &self.residual;
+                let mut kept = self.failed.clone();
+                kept.union(owed.clone());
+                kept.owe(
+                    named
+                        .listings
+                        .iter()
+                        .chain(named.files.iter())
+                        .chain(named.gone.iter())
+                        .cloned()
+                        .collect(),
+                );
+                Cow::Owned(kept)
+            }
+        }
     }
 
     /// Apply the completion of the Effect minted `correlation`, which failed over `failed` (nothing
@@ -1146,65 +1196,44 @@ impl PostFireBurst {
         }
         verdict
     }
+}
 
-    /// Typed move from post-fire back to a fresh pre-fire `Batching` burst — the symmetric inverse
-    /// of [`PreFireBurst::into_post_fire`].
-    ///
-    /// Consumes the post-fire burst at its rebase's answer and re-arms a Standard debounce burst,
-    /// moving the `final_window_residual` over whole: what `absorb_event_into_fire_tail` noted while
-    /// the rebase probe was in flight. Without this the residual has no consumer — it drops when
-    /// the post-fire burst is torn down, so a descendant change that landed during the rebase
-    /// round-trip is seen only by the next unrelated event. The restarted burst is born with it
-    /// named, so its reads cover it and its announcements stand.
-    ///
-    /// **In-place move, never finish-then-start.** The typed `PostFire → PreFire` move preserves
-    /// the watched anchor: it neither installs nor releases a contribution, so the restarted burst
-    /// keeps the original burst's kernel-watch state without a finish/start round-trip. The single
-    /// balancing `Unwatch` (if any) still runs at the restarted burst's eventual reap.
-    ///
-    /// **Origin-agnostic.** `intent` is *set* (not inherited) to `Standard` because a restarted
-    /// debounce burst *is* Standard by definition. This is precisely where a Seed-origin fire-tail
-    /// residual (Seed drift → fire → rebase, with events absorbed while the rebase probe was in
-    /// flight) rejoins the Standard debounce lifecycle rather than being dropped — the closed
-    /// Seed-residual event-loss. The reconfirm machinery is a fresh query over the live tree, not a
-    /// refcount, so there is no per-origin balance to preserve and no origin gate.
-    ///
-    /// The restarted burst's window opens at `now` — the rebase-response instant, not the absorbed
-    /// events' (those timestamps are discarded at absorb) — by an event, so it carries a bounded ≤
-    /// one-`settle` extra re-fire latency in exchange for never losing the residual. It rests for
-    /// its first read as every burst is born to ([`PreFireBurst::new`], on the timer `arm`
-    /// schedules), so no probe is in flight: a look at once where the residual holds a listing that
-    /// moved or an entry that left, its window's close otherwise. It arms its own `deadline`, as a
-    /// fresh `start_standard_burst` does.
-    ///
-    /// `fold_latched` is **threaded, not dropped** — it is a fresh birth consult (a construction
-    /// param like `deadline` / `now`), because the restart *is* the next pre-fire burst's birth.
-    /// This is what lets an operator arm a window during post-fire and have it apply to the residual
-    /// restart that carries the final-window-race events: the caller passes the live window's birth
-    /// consult for the restart instant.
-    ///
-    /// `parked` is the caller's drained standing obligation
-    /// ([`crate::Profile::take_standing_obligation`]) — every pre-fire burst birth begins from the
-    /// drained obligation, this one included — and the restarted burst owes it: a rebase that could
-    /// not read parks the whole subtree before it restarts, so the burst it restarts reads it whole.
-    ///
-    /// Sole production caller: `restart_burst_from_fire_tail_residual` in `burst.rs`.
+impl Residual {
+    /// Nothing said and nothing owed: no burst is restarted from it.
     #[must_use]
-    pub fn into_pre_fire_residual(
+    pub fn is_empty(&self) -> bool {
+        self.named.is_empty() && self.owed.is_empty()
+    }
+
+    /// The burst that restarts from this residual, born at `now` as every pre-fire burst is
+    /// ([`PreFireBurst::new`]): its deadline armed on `deadline`, resting for its first read on the
+    /// timer `arm` schedules, and the `absorb` window consulted afresh (`fold_latched`). It is told
+    /// what was said, and owes what is owed and `parked` — the caller's drained standing obligation,
+    /// which an unread rebase has just filled with the whole subtree. It is Standard, whatever burst
+    /// left the residual.
+    ///
+    /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
+    /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
+    /// residual's did — a forced conclusion's own window, or the last thing said after a run's exit
+    /// — and at `now`, by an event, where neither did: no window crosses a run.
+    #[must_use]
+    pub fn into_pre_fire(
         self, parked: Owed, deadline: TimerId, now: Instant, fold_latched: bool, settle: Duration,
         arm: impl FnOnce(Instant) -> TimerId,
     ) -> PreFireBurst {
-        debug_assert!(
-            !self.final_window_residual.is_empty(),
-            "into_pre_fire_residual: empty residual — the restart has no \
-             seed; the caller must gate on a non-empty fire-tail residual",
-        );
+        let Self { named, mut owed, opened } = self;
+        owed.union(parked);
+        let opened = if owed.is_empty() {
+            opened.unwrap_or(Opened { at: now, by: Unsettled::Event })
+        } else {
+            Opened { at: now, by: Unsettled::Surprise }
+        };
         PreFireBurst::new(
             deadline,
             BurstIntent::Standard,
-            self.final_window_residual,
-            parked,
-            Some(Opened { at: now, by: Unsettled::Event }),
+            named,
+            owed,
+            Some(opened),
             now,
             fold_latched,
             settle,
@@ -1256,8 +1285,8 @@ impl ActiveBurst {
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
     ///   burst was told is not the next one's announcement.
-    /// - `PostFire ⇒` the whole subtree, which its rebase was sent to read; what it was told stays,
-    ///   for the burst it restarts.
+    /// - `PostFire ⇒` the whole subtree, which its rebase was sent to read; its residual stays, for
+    ///   the burst it restarts.
     ///
     /// Crate-private: the only legitimate reader is the park edge, which ends the burst at once, so
     /// the emptied store never feeds another read.
@@ -1273,6 +1302,20 @@ impl ActiveBurst {
                 evidence
             }
             Self::PostFire(_) => Owed::Whole,
+        }
+    }
+
+    /// What the live burst leaves the burst it restarts, taken — the lifecycle layer of the end's
+    /// cascade ([`crate::Profile::take_burst_residual`]), wildcard-free as [`Self::take_evidence`]
+    /// is: a pre-fire burst's own `named`, `owed` and window, as its conclusion discharged them or
+    /// a park emptied them; a post-fire burst's residual.
+    ///
+    /// Crate-private: the only legitimate reader is the end, which replaces the burst at once.
+    #[must_use]
+    pub(crate) fn take_residual(&mut self) -> Residual {
+        match self {
+            Self::PreFire(pre) => pre.take_residual(),
+            Self::PostFire(post) => std::mem::take(&mut post.residual),
         }
     }
 
@@ -1326,8 +1369,8 @@ pub enum TimerKind {
 mod tests {
     use super::{
         ActiveBurst, AwaitVerdict, BurstIntent, Deadline, Named, Noted, Opened, Owed, PathSet,
-        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run,
-        StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
+        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach,
+        Residual, Run, StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
     };
     use crate::ids::{CorrelationId, TimerId};
     use crate::op::{ProofAuthority, ProofObligation};
@@ -1484,7 +1527,7 @@ mod tests {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(55) },
-            Named::default(),
+            Residual::default(),
         );
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(55)));
     }
@@ -1495,7 +1538,7 @@ mod tests {
         let post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            Named::default(),
+            Residual::default(),
         );
         assert!(post.timer_token(TimerKind::AwaitGateDeadline).is_none());
     }
@@ -1507,7 +1550,7 @@ mod tests {
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(99) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
         ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, Named::default());
+            let post = PostFireBurst::new(BurstIntent::Standard, phase, Residual::default());
             assert!(post.timer_token(TimerKind::Settle).is_none());
             assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
         }
@@ -1556,7 +1599,7 @@ mod tests {
         let post = ActiveBurst::PostFire(Box::new(PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(9) },
-            Named::default(),
+            Residual::default(),
         )));
         assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(9)));
         assert!(post.timer_token(TimerKind::Settle).is_none());
@@ -1567,7 +1610,7 @@ mod tests {
         PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            Named::default(),
+            Residual::default(),
         )
     }
 
@@ -1608,16 +1651,12 @@ mod tests {
         let mut post = PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            Named::default(),
+            Residual::default(),
         );
         assert_eq!(
             post.note_effect_completion(CorrelationId::from(1), Owed::default()),
             AwaitVerdict::Unawaited
         );
-    }
-
-    fn rebasing_post(intent: BurstIntent, residual: Named) -> PostFireBurst {
-        PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
     /// What was said of `/w/<file>` for each of `files`: the residual a fire's tail notes.
@@ -1701,77 +1740,122 @@ mod tests {
         assert_eq!(armed, Some(born));
     }
 
-    /// The residual seeds the restart: the typed move re-arms a fresh Standard burst on the
-    /// engine-minted timers, told what the residual says, so its first closing read reads it; told
-    /// files alone, it rests for its window's close.
+    /// A burst restarted from what was said alone is told it, is Standard, owes nothing, and opens
+    /// its window at its birth by an event: no window crosses a run. Told files alone, it rests for
+    /// that window's close.
     #[test]
-    fn into_pre_fire_residual_seeds_a_fresh_batching_burst() {
+    fn a_restart_from_what_was_said_opens_at_its_birth() {
         let now = Instant::now();
         let mut armed = None;
-
-        let pre = rebasing_post(BurstIntent::Standard, files_said(&["c1", "c2"]))
-            .into_pre_fire_residual(Owed::default(), tid(7), now, false, SETTLE, |at| {
+        let pre = Residual { named: files_said(&["c1", "c2"]), ..Residual::default() }
+            .into_pre_fire(Owed::default(), tid(7), now, false, SETTLE, |at| {
                 armed = Some(at);
                 tid(8)
             });
-
         assert_eq!(pre.deadline, Deadline::Armed(tid(7)));
         assert!(
             matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Close, timer } if timer == tid(8))
         );
-        assert_eq!(
-            armed,
-            Some(now + SETTLE),
-            "the close, a settle after the restart's window opened"
-        );
+        assert_eq!(armed, Some(now + SETTLE), "the close, a settle after its birth");
         assert_eq!(pre.intent, BurstIntent::Standard);
-        assert_eq!(
-            held(&pre.named.files),
-            [Path::new("/w/c1"), Path::new("/w/c2")],
-            "the move tells the restarted burst what the residual says",
-        );
+        assert_eq!(held(&pre.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
+        assert!(pre.owed.is_empty());
         assert_eq!(pre.opened, Some(Opened { at: now, by: Unsettled::Event }));
     }
 
-    /// A Seed-origin residual restarts just as a Standard one does: the move is origin-agnostic and
-    /// *sets* `intent: Standard` (a restarted debounce burst is Standard by definition), so a Seed
-    /// drift → fire → rebase with absorbed events rejoins the Standard debounce lifecycle instead
-    /// of being dropped.
+    /// Where the residual's window opened — a forced conclusion's own, or the last thing said after
+    /// a run's exit — the restart's opens, and closes a settle after.
     #[test]
-    fn into_pre_fire_residual_seed_origin_restarts_as_standard() {
-        let pre = rebasing_post(BurstIntent::Seed, files_said(&["c1"])).into_pre_fire_residual(
-            Owed::default(),
-            tid(1),
-            Instant::now(),
-            false,
-            SETTLE,
-            |_| tid(2),
-        );
-        assert_eq!(
-            pre.intent,
-            BurstIntent::Standard,
-            "Seed origin is rewritten to Standard — a restarted debounce burst is Standard",
-        );
-        assert!(
-            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Close, timer } if timer == tid(2))
-        );
-        assert_eq!(pre.deadline, Deadline::Armed(tid(1)));
-        assert_eq!(held(&pre.named.files), [Path::new("/w/c1")]);
+    fn a_restart_opens_where_its_residuals_window_did() {
+        let said = Opened { at: Instant::now(), by: Unsettled::Event };
+        let now = said.at + SETTLE / 2;
+        let mut armed = None;
+        let pre =
+            Residual { named: files_said(&["c1"]), opened: Some(said), ..Residual::default() }
+                .into_pre_fire(Owed::default(), tid(1), now, false, SETTLE, |at| {
+                    armed = Some(at);
+                    tid(2)
+                });
+        assert_eq!(pre.opened, Some(said));
+        assert_eq!(armed, Some(said.at + SETTLE));
     }
 
-    /// An empty residual is a misuse — the restart would have no seed and would mask a caller that
-    /// failed to gate on a non-empty fire-tail.
+    /// What is owed — the residual's own, or what was parked — no event will announce: the restart
+    /// owes it, and its window opens at its birth by a surprise, wherever the residual's opened.
     #[test]
-    #[should_panic(expected = "empty residual")]
-    fn into_pre_fire_residual_empty_residual_trips_assert() {
-        let _ = rebasing_post(BurstIntent::Standard, Named::default()).into_pre_fire_residual(
-            Owed::default(),
-            tid(1),
-            Instant::now(),
-            false,
-            SETTLE,
-            |_| tid(2),
+    fn a_restart_that_owes_anything_opens_at_its_birth_by_a_surprise() {
+        let born = Instant::now();
+        let said = Some(Opened { at: born, by: Unsettled::Event });
+        let now = born + SETTLE / 2;
+        let owing = Residual {
+            owed: Owed::Paths(path_set(&["/w/c1"])),
+            opened: said,
+            ..Residual::default()
+        }
+        .into_pre_fire(Owed::default(), tid(1), now, false, SETTLE, |_| tid(2));
+        assert!(matches!(&owing.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c1")]));
+        assert_eq!(owing.opened, Some(Opened { at: now, by: Unsettled::Surprise }));
+
+        let parked = Residual { named: files_said(&["c2"]), opened: said, ..Residual::default() }
+            .into_pre_fire(Owed::Whole, tid(1), now, false, SETTLE, |_| tid(2));
+        assert!(matches!(parked.owed, Owed::Whole), "it owes what was parked");
+        assert_eq!(parked.opened, Some(Opened { at: now, by: Unsettled::Surprise }));
+        assert_eq!(held(&parked.named.files), [Path::new("/w/c2")], "and is told what was said");
+    }
+
+    /// A conclusion proved all its burst owes, but where a surprise held its window open to the
+    /// deadline; what was said since its read was sent stays, whatever concluded it.
+    #[test]
+    fn a_conclusion_discharges_what_it_owes_but_where_a_surprise_forced_it() {
+        for (reason, still_owed) in [
+            (StableReason::Natural, false),
+            (StableReason::Forced(Unsettled::Event), false),
+            (StableReason::Forced(Unsettled::Surprise), true),
+        ] {
+            let mut pre = batching_burst(tid(1), tid(2));
+            pre.named = files_said(&["c1"]);
+            pre.owed = Owed::Paths(path_set(&["/w/c0"]));
+            pre.discharge(reason);
+            assert_eq!(!pre.owed.is_empty(), still_owed, "{reason:?}");
+            assert_eq!(held(&pre.named.files), [Path::new("/w/c1")], "{reason:?}");
+        }
+    }
+
+    /// The fire carries what the burst holds as the residual, and no window.
+    #[test]
+    fn the_fire_carries_what_the_burst_holds_and_no_window() {
+        let mut pre = batching_burst(tid(1), tid(2));
+        pre.named = files_said(&["c1"]);
+        pre.owed = Owed::Paths(path_set(&["/w/c0"]));
+        pre.opened = Some(Opened { at: Instant::now(), by: Unsettled::Event });
+        let post = pre.into_post_fire(run(1, 1), tid(3));
+        assert_eq!(held(&post.residual.named.files), [Path::new("/w/c1")]);
+        assert!(
+            matches!(&post.residual.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c0")])
         );
+        assert_eq!(post.residual.opened, None, "no window crosses a run");
+    }
+
+    /// The baseline keeps what the run failed at its last completion, and at the rebase's answer
+    /// every path the residual holds too, as it was said: a departure keeps its own entry.
+    #[test]
+    fn the_rebase_keeps_what_failed_and_every_path_the_residual_holds() {
+        let at = |path: &str| Arc::from(Path::new(path));
+        let mut post = awaiting_post(run(1, 1));
+        post.failed = Owed::Paths(path_set(&["/w/failed"]));
+        post.residual.named.note(Noted::Listing(at("/w/d")));
+        post.residual.named.note(Noted::File(at("/w/f")));
+        post.residual.named.note(Noted::Gone(at("/w/d/gone")));
+        post.residual.owed = Owed::Paths(path_set(&["/w/owed"]));
+        assert!(
+            matches!(&*post.kept(), Owed::Paths(kept) if held(kept) == [Path::new("/w/failed")]),
+            "the run's last completion keeps what failed alone",
+        );
+        post.phase = PostFirePhase::Rebasing(ProbeSlot::empty());
+        let at_the_rebase = ["/w/d", "/w/d/gone", "/w/f", "/w/failed", "/w/owed"].map(Path::new);
+        assert!(matches!(&*post.kept(), Owed::Paths(kept) if held(kept) == at_the_rebase));
+        post.residual.owed = Owed::Whole;
+        assert!(matches!(*post.kept(), Owed::Whole), "a residual owing the whole subtree keeps it");
     }
 
     /// A fold *replaces* the fire, so a latched pre-fire burst must never reach the fire move.
@@ -1787,11 +1871,11 @@ mod tests {
         let _ = pre.into_post_fire(run(1, 1), tid(55));
     }
 
-    /// The fire-tail restart **threads** `fold_latched` — a still-live absorb window's latch survives
-    /// the move so the restarted Standard burst keeps folding; the restarts above thread `false`.
+    /// A restart threads the `absorb` window's birth consult: a window still live folds the burst
+    /// it restarts.
     #[test]
-    fn into_pre_fire_residual_threads_fold_latched() {
-        let pre = rebasing_post(BurstIntent::Standard, files_said(&["c1"])).into_pre_fire_residual(
+    fn a_restart_threads_the_fold_latch() {
+        let pre = Residual { named: files_said(&["c1"]), ..Residual::default() }.into_pre_fire(
             Owed::default(),
             tid(1),
             Instant::now(),
@@ -1799,32 +1883,7 @@ mod tests {
             SETTLE,
             |_| tid(2),
         );
-        assert!(
-            pre.fold_latched.is_latched(),
-            "the restart threads the latch — a live absorb window keeps folding the restarted burst",
-        );
-    }
-
-    /// The fire-tail restart begins from the caller's drained standing obligation: the restarted
-    /// burst owes what an earlier burst parked, beside what the residual tells it.
-    #[test]
-    fn into_pre_fire_residual_owes_what_was_parked() {
-        let parked = Owed::Paths(path_set(&["/w/c1"]));
-
-        let pre = rebasing_post(BurstIntent::Standard, files_said(&["c2"])).into_pre_fire_residual(
-            parked,
-            tid(1),
-            Instant::now(),
-            false,
-            SETTLE,
-            |_| tid(2),
-        );
-        assert!(
-            matches!(&pre.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c1")]),
-            "the restarted burst owes the parked path: {:?}",
-            pre.owed,
-        );
-        assert_eq!(held(&pre.named.files), [Path::new("/w/c2")], "and is told the residual");
+        assert!(pre.fold_latched.is_latched());
     }
 
     /// [`super::reopens`]' table, row by row, over the diffs `diff_dir_pair` makes of two listings

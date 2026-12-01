@@ -158,7 +158,7 @@ impl Engine {
 
             // A change that passes the filter, or a covered descendant's departure, drives the burst;
             // the next probe response reconciles a departed slot through the diff-against-prior pass.
-            if self.drive_burst(profile_id, &noted, now, out) == Driven::Folded {
+            if self.drive_burst(profile_id, &noted, Said::Event, now, out) == Driven::Folded {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                     profile: profile_id,
                     resource,
@@ -474,7 +474,7 @@ impl Engine {
                 if let Some(p) = self.profiles.get_mut(profile_id) {
                     p.park_burst_evidence();
                 }
-                self.finish_verdict_terminal(profile_id, now, out);
+                self.restart_or_finish(profile_id, now, out);
                 CertifiedResponse::Degraded
             }
         }
@@ -990,18 +990,14 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
     }
 
-    /// Note what `noted` says for `profile_id`'s next read, as what the Profile is doing takes it:
-    /// at rest a burst opens on it — over a view, a Standard burst resting for its first read; with
-    /// none (a first read that could not read), a Seed reading whole at its birth; pre-fire `Active`
-    /// is told it ([`Self::note`]: named, its window opened, a walk in flight kept); post-fire
-    /// `Active` (`Awaiting` or `Rebasing`) defers it via `absorb_event_into_fire_tail`. Each caller
-    /// narrates its own cause, by where the entry went.
-    ///
-    /// Post-fire it goes into the fire-tail residual — the post-command self-trigger guard: while
-    /// the command runs, the rebase's whole read re-observes it; once the rebase is sent, a non-empty
-    /// residual restarts a fresh Standard burst instead of finishing to Idle.
+    /// Note what `noted` says, said by `said`, for `profile_id`'s next read, as what the Profile is
+    /// doing takes it: at rest a burst opens on it — over a view, a Standard burst resting for its
+    /// first read; with none (a first read that could not read), a Seed reading whole at its birth;
+    /// in a burst, it is told it ([`Self::note`]), before its fire however it was said, past it by
+    /// who said it and when. Each caller narrates its own cause, by where the entry went.
     pub(crate) fn drive_burst(
-        &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, noted: &Noted, said: Said, now: Instant,
+        out: &mut StepOutput,
     ) -> Driven {
         let Some(p) = self.profiles.get(profile_id) else {
             return Driven::Dropped;
@@ -1015,17 +1011,7 @@ impl Engine {
                 }
                 Driven::Opened
             }
-            // The post-fire absorb arm is *the* typed-disjoint path from the pre-fire note: the
-            // residual belongs to `PostFireBurst` alone, and the helper owns the mutation in
-            // `burst.rs` so `transitions.rs` never reaches for burst internals.
-            ProfileState::Active(ActiveBurst::PostFire(_), _) => {
-                self.absorb_event_into_fire_tail(profile_id, noted, out);
-                Driven::Folded
-            }
-            ProfileState::Active(ActiveBurst::PreFire(_), _) => {
-                self.note(profile_id, noted, now, out);
-                Driven::Joined
-            }
+            ProfileState::Active(_, _) => self.note(profile_id, noted, said, now, out),
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
             // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
             // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
@@ -1351,7 +1337,7 @@ impl Engine {
                 if let Some(p) = self.profiles.get_mut(profile_id) {
                     p.park_burst_evidence();
                 }
-                self.finish_verdict_terminal(profile_id, now, out);
+                self.restart_or_finish(profile_id, now, out);
             }
         }
     }
@@ -1385,7 +1371,7 @@ impl Engine {
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
                 self.walked(profile_id, None, now);
-                self.note(profile_id, &Noted::Gone(root), now, out);
+                self.note(profile_id, &Noted::Gone(root), Said::Own, now, out);
                 self.rest_or_close(profile_id, now, out);
             }
             _ => {
@@ -1450,7 +1436,7 @@ impl Engine {
                         if let Some(p) = self.profiles.get_mut(profile_id) {
                             p.park_burst_evidence();
                         }
-                        self.finish_verdict_terminal(profile_id, now, out);
+                        self.restart_or_finish(profile_id, now, out);
                     }
                     Reach::Close => self.transition_to_batching(profile_id, out),
                     Reach::Look => self.rest_or_close(profile_id, now, out),
@@ -1461,11 +1447,11 @@ impl Engine {
 
     /// (Rebase, read) — the rebase read all it was sent for: a cut of the post-command tree proves
     /// nothing, so it concludes, on every mask. The baseline moves to the post-command tree the
-    /// answer was committed to, but for what the run failed ([`Engine::rebase_baseline`]), and the
-    /// burst ends ([`Self::finish_verdict_terminal`]).
+    /// answer was committed to, but for what the run failed and what the burst it restarts reads
+    /// ([`Engine::rebase_baseline`]), and the burst ends ([`Engine::restart_or_finish`]).
     fn dispatch_rebase_read(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
         self.rebase_baseline(profile_id);
-        self.finish_verdict_terminal(profile_id, now, out);
+        self.restart_or_finish(profile_id, now, out);
     }
 
     /// (Rebase, unread) — the rebase could not read what it was sent for: `unread` holds each
@@ -1474,7 +1460,7 @@ impl Engine {
     /// committed, and it is not read again: the view stays the tree the fire was decided on, and
     /// the baseline where the run's end left it, never moved blind. The whole subtree its read was
     /// sent for is parked ([`specter_core::Profile::park_burst_evidence`]) for the next burst to
-    /// read, and the burst ends ([`Self::finish_verdict_terminal`]).
+    /// read, and the burst ends ([`Engine::restart_or_finish`]).
     fn dispatch_rebase_unread<'a>(
         &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
@@ -1490,7 +1476,7 @@ impl Engine {
         if let Some(p) = self.profiles.get_mut(profile_id) {
             p.park_burst_evidence();
         }
-        self.finish_verdict_terminal(profile_id, now, out);
+        self.restart_or_finish(profile_id, now, out);
     }
 
     /// (Rebase, Vanished). Anchor disappeared between fire and rebase. Symmetric path with
@@ -1543,31 +1529,6 @@ impl Engine {
             .get(profile_id)
             .and_then(Profile::pre_fire_burst)
             .is_some_and(|pre| pre.deadline == Deadline::Reached)
-    }
-
-    /// The verdict terminal: every *verdict / probe-failure dispatch arm* that ends a burst ends it
-    /// here. A post-fire burst that returns to rest restarts from what was said since its rebase
-    /// was sent, where anything was ([`Engine::restart_burst_from_fire_tail_residual`]), whatever
-    /// its origin, so that change is not lost; every other burst finishes. An arm whose walk read
-    /// nothing parks what its burst owes a read first
-    /// ([`specter_core::Profile::park_burst_evidence`]), which a burst it restarts owes in turn. A
-    /// zombie ([`BurstFinish::Reap`]) burst finishes, and the reap takes its park with the Profile:
-    /// a restart would extend a burst whose Subs are gone.
-    ///
-    /// Raw [`Engine::finish_burst_to_idle`] calls are the teardowns — anchor loss, overflow, detach,
-    /// reap: the world changed, no walk answered — and a conclusion's pin, which leaves nothing said.
-    fn finish_verdict_terminal(
-        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
-    ) {
-        if matches!(
-            self.profiles.get(profile_id).map(Profile::state),
-            Some(ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle))
-                if !post.final_window_residual.is_empty()
-        ) {
-            self.restart_burst_from_fire_tail_residual(profile_id, now, out);
-        } else {
-            self.finish_burst_to_idle(profile_id, out);
-        }
     }
 
     /// Resolve the intent of the burst owning the in-flight Rebase probe. Returns
@@ -1672,15 +1633,14 @@ impl Engine {
 
         // Engine→actuator effect-cancel emission — the single abandonment site, structural dual of
         // `cancel_owner_probe` for probes. Emitted *before* the phase change so the actuator sees
-        // the cancel ahead of the rebase's response: its terminal restarts a fresh burst from a
-        // non-empty final-window residual (`restart_burst_from_fire_tail_residual`) and re-submits
-        // effects for the same profile in a later step. The actuator's `handle_cancel` SIGTERMs
-        // in-flight children for this profile and drops queued work; the wait threads still drive
-        // natural reap, and the engine routes the late `EffectComplete` to
-        // `EffectCompleteOutsideAwaiting` (zombie case routes to `EffectCompleteForUnknownSub`).
-        // Same emission shape for both zombie and force-rebasing — the OS resources held by hung
-        // children must be released regardless of whether the Profile has a consumer for the rebased
-        // baseline.
+        // the cancel ahead of the rebase's response: its end may restart a burst from what the burst
+        // leaves ([`Engine::restart_or_finish`]), which re-submits effects for the same profile in
+        // a later step. The actuator's `handle_cancel` SIGTERMs in-flight children for this profile
+        // and drops queued work; the wait threads still drive natural reap, and the engine routes
+        // the late `EffectComplete` to `EffectCompleteOutsideAwaiting` (zombie case routes to
+        // `EffectCompleteForUnknownSub`). Same emission shape for both zombie and force-rebasing —
+        // the OS resources held by hung children must be released regardless of whether the Profile
+        // has a consumer for the rebased baseline.
         out.push_cancel_effect(profile_id);
 
         out.diagnostics.push(if zombie {
@@ -1697,14 +1657,27 @@ impl Engine {
     }
 }
 
-/// Where [`Engine::drive_burst`] put a named entry — what the Profile was doing decided it.
+/// Who said what [`Engine::drive_burst`] is told. A burst past its fire parts on it: what is said
+/// while its command runs may be the command's own write.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(crate) enum Said {
+    /// An event: the kernel said it, as it is stepped.
+    Event,
+    /// What the Profile's own walk, or a bind its own claim asked for, found against its view.
+    Own,
+    /// What a bind another claim asked for, or none, found against the Profile's view.
+    Other,
+}
+
+/// Where [`Engine::drive_burst`] put a named entry — what the Profile was doing, and who said it,
+/// decided it.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum Driven {
     /// At rest: a burst opened on it.
     Opened,
-    /// A pre-fire burst took it in.
+    /// A burst took it in for a read: a pre-fire burst's next, or the burst a post-fire one restarts.
     Joined,
-    /// A command runs: the fire tail took it in, for the read after the run.
+    /// It is the run's, which may have written it, and the read after the run reads it.
     Folded,
     /// No burst can take it: the Profile is gone, or holds no anchor.
     Dropped,

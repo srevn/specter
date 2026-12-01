@@ -7,7 +7,7 @@
 
 use crate::burst::{
     ActiveBurst, AwaitVerdict, BurstIntent, Owed, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, TimerKind,
+    PreFirePhase, Residual, TimerKind,
 };
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
@@ -20,6 +20,7 @@ use crate::tree::Tree;
 use compact_str::CompactString;
 use slotmap::{SecondaryMap, SlotMap};
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -290,6 +291,17 @@ impl ProfileState {
         }
     }
 
+    /// Take what the live burst leaves the burst it restarts — the state layer of the end's cascade
+    /// ([`Profile::take_burst_residual`]). `Active ⇒` delegate to [`ActiveBurst::take_residual`];
+    /// `Idle | Parked | Pending ⇒` an empty take. Wildcard-free, as [`Self::take_burst_evidence`] is.
+    #[must_use]
+    pub(crate) fn take_burst_residual(&mut self) -> Residual {
+        match self {
+            Self::Active(burst, _) => burst.take_residual(),
+            Self::Idle | Self::Parked | Self::Pending(_) => Residual::default(),
+        }
+    }
+
     /// Drive the fold latch onto an in-flight pre-fire burst — the state layer of the retro-latch
     /// cascade, the entry [`Profile::arm_absorb`] calls. `Active ⇒` delegate to
     /// [`ActiveBurst::latch_fold`] (itself a PreFire-set / PostFire-no-op); `Idle | Parked | Pending
@@ -327,11 +339,11 @@ impl ProfileState {
     ///
     /// This is the per-Profile half of the Standard-descendant coverage query. A Standard descendant
     /// covers its ancestor for the burst's *entire* lifetime — pre-fire through post-fire, across a
-    /// fire-tail residual restart — so spanning both pre- and post-fire here evaluates that lifetime
-    /// fresh: the descendant counts as covering its ancestor from burst start until
-    /// `finish_burst_to_idle`, whatever phase it is in. A restarted residual burst is `intent:
-    /// Standard` by construction ([`PostFireBurst::into_pre_fire_residual`]), so it stays counted
-    /// with no special accounting. Seed bursts return `false` — they never contribute coverage.
+    /// restart — so spanning both pre- and post-fire here evaluates that lifetime fresh: the
+    /// descendant counts as covering its ancestor from burst start until `finish_burst_to_idle`,
+    /// whatever phase it is in. A restarted burst is `intent: Standard` by construction
+    /// ([`crate::Residual::into_pre_fire`]), so it stays counted with no special accounting. Seed
+    /// bursts return `false` — they never contribute coverage.
     ///
     /// Read through [`crate::ProfileState::in_active_standard_burst`] → `.state()` exactly as
     /// [`Self::is_draining`] is (no `Profile` delegate — the accessor convention is
@@ -1276,27 +1288,26 @@ impl Profile {
     }
 
     /// Move the baseline to the view, but for what the live burst keeps of it: a post-fire burst
-    /// keeps what its run failed ([`PostFireBurst::failed`]), each such path keeping the state the
-    /// baseline holds there, and a run that failed whole leaves the baseline as it is; at any other
-    /// moment — a pin — nothing is kept. `base` is the anchor's path, which those paths are read
-    /// under.
+    /// keeps what its run failed and, at its rebase's answer, every path its residual holds
+    /// ([`PostFireBurst::residual`]), each such path keeping the state the baseline holds there,
+    /// and the whole subtree kept leaving the baseline as it is; at any other moment — a pin —
+    /// nothing is kept. `base` is the anchor's path, which those paths are read under.
     ///
     /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
     /// anchor's return keeps what it is measured against until a burst concludes.
     pub fn rebase_baseline(&mut self, base: &Path) {
-        let nothing = Owed::default();
         let kept = match &self.state {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.failed,
+            ProfileState::Active(ActiveBurst::PostFire(post), _) => post.kept(),
             ProfileState::Active(ActiveBurst::PreFire(_), _)
             | ProfileState::Idle
             | ProfileState::Parked
-            | ProfileState::Pending(_) => &nothing,
+            | ProfileState::Pending(_) => Cow::Owned(Owed::default()),
         };
         let Some(view) = self.current() else {
             debug_assert!(false, "rebase_baseline: no view to move the baseline to");
             return;
         };
-        self.baseline.rebase(view, kept, base);
+        self.baseline.rebase(view, &kept, base);
     }
 
     /// The anchor was seen to appear: a baseline never set is absence, so all the anchor holds is
@@ -1402,8 +1413,8 @@ impl Profile {
     /// Transform `state` in place: extract the prior by value, hand it to `f`, and install the
     /// [`ProfileState`] `f` returns (alongside its auxiliary `R`, threaded back out). The
     /// **transform** dual of [`Self::transition_state`]'s **push** — for the callers that must
-    /// *consume* the prior to compute the next: the typed fire-boundary moves
-    /// [`PreFireBurst::into_post_fire`] / [`PostFireBurst::into_pre_fire_residual`] and the burst-end
+    /// *consume* the prior to compute the next: the typed fire move [`PreFireBurst::into_post_fire`],
+    /// a restart born from what a burst left ([`crate::Residual::into_pre_fire`]) and the burst-end
     /// `finish_burst_to_idle`. `transition_state` cannot serve them — it wants `new` up front, but
     /// `new = f(old)` needs `old` extracted first.
     ///
@@ -1770,12 +1781,20 @@ impl Profile {
         self.standing_obligation.union(evidence);
     }
 
+    /// Take what the live burst leaves the burst it restarts ([`crate::Residual`]); outside an active
+    /// burst there is none. The edge of the end of a burst a walk or a conclusion ended, which
+    /// restarts from it or finishes, so the emptied burst feeds no other read.
+    #[must_use]
+    pub fn take_burst_residual(&mut self) -> Residual {
+        self.state.take_burst_residual()
+    }
+
     /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth
-    /// (`start_standard_burst`, `start_seed_burst`, the fire-tail residual restart), whose burst
-    /// owes it. Draining into a Seed is a semantic feature, not defensive padding: what was parked
-    /// is the witnessed-activity testimony that opens a post-loss recovery Seed's window at its
-    /// birth, so it proves quiet before it concludes — a genuinely cold attach has nothing parked
-    /// by construction (fresh Profile).
+    /// (`start_standard_burst`, `start_seed_burst`, a restart), whose burst owes it. Draining into
+    /// a Seed is a semantic feature, not defensive padding: what was parked is the witnessed-activity
+    /// testimony that opens a post-loss recovery Seed's window at its birth, so it proves quiet
+    /// before it concludes — a genuinely cold attach has nothing parked by construction (fresh
+    /// Profile).
     #[must_use]
     pub fn take_standing_obligation(&mut self) -> Owed {
         std::mem::take(&mut self.standing_obligation)
@@ -2676,7 +2695,7 @@ mod tests {
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
         ActiveBurst, AwaitVerdict, BurstIntent, Named, Noted, Owed, PathSet, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Run, TimerKind,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, TimerKind,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
     use crate::op::ProofObligation;
@@ -2817,7 +2836,7 @@ mod tests {
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) },
-                    Named::default(),
+                    Residual::default(),
                 ))),
                 BurstFinish::ReturnToIdle,
             ),
@@ -2825,7 +2844,7 @@ mod tests {
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Rebasing(ProbeSlot::empty()),
-                    Named::default(),
+                    Residual::default(),
                 ))),
                 BurstFinish::ReturnToIdle,
             ),
@@ -2961,7 +2980,7 @@ mod tests {
             ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 BurstIntent::Standard,
                 PostFirePhase::Rebasing(ProbeSlot::empty()),
-                Named::default(),
+                Residual::default(),
             ))),
             BurstFinish::ReturnToIdle,
         )
@@ -2971,7 +2990,7 @@ mod tests {
         PostFireBurst::new(
             BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            Named::default(),
+            Residual::default(),
         )
     }
 
@@ -2998,7 +3017,8 @@ mod tests {
         assert_eq!(p.note_effect_completion(c(2), Owed::default()), AwaitVerdict::LastReached);
     }
 
-    fn rebasing_post(intent: BurstIntent, residual: Named) -> PostFireBurst {
+    fn rebasing_post(intent: BurstIntent, named: Named) -> PostFireBurst {
+        let residual = Residual { named, ..Residual::default() };
         PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
@@ -3075,7 +3095,7 @@ mod tests {
         ));
         p.park_burst_evidence();
         assert!(
-            p.post_fire_burst().is_some_and(|post| !post.final_window_residual.is_empty()),
+            p.post_fire_burst().is_some_and(|post| !post.residual.is_empty()),
             "the residual stays for the burst a rebase restarts",
         );
         assert!(matches!(p.take_standing_obligation(), Owed::Whole), "the whole subtree absorbs");
@@ -3504,9 +3524,9 @@ mod tests {
 
         p.transition_state(active_postfire());
         let post = p.post_fire_burst_mut().expect("PostFire carries the payload");
-        post.final_window_residual.note(Noted::File(Arc::from(Path::new("/w/anchor"))));
+        post.residual.named.note(Noted::File(Arc::from(Path::new("/w/anchor"))));
         assert_eq!(
-            held(&p.post_fire_burst_mut().expect("still PostFire").final_window_residual.files),
+            held(&p.post_fire_burst_mut().expect("still PostFire").residual.named.files),
             [Path::new("/w/anchor")],
             "mutation through the projection persists",
         );

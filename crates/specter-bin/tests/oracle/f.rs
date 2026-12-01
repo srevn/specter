@@ -20,8 +20,7 @@ fn f04_a_net_zero_change_straddling_the_exits_read() {
         "
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
-        3308 #2 held {a=1 trig=1} diff d:[tmp]
-        3610 idle
+        3308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -34,7 +33,7 @@ fn f04_a_net_zero_change_before_the_exits_read() {
         "
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
-        3308 idle
+        3307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -137,14 +136,15 @@ fn f10_a_forced_fire_the_writer_going_on_structure_only() {
 }
 
 /// `f15` lands at 5002, after the forced walk's read at 5001: the walk is kept and is the burst's
-/// last, so `f15` is the rebase's to fold.
+/// last, and `f15` crosses the fire to the burst its rebase restarts, which runs it.
 #[test]
 fn f11_an_entry_made_just_after_the_forced_walks_read() {
     forced(DEFAULT, 14).at(5002, Op::write("w/f15", 1)).run().pins(
         "
         4 idle
         5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
-        5304 idle
+        6306 #2 held {f01..f15=1} diff c:[f15]
+        6608 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -163,8 +163,7 @@ fn f11_an_entry_made_just_after_the_forced_walks_read_the_writer_going_on() {
             "
             4 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
-            5304 idle
-            8406 #2 held {f01..f23=1 out=1} diff c:[f17..f23]
+            8406 #2 held {f01..f23=1 out=1} diff c:[f15..f23,out]
             8708 idle
             end: idle; view = disk; reference = disk
             ",
@@ -185,8 +184,7 @@ fn f11_an_entry_made_just_after_the_forced_walks_read_appended_across_the_exit()
             "
             4 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
-            7004 idle
-            8102 #2 held {f01..f14=1 f15=3} diff m:[f15]
+            8102 #2 held {f01..f14=1 f15=3} diff c:[f15]
             8404 idle
             end: idle; view = disk; reference = disk
             ",
@@ -205,7 +203,8 @@ fn f11_a_write_between_the_forced_walks_read_and_the_watch() {
             "
             4 idle
             5002 #1 forced held {f01..f14=1 late=2} view {f01..f14=1 late=1} diff c:[f01..f14,late]
-            5304 idle
+            6306 #2 held {f01..f14=1 late=2} diff m:[late]
+            6608 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -224,7 +223,8 @@ fn f11_an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
             "
             4 idle
             5002 #1 forced held {late=1} view {} diff ∅
-            5304 idle
+            6306 #2 held {late=1} diff c:[late]
+            6608 idle
             end: idle; view = disk; reference = disk
             ",
         );

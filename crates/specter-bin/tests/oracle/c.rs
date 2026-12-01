@@ -167,14 +167,15 @@ fn appended_after_the_exit(after: u64) -> Scenario {
 }
 
 /// C7, F3, C14: the append lands before the exit's walk reads, and the burst it restarts counts its
-/// window from that walk's answer.
+/// window from the append.
 #[test]
 fn c07_an_append_the_exits_walk_reads() {
     appended_after_the_exit(1).run().pins(
         "
         4 idle
         2002 #1 held {big.bin=1} diff m:[big.bin]
-        3306 idle
+        3305 #2 held {big.bin=2} diff m:[big.bin]
+        3607 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -201,7 +202,8 @@ fn c07_a_create_the_exits_walk_reads() {
         "
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
-        3308 idle
+        3307 #2 held {a=1 trig=1 x=1} diff c:[x]
+        3609 idle
         end: idle; view = disk; reference = disk
         ",
     );

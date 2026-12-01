@@ -13,7 +13,7 @@
 
 use crate::Engine;
 use crate::path::empty_path;
-use crate::transitions::ParkNarration;
+use crate::transitions::{ParkNarration, Said};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
@@ -111,6 +111,16 @@ impl Viewer {
         match self {
             Self::Anchor(pid) | Self::Entry(pid) => pid,
         }
+    }
+
+    /// Who says what a bind `asker` asked for found against this view: the view's own claim, or
+    /// another — or no claim, as an overflow's ask and a narrowed union's are.
+    fn told_by(self, asker: Option<ContribKey>) -> Said {
+        let own = match self {
+            Self::Anchor(pid) => ContribKey::ProfileAnchor(pid),
+            Self::Entry(pid) => ContribKey::ProfileDescendant(pid),
+        };
+        if asker == Some(own) { Said::Own } else { Said::Other }
     }
 }
 
@@ -273,7 +283,7 @@ impl Engine {
             // watch did not cover. One let go since its ask took its entry out of the view with it.
             WatchOutcome::Kept(bound) => {
                 if let Some(ContribKey::ProfileDescendant(pid)) = asker {
-                    self.check_view(Viewer::Entry(pid), resource, &bound, now, out);
+                    self.check_view(Viewer::Entry(pid), Said::Own, resource, &bound, now, out);
                 }
             }
             // A new registration vouches for no read before it: what waits there for a watch looks
@@ -283,7 +293,7 @@ impl Engine {
                 let carriers = self.classify_event_carriers(resource).but_asker(asker);
                 self.reobserve(&carriers, out);
                 for viewer in self.viewers(resource) {
-                    self.check_view(viewer, resource, &bound, now, out);
+                    self.check_view(viewer, viewer.told_by(asker), resource, &bound, now, out);
                 }
             }
             // The slot's departure, told to every claim that leans on it, whatever its mask: each
@@ -292,7 +302,7 @@ impl Engine {
                 let carriers = self.classify_event_carriers(resource);
                 self.depart(resource, &carriers, now, out);
                 for viewer in self.viewers(resource) {
-                    self.departed(viewer, resource, now, out);
+                    self.departed(viewer, viewer.told_by(asker), resource, now, out);
                 }
             }
             WatchOutcome::Failed(failure) => self.refused(resource, failure, out),
@@ -314,12 +324,12 @@ impl Engine {
             .collect()
     }
 
-    /// Compare what was bound at `resource` with `viewer`'s read of it, and tell the Profile where
-    /// it is not as read: an entry moved since is noted as what was compared, a directory's listing
-    /// or a file; another object under its name is the read object's departure.
+    /// Compare what was bound at `resource` with `viewer`'s read of it, and tell the Profile, as
+    /// `said`, where it is not as read: an entry moved since is noted as what was compared, a
+    /// directory's listing or a file; another object under its name is the read object's departure.
     fn check_view(
-        &mut self, viewer: Viewer, resource: ResourceId, bound: &EntryStat, now: Instant,
-        out: &mut StepOutput,
+        &mut self, viewer: Viewer, said: Said, resource: ResourceId, bound: &EntryStat,
+        now: Instant, out: &mut StepOutput,
     ) {
         match self.against(viewer, resource, bound) {
             // Read as bound, or not read yet: its read follows the watch.
@@ -329,9 +339,9 @@ impl Engine {
                     EntryStat::Dir(_) => Noted::Listing,
                     EntryStat::File { .. } => Noted::File,
                 };
-                self.unread(viewer.profile(), resource, noted, now, out);
+                self.unread(viewer.profile(), resource, noted, said, now, out);
             }
-            Some(Against::Other) => self.departed(viewer, resource, now, out),
+            Some(Against::Other) => self.departed(viewer, said, resource, now, out),
         }
     }
 
@@ -363,29 +373,30 @@ impl Engine {
     }
 
     /// The entry at `resource`, which `pid`'s view does not hold as a bind found it, is noted for
-    /// its next read as `noted` says it of the entry's path. A bind's finding is not an event, but
-    /// it is noted as one is ([`Self::drive_burst`]), whatever the Profile's mask: the Profile asked
-    /// for this watch, and a view that is not the disk with nothing stepped for it is the claim's
-    /// own falsifier.
+    /// its next read as `noted` says it of the entry's path, `said` saying whose bind it was. A
+    /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
+    /// the Profile's mask: the Profile asked for this watch, and a view that is not the disk with
+    /// nothing stepped for it is the claim's own falsifier.
     fn unread(
-        &mut self, pid: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted,
+        &mut self, pid: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted, said: Said,
         now: Instant, out: &mut StepOutput,
     ) {
         out.diagnostics.push(Diagnostic::BoundNotAsRead { profile: pid, resource });
         if let Some(path) = self.tree.path_of(resource) {
-            self.drive_burst(pid, &noted(path), now, out);
+            self.drive_burst(pid, &noted(path), said, now, out);
         }
     }
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
-    /// none: an anchor is lost, and an entry is noted gone, which a walk reads at the listing that
-    /// held it ([`specter_core::Named::chains`]).
+    /// none: an anchor is lost, and an entry is noted gone, as `said`, which a walk reads at the
+    /// listing that held it ([`specter_core::Named::chains`]).
     fn departed(
-        &mut self, viewer: Viewer, resource: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, viewer: Viewer, said: Said, resource: ResourceId, now: Instant,
+        out: &mut StepOutput,
     ) {
         match viewer {
             Viewer::Anchor(pid) => self.finalize_anchor_lost_and_descend(pid, out),
-            Viewer::Entry(pid) => self.unread(pid, resource, Noted::Gone, now, out),
+            Viewer::Entry(pid) => self.unread(pid, resource, Noted::Gone, said, now, out),
         }
     }
 

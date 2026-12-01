@@ -12,7 +12,7 @@ use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
-use crate::transitions::{Driven, ParkNarration};
+use crate::transitions::{Driven, ParkNarration, Said};
 use compact_str::format_compact;
 // Only the inline test module names `CompactString`, reaching it via `use super::*`; gating keeps
 // the lib build warning-free.
@@ -314,7 +314,8 @@ impl Engine {
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
                     let noted = Noted::new(Arc::clone(&path), &event);
-                    if self.drive_burst(profile_id, &noted, now, out) == Driven::Folded {
+                    if self.drive_burst(profile_id, &noted, Said::Event, now, out) == Driven::Folded
+                    {
                         out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                             profile: profile_id,
                             resource: terminus,

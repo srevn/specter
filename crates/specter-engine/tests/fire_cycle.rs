@@ -283,15 +283,12 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
 
 #[test]
 fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
-    // Drive a Standard burst through the post-fire loop. An FsEvent absorbed during the Rebasing
-    // round-trip (between the Awaiting → Rebasing transition and the Authoritative response) is the
-    // genuine final-window residual — `transition_to_rebasing` clears it at the loop entry, so only
-    // the Rebasing round-trip's absorbs survive to the Authoritative verdict. A non-empty residual
-    // there restarts a fresh debounced Standard burst seeded from the residual via a typed
-    // PostFire→PreFire move that preserves the watched anchor — no refcount edge changes (no
-    // Unwatch/re-Watch flicker).
+    // Drive a Standard burst through its run. An FsEvent said while the rebase reads (after the
+    // command's exit) is nothing the command wrote: the burst the rebase restarts is told it, its
+    // window opening at the event. The restart is a typed PostFire→PreFire move that preserves the
+    // watched anchor — no refcount edge changes (no Unwatch/re-Watch flicker).
     //
-    // CONTENT events mask: descendants must pass the class filter to reach drive_burst's absorb arm.
+    // CONTENT events mask: descendants must pass the class filter to reach drive_burst.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let child =
@@ -309,8 +306,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
-    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly. `transition_to_rebasing`
-    // clears the residual at the loop entry and arms the rebase probe, so the WholeSubtree probe is
+    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, the WholeSubtree probe
     // already in flight in this step's output.
     let rebasing_at = seed_done + Duration::from_millis(20);
     let rearm_out =
@@ -323,19 +319,19 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     let rebase_corr = first_probe_correlation(&rearm_out)
         .expect("EffectComplete drives Awaiting → Rebasing with the rebase probe in flight");
 
-    // FsEvent during the Rebasing round-trip → absorbed. The Authoritative response that follows
-    // pins this absorb as the final-window residual.
-    let absorb_out = e.step(
+    // FsEvent during the Rebasing round-trip: the burst the rebase restarts is told it, and nothing
+    // says it was absorbed — the run is over.
+    let said_at = rebasing_at + Duration::from_millis(2);
+    let said_out = e.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
-        rebasing_at + Duration::from_millis(2),
+        said_at,
     );
     assert!(
-        absorb_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EventAbsorbedByFireTail { profile, resource, .. }
-                if *profile == pid && *resource == child,
-        )),
-        "FsEvent during the Rebasing round-trip absorbed",
+        !said_out
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::EventAbsorbedByFireTail { .. })),
+        "an event after the exit is not the run's",
     );
 
     // The anchor's kernel watch taken at start_standard_burst is held through the loop (the surviving
@@ -343,7 +339,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     let watch_before = e.tree().get(r).unwrap().watch_demand();
     assert_eq!(watch_before, 1, "anchor watched for the in-flight burst");
 
-    // Authoritative response; non-empty final-window residual ⇒ restart, NOT Idle.
+    // Authoritative response; a residual that holds something ⇒ restart, NOT Idle.
     let t_restart = rebasing_at + Duration::from_millis(5);
     let restart_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -370,8 +366,8 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
             );
             assert_eq!(
                 pre.opened,
-                Some(Opened { at: t_restart, by: Unsettled::Event }),
-                "its window opens at the rebase-response instant",
+                Some(Opened { at: said_at, by: Unsettled::Event }),
+                "its window opens where the event said it, not at the rebase's answer",
             );
         }
         other => panic!("expected a restarted Batching burst, got {other:?}"),
@@ -993,15 +989,14 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
-    // User edits the child (concurrent with the in-flight Effect). The event is absorbed into the
-    // fire-tail during Awaiting.
+    // User edits the child (concurrent with the in-flight Effect). The event is the run's, noted
+    // nowhere.
     e.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         seed_done + Duration::from_millis(15),
     );
-    // Effect completes — probe-first: Awaiting → Rebasing directly. The absorbed edit is cleared
-    // from the residual at the Rebasing entry (`reset_residual`); the WholeSubtree rebase walk
-    // re-observes it regardless via the post-edit response below.
+    // Effect completes — probe-first: Awaiting → Rebasing directly. The WholeSubtree rebase walk
+    // re-observes the edit via the post-edit response below.
     let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read carries the post-edit snapshot (the user's edit changed the directory; the

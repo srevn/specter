@@ -1655,8 +1655,6 @@ pub(crate) enum WireBurstHelper {
     TransitionToDraining,
     TransitionToAwaiting,
     TransitionToRebasing,
-    AbsorbEventIntoFireTail,
-    RestartBurstFromFireTailResidual,
 }
 
 impl From<BurstHelper> for WireBurstHelper {
@@ -1670,15 +1668,13 @@ impl From<BurstHelper> for WireBurstHelper {
             BurstHelper::TransitionToDraining => Self::TransitionToDraining,
             BurstHelper::TransitionToAwaiting => Self::TransitionToAwaiting,
             BurstHelper::TransitionToRebasing => Self::TransitionToRebasing,
-            BurstHelper::AbsorbEventIntoFireTail => Self::AbsorbEventIntoFireTail,
-            BurstHelper::RestartBurstFromFireTailResidual => Self::RestartBurstFromFireTailResidual,
         }
     }
 }
 
 impl WireBurstHelper {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 8] = [
         Self::StartSeedBurst,
         Self::StartStandardBurst,
         Self::Note,
@@ -1687,8 +1683,6 @@ impl WireBurstHelper {
         Self::TransitionToDraining,
         Self::TransitionToAwaiting,
         Self::TransitionToRebasing,
-        Self::AbsorbEventIntoFireTail,
-        Self::RestartBurstFromFireTailResidual,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -1701,8 +1695,6 @@ impl WireBurstHelper {
             Self::TransitionToDraining => "transition_to_draining",
             Self::TransitionToAwaiting => "transition_to_awaiting",
             Self::TransitionToRebasing => "transition_to_rebasing",
-            Self::AbsorbEventIntoFireTail => "absorb_event_into_fire_tail",
-            Self::RestartBurstFromFireTailResidual => "restart_burst_from_fire_tail_residual",
         }
     }
 }
@@ -1720,8 +1712,6 @@ const _: () = {
             WireBurstHelper::TransitionToDraining => WireBurstHelper::ALL[5],
             WireBurstHelper::TransitionToAwaiting => WireBurstHelper::ALL[6],
             WireBurstHelper::TransitionToRebasing => WireBurstHelper::ALL[7],
-            WireBurstHelper::AbsorbEventIntoFireTail => WireBurstHelper::ALL[8],
-            WireBurstHelper::RestartBurstFromFireTailResidual => WireBurstHelper::ALL[9],
         }
     }
     const _: fn(WireBurstHelper) -> WireBurstHelper = all_complete;

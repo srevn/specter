@@ -27,9 +27,8 @@
 //!    second copy of the correlation can diverge), takes the proof obligation the pre-fire
 //!    `Verifying` phase holds (`WholeSubtree` for the post-fire Rebase, which has no trustworthy
 //!    prior to skip against), and renders the kind-dispatched wire. Every read is immutable: the
-//!    choke is a pure `&self` state→wire projection (like Descent), with no accumulator drain — the
-//!    fire-tail residual reset is owned by `transition_to_rebasing`, not the emission path. It reads
-//!    engine state, so it homes here without the SRP compromise the prior stateless `emit_*`
+//!    choke is a pure `&self` state→wire projection (like Descent), with no accumulator drain. It
+//!    reads engine state, so it homes here without the SRP compromise the prior stateless `emit_*`
 //!    constructors carried. Read-back and the launch sites' loud arm are **co-required**, not
 //!    redundant: read-back guarantees no orphaned correlation reaches the wire; the loud arm
 //!    guarantees an arm-guard miss is a crash, not a silent no-probe wedge. Neither subsumes the
@@ -413,9 +412,8 @@ impl Engine {
     /// so it is deliberately a separate function rather than a gate caller; emission never depends
     /// on the response-shaped route enums.
     ///
-    /// A pure `&self` state→wire projection — like Descent, no accumulator drain. The post-fire
-    /// fire-tail residual reset is owned by `transition_to_rebasing` (the category-(a) phase helper),
-    /// not the emission path, so this choke reaches no burst-mut at all.
+    /// A pure `&self` state→wire projection — like Descent, no accumulator drain: this choke reaches
+    /// no burst-mut at all.
     ///
     /// Two passes under **one** `profiles` resolution:
     ///
@@ -444,8 +442,7 @@ impl Engine {
             PreFire { target: ResourceId, obligation: &'a ProofObligation },
             /// Profile `Rebasing` — target is the anchor, the obligation unconditionally
             /// `WholeSubtree` (the command just mutated the tree, so there is no trustworthy prior
-            /// to mtime-skip against, exactly as Seed). No accumulator drain — the fire-tail residual
-            /// reset is owned by `transition_to_rebasing`.
+            /// to mtime-skip against, exactly as Seed).
             Rebase,
         }
 

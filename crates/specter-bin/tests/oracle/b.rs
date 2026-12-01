@@ -90,8 +90,8 @@ fn b02_a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
         2002 w #1 held {f=11} diff m:[f]
         2002 w2 #1 held {f=11} diff m:[f]
         2304 w2 idle
+        4004 w idle
         5005 w2 #2 held {f=5} diff c:[f] d:[f]
-        5006 w idle
         5307 w2 idle
         end w: idle; view = disk; reference = disk
         end w2: idle; view = disk; reference = disk

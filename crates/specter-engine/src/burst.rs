@@ -1,12 +1,13 @@
 //! The writers of a burst's phase and variant, and the rule a pre-fire walk's root is chosen by.
 
 use crate::Engine;
+use crate::transitions::{Driven, Said};
 use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, BurstIntent, ContribKey, Deadline, Diagnostic,
     DirSnapshot, Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst,
     PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger,
-    Reopened, ResourceId, Run, StepOutput, TimerKind, Tree, Unsettled,
+    Reopened, ResourceId, Run, StableReason, StepOutput, TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -31,13 +32,15 @@ impl Engine {
     /// the dispatch level) while surfacing routing breaches as a typed diagnostic — operators see
     /// the helper name + observed state and can map straight back to the caller.
     ///
-    /// **Pairs with [`Self::require_active_post_fire`] / [`Self::require_idle`]** — these three cover
-    /// every phase writer with a typed entry precondition. `finish_burst_to_idle` is intentionally
-    /// idempotent (handles Idle / Pending as silent no-op) and bypasses the gate, as do the
-    /// single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`], [`Self::walked`]
-    /// and [`Self::unwalked`]: their callers — a referenced timer's expiry, an overflow's snapshot,
-    /// a probe response the gate routed — already proved the state, so a routing diagnostic there
-    /// would be spurious; they silently no-op instead.
+    /// **Pairs with [`Self::require_active_post_fire`], [`Self::require_active`] and
+    /// [`Self::require_idle`]** — these four cover every phase writer with a typed entry
+    /// precondition. `finish_burst_to_idle` and [`Self::restart_or_finish`] are intentionally
+    /// idempotent (a Profile with no burst finishes nothing) and bypass the gate, as do the
+    /// single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
+    /// [`Self::discharge`], [`Self::walked`] and [`Self::unwalked`]: their callers — a referenced
+    /// timer's expiry, an overflow's snapshot, a probe response the gate routed, a conclusion —
+    /// already proved the state, so a routing diagnostic there would be spurious; they silently no-op
+    /// instead.
     fn require_active_pre_fire(
         &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
     ) -> bool {
@@ -68,6 +71,26 @@ impl Engine {
             return false;
         };
         if matches!(p.state(), ProfileState::Active(ActiveBurst::PostFire(_), _)) {
+            return true;
+        }
+        out.diagnostics.push(Diagnostic::InvalidBurstTransition {
+            profile: profile_id,
+            helper,
+            observed: p.state().discriminant(),
+        });
+        false
+    }
+
+    /// Precondition gate for the helpers that take a burst on either side of the fire
+    /// ([`Self::note`]). Mirrors [`Self::require_active_pre_fire`], and admits `Active(_)` whatever
+    /// its side.
+    fn require_active(
+        &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
+    ) -> bool {
+        let Some(p) = self.profiles.get(profile_id) else {
+            return false;
+        };
+        if matches!(p.state(), ProfileState::Active(_, _)) {
             return true;
         }
         out.diagnostics.push(Diagnostic::InvalidBurstTransition {
@@ -253,24 +276,49 @@ impl Engine {
         );
     }
 
-    /// `noted` was said in a pre-fire burst — by an event, a bind's finding, or a walk that found
-    /// its root gone. The burst is told it, and the window opens at `now`, by an event, which breaks
-    /// the surprise streak: the kernel spoke. A walk in flight is kept, and its answer meets the
-    /// window open. A burst resting for its close rests again where a look now comes first, and one
-    /// in `Draining` rests again ([`Self::transition_to_batching`]); otherwise a resting burst keeps
-    /// its timer, which re-arms at its pop where the window's close moved.
+    /// `noted` was said, by `said`, while `profile_id`'s burst is in flight.
+    ///
+    /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
+    /// an event, which breaks the surprise streak: the kernel spoke. A walk in flight is kept, and
+    /// its answer meets the window open. A burst resting for its close rests again where a look now
+    /// comes first, and one in `Draining` rests again ([`Self::transition_to_batching`]); otherwise
+    /// a resting burst keeps its timer, which re-arms at its pop where the window's close moved.
+    ///
+    /// Past its fire what the command may have written is the run's, noted nowhere, and its rebase
+    /// reads it: an event while the command runs, and anything another claim's bind found against
+    /// the fire-time view. What the fire's own binds found was answered before the command spawned,
+    /// so the burst it restarts is told it, no window opening: no window crosses a run. Once the
+    /// run is over nothing is the command's, so what an event says is that burst's too, its window
+    /// opening at `now`.
     pub(crate) fn note(
-        &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
-    ) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::Note, out) {
-            return;
+        &mut self, profile_id: ProfileId, noted: &Noted, said: Said, now: Instant,
+        out: &mut StepOutput,
+    ) -> Driven {
+        if !self.require_active(profile_id, BurstHelper::Note, out) {
+            return Driven::Dropped;
         }
         let Some(settle) = self.settle_floor(profile_id) else {
-            return;
+            return Driven::Dropped;
         };
-        let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
-        else {
-            return;
+        let Some(p) = self.profiles.get_mut(profile_id) else {
+            return Driven::Dropped;
+        };
+        if let Some(post) = p.post_fire_burst_mut() {
+            return match (said, &post.phase) {
+                (Said::Event, PostFirePhase::Awaiting { .. }) | (Said::Other, _) => Driven::Folded,
+                (Said::Own, _) => {
+                    post.residual.named.note(noted.clone());
+                    Driven::Joined
+                }
+                (Said::Event, PostFirePhase::Rebasing(_)) => {
+                    post.residual.named.note(noted.clone());
+                    post.residual.opened = Some(Opened { at: now, by: Unsettled::Event });
+                    Driven::Joined
+                }
+            };
+        }
+        let Some(pre) = p.pre_fire_burst_mut() else {
+            unreachable!("note: Profile {profile_id:?} not Active after require_active proved it");
         };
         pre.named.note(noted.clone());
         pre.opened = Some(Opened { at: now, by: Unsettled::Event });
@@ -285,6 +333,7 @@ impl Engine {
         if rests_again {
             self.transition_to_batching(profile_id, out);
         }
+        Driven::Joined
     }
 
     /// The burst holds no walk: it rests for the read it takes next, on a `Settle` timer armed where
@@ -399,6 +448,15 @@ impl Engine {
     pub(crate) fn owe_whole_subtree(&mut self, profile_id: ProfileId) {
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
             pre.owed = Owed::Whole;
+        }
+    }
+
+    /// The burst concluded by `reason`, and ends: what its closing read proved, it owes no more
+    /// ([`specter_core::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
+    /// burst, either of which carries what is left.
+    pub(crate) fn discharge(&mut self, profile_id: ProfileId, reason: StableReason) {
+        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
+            pre.discharge(reason);
         }
     }
 
@@ -627,9 +685,6 @@ impl Engine {
     /// the price of soundness (an in-place descendant edit need not bump an ancestor mtime, so a
     /// chains/mtime skip would re-clone a stale subtree and certify a false quiet).
     ///
-    /// **The residual is emptied here.** What was said while the command ran is the run's, and the
-    /// walk sent here reads it: the burst a rebase restarts is told only what is said after.
-    ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
     /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
     /// strict policy and avoids the latent bug where a stray call mints a correlation and emits a
@@ -658,7 +713,6 @@ impl Engine {
                  Active(PostFire) after require_active_post_fire proved it"
             );
         };
-        post.reset_residual();
         post.phase = PostFirePhase::Rebasing(ProbeSlot::armed(correlation));
 
         // The choke reads the correlation back off the `Rebasing` slot, targets the anchor, and ships
@@ -782,105 +836,53 @@ impl Engine {
         }
     }
 
-    /// Absorb what was said after the fire — the self-trigger guard. The post-fire phases
-    /// (`Awaiting | Rebasing`) must not start a fresh burst: the command the burst just fired writes
-    /// to the watched tree, and every such write would otherwise drive its own burst (the
-    /// self-trigger loop). It is noted into `PostFireBurst.final_window_residual`, which the
-    /// `Rebasing` entry empties: what was said while the command ran is the run's, and the rebase's
-    /// whole read takes it in; what is said once the rebase is sent is told to the burst it restarts.
+    /// The burst ends where a walk's answer ended it — never a teardown, whose world changed under
+    /// it. What it leaves the next ([`Profile::take_burst_residual`]) restarts a burst in place,
+    /// where it holds anything and the burst is no zombie; otherwise the burst finishes
+    /// ([`Self::finish_burst_to_idle`]), and a zombie's reap takes what was parked with its Profile.
     ///
-    /// What it absorbs is said by an event, or by a bind that found its entry not as read; its caller
-    /// narrates which.
-    pub(crate) fn absorb_event_into_fire_tail(
-        &mut self, profile_id: ProfileId, noted: &Noted, out: &mut StepOutput,
-    ) {
-        if !self.require_active_post_fire(profile_id, BurstHelper::AbsorbEventIntoFireTail, out) {
-            return;
-        }
-        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
-        {
-            post.final_window_residual.note(noted.clone());
-        }
-    }
-
-    /// Restart a fresh Standard `Batching` burst from the fire-tail residual — the consumer for
-    /// events `absorb_event_into_fire_tail` accumulated after the rebase probe was already in flight.
-    /// Single source of `Active(PostFire)` → `Active(PreFire(Batching))` typed move (via
-    /// [`specter_core::PostFireBurst::into_pre_fire_residual`]); the inverse of
-    /// `transition_to_awaiting`'s fire move.
+    /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
+    /// it owes ([`specter_core::Residual::into_pre_fire`]): a rebase that could not read has just
+    /// parked the whole subtree. The move is in place — the post-fire burst replaced by a pre-fire
+    /// one, its [`BurstFinish`] riding across — so no claim is released or installed, and no
+    /// `finish_burst_to_idle` sweep releases a draining ancestor the burst holds. The restart rests
+    /// for its first read, settle-debounced and deadline-bounded as any burst, so it cannot livelock.
     ///
-    /// **Caller.** The verdict-terminal router (`finish_verdict_terminal`) only — reached once a
-    /// rebase answered, read or not, and only once the router has established the residual is
-    /// non-empty and the burst is [`BurstFinish::ReturnToIdle`]. Origin-agnostic — a Seed-origin
-    /// residual restarts too; `into_pre_fire_residual` sets `intent: Standard` because a restarted
-    /// debounce burst *is* Standard by definition.
-    ///
-    /// **No refcount edges.** The typed `PostFire → PreFire` move preserves the watched anchor: it
-    /// neither installs nor releases a contribution, so the restarted burst keeps the original
-    /// burst's kernel-watch state without a finish/start round-trip. (There is no ancestor counter
-    /// to balance either — the reconfirm is a fresh query.)
-    ///
-    /// **Slot-consumed precondition.** The `map_state` below consumes the post-fire burst (its
-    /// closure discards the burst payload); an armed `Rebasing` slot reaching that drop trips
-    /// `ProbeSlot`'s linearity tripwire. The sole caller runs only after `on_profile_probe_response`
-    /// disarmed via `take_owner_probe` — the precondition `finish_burst_to_idle` carries too.
-    /// Debug-asserted at entry.
-    ///
-    /// The restart re-enters `Batching` (not an immediate re-probe), so it is settle-debounced and
-    /// burst-deadline-bounded exactly like a fresh `start_standard_burst` — it self-heals at the
-    /// external change rate and cannot livelock.
-    pub(crate) fn restart_burst_from_fire_tail_residual(
+    /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
+    /// finishes nothing. The walk's slot is consumed first, as that helper asks.
+    pub(crate) fn restart_or_finish(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require_active_post_fire(
-            profile_id,
-            BurstHelper::RestartBurstFromFireTailResidual,
-            out,
-        ) {
-            return;
-        }
-        // Slot-consumed precondition (debug). Borrow-clean: the &self projection ends before the
-        // &mut get below, and a stale id yields None so the assert holds trivially ahead of the
-        // early-return.
         debug_assert!(
             self.pending_probe_for(profile_id).is_none(),
-            "restart_burst_from_fire_tail_residual: probe slot still armed \
-             — the caller must consume it first (take_owner_probe on the \
-             rebase response path); profile = {profile_id:?}",
+            "restart_or_finish: probe slot still armed — the caller must consume it first \
+             (take_owner_probe on a response path); profile = {profile_id:?}",
         );
-
-        // `settle` / `max_settle` / `fold_latched` captured on a live-id read; the entry gate already
-        // proved `Active(PostFire(_))`, so no shape re-check guards them. `fold_latched` is the
-        // restart's birth consult — the restart IS the next pre-fire burst's birth, so an `absorb`
-        // window armed during post-fire (still live at `now`) folds the residual-carried events too.
-        let (Some(p), Some(settle)) =
-            (self.profiles.get(profile_id), self.settle_floor(profile_id))
-        else {
+        let Some(settle) = self.settle_floor(profile_id) else {
             return;
         };
+        let Some(p) = self.profiles.get_mut(profile_id) else {
+            return;
+        };
+        let residual = p.take_burst_residual();
+        if residual.is_empty()
+            || !matches!(p.state().burst_finish(), Some(BurstFinish::ReturnToIdle))
+        {
+            self.finish_burst_to_idle(profile_id, out);
+            return;
+        }
+        // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
+        // folds the burst it restarts.
         let (max_settle, fold_latched) = (p.max_settle(), p.absorb_window_live(now));
-        // The restart is a pre-fire burst birth, so it begins from the drained standing obligation
-        // like the other two constructors, and owes it: a rebase that could not read parks the whole
-        // subtree before it gets here.
-        let parked = self
-            .profiles
-            .get_mut(profile_id)
-            .map_or_else(Owed::default, Profile::take_standing_obligation);
-
-        // Its deadline, and its first rest, which it is born to as a fresh `start_standard_burst` is.
+        let parked = p.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
-
-        // Typed restart move PostFire → PreFire — the inverse of `transition_to_awaiting`'s fire
-        // move. `into_pre_fire_residual` consumes the post-fire burst by value, so the transform
-        // primitive `map_state` extracts the prior and installs the fresh resting pre-fire result
-        // in one reconcile — no swap-to-Idle-then-reinstall dance. `finish` (ReturnToIdle by the
-        // caller's gate) rides across unchanged, preserving a mid-tail `mark_active_for_reap`. The
-        // non-PostFire arm is post-gate-impossible: it `debug_assert`s loudly and degrades by
-        // reinstalling the prior, never panicking a release daemon.
+        // `map_state` extracts the prior and installs the restart in one reconcile. The non-Active
+        // arm is impossible past the test above: it `debug_assert`s and reinstalls the prior, never
+        // panicking a release daemon.
         self.profiles.map_state(profile_id, |prior| match prior {
-            ProfileState::Active(ActiveBurst::PostFire(post), finish) => (
+            ProfileState::Active(_, finish) => (
                 ProfileState::Active(
-                    ActiveBurst::PreFire(Box::new(post.into_pre_fire_residual(
+                    ActiveBurst::PreFire(Box::new(residual.into_pre_fire(
                         parked,
                         deadline,
                         now,
@@ -895,14 +897,12 @@ impl Engine {
             other => {
                 debug_assert!(
                     false,
-                    "restart_burst_from_fire_tail_residual: entry gate \
-                     proved Active(PostFire(_)); map_state saw {:?}",
+                    "restart_or_finish: a burst that leaves something is Active; map_state saw {:?}",
                     other.discriminant(),
                 );
                 (other, ())
             }
         });
-        // `map_state`'s `Option<()>` is dropped: `None` is a stale id, dead after the entry gate.
     }
 }
 
@@ -986,6 +986,7 @@ mod tests {
 
     use super::LOOK_REST;
     use crate::Engine;
+    use crate::transitions::Said;
     use specter_core::testkit::{
         covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
     };
@@ -1200,8 +1201,8 @@ mod tests {
         let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), t0, &mut out);
-        e.note(pid, &Noted::File(Arc::from(rp.join("f"))), t0, &mut out);
-        e.note(pid, &Noted::Gone(Arc::from(bp.join("x"))), t0, &mut out);
+        e.note(pid, &Noted::File(Arc::from(rp.join("f"))), Said::Event, t0, &mut out);
+        e.note(pid, &Noted::Gone(Arc::from(bp.join("x"))), Said::Event, t0, &mut out);
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
         let look = crate::testkit::batching_settle_id(&e, pid);
@@ -1219,7 +1220,7 @@ mod tests {
         let view = dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]);
         let _ = crate::testkit::answer_walk(&mut e, pid, proven(view), t0 + cost);
         let mut out = StepOutput::default();
-        e.note(pid, &Noted::Listing(Arc::clone(&ap)), t0 + cost, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&ap)), Said::Event, t0 + cost, &mut out);
         assert_eq!(e.next_deadline(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -1245,7 +1246,7 @@ mod tests {
         let rp = rpath(&e, root);
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         e.start_standard_burst(pid, Noted::File(Arc::from(rp.join("a/f"))), t0, &mut out);
-        e.note(pid, &Noted::Listing(Arc::from(rp.join("b"))), t0, &mut out);
+        e.note(pid, &Noted::Listing(Arc::from(rp.join("b"))), Said::Event, t0, &mut out);
         let look = crate::testkit::batching_settle_id(&e, pid);
         let _ = e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
         let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t0);
@@ -1424,7 +1425,7 @@ mod tests {
         for k in 1..=10 {
             last_event = t0 + Duration::from_millis(50 * k);
             let mut out = StepOutput::default();
-            e.note(pid, &Noted::File(Arc::clone(&file)), last_event, &mut out);
+            e.note(pid, &Noted::File(Arc::clone(&file)), Said::Event, last_event, &mut out);
         }
 
         // ── Invariant 1: the window opened at the latest note.
@@ -1537,7 +1538,7 @@ mod tests {
         let r = e.profiles.get(pid).unwrap().resource();
         let rp = rpath(&e, r);
 
-        e.note(pid, &Noted::Listing(rp), Instant::now(), &mut out);
+        e.note(pid, &Noted::Listing(rp), Said::Event, Instant::now(), &mut out);
         let _ = e.take_owner_probe(pid);
         e.transition_to_batching(pid, &mut out);
         assert_eq!(armed, deadline(&e), "no note and no rest arms the deadline again");
@@ -2051,8 +2052,8 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&rp)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&rp)), Said::Event, now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
@@ -2108,7 +2109,7 @@ mod tests {
         let surprise =
             Reopened { by: Unsettled::Surprise, owed: std::iter::once(Arc::clone(&rp)).collect() };
         e.walked(pid, Some(surprise), now);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
         e.transition_to_batching(pid, &mut out);
 
         let mut probe_out = StepOutput::default();
@@ -2163,7 +2164,7 @@ mod tests {
         // resolving to the anchor.
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
@@ -2277,7 +2278,7 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
@@ -2319,7 +2320,7 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), now, &mut out);
+        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);

@@ -3841,22 +3841,19 @@ fn finalize_anchor_lost_was_active_pre_helper_ordering() {
     );
 }
 
-// ---------- rebase probes the whole subtree; residual is reset ----------
+// ---------- an event while the command runs is the run's ----------
 
-/// The rebase probe's obligation is unconditionally `WholeSubtree`, even when an Awaiting absorb
-/// noted into the fire-tail residual: the command just mutated the tree, so there is no trustworthy
-/// prior to scope a `Chains` walk against — an in-place descendant edit need not bump an ancestor
-/// mtime, so a chains/mtime skip would re-clone a stale subtree and certify a false quiet. The
-/// residual is not a post-fire obligation source; `transition_to_rebasing` clears it at the loop
-/// entry, so an Awaiting-absorbed event is folded into the `WholeSubtree` read itself rather than
-/// carried as a restart seed.
+/// An event while the command runs may be the command's own write: it is the run's, narrated and
+/// noted nowhere, and the rebase reads the whole subtree — the command just mutated the tree, so an
+/// in-place descendant edit need not bump an ancestor mtime, and a chains/mtime skip would re-clone
+/// a stale subtree and certify a false quiet.
 ///
 /// Sub uses `ClassSet::CONTENT` so the descendant `content` change passes both gates: (1) a per-file
 /// FD is wired up by the standard burst's reconcile (`has_per_file_fds = true`), bumping the leaf's
-/// `watch_demand` past `on_fs_event`'s zero-gate, and (2) the per-Profile class filter (which sits
-/// BEFORE `drive_burst`'s absorb arm) admits the CONTENT-classed event.
+/// `watch_demand` past `on_fs_event`'s zero-gate, and (2) the per-Profile class filter admits the
+/// CONTENT-classed event.
 #[test]
-fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
+fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
     let mut e = Engine::new();
     let root = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(root, ResourceKind::Dir);
@@ -3889,12 +3886,12 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         e.tree.get(descendant).is_some_and(|r| r.watch_demand() > 0),
         "per-file FD must be wired up for the descendant — otherwise \
          the content change drops at on_fs_event's watch_demand gate \
-         before reaching the absorb arm",
+         before reaching the burst",
     );
 
-    // Inject an FsEvent during Awaiting → absorb arm. A `content` change is the in-place content-edit
-    // class — the same FsEvent kqueue emits for a `write(2)` against a per-file FD, which is the
-    // carve-out scenario this test pins (the parent dir's mtime is unchanged).
+    // Inject an FsEvent during Awaiting. A `content` change is the in-place content-edit class —
+    // the same FsEvent kqueue emits for a `write(2)` against a per-file FD, which is the carve-out
+    // scenario this test pins (the parent dir's mtime is unchanged).
     let absorb_out = e.step(
         Input::FsEvent { resource: descendant, event: FsEvent::Changed(ClassSet::CONTENT) },
         now + SETTLE * 2,
@@ -3906,16 +3903,11 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         )),
         "Awaiting absorb must emit EventAbsorbedByFireTail",
     );
-    let descendant_path = e.tree.path_of(descendant).expect("descendant path resolves");
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
         _ => panic!("expected Active(Awaiting)"),
     };
-    assert!(
-        burst.final_window_residual.files.contains(&descendant_path),
-        "Awaiting absorb must note the event's path into the fire-tail residual; got {:?}",
-        burst.final_window_residual,
-    );
+    assert!(burst.residual.is_empty(), "noted nowhere: {:?}", burst.residual);
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
     // rebase probe in the same step.
@@ -3936,8 +3928,7 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         ProbeRequest::Subtree { obligation, .. } => {
             assert!(
                 matches!(obligation, ProofObligation::WholeSubtree),
-                "rebase probes the whole subtree even with an \
-                 Awaiting-absorbed residual — no trustworthy prior to \
+                "rebase probes the whole subtree: no trustworthy prior to \
                  scope a Chains walk against (the command just mutated \
                  the tree); got {obligation:?}",
             );
@@ -3950,12 +3941,7 @@ fn rebasing_probes_whole_subtree_and_resets_awaiting_absorbed_residual() {
         _ => panic!("expected Active(Rebasing)"),
     };
     assert!(matches!(burst.phase, PostFirePhase::Rebasing(_)));
-    assert!(
-        burst.final_window_residual.is_empty(),
-        "transition_to_rebasing resets the fire-tail residual at the \
-         loop entry — the Awaiting-absorbed event is folded into the \
-         WholeSubtree read, not carried as a restart seed",
-    );
+    assert!(burst.residual.is_empty(), "nothing crosses to the burst the rebase restarts");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -5040,25 +5026,24 @@ fn cold_seed_over_an_unchanged_tree_pins_and_preserves_window() {
     );
 }
 
-/// Residual-restart latch: a window armed during post-fire applies to the burst the residual restart
-/// produces. The restarted Standard burst (born via `restart_burst_from_fire_tail_residual` →
-/// `into_pre_fire_residual`) freezes the live window at its birth and folds at its verdict.
+/// Residual-restart latch: a window armed during post-fire applies to the burst the rebase restarts.
+/// The restarted Standard burst (born via `restart_or_finish` → `Residual::into_pre_fire`) freezes
+/// the live window at its birth and folds at its verdict.
 #[test]
 fn residual_restart_under_window_folds() {
     let (mut e, pid, sid, root, _now) = engine_with_attached_sub();
     let now = Instant::now();
-    // Fire once (real Effect), then drive the post-fire loop into Rebasing with an absorbed residual
-    // so the rebase response restarts a fresh Standard burst.
+    // Fire once (real Effect), then drive the burst into Rebasing with an event said there, so the
+    // rebase response restarts a fresh Standard burst.
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
     assert_eq!(stable_out.effects().len(), 1, "first burst fires a real Effect");
     let effect = &stable_out.effects()[0];
 
-    // The descendant the fire created — events on it route to the fire-tail residual.
+    // The descendant the fire created — an event on it after the exit is the residual's.
     let child =
         e.tree.lookup(Some(root), "a.rs").expect("the standard burst's reconcile created a.rs");
 
-    // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first; probe in flight, the residual
-    // cleared at the loop entry).
+    // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first; probe in flight).
     let rebasing_at = now + SETTLE * 2;
     let rearm_out =
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);

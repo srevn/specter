@@ -4,7 +4,7 @@
 //! the `finish_burst_to_idle` sweep re-evaluates the fresh covered-descendant query for every
 //! Draining Profile — releasing it, onto a timer already due that takes its reconfirm read, exactly
 //! when no covered descendant remains in an Active Standard burst, robust under mid-burst topology
-//! moves (interpose / reap) and across a fire-tail residual restart.
+//! moves (interpose / reap) and across a restart from what a rebase leaves.
 
 use specter_core::testkit::{dir_snap, empty_program, proven};
 use specter_core::{
@@ -120,7 +120,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
 
     // Child: recursive @ /src/foo, CONTENT mask so a content change at /src/foo/bar reaches the
-    // post-fire absorb arm.
+    // child's post-fire burst.
     let out_c = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "child".into(),
@@ -236,10 +236,10 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
         "parent does not reconfirm while the residual is absorbed",
     );
 
-    // Authoritative ⇒ commit + rebase_baseline; non-empty residual + ReturnToIdle ⇒
-    // restart_burst_from_fire_tail_residual. THE key assertion: the child never leaves the Active
-    // Standard burst (no finish-then-start flicker), so the parent must not reconfirm in this step
-    // and stays Draining.
+    // Authoritative ⇒ commit + rebase_baseline; a residual that holds something + ReturnToIdle ⇒
+    // restart_or_finish restarts. THE key assertion: the child never leaves the Active Standard burst
+    // (no finish-then-start flicker), so the parent must not reconfirm in this step and stays
+    // Draining.
     let t_restart = t_absorb + Duration::from_millis(5);
     let restart_out = e.step(
         Input::ProbeResponse(ProbeResponse {

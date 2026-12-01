@@ -33,7 +33,10 @@ impl Engine {
     /// - otherwise each Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
     ///   pins where none started.
     ///
-    /// A pin moves the baseline to the view ([`Self::rebase_baseline`]) and finishes the burst.
+    /// Held in `Draining`, the burst still owes all it read. Otherwise it ends here, and first
+    /// discharges what its conclusion proved ([`Self::discharge`]): what is left crosses the fire
+    /// to the burst it restarts, or a pin moves the baseline to the view ([`Self::rebase_baseline`])
+    /// and finishes the burst.
     pub(crate) fn conclude(
         &mut self, profile_id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) {
@@ -41,14 +44,17 @@ impl Engine {
         let Some(p) = self.profiles.get_mut(profile_id) else {
             return;
         };
-        if p.config().match_chain().is_some() {
+        let run = if p.config().match_chain().is_some() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             self.reconcile_matches(profile_id, now, out);
+            None
         } else if !p.differs() && !forced {
             p.note_suppressed();
+            None
         } else if p.state().burst_fold_latched() {
             out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: profile_id });
             p.note_absorb_fold();
+            None
         } else if !self.deadline_reached(profile_id)
             && crate::coverage::has_active_standard_descendant(
                 &self.tree,
@@ -59,12 +65,17 @@ impl Engine {
         {
             self.transition_to_draining(profile_id, out);
             return;
-        } else if let Some(run) = self.emit(profile_id, forced, now, out) {
-            self.transition_to_awaiting(profile_id, run, now, out);
-            return;
+        } else {
+            self.emit(profile_id, forced, now, out)
+        };
+        self.discharge(profile_id, reason);
+        match run {
+            Some(run) => self.transition_to_awaiting(profile_id, run, now, out),
+            None => {
+                self.rebase_baseline(profile_id);
+                self.finish_burst_to_idle(profile_id, out);
+            }
         }
-        self.rebase_baseline(profile_id);
-        self.finish_burst_to_idle(profile_id, out);
     }
 
     /// Hand each Sub of `profile_id` the view's difference from its baseline

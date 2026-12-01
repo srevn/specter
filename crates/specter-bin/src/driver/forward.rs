@@ -397,7 +397,7 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?profile,
             ?resource,
             ?event,
-            "fs event absorbed by fire-tail (Awaiting/Rebasing); folded into post-fire rebase",
+            "fs event while the command runs; the run's, read by its rebase",
         ),
         Diagnostic::AwaitGateDeadlineForceRebasing { profile, outstanding } => tracing::warn!(
             ?profile,
