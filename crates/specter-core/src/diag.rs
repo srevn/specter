@@ -200,18 +200,13 @@ pub enum Diagnostic {
     /// ([`Self::QuiescenceUnreadable`]). The variant preserves the routing target + intent;
     /// operator-visible errno reads off `failure.errno()` at the IPC seam.
     ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
-    /// `FsEvent` arrived for a covered descendant whose class (a departure's by the slot's kind) is
-    /// not in the covering Profile's `events_union`. The user opted out of this class via
-    /// `Sub.events`, so the engine drops the event before it can drive a burst.
+    /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in no class of
+    /// its `events_union` (a departure's class by the slot's kind): the user opted out of the class
+    /// via `Sub.events`, so the engine drops the event before it can drive a burst. The anchor's
+    /// own departure is never dropped: it is the anchor's loss, whatever the mask.
     ///
     /// Distinct from [`Self::EventNoConsumer`] (no covering Profile at all): there *is* a covering
-    /// Profile, but the class filter rejects. Distinct from the prior v1 `MetadataChangedIgnored`:
-    /// that variant hard-coded "always drop METADATA"; this one carries the dropped event + Profile
-    /// so logs can disambiguate user opt-out from race.
-    ///
-    /// Anchor-on-Profile events bypass this filter unconditionally — lifecycle continuity (anchor
-    /// terminal events drive `on_anchor_terminal_event`; non-terminal anchor events drive the burst)
-    /// trumps the user's class opt-out.
+    /// Profile, but the class filter rejects.
     EventClassDropped { resource: ResourceId, event: FsEvent, profile: ProfileId },
     /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory that `profile`
     /// holds as a **boundary** — one its scan shape lists but does not descend into (a directory at

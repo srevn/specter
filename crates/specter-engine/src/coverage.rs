@@ -75,9 +75,9 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 /// driving (the probe and the target clamp sort out what the slot really is).
 ///
 /// **Depth-0 (`target == profile.resource`).** Always [`CoverageClass::Interior`]. The anchor is
-/// part of the Profile's scope by construction — `FsEvent`s at the anchor must drive the anchor's
-/// burst, so coverage at the anchor is unconditional. [`specter_core::ScanConfig::accepts`] bypasses
-/// every filter at depth 0 by the same rule.
+/// part of the Profile's scope by construction — an `FsEvent` at the anchor reaches the anchor's
+/// Profile, so coverage at the anchor is unconditional. [`specter_core::ScanConfig::accepts`]
+/// bypasses every filter at depth 0 by the same rule.
 ///
 /// **Descendants.** Build the cumulative relative path segment-by-segment from `profile.resource`
 /// to `target`, calling `accepts` at each prefix. Intermediate prefixes are typed
