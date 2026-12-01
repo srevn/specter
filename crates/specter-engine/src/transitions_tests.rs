@@ -2214,13 +2214,11 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// Armed-slot overflow, Rebasing variant: same as above but on a *genuinely armed*
-/// `Active(PostFire(Rebasing))`. The Rebasing slot is the post-effect rebase probe minted by
-/// `transition_to_rebasing` — armed, never pre-consumed. Overflow must reseed without panicking,
-/// disarming the slot only; the superseding Seed reads at its birth. Owner-scoped: one `Probe`, zero
-/// `Cancel`.
+/// Armed-slot overflow, Rebasing: the burst is past its conclusion, so the overflow keeps it — its
+/// walk stays armed and no op goes out for it — and owes the burst it restarts the whole subtree,
+/// for the walk in flight may have read before the loss.
 #[test]
-fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
+fn sensor_overflow_keeps_a_rebase_in_flight_owing_its_restart_the_whole_subtree() {
     let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
@@ -2231,45 +2229,18 @@ fn sensor_overflow_armed_rebasing_reseeds_no_cancel() {
         Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
-    let burst = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
-        s => panic!("fixture: expected Active(PostFire(Rebasing)); got {s:?}"),
-    };
-    assert!(matches!(burst.phase, PostFirePhase::Rebasing(_)));
-    assert!(
-        e.pending_probe_for(pid).is_some(),
-        "fixture: Rebasing slot genuinely armed (NOT pre-consumed)",
-    );
+    let walk = e.pending_probe_for(pid).expect("fixture: the rebase's walk is out");
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 4);
 
-    let owner = pid;
-    let probes = out
-        .probe_ops()
-        .iter()
-        .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Probe { .. }))
-        .count();
-    let cancels = out
-        .probe_ops()
-        .iter()
-        .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Cancel { .. }))
-        .count();
-    assert_eq!(probes, 1, "the reseed emits its read at its birth");
-    assert_eq!(cancels, 0, "reseed disarms the engine slot only — no wire Cancel");
-
-    // Reseed re-enters Active(PreFire(Verifying)) with Seed intent — the prior PostFire(Rebasing)
-    // burst was abandoned, a fresh quiescence sequence opened, its read at its birth. Reaching here
-    // without tripping ProbeSlot's Drop tripwire is the armed-slot-drop guard.
-    let burst = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
-        s => panic!("expected Active(Seed) after overflow; got {s:?}"),
+    assert!(out.probe_ops().iter().all(|op| op.owner() != pid), "no probe and no cancel for it");
+    assert_eq!(e.pending_probe_for(pid), Some(walk), "the walk in flight is kept");
+    let post = match e.profiles.get(pid).unwrap().state() {
+        ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
+        s => panic!("expected the rebase kept; got {s:?}"),
     };
-    assert_eq!(burst.intent, BurstIntent::Seed);
-    assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
-    assert!(
-        burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
-        "the reseed is told nothing and owes the whole subtree",
-    );
+    assert!(matches!(post.phase, PostFirePhase::Rebasing(_)));
+    assert!(matches!(post.residual.owed, Owed::Whole), "the burst it restarts reads it whole");
     let _ = e.cancel_all_in_flight_probes();
 }
 

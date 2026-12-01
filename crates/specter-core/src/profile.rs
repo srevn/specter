@@ -333,6 +333,19 @@ impl ProfileState {
         }
     }
 
+    /// True iff the state holds a burst past its conclusion: one held in `Draining`, which concluded
+    /// and holds its fire back, or one past its fire.
+    #[must_use]
+    pub const fn has_concluded(&self) -> bool {
+        match self {
+            Self::Active(ActiveBurst::PreFire(pre), _) => {
+                matches!(pre.phase, PreFirePhase::Draining)
+            }
+            Self::Active(ActiveBurst::PostFire(_), _) => true,
+            Self::Idle | Self::Parked | Self::Pending(_) => false,
+        }
+    }
+
     /// True iff the state is an Active **Standard** burst, in *any* phase — pre-fire (`Batching |
     /// Verifying | Draining`) or post-fire (`Awaiting | Rebasing`). Wildcard-free, mirroring
     /// [`Self::is_draining`].

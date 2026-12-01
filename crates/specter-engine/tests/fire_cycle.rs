@@ -19,15 +19,15 @@ use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, empty_program
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey,
     Departure, Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope,
-    EntryKind, FsEvent, FsIdentity, Input, LeafEntry, Opened, OverflowScope, PostFirePhase,
-    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    EntryKind, FsEvent, FsIdentity, Input, LeafEntry, Opened, PostFirePhase, PreFirePhase,
+    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
     SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    Verify, anchor_dir, attach_structure_only, complete_effect_to_rebasing, conclude_with,
-    drain_due, first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
+    anchor_dir, attach_structure_only, complete_effect_to_rebasing, drain_due,
+    first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -656,10 +656,10 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 
 #[test]
 fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
-    // Run 1 is out when an overflow reseeds the Profile; the reseed finds the tree moved on — a
-    // change the overflow lost the event of, so its window reopens — and the read a `settle` on fires
-    // run 2 on the same key, which the actuator holds behind run 1's child. Run 1's completion then
-    // names an Effect run 2 did not emit: it counts for nothing, and run 2 waits for its own.
+    // Run 1 hangs, and the gate gives it up: its rebase reads the tree and the burst ends. A change
+    // then fires run 2 on the same key, which the actuator holds behind run 1's dying child. When
+    // that child exits, its completion names an Effect run 2 did not emit: it counts for nothing,
+    // and run 2 waits for its own.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "w");
     let now = Instant::now();
@@ -668,12 +668,14 @@ fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
 
     let run_1 = drive_to_awaiting(&mut e, pid, r, &tree(2), seed_done + Duration::from_millis(10));
     assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
-    let overflow_at = seed_done + SETTLE * 8;
-    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, overflow_at);
-    assert!(e.pending_probe_for(pid).is_some(), "the reseed's walk is out");
-    let Verify { out: run_2, at: fired_at } =
-        conclude_with(&mut e, pid, || proven(tree(3)), overflow_at);
-    assert_eq!(run_2.effects().len(), 1, "the reseed's drift fires run 2");
+    let gate_at = seed_done + MAX_SETTLE * 8;
+    drain_due(&mut e, gate_at);
+    let _ = rebase_post_fire_to_idle(&mut e, pid, &tree(2), gate_at);
+    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "run 1 given up");
+    let run_2 = drive_to_awaiting(&mut e, pid, r, &tree(3), gate_at + Duration::from_millis(10));
+    assert_eq!(run_2.effects().len(), 1, "the change fires run 2");
+    // Past the instant `drive_to_awaiting` fired at, whose reads take at most eight rounds.
+    let fired_at = gate_at + SETTLE * 40;
     let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
 

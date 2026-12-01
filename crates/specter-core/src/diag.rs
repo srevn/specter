@@ -412,10 +412,11 @@ pub enum Diagnostic {
     ChangeOutsideEventMask { profile: ProfileId, intent: BurstIntent, retries: u32 },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
     /// and the watcher surfaced the loss-of-trust signal. The engine reseeds every in-scope Profile
-    /// against disk but a draining one, whose closing read it owes the whole subtree. One emission
-    /// per overflow record; it is the engine's only "we missed events" signal, so an operator seeing
-    /// it should tune the load condition (`max_queued_events` saturation, a slow actuator blocking
-    /// the watcher's drain).
+    /// against disk but one whose burst has concluded — draining, or past its fire — which it owes
+    /// the whole subtree where the read it stands on may predate the loss. One emission per overflow
+    /// record; it is the engine's only "we missed events" signal, so an operator seeing it should
+    /// tune the load condition (`max_queued_events` saturation, a slow actuator blocking the
+    /// watcher's drain).
     SensorOverflow { scope: OverflowScope },
     /// A Sub has been registered with the engine and assigned `sub`, on every insert — a declared
     /// Sub's and a minted one's alike.

@@ -821,19 +821,20 @@ impl Engine {
     /// The sensor dropped notes over `scope` (inotify's `IN_Q_OVERFLOW`), and a watch's departure
     /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
     /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
-    /// takes its route ([`Self::on_watch_response`]). No Profile in scope stands on its view after
-    /// it: a draining burst is owed the whole subtree, and every other is reseeded, so a whole read
-    /// re-establishes its baseline against the disk and runs drift detection. Active-mode drift
-    /// (`baseline.hash() != current.hash()`) fires once for every SubtreeRoot Sub on the Profile
-    /// that has fired, then rebases.
+    /// takes its route ([`Self::on_watch_response`]). No Profile in scope stands on what it read
+    /// before the loss: a burst past its conclusion is kept and owes the whole subtree
+    /// ([`Engine::owe_whole_subtree`]), and every other is reseeded, its whole read compared with
+    /// its baseline.
     ///
     /// # Per-Profile dispatch
     ///
-    /// - **`Idle`** — [`Engine::start_seed_burst`], whose read at its birth is the whole subtree;
-    ///   its answer rebases or fires on drift.
-    /// - **`Active(_)`, draining** — kept: it has concluded, and holds its fire back until its
-    ///   covered descendants settle. The overflow owes it the whole subtree
-    ///   ([`Engine::owe_whole_subtree`]), so the closing read its release takes is a whole read.
+    /// - **`Idle`** — [`Engine::start_seed_burst`], whose read at its birth is the whole subtree.
+    /// - **`Active(_)`, past its conclusion** ([`ProfileState::has_concluded`]) — kept. A draining
+    ///   burst holds its fire back until its covered descendants settle, and the closing read its
+    ///   release takes reads the whole subtree. A run in flight is the run's to end: an overflow is
+    ///   stepped after the notes it stands for, so one stepped while the command runs lost only what
+    ///   the run takes, and its rebase is the whole read an overflow asks for. A rebase in flight
+    ///   may have read before the loss, so the burst it restarts reads the whole subtree.
     /// - **`Active(_)`, any other** — its walk in flight disarmed, the burst is finished
     ///   ([`Engine::finish_burst_to_idle`], whose sweep may release a draining ancestor) and a Seed
     ///   started over it: what the burst was told and owes is discarded, and the Seed's whole read
@@ -879,29 +880,28 @@ impl Engine {
         // The in-scope Profiles, taken before any mutation: the reseed below moves Profiles through
         // Idle and back into a Seed, and a fresh `iter()` mid-loop would see them half moved.
         //
-        // A draining burst is kept, not reseeded: it has concluded, and a Seed over it would discard
-        // the fire it holds back until its covered descendants settle. Its closing read is coming,
-        // and is owed the whole subtree. The two sets part here, not by a phase guard in the loop:
-        // a prior iteration's `finish_burst_to_idle` sweep can release a draining ancestor to
-        // `Batching`, on a timer already due, before the loop reaches it, and the loop would then
-        // reseed it over the read that timer takes.
-        let draining: SmallVec<[ProfileId; 2]> = self
+        // A burst past its conclusion is kept, not reseeded: a Seed over it would discard the fire
+        // a draining burst holds back, or a run in flight. The two sets part here, not by a phase
+        // guard in the loop: a prior iteration's `finish_burst_to_idle` sweep can release a draining
+        // ancestor to `Batching`, on a timer already due, before the loop reaches it, and the loop
+        // would then reseed it over the read that timer takes.
+        let concluded: SmallVec<[ProfileId; 2]> = self
             .profiles
             .iter()
-            .filter(|(_, p)| in_scope(p.resource()) && p.state().is_draining())
+            .filter(|(_, p)| in_scope(p.resource()) && p.state().has_concluded())
             .map(|(pid, _)| pid)
             .collect();
         let profiles_to_reseed: SmallVec<[ProfileId; 8]> = self
             .profiles
             .iter()
-            .filter(|(_, p)| in_scope(p.resource()) && !p.state().is_draining())
+            .filter(|(_, p)| in_scope(p.resource()) && !p.state().has_concluded())
             .map(|(pid, _)| pid)
             .collect();
 
         for r in bound {
             reask_watch(&mut self.tree, r, out);
         }
-        for pid in draining {
+        for pid in concluded {
             self.owe_whole_subtree(pid);
         }
         for pid in profiles_to_reseed {
@@ -938,18 +938,18 @@ impl Engine {
                     //  rely on.
                     //
                     // The disarm MUST precede finish_burst_to_idle: that helper swaps the Profile
-                    // to Idle and destructures the prior burst, so an armed Verifying/Rebasing slot
-                    // would reach drop *there* and trip ProbeSlot's tripwire — before
+                    // to Idle and destructures the prior burst, so an armed Verifying slot would
+                    // reach drop *there* and trip ProbeSlot's tripwire — before
                     // finish_burst_to_idle's own deferred reap_profile, whose cancel_owner_probe
                     // would by then see an already-Idle Profile (too late). This pre-finish disarm
                     // is the only consume that reaches the slot in time; it is not redundant with
                     // reap_profile's own.
                     //
-                    // A Seed in `Batching` (or any burst in Batching/Draining/Awaiting) holds no
-                    // probe slot — the slot lives on the Verifying/Rebasing phase variant. Both
-                    // take_owner_probe and cancel_owner_probe are idempotent no-ops there, so the
-                    // disarm above is harmless on a slot-less burst and the only states it does real
-                    // work on are exactly the slot-bearing ones the tripwire argument covers.
+                    // A burst in `Batching` holds no probe slot — the slot lives on the Verifying
+                    // phase variant. Both take_owner_probe and cancel_owner_probe are idempotent
+                    // no-ops there, so the disarm above is harmless on a slot-less burst and the
+                    // only state it does real work on is the slot-bearing one the tripwire argument
+                    // covers.
                     //
                     // `will_reap` is read off the matched `finish` (BurstFinish is Copy) before any
                     // &mut self call, so NLL ends the &Profile borrow here — the shape

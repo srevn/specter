@@ -442,11 +442,21 @@ impl Engine {
         }
     }
 
-    /// The burst may no longer stand on its view: every later closing read of it reads the whole
-    /// subtree ([`Owed::Whole`]). Field write only — the caller decides when that read is taken.
+    /// The burst may no longer stand on what it read: before its fire every later closing read of
+    /// it reads the whole subtree ([`Owed::Whole`]); past it, the burst it restarts does where its
+    /// rebase is in flight, a walk that may have read before the loss. A run awaited owes nothing
+    /// more: its rebase, sent at its end, reads the whole subtree. Field write only — the caller
+    /// decides when that read is taken.
     pub(crate) fn owe_whole_subtree(&mut self, profile_id: ProfileId) {
-        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
+        let Some(p) = self.profiles.get_mut(profile_id) else {
+            return;
+        };
+        if let Some(pre) = p.pre_fire_burst_mut() {
             pre.owed = Owed::Whole;
+        } else if let Some(post) = p.post_fire_burst_mut()
+            && matches!(post.phase, PostFirePhase::Rebasing(_))
+        {
+            post.residual.owed = Owed::Whole;
         }
     }
 

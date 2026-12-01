@@ -482,8 +482,8 @@ fn an_overflow_inside_the_exits_read() {
         "
         4 idle
         2004 #1 held {trig=1} diff c:[trig]
-        5009 #2 held {out=1 trig=1} diff c:[out]
-        5311 idle
+        5008 #2 held {out=1 trig=1} diff c:[out]
+        5310 idle
         end: idle; view = disk; reference = disk
         ",
     );

@@ -302,8 +302,7 @@ fn an_overflow_while_the_command_runs() {
         "
         4 idle
         2004 #1 held {trig=1} diff c:[trig]
-        3508 #2 held {out=1 trig=1} diff c:[out,trig]
-        3810 idle
+        4006 idle
         end: idle; view = disk; reference = disk
         ",
     );
