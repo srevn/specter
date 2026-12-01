@@ -1650,6 +1650,7 @@ pub(crate) enum WireBurstHelper {
     StartSeedBurst,
     StartStandardBurst,
     Note,
+    ReseedBurst,
     TransitionToBatching,
     TransitionToVerifying,
     TransitionToDraining,
@@ -1663,6 +1664,7 @@ impl From<BurstHelper> for WireBurstHelper {
             BurstHelper::StartSeedBurst => Self::StartSeedBurst,
             BurstHelper::StartStandardBurst => Self::StartStandardBurst,
             BurstHelper::Note => Self::Note,
+            BurstHelper::ReseedBurst => Self::ReseedBurst,
             BurstHelper::TransitionToBatching => Self::TransitionToBatching,
             BurstHelper::TransitionToVerifying => Self::TransitionToVerifying,
             BurstHelper::TransitionToDraining => Self::TransitionToDraining,
@@ -1674,10 +1676,11 @@ impl From<BurstHelper> for WireBurstHelper {
 
 impl WireBurstHelper {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::StartSeedBurst,
         Self::StartStandardBurst,
         Self::Note,
+        Self::ReseedBurst,
         Self::TransitionToBatching,
         Self::TransitionToVerifying,
         Self::TransitionToDraining,
@@ -1690,6 +1693,7 @@ impl WireBurstHelper {
             Self::StartSeedBurst => "start_seed_burst",
             Self::StartStandardBurst => "start_standard_burst",
             Self::Note => "note",
+            Self::ReseedBurst => "reseed_burst",
             Self::TransitionToBatching => "transition_to_batching",
             Self::TransitionToVerifying => "transition_to_verifying",
             Self::TransitionToDraining => "transition_to_draining",
@@ -1707,11 +1711,12 @@ const _: () = {
             WireBurstHelper::StartSeedBurst => WireBurstHelper::ALL[0],
             WireBurstHelper::StartStandardBurst => WireBurstHelper::ALL[1],
             WireBurstHelper::Note => WireBurstHelper::ALL[2],
-            WireBurstHelper::TransitionToBatching => WireBurstHelper::ALL[3],
-            WireBurstHelper::TransitionToVerifying => WireBurstHelper::ALL[4],
-            WireBurstHelper::TransitionToDraining => WireBurstHelper::ALL[5],
-            WireBurstHelper::TransitionToAwaiting => WireBurstHelper::ALL[6],
-            WireBurstHelper::TransitionToRebasing => WireBurstHelper::ALL[7],
+            WireBurstHelper::ReseedBurst => WireBurstHelper::ALL[3],
+            WireBurstHelper::TransitionToBatching => WireBurstHelper::ALL[4],
+            WireBurstHelper::TransitionToVerifying => WireBurstHelper::ALL[5],
+            WireBurstHelper::TransitionToDraining => WireBurstHelper::ALL[6],
+            WireBurstHelper::TransitionToAwaiting => WireBurstHelper::ALL[7],
+            WireBurstHelper::TransitionToRebasing => WireBurstHelper::ALL[8],
         }
     }
     const _: fn(WireBurstHelper) -> WireBurstHelper = all_complete;

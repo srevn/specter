@@ -622,12 +622,12 @@ impl Engine {
     /// 1. **Probe disarm.** [`Engine::cancel_owner_probe`] emits a `ProbeOp::Cancel` and disarms
     ///    the owner's slot for any in-flight probe (a Pending Profile's descent probe; an Active
     ///    burst never reaches this entry with an armed slot — every path that drives a deferred reap
-    ///    from Active disarms first: response dispatch via `take_owner_probe`, or the overflow-reseed
-    ///    reap branch via `cancel_owner_probe`, both *before* `finish_burst_to_idle`). Must precede
-    ///    (2) because [`Engine::release_descent_prefix_claim`]'s `transition_state(Idle)` *drops*
-    ///    the prior `Pending(DescentState)`: an armed descent slot reaching that discard trips
-    ///    `ProbeSlot`'s Drop tripwire (the cancel-first contract, now structurally enforced; see
-    ///    the helper's rustdoc).
+    ///    from Active disarms first, *before* `finish_burst_to_idle`: response dispatch via
+    ///    `take_owner_probe`, an anchor's loss via `cancel_owner_probe`). Must precede (2) because
+    ///    [`Engine::release_descent_prefix_claim`]'s `transition_state(Idle)` *drops* the prior
+    ///    `Pending(DescentState)`: an armed descent slot reaching that discard trips `ProbeSlot`'s
+    ///    Drop tripwire (the cancel-first contract, now structurally enforced; see the helper's
+    ///    rustdoc).
     ///
     /// 2. **Release quartet** — `release_descent_prefix_claim`, `release_descendant_claim`,
     ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
@@ -697,10 +697,10 @@ impl Engine {
         // Consume any in-flight probe BEFORE the descent-prefix helper transitions the Profile to
         // Idle. Idempotent: emits Cancel iff a probe was in flight (Pending with a descent probe in
         // flight for this call path; an Active burst never reaches `reap_profile`'s entry armed —
-        // `finish_burst_to_idle` runs `reap_profile` only after the slot was consumed, either by
-        // the burst response or by the overflow-reseed reap branch). Mirrors `refused`'s
-        // descent-purge pattern. A missed disarm is not silently tolerated: the armed slot would
-        // reach `release_descent_prefix_claim`'s state discard (or `profiles.detach`) and trip
+        // `finish_burst_to_idle` runs `reap_profile` only after the slot was consumed, by the burst
+        // response or by an anchor's loss). Mirrors `refused`'s descent-purge pattern. A missed
+        // disarm is not silently tolerated: the armed slot would reach
+        // `release_descent_prefix_claim`'s state discard (or `profiles.detach`) and trip
         // `ProbeSlot`'s Drop tripwire in every build — the discard *is* the enforcement.
         self.cancel_owner_probe(profile_id, out);
 

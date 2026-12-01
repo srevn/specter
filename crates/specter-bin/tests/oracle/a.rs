@@ -420,8 +420,8 @@ fn an_overflow_inside_the_window_then_an_append() {
         .pins(
             "
             4 idle
-            1502 #1 held {f=1} diff c:[f]
-            1804 idle
+            2802 #1 held {f=2} diff c:[f]
+            3104 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -481,8 +481,8 @@ fn an_overflow_after_the_closing_read_read_losing_nothing() {
         .pins(
             "
             4 idle
-            3506 #1 held {f=2} diff c:[f]
-            3808 idle
+            2504 #1 held {f=2} diff c:[f]
+            2806 idle
             end: idle; view = disk; reference = disk
             ",
         );

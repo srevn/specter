@@ -822,24 +822,21 @@ impl Engine {
     /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
     /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
     /// takes its route ([`Self::on_watch_response`]). No Profile in scope stands on what it read
-    /// before the loss: a burst past its conclusion is kept and owes the whole subtree
-    /// ([`Engine::owe_whole_subtree`]), and every other is reseeded, its whole read compared with
-    /// its baseline.
+    /// before the loss, and every burst in flight is kept.
     ///
     /// # Per-Profile dispatch
     ///
+    /// - **`Active(_)`, past its conclusion** ([`ProfileState::has_concluded`]) — it keeps its place
+    ///   and owes the whole subtree ([`Engine::owe_whole_subtree`]). A draining burst holds its fire
+    ///   back until its covered descendants settle, and the closing read its release takes reads
+    ///   the whole subtree. A run in flight is the run's to end: an overflow is stepped after the
+    ///   notes it stands for, so one stepped while the command runs lost only what the run takes,
+    ///   and its rebase is the whole read an overflow asks for. A rebase in flight may have read
+    ///   before the loss, so the burst it restarts reads the whole subtree.
+    /// - **`Active(_)`, still proving its quiet** — reseeded in place ([`Engine::reseed_burst`]):
+    ///   it reads the whole subtree at once, over a walk in flight that may have read before the
+    ///   loss, and its window and its deadline stand, so its settle is waited out whole.
     /// - **`Idle`** — [`Engine::start_seed_burst`], whose read at its birth is the whole subtree.
-    /// - **`Active(_)`, past its conclusion** ([`ProfileState::has_concluded`]) — kept. A draining
-    ///   burst holds its fire back until its covered descendants settle, and the closing read its
-    ///   release takes reads the whole subtree. A run in flight is the run's to end: an overflow is
-    ///   stepped after the notes it stands for, so one stepped while the command runs lost only what
-    ///   the run takes, and its rebase is the whole read an overflow asks for. A rebase in flight
-    ///   may have read before the loss, so the burst it restarts reads the whole subtree.
-    /// - **`Active(_)`, any other** — its walk in flight disarmed, the burst is finished
-    ///   ([`Engine::finish_burst_to_idle`], whose sweep may release a draining ancestor) and a Seed
-    ///   started over it: what the burst was told and owes is discarded, and the Seed's whole read
-    ///   reads the post-overflow tree. `reap_pending` Profiles reaped inside `finish_burst_to_idle`
-    ///   skip the seed (no Profile to seed).
     /// - **`Pending(_)`** — the anchor doesn't yet exist and the Profile holds no baseline to
     ///   drift-test, so there is nothing to re-Seed; instead the descent re-probes via
     ///   [`Engine::on_descent_event`]. A disarmed descent (awaiting an `IN_CREATE` for the next path
@@ -876,93 +873,27 @@ impl Engine {
         // refused one waits for a claim to arrive, a departed one for the commit that still shows
         // its entry.
         let bound: Vec<ResourceId> = self.tree.bound().filter(|&r| in_scope(r)).collect();
-
-        // The in-scope Profiles, taken before any mutation: the reseed below moves Profiles through
-        // Idle and back into a Seed, and a fresh `iter()` mid-loop would see them half moved.
-        //
-        // A burst past its conclusion is kept, not reseeded: a Seed over it would discard the fire
-        // a draining burst holds back, or a run in flight. The two sets part here, not by a phase
-        // guard in the loop: a prior iteration's `finish_burst_to_idle` sweep can release a draining
-        // ancestor to `Batching`, on a timer already due, before the loop reaches it, and the loop
-        // would then reseed it over the read that timer takes.
-        let concluded: SmallVec<[ProfileId; 2]> = self
+        // Each arm below moves its own Profile alone, so the Profiles are taken once, up front.
+        let profiles: SmallVec<[ProfileId; 8]> = self
             .profiles
             .iter()
-            .filter(|(_, p)| in_scope(p.resource()) && p.state().has_concluded())
-            .map(|(pid, _)| pid)
-            .collect();
-        let profiles_to_reseed: SmallVec<[ProfileId; 8]> = self
-            .profiles
-            .iter()
-            .filter(|(_, p)| in_scope(p.resource()) && !p.state().has_concluded())
+            .filter(|(_, p)| in_scope(p.resource()))
             .map(|(pid, _)| pid)
             .collect();
 
         for r in bound {
             reask_watch(&mut self.tree, r, out);
         }
-        for pid in concluded {
-            self.owe_whole_subtree(pid);
-        }
-        for pid in profiles_to_reseed {
-            // The Profile may have been reaped between snapshot and this iteration via a prior
-            // iteration's `finish_burst_to_idle` (a `reap_pending` Profile reaps when its burst
-            // transitions to Idle). Stale id ⇒ skip.
+        for pid in profiles {
             let Some(p) = self.profiles.get(pid) else {
                 continue;
             };
             match p.state() {
-                ProfileState::Idle => {
-                    self.start_seed_burst(pid, None, now, out);
+                ProfileState::Active(..) if p.state().has_concluded() => {
+                    self.owe_whole_subtree(pid);
                 }
-                ProfileState::Active(_, finish) => {
-                    // Overflow on an Active burst is reseed-XOR-reap, not a pure teardown. The
-                    // in-flight probe's wire `Cancel` is a syscall-skip optimization only —
-                    // `on_profile_probe_response`'s staleness gate is the sole correctness authority
-                    // for a late response; the `Cancel` merely spares a not-yet-dequeued worker a
-                    // wasted recursive walk. Whether it is needed turns on whether a superseding
-                    // `submit` follows in THIS step:
-                    //
-                    //  reseed (will_reap == false): finish_burst_to_idle returns the Profile to Idle,
-                    //  then start_seed_burst emits a fresh Probe{P,C2}. The sensor's per-owner
-                    //  expectation map is a last-writer-wins upsert keyed by owner, so submit(P,C2)
-                    //  alone supersedes C1: a not-yet-dequeued C1 worker self-skips on expected[P]
-                    //  != C1. A wire Cancel{P} here would be strictly redundant AND the only
-                    //  same-owner Cancel+Probe pair the engine can emit — so disarm the engine slot
-                    //  only (take_owner_probe, no wire op), exactly as the response path does.
-                    //
-                    //  reap (will_reap == true): finish_burst_to_idle reaps the Profile and
-                    //  start_seed_burst then no-ops (require_idle finds it detached). No superseding
-                    //  submit follows, so the worker would run a full doomed walk — emit the wire
-                    //  Cancel via cancel_owner_probe, the same syscall-skip the pure-teardown sites
-                    //  rely on.
-                    //
-                    // The disarm MUST precede finish_burst_to_idle: that helper swaps the Profile
-                    // to Idle and destructures the prior burst, so an armed Verifying slot would
-                    // reach drop *there* and trip ProbeSlot's tripwire — before
-                    // finish_burst_to_idle's own deferred reap_profile, whose cancel_owner_probe
-                    // would by then see an already-Idle Profile (too late). This pre-finish disarm
-                    // is the only consume that reaches the slot in time; it is not redundant with
-                    // reap_profile's own.
-                    //
-                    // A burst in `Batching` holds no probe slot — the slot lives on the Verifying
-                    // phase variant. Both take_owner_probe and cancel_owner_probe are idempotent
-                    // no-ops there, so the disarm above is harmless on a slot-less burst and the
-                    // only state it does real work on is the slot-bearing one the tripwire argument
-                    // covers.
-                    //
-                    // `will_reap` is read off the matched `finish` (BurstFinish is Copy) before any
-                    // &mut self call, so NLL ends the &Profile borrow here — the shape
-                    // handle_gate_deadline already compiles.
-                    let will_reap = matches!(finish, BurstFinish::Reap { .. });
-                    if will_reap {
-                        self.cancel_owner_probe(pid, out);
-                    } else {
-                        let _ = self.take_owner_probe(pid);
-                    }
-                    self.finish_burst_to_idle(pid, out);
-                    self.start_seed_burst(pid, None, now, out);
-                }
+                ProfileState::Active(..) => self.reseed_burst(pid, now, out),
+                ProfileState::Idle => self.start_seed_burst(pid, None, now, out),
                 ProfileState::Pending(_) => {
                     // No baseline to drift-test — re-probe the descent prefix instead, so an
                     // IN_CREATE lost to the unreliable window can't wedge the descent (a disarmed

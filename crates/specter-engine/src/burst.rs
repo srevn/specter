@@ -460,6 +460,30 @@ impl Engine {
         }
     }
 
+    /// The burst, still proving its quiet, may no longer stand on what it read: it owes the whole
+    /// subtree and reads it at once, as a Seed reads at its birth ([`Self::start_seed_burst`]). A
+    /// walk in flight may have read before the loss, so its slot is disarmed and what it covered is
+    /// told again; no wire `Cancel` goes, for the read sent here supersedes it at the prober, which
+    /// holds one expectation per owner. What the burst was told, its window and its deadline stand:
+    /// a loss hides what changed, never when the burst was last asked for quiet. Its surprises count
+    /// from here, for what a loss hid is no motion outside the mask.
+    pub(crate) fn reseed_burst(
+        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+    ) {
+        if !self.require_active_pre_fire(profile_id, BurstHelper::ReseedBurst, out) {
+            return;
+        }
+        let _ = self.take_owner_probe(profile_id);
+        if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
+            if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
+                pre.named.union(std::mem::take(covers));
+            }
+            pre.owed = Owed::Whole;
+            pre.surprised = 0;
+        }
+        self.transition_to_verifying(profile_id, Reach::Close, now, out);
+    }
+
     /// The burst concluded by `reason`, and ends: what its closing read proved, it owes no more
     /// ([`specter_core::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
     /// burst, either of which carries what is left.
@@ -764,13 +788,11 @@ impl Engine {
         //    take_owner_probe; nothing between that disarm and the call re-arms.
         //  - Awaiting-phase callers (on_effect_complete reap, handle_gate_deadline zombie) are
         //    guarded to Active(PostFire(Awaiting)) — Awaiting holds no slot.
-        //  - Pure-teardown callers (finalize_anchor_lost, detach_sub_inner's last-Sub Active arm,
-        //    on_sensor_overflow's Active arm) disarm first: cancel_owner_probe on teardown /
-        //    overflow-reap paths, take_owner_probe on the overflow-reseed path. Named at this
-        //    boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires frames
-        //    downstream and is structurally bypassed by every test that pre-consumes the slot. The
-        //    tripwire stays the release fail-stop; this makes the omission fail in unit tests on
-        //    the dev (kqueue) platform too. Deliberately the strong form: pending_probe_for also
+        //  - The anchor's loss (finalize_anchor_lost) disarms first, by cancel_owner_probe. Named
+        //    at this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
+        //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
+        //    The tripwire stays the release fail-stop; this makes the omission fail in unit tests
+        //    on the dev (kqueue) platform too. Deliberately the strong form: pending_probe_for also
         //    covers a Pending Profile's descent slot, so this additionally forbids reaching here
         //    mid-descent armed — vacuous in v1 (no caller does) but free extra defense at the same
         //    boundary; narrowing to Active-only would add a phase branch for an unreachable case.
@@ -779,9 +801,8 @@ impl Engine {
         debug_assert!(
             self.pending_probe_for(profile_id).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
-             must consume it first (cancel_owner_probe on a teardown or \
-             overflow-reap path; take_owner_probe on the response or \
-             overflow-reseed path); profile = {profile_id:?}",
+             must consume it first (cancel_owner_probe on an anchor's loss; \
+             take_owner_probe on a response path); profile = {profile_id:?}",
         );
         // Consume the prior burst via `map_state` and read its `BurstFinish` directive out. `intent`
         // is not read here — the Draining sweep below is intent-agnostic.

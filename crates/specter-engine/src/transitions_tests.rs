@@ -2115,44 +2115,59 @@ fn sensor_overflow_global_idle_reseeds_to_active_seed() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
+/// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and its
+/// deadline standing, owes the whole subtree and reads it at once, and its surprises count from the
+/// overflow — what the loss hid is no motion outside the mask.
 #[test]
-fn sensor_overflow_active_standard_transitions_to_active_seed() {
-    // Active(Standard) Profile: an overflow `finish_burst_to_idle` + `start_seed_burst` round-trip
-    // transitions the burst to `Active(Seed)`. What the Standard burst was told and owes is discarded
-    // — the Seed owes the whole subtree and re-baselines.
+fn sensor_overflow_reseeds_a_settling_burst_in_place() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-    // Now in Active(Standard) Batching.
-    let burst = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
-        s => panic!("expected Active(Standard) after FsEvent; got {s:?}"),
-    };
-    assert_eq!(burst.intent, BurstIntent::Standard);
-    assert!(matches!(burst.phase, PreFirePhase::Batching { .. }));
+    // Its closing read shows an entry no event announced: a surprise reopens the window.
+    let at = now + SETTLE;
+    crate::testkit::drain_due(&mut e, at);
+    let correlation = e.pending_probe_for(pid).expect("the window's close sends its closing read");
+    e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation,
+            outcome: proven(dir_tree_snap(vec![("x", EntryKind::File, 7)])),
+        }),
+        at,
+    );
+    let before = e
+        .profiles
+        .get(pid)
+        .and_then(specter_core::Profile::pre_fire_burst)
+        .expect("still settling");
+    assert_eq!(before.surprised, 1, "fixture: a surprise reopened the window");
+    let (opened, deadline) = (before.opened, before.deadline);
 
-    let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now);
+    let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
 
-    let burst = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
-        s => panic!("expected Active(Seed) after overflow; got {s:?}"),
-    };
-    assert_eq!(
-        burst.intent,
-        BurstIntent::Seed,
-        "overflow abandoned the Standard burst and re-seeded",
-    );
-    assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
+    let pre = e
+        .profiles
+        .get(pid)
+        .and_then(specter_core::Profile::pre_fire_burst)
+        .expect("the burst is kept");
+    assert_eq!((pre.opened, pre.deadline), (opened, deadline), "its window and deadline stand");
+    assert_eq!(pre.surprised, 0, "its surprises count from the overflow");
+    assert!(matches!(pre.owed, Owed::Whole));
     assert!(
-        burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
-        "the Seed is told nothing and owes the whole subtree — the Standard burst's discarded",
+        matches!(
+            pre.phase,
+            PreFirePhase::Verifying {
+                reach: Reach::Close,
+                obligation: ProofObligation::WholeSubtree,
+                ..
+            }
+        ),
+        "it reads the whole subtree at once; got {:?}",
+        pre.phase,
     );
-    assert!(
-        out.diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::SensorOverflow { scope: OverflowScope::Global })),
-    );
+    let ops: Vec<_> = out.probe_ops().iter().filter(|op| op.owner() == pid).collect();
+    assert!(matches!(ops[..], [ProbeOp::Probe { .. }]), "one read and no Cancel; got {ops:?}");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -2244,21 +2259,14 @@ fn sensor_overflow_keeps_a_rebase_in_flight_owing_its_restart_the_whole_subtree(
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// Armed-slot overflow, reap arm: overflow on a *genuinely armed* `Active(PreFire(Verifying))` whose
-/// `BurstFinish` is `Reap` (the last Sub was detached mid-burst). Here `will_reap == true`, so the
-/// arm emits the wire `Cancel` via `cancel_owner_probe` (no superseding submit follows —
-/// `start_seed_burst` no-ops on the detached Profile), then `finish_burst_to_idle` reaps the Profile.
-/// Owner-scoped: exactly one `Cancel`, zero `Probe`; Profile gone.
+/// A zombie's burst — its last Sub detached while its walk is in flight — is reseeded in place as
+/// any burst an overflow meets: its walk replaced by one read and no wire `Cancel`, and its reap
+/// left to the burst's end.
 #[test]
-fn sensor_overflow_armed_verifying_reap_emits_cancel_only() {
+fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
     let (mut e, pid, sid, _root, _) = engine_with_attached_sub();
-    // A Seed reads at its birth: the genuinely-armed Active(Seed, Verifying) reproduction state.
-    assert_seed_verifying(&e);
-    assert!(
-        e.pending_probe_for(pid).is_some(),
-        "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
-    );
-    // Detach the sole Sub mid-burst → BurstFinish flips to Reap.
+    let walk =
+        e.pending_probe_for(pid).expect("fixture: a Seed's walk is in flight from its birth");
     let _ = e.step(Input::DetachSub(sid), Instant::now());
     assert!(
         matches!(
@@ -2270,24 +2278,16 @@ fn sensor_overflow_armed_verifying_reap_emits_cancel_only() {
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-    // (b) Owner-scoped: exactly one Cancel, zero Probe. start_seed_burst no-ops on the now-detached
-    // Profile, so no fresh submit follows — the wire Cancel spares the worker a doomed walk.
-    let owner = pid;
-    let probes = out
-        .probe_ops()
-        .iter()
-        .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Probe { .. }))
-        .count();
-    let cancels = out
-        .probe_ops()
-        .iter()
-        .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Cancel { .. }))
-        .count();
-    assert_eq!(cancels, 1, "reap arm emits exactly one Cancel for the owner");
-    assert_eq!(probes, 0, "reap arm emits NO Probe (Profile detached)");
-
-    // (c) Profile reaped.
-    assert!(e.profiles.get(pid).is_none(), "reap arm tears the Profile down on overflow");
+    let ops: Vec<_> = out.probe_ops().iter().filter(|op| op.owner() == pid).collect();
+    assert!(matches!(ops[..], [ProbeOp::Probe { .. }]), "one read and no Cancel; got {ops:?}");
+    assert!(e.pending_probe_for(pid).is_some_and(|read| read != walk), "the walk is replaced");
+    assert!(
+        matches!(
+            e.profiles.get(pid).map(|p| p.state().burst_finish()),
+            Some(Some(BurstFinish::Reap { .. }))
+        ),
+        "the zombie is kept, to be reaped at its burst's end",
+    );
     let _ = e.cancel_all_in_flight_probes();
 }
 

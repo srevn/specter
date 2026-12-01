@@ -45,6 +45,9 @@ pub enum BurstHelper {
     StartStandardBurst,
     /// `Engine::note` — what an event or a finding said, in a burst.
     Note,
+    /// `Engine::reseed_burst` — an overflow met the burst still proving its quiet: it reads the whole
+    /// subtree at once.
+    ReseedBurst,
     /// `Engine::transition_to_batching` — the burst rests until its next read.
     TransitionToBatching,
     /// `Engine::transition_to_verifying` — Batching/Draining → Verifying.
@@ -138,8 +141,8 @@ pub enum Diagnostic {
     StaleTimer { id: TimerId },
     /// An `EffectComplete` no run awaits: the Profile is not in [`crate::PostFirePhase::Awaiting`],
     /// or the run it awaits did not emit the Effect `correlation` names. Its burst left `Awaiting`
-    /// while the command ran (at a gate deadline, an anchor loss or an overflow's reseed), perhaps
-    /// to fire again since. The engine counts it for nothing.
+    /// while the command ran (the gate gave the run up, or the anchor's watch was refused and the
+    /// Profile parked), perhaps to fire again since. The engine counts it for nothing.
     EffectCompleteOutsideAwaiting {
         sub: SubId,
         profile: ProfileId,
@@ -411,12 +414,11 @@ pub enum Diagnostic {
     /// Emitted **instead of** the generic despite-change diagnostic, at the `BurstDeadline`.
     ChangeOutsideEventMask { profile: ProfileId, intent: BurstIntent, retries: u32 },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
-    /// and the watcher surfaced the loss-of-trust signal. The engine reseeds every in-scope Profile
-    /// against disk but one whose burst has concluded — draining, or past its fire — which it owes
-    /// the whole subtree where the read it stands on may predate the loss. One emission per overflow
-    /// record; it is the engine's only "we missed events" signal, so an operator seeing it should
-    /// tune the load condition (`max_queued_events` saturation, a slow actuator blocking the
-    /// watcher's drain).
+    /// and the watcher surfaced the loss-of-trust signal. Every in-scope Profile reads its subtree
+    /// whole again: a burst in flight is kept and owes it — read at once where the burst is still
+    /// proving its quiet — and a Profile at rest is reseeded. One emission per overflow record; it
+    /// is the engine's only "we missed events" signal, so an operator seeing it should tune the load
+    /// condition (`max_queued_events` saturation, a slow actuator blocking the watcher's drain).
     SensorOverflow { scope: OverflowScope },
     /// A Sub has been registered with the engine and assigned `sub`, on every insert — a declared
     /// Sub's and a minted one's alike.

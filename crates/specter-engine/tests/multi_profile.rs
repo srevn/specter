@@ -8,11 +8,10 @@
 
 use specter_core::testkit::{dir_snap, empty_program, proven};
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstIntent, ClassSet, EffectCompletion, EffectScope, EntryKind,
-    FsEvent, Input, OverflowScope, Owed, PostFirePhase, PreFirePhase, ProbeOp, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ProofObligation,
-    ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan,
-    WatchOp,
+    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EffectScope, EntryKind, FsEvent, Input,
+    OverflowScope, Owed, PostFirePhase, PreFirePhase, ProbeOp, ProbeOutcome, ProbeRequest,
+    ProbeResponse, ProfileId, ProfileState, ProofAuthority, ProofObligation, ResourceId,
+    ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -841,30 +840,21 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     }
 }
 
-/// Fixture for the sensor-overflow × Draining-ancestor scenarios. A recursive parent Profile `A` at
+/// Fixture for the sensor-overflow × Draining-ancestor scenario. A recursive parent Profile `A` at
 /// `/src` is parked in `Draining`, gated by its covered child Profile `D` at `/src/child` which is
 /// mid-Standard-burst (its Verify probe still in flight). `A`'s mask speaks for its whole subtree,
 /// so its closing reads read the chains of what it was told, not the whole subtree, until it owes
 /// that.
 struct DrainingFixture {
     e: Engine,
-    src: ResourceId,
     pid_parent: ProfileId,
     pid_child: ProfileId,
-    sid_parent: SubId,
-    /// The tree the parent's burst read, which its baseline lacks `a.rs` of.
-    parent_tree: Arc<specter_core::DirSnapshot>,
     /// The fixture clock at the point the parent reached `Draining` (after the quiescence confirm);
     /// subsequent steps reuse it so the scenario stays deterministic.
     parked_at: Instant,
 }
 
-/// Build [`DrainingFixture`]. The child Profile is attached *first* so its `ProfileId` takes the
-/// earlier slotmap slot — `Engine::profiles().iter()` (the very iterator the Global overflow snapshot
-/// consumes) then yields the descendant `D` before the ancestor `A`. That descendant-before-ancestor
-/// order is the one that exercises the sweep↔reseed-loop seam: `finish_burst_to_idle(D)`'s Draining
-/// sweep releases `A` *before* a reseed loop would otherwise reach `A`. The order is asserted, not
-/// assumed, so a future slotmap change cannot silently make the fixture order-lucky.
+/// Build [`DrainingFixture`].
 fn draining_parent_gated_by_child() -> DrainingFixture {
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
@@ -876,7 +866,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     let cfg = SubtreeScan::builder().build();
     let now = Instant::now();
 
-    // Child `D` @ /src/child FIRST — earlier slot ⇒ iterates before `A`.
+    // Child `D` @ /src/child.
     let out_c = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "child".into(),
@@ -917,18 +907,6 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     // Drive the parent's Seed, rebased strictly past the child Seed's consumed settle window.
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), child_seed_done);
 
-    // The descendant-before-ancestor premise — asserted, not assumed.
-    let order: Vec<ProfileId> = e.profiles().iter().map(|(id, _)| id).collect();
-    let pos = |target: ProfileId| {
-        order.iter().position(|&id| id == target).expect("profile present in iteration")
-    };
-    assert!(
-        pos(pid_child) < pos(pid_parent),
-        "fixture premise: covered child must iterate before its ancestor \
-         (descendant-before-ancestor is the order that drives the \
-         sweep↔reseed-loop seam)",
-    );
-
     // Child Standard burst from its own anchor `child_dir`; parent Standard burst from its own anchor
     // `src`. The Seed drives pushed the clock past `now`; rebase the Standard timeline past them.
     let t1 = parent_seed_done + Duration::from_millis(10);
@@ -963,27 +941,17 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
         "fixture: child's Verify probe still in flight (gating descendant)",
     );
 
-    DrainingFixture { e, src, pid_parent, pid_child, sid_parent, parent_tree, parked_at }
+    DrainingFixture { e, pid_parent, pid_child, parked_at }
 }
 
 #[test]
 fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtree() {
-    // Overflow-with-Draining-ancestor regression. A Global sensor overflow lands while `A` is
-    // `Draining` and its covered child `D` is mid-burst, with `D` iterating before `A`. The overflow
-    // loop processes `D` first: `finish_burst_to_idle(D)`'s Draining sweep releases `A` to
-    // `Batching`, on a timer already due. Without the snapshot-time Draining exclusion the loop then
-    // reaches `A` (now `Batching`, so an iteration-time phase guard never sees `Draining`), tears
-    // it down, and reseeds it — discarding `A`'s verified-stable `current` and the descendant-driven
-    // reconfirm. The snapshot-time exclusion removes `A` from the loop entirely, so its due timer
-    // takes the single reconfirm read — and the overflow, which put `A`'s view in doubt, owes that
-    // read the whole subtree.
-    let DrainingFixture { mut e, pid_parent, pid_child, parked_at, .. } =
+    // An overflow lands while `A` is `Draining`, held by its covered child `D`, whose closing read
+    // is in flight. `A` keeps its place and owes the whole subtree; `D`, still proving its quiet,
+    // is reseeded in place, reading its whole subtree at once. `D`'s end releases `A` onto a timer
+    // already due, whose reconfirm reads the whole subtree.
+    let DrainingFixture { mut e, pid_parent, pid_child, parked_at } =
         draining_parent_gated_by_child();
-
-    assert!(
-        e.profiles().get(pid_parent).unwrap().current().is_some(),
-        "fixture: Draining ancestor holds a verified-stable `current`",
-    );
     assert!(
         e.profiles()
             .get(pid_parent)
@@ -994,180 +962,47 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
 
-    // The overflow step holds no op for the ancestor — the child's finish released it onto a due
-    // timer — and its pop one, the reconfirm Probe: never a Cancel, never a second same-owner emit.
-    let owner = pid_parent;
     assert!(
-        out.probe_ops().iter().all(|op| op.owner() != owner),
-        "the overflow step emits nothing for the released ancestor",
-    );
-    let reconfirm = step_reconfirm(&mut e, pid_parent, parked_at);
-    let parent_ops: Vec<&ProbeOp> =
-        reconfirm.probe_ops().iter().filter(|op| op.owner() == owner).collect();
-    assert_eq!(
-        parent_ops.len(),
-        1,
-        "exactly one probe op for the Draining ancestor (≤1-per-owner)",
+        out.probe_ops().iter().all(|op| op.owner() != pid_parent),
+        "the overflow step emits nothing for the draining ancestor",
     );
     assert!(
         matches!(
-            parent_ops[0],
+            e.profiles().get(pid_parent).unwrap().state(),
+            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
+                if matches!(pre.phase, PreFirePhase::Draining) && matches!(pre.owed, Owed::Whole),
+        ),
+        "the ancestor keeps its place, owing the whole subtree",
+    );
+    let whole = |op: &&ProbeOp| {
+        matches!(
+            op,
             ProbeOp::Probe {
                 request: ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. }
             }
-        ),
-        "the single ancestor op is the reconfirm Probe, reading the whole subtree",
-    );
-
-    // DISCRIMINATOR. Post-fix `A` stays on the descendant-driven Standard reconfirm the sweep armed.
-    // Pre-fix the reseed loop tears it down and it returns as `Seed`. `intent == Standard` is the
-    // assertion that fails without the snapshot-time exclusion.
+        )
+    };
+    let child_ops: Vec<&ProbeOp> =
+        out.probe_ops().iter().filter(|op| op.owner() == pid_child).collect();
     assert!(
-        matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
-                if matches!(pre.phase, PreFirePhase::Verifying { .. })
-                    && pre.intent == BurstIntent::Standard,
-        ),
-        "Draining ancestor reconfirms as Standard — NOT reseeded to Seed",
+        matches!(child_ops[..], [op] if whole(&op)),
+        "the child is reseeded in place, reading its whole subtree at once; got {child_ops:?}",
     );
 
-    // The verified-stable snapshot survived: a reseed would have routed `A` through
-    // `finish_burst_to_idle`, discarding it.
+    // The child's read shows its tree as it was: it concludes on its baseline and ends, and the sweep
+    // releases the ancestor.
+    let _ = answer_walk(&mut e, pid_child, proven(dir_snap(&[])), parked_at);
+    let reconfirm = step_reconfirm(&mut e, pid_parent, parked_at);
+    let parent_ops: Vec<&ProbeOp> =
+        reconfirm.probe_ops().iter().filter(|op| op.owner() == pid_parent).collect();
+    assert!(
+        matches!(parent_ops[..], [op] if whole(&op)),
+        "the ancestor's reconfirm reads the whole subtree; got {parent_ops:?}",
+    );
     assert!(
         e.profiles().get(pid_parent).unwrap().current().is_some(),
-        "ancestor's verified `current` preserved across overflow",
+        "the ancestor's view is kept across the overflow",
     );
-
-    // Surgical: the in-scope, non-Draining descendant IS still reseeded — the exclusion is
-    // Draining-only, not a blanket overflow skip.
-    assert!(
-        matches!(
-            e.profiles().get(pid_child).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                if pre.intent == BurstIntent::Seed,
-        ),
-        "non-Draining descendant still reseeded (exclusion is Draining-only)",
-    );
-
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-#[test]
-fn resource_overflow_excludes_draining_ancestor_keeps_reconfirm() {
-    // The Resource-scoped arm of the same exclusion. A covered descendant's anchor is always a strict
-    // tree-descendant of its ancestor's anchor, and `OverflowScope::Resource(r)` selects the whole
-    // subtree rooted at `r` — so a Draining ancestor and its gating descendant are *necessarily*
-    // both in scope when `r` is the ancestor's anchor; the descendant cannot be scoped out while
-    // the ancestor is scoped in. This pins the `profiles_in_subtree` snapshot path (distinct from
-    // the Global `profiles().iter()` path) so the exclusion cannot silently regress to a Global-only
-    // filter. The scope-independent properties (≤1-per-owner, `current` preserved, descendant still
-    // reseeded) are proven by the Global test and deliberately not repeated here.
-    let DrainingFixture { mut e, src, pid_parent, parked_at, .. } =
-        draining_parent_gated_by_child();
-
-    e.step(Input::SensorOverflow { scope: OverflowScope::Resource(src) }, parked_at);
-    let _ = step_reconfirm(&mut e, pid_parent, parked_at);
-
-    // The discriminator, reached through the Resource snapshot path: the in-scope Draining ancestor
-    // is excluded from the reseed and stays on the sweep's Standard reconfirm instead of returning
-    // Seed.
-    assert!(
-        matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
-                if matches!(pre.phase, PreFirePhase::Verifying { .. })
-                    && pre.intent == BurstIntent::Standard,
-        ),
-        "in-scope Draining ancestor reconfirms as Standard — NOT reseeded",
-    );
-
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-#[test]
-fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
-    // Reap sub-shape. The Draining ancestor's sole Sub is detached mid-Draining, flipping its
-    // burst-finish directive to a deferred `Reap`. A Global overflow then arrives. Without the
-    // snapshot-time exclusion the reseed loop reaches the ancestor (the sweep already released it
-    // to `Batching`), takes its `will_reap` branch, and `finish_burst_to_idle` honours the directive
-    // — the Profile is reaped *inside the overflow step*, before its descendant-driven reconfirm
-    // could run. With the exclusion the ancestor stays out of the loop: the sweep releases it onto
-    // a timer already due, the `Reap` directive rides through unchanged, and the reap is correctly
-    // deferred to that reconfirm's resolution (the standard Draining-exit contract, covered
-    // elsewhere).
-    let DrainingFixture {
-        mut e, pid_parent, pid_child, sid_parent, parent_tree, parked_at, ..
-    } = draining_parent_gated_by_child();
-
-    // Detach the ancestor's sole Sub mid-Draining → deferred Reap.
-    let _ = e.step(Input::DetachSub(sid_parent), parked_at);
-    assert!(
-        matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::Reap { .. })
-                if matches!(pre.phase, PreFirePhase::Draining),
-        ),
-        "fixture: ancestor is Draining with a deferred Reap directive",
-    );
-    assert!(matches!(
-        e.profiles().get(pid_parent).unwrap().state().burst_finish(),
-        Some(BurstFinish::Reap { .. }),
-    ));
-
-    let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
-
-    // DISCRIMINATOR. Post-fix the ancestor is NOT reaped inside the overflow step — it survives as
-    // the sweep's reconfirm with the Reap directive intact. Pre-fix the loop's `will_reap` branch
-    // reaps it here, so the Profile would already be gone.
-    assert!(
-        e.profiles().get(pid_parent).is_some(),
-        "Draining+Reap ancestor NOT reaped inside the overflow step",
-    );
-    let reconfirm_step = step_reconfirm(&mut e, pid_parent, parked_at);
-    assert!(
-        matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::Reap { .. })
-                if matches!(pre.phase, PreFirePhase::Verifying { .. })
-                    && pre.intent == BurstIntent::Standard,
-        ),
-        "ancestor reconfirms as Standard with the Reap directive preserved",
-    );
-
-    let owner = pid_parent;
-    assert!(
-        out.probe_ops().iter().all(|op| op.owner() != owner),
-        "the overflow step emits nothing for the released ancestor (no reap Cancel)",
-    );
-    let parent_ops: Vec<&ProbeOp> =
-        reconfirm_step.probe_ops().iter().filter(|op| op.owner() == owner).collect();
-    assert_eq!(parent_ops.len(), 1, "one probe op for the ancestor");
-    assert!(
-        matches!(parent_ops[0], ProbeOp::Probe { .. }),
-        "the single ancestor op is the reconfirm Probe (not a reap Cancel)",
-    );
-
-    // The deferred reap completes on the reconfirm's resolution: the child reseed left it non-gating
-    // (Seed), so the reconfirm, reading the tree the burst read, settles and `finish_burst_to_idle`
-    // honours `Reap`.
-    let reconfirm = e.pending_probe_for(pid_parent).expect("ancestor reconfirm probe in flight");
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_parent,
-            correlation: reconfirm,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: parent_tree,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        parked_at,
-    );
-    assert!(
-        e.profiles().get(pid_parent).is_none(),
-        "deferred Reap honoured once the reconfirm resolved — ancestor reaped",
-    );
-    let _ = e.profiles().get(pid_child); // child untouched by the reap
 
     let _ = e.cancel_all_in_flight_probes();
 }
