@@ -138,7 +138,9 @@ mod tests {
     use super::{project_wall, show};
     use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction};
     use crate::ipc::wire::{WireAbsorbMode, WireAbsorbWindow};
-    use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state, mint};
+    use crate::testkit::{
+        EngineGuard, config_from_watches, engine_with, fresh_state, mint, woken_over_its_baseline,
+    };
     use compact_str::CompactString;
     use specter_config::Config;
     use specter_core::Input;
@@ -182,6 +184,21 @@ mod tests {
             }
             other => panic!("expected Active, got {other:?}"),
         }
+    }
+
+    /// A burst a change woke that settled on the baseline is counted suppressed on the Sub's line,
+    /// from its Profile's count.
+    #[test]
+    fn show_counts_a_woken_burst_that_ran_nothing_suppressed() {
+        let (engine, config) = woken_over_its_baseline();
+        let guard = EngineGuard::wrap(engine);
+        let r =
+            show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "w", Instant::now());
+        let ShowResponse::Active(d) = r else { panic!("expected Active, got {r:?}") };
+        let WireReaction::Spawn { fire_count, dedup_suppressed_count, .. } = d.reaction else {
+            panic!("a static watch projects Spawn")
+        };
+        assert_eq!((fire_count, dedup_suppressed_count), (0, 1));
     }
 
     /// A name in the runtime-disabled set returns `Disabled { Runtime }`. The Sub is not in the

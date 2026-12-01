@@ -4,11 +4,12 @@
 pub mod world;
 
 use specter_config::Config;
-use specter_core::testkit::dir_snap;
-use specter_core::{EntryKind, Input, SubId};
+use specter_core::testkit::{dir_snap, proven};
+use specter_core::{ClassSet, EntryKind, FsEvent, Input, SubId};
 use specter_engine::Engine;
-use specter_engine::testkit::{attach_discovery, pre_place_dir, seed_to_idle};
+use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// A fresh daemon's driver state; nothing binds its socket path. Only the crate's own tests build
@@ -71,6 +72,27 @@ impl Drop for EngineGuard {
     fn drop(&mut self) {
         let _ = self.0.cancel_all_in_flight_probes();
     }
+}
+
+/// The watch `w` on `/w`, which a change woke once and whose tree settled as its first read found
+/// it: nothing ran, and its Profile counts the burst suppressed.
+#[must_use]
+pub fn woken_over_its_baseline() -> (Engine, Config) {
+    let config = config_from_watches(&[("w", "/w", true)]);
+    let mut engine = Engine::new();
+    let now = Instant::now();
+    let anchor = pre_place_dir(&mut engine, &["w"]);
+    for spec in config.active_watches() {
+        let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
+    }
+    let sub = engine.subs().find_by_name("w").expect("the watch attaches");
+    let profile = engine.subs().get(sub).expect("a live Sub").profile();
+    let tree = dir_snap(&[]);
+    let seeded = seed_to_idle(&mut engine, profile, &tree, now);
+    let woken = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+    let _ = engine.step(woken, seeded);
+    let _ = conclude_with(&mut engine, profile, || proven(Arc::clone(&tree)), seeded);
+    (engine, config)
 }
 
 /// Mint a Sub per match the way the daemon does.

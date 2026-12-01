@@ -111,7 +111,9 @@ mod tests {
     use super::list;
     use crate::ipc::protocol::{DisabledSource, WireId};
     use crate::ipc::wire::WireReactionKind;
-    use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state, mint};
+    use crate::testkit::{
+        EngineGuard, config_from_watches, engine_with, fresh_state, mint, woken_over_its_baseline,
+    };
     use compact_str::CompactString;
     use specter_config::Config;
     use specter_engine::Engine;
@@ -195,6 +197,17 @@ mod tests {
             vec!["alpha_attached", "middle_runtime", "zebra_toml"],
             "alphabetic regardless of source order",
         );
+    }
+
+    /// A burst a change woke that settled on the baseline is counted suppressed on the Sub's row,
+    /// from its Profile's count.
+    #[test]
+    fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
+        let (engine, config) = woken_over_its_baseline();
+        let guard = EngineGuard::wrap(engine);
+        let resp = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let row = &resp.rows[0];
+        assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
     }
 
     /// Attached row carries every engine-derived field: state, sub id, profile id, fire counters
