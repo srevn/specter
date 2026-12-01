@@ -3,10 +3,10 @@
 use crate::Engine;
 use smallvec::SmallVec;
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstHelper, BurstIntent, CeilingState, ContribKey, Deadline,
-    Diagnostic, DirSnapshot, Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation,
-    Reach, ReapTrigger, Reopened, ResourceId, Run, StepOutput, TimerId, TimerKind, Tree, Unsettled,
+    ActiveBurst, BurstFinish, BurstHelper, BurstIntent, ContribKey, Deadline, Diagnostic,
+    DirSnapshot, Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger,
+    Reopened, ResourceId, Run, StepOutput, TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -56,15 +56,7 @@ impl Engine {
     }
 
     /// Precondition gate for the Active(PostFire(_)) burst helpers. Mirrors
-    /// [`Self::require_active_pre_fire`] on the post-fire side of the type split.
-    ///
-    /// Gates `arm_rebase_loop_ceiling` (from `Awaiting`), `reach_rebase_loop_ceiling` (from
-    /// `Awaiting` / `Settling` / `Rebasing` — via `handle_rebase_ceiling` and
-    /// `handle_gate_deadline`'s non-zombie arm), `transition_to_settling` (entered from `Rebasing`
-    /// by `dispatch_rebase_unread`, a rebase that could not read), `transition_to_rebasing` (entered
-    /// from `Awaiting` via `on_effect_complete::LastReached` natural or `handle_gate_deadline`'s
-    /// non-zombie skip forced, or from `Settling` via `handle_post_fire_settle_expired` /
-    /// `handle_rebase_ceiling`'s drive-now arm), and `absorb_event_into_fire_tail`. Callers further
+    /// [`Self::require_active_pre_fire`] on the post-fire side of the type split. Callers further
     /// narrow to a specific `PostFirePhase` before invoking, but the gate stops at the variant level
     /// — narrower phase-level preconditions would duplicate the caller-side check without surfacing
     /// additional routing breaches (a phase-level mismatch within PostFire is caught by the helper's
@@ -622,109 +614,11 @@ impl Engine {
         // `map_state`'s `Option<()>` is dropped: `None` is a stale id, dead after the entry gate.
     }
 
-    /// Arm the post-fire rebase-loop ceiling at the natural `Awaiting → Rebasing` entry — the rebase
-    /// loop's bound, scheduled once per loop.
-    ///
-    /// Schedules a [`TimerKind::RebaseCeiling`] timer at `now + max_settle` and writes
-    /// `PostFireBurst.ceiling = CeilingState::Armed(timer)` inline — the sole
-    /// [`CeilingState::NotStarted`] → [`CeilingState::Armed`] edge; the [`CeilingState::Armed`] /
-    /// [`CeilingState::NotStarted`] → [`CeilingState::Reached`] writes live on
-    /// [`Self::reach_rebase_loop_ceiling`]. The grep `self\.ceiling = ` lands exactly two production
-    /// writers plus the burst-fresh default in `PostFireBurst::new`.
-    ///
-    /// **Sole caller.** [`Engine::on_effect_complete`]'s `LastReached + ReturnToIdle` arm (the
-    /// natural `Awaiting → Rebasing` entry, `outstanding` just hit zero). Invoked **before** calling
-    /// [`Self::transition_to_rebasing`], so the ceiling is armed at the loop's *start* — its scope
-    /// covers the whole `Rebasing ⇄ Settling` loop, not each read.
-    ///
-    /// `handle_gate_deadline`'s non-zombie arm does NOT call this helper — gate-deadline-recovery
-    /// has already waited 4× max_settle and the [`CeilingState::Reached`] latch guarantees the next
-    /// response commits unconditionally, so no loop bound is needed. It calls
-    /// [`Self::reach_rebase_loop_ceiling`] + [`Self::transition_to_rebasing`] directly (skip
-    /// ceiling + Settling), as pre-fire's `handle_burst_deadline` reaches the deadline and reads at
-    /// once.
-    ///
-    /// **Gate-free by design.** The call site has verified `Active(PostFire(Awaiting))` before
-    /// reaching the helper; the `if let` is the stale-id tolerance, as on [`Self::reach_deadline`].
-    /// The `debug_assert!` pins the arm-once contract: an [`CeilingState::Armed`] /
-    /// [`CeilingState::Reached`] find here is a future caller misroute (the sole caller runs once
-    /// per loop, at the natural entry), not a runtime race.
-    pub(crate) fn arm_rebase_loop_ceiling(&mut self, profile_id: ProfileId, now: Instant) {
-        let Some(max_settle) = self.profiles.get(profile_id).map(Profile::max_settle) else {
-            return;
-        };
-        let timer = self.timers.schedule(now + max_settle, profile_id, TimerKind::RebaseCeiling);
-        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
-        {
-            debug_assert!(
-                matches!(post.ceiling, CeilingState::NotStarted),
-                "arm_rebase_loop_ceiling: ceiling already armed/reached \
-                 (profile = {profile_id:?}, state = {:?})",
-                post.ceiling,
-            );
-            post.ceiling = CeilingState::Armed(timer);
-        }
-    }
-
-    /// Latch the rebase-loop terminal — writes `post.ceiling = CeilingState::Reached`, the post-fire
-    /// twin of [`Self::reach_deadline`]; the single-source [`CeilingState::Armed`] /
-    /// [`CeilingState::NotStarted`] → [`CeilingState::Reached`] writer. Once latched, the rebase in
-    /// flight answers `forced` (`dispatch_rebase_read`, `dispatch_rebase_unread`): it is the loop's
-    /// last, read or not.
-    ///
-    /// One write covers both the natural ceiling-expiry path (the timer reference, already consumed
-    /// by `pop_expired`, is dropped at the same write) and the gate-deadline-recovery path (no
-    /// in-heap ceiling timer was ever armed — the [`CeilingState::NotStarted`] →
-    /// [`CeilingState::Reached`] direct edge).
-    ///
-    /// **Field write only — the phase decision stays with the caller.**
-    /// [`Engine::handle_rebase_ceiling`] re-reads the phase after this call to decide whether to
-    /// drive a Rebasing verify *now* (Settling — no probe in flight) or wait (Rebasing — a probe is
-    /// already in flight and will dispatch with the latched ceiling observed).
-    /// [`Engine::handle_gate_deadline`]'s non-zombie arm always drives `transition_to_rebasing` after
-    /// this call (the Settling path is skipped — we already waited 4× max_settle).
-    ///
-    /// **Gate-free by design.** Same rationale as [`Self::reach_deadline`]: the callers are reached
-    /// only through `is_timer_referenced`, which returns false for `RebaseCeiling` in non-`PostFire`
-    /// phases (and the gate-deadline-recovery caller has its own `Active(PostFire(Awaiting))`
-    /// precondition), so only post-fire phases arrive. The non-post-fire arm silently no-ops.
-    pub(crate) fn reach_rebase_loop_ceiling(&mut self, profile_id: ProfileId) {
-        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
-        {
-            post.ceiling = CeilingState::Reached;
-        }
-    }
-
-    /// The post-fire baseline-capture probe's emission edge — single-purpose: mint correlation, clear
-    /// residual, write phase, emit probe. This helper **never arms the ceiling** (that is
-    /// [`Self::arm_rebase_loop_ceiling`], at the loop's start); it is reached by four paths over
-    /// two prior phases:
-    ///
-    /// - `Awaiting → Rebasing`, **natural / unforced** — [`Engine::on_effect_complete`]'s
-    ///   `LastReached + ReturnToIdle` arm. The command's effects just drained, so go probe-first
-    ///   (no driving FS event — the Cold-Seed mirror). The caller armed the loop ceiling immediately
-    ///   before (`Armed`, not `Reached`), so a response that could not read waits and reads again.
-    /// - `Awaiting → Rebasing`, **gate-deadline / forced** — [`Engine::handle_gate_deadline`]'s
-    ///   non-zombie arm. The actuator hung 4× max_settle; the caller latched
-    ///   [`CeilingState::Reached`] via [`Self::reach_rebase_loop_ceiling`] first, so this response
-    ///   commits in one walk (no loop bound needed).
-    /// - `Settling → Rebasing`, **settle-expiry** — [`Engine::handle_post_fire_settle_expired`],
-    ///   the next read after one that could not read (ceiling still `Armed`).
-    /// - `Settling → Rebasing`, **ceiling-driven** — [`Engine::handle_rebase_ceiling`]'s drive-now
-    ///   arm (the ceiling just latched `Reached`; this response is the loop's last).
-    ///
-    /// The shared `Awaiting → Rebasing` edge is taken **unforced** by the natural completion and
-    /// **forced** by the gate-deadline recovery — same edge, different `CeilingState`; the `forced`
-    /// bit is read off the ceiling at the response, not threaded through this helper.
-    ///
-    /// **Probe slot.** A fresh correlation is minted and the `Rebasing` phase is written already
-    /// armed with it, in one move — the slot *is* the phase. I5 holds by representability: the prior
-    /// phase is `Settling` or `Awaiting`, neither of which holds a probe slot (`Settling`'s
-    /// correlation token is its `settle_timer`; `Awaiting`'s is its `gate_deadline`). The probe the
-    /// loop's previous Rebasing entry emitted was disarmed at its response's
-    /// `on_profile_probe_response`, before the loop-back routed through `transition_to_settling`.
-    /// `emit_owner_probe` resolves the target (the anchor — the post-fire side carries no probe
-    /// target on its variant) and reads the correlation back off the slot.
+    /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion or where the gate gave
+    /// it up, and its one read is sent. A fresh correlation is minted and the `Rebasing` phase is
+    /// written armed with it, in one move: the slot *is* the phase, so I5 holds by representability
+    /// (`Awaiting` holds no slot). [`Self::emit_owner_probe`] targets the anchor and reads the
+    /// correlation back off the slot.
     ///
     /// **`prior` is shipped but not skip-trusted.** The probe ships `Profile.current` as `prior`,
     /// but its obligation is `WholeSubtree` (the command just mutated the tree — no trustworthy
@@ -733,20 +627,14 @@ impl Engine {
     /// the price of soundness (an in-place descendant edit need not bump an ancestor mtime, so a
     /// chains/mtime skip would re-clone a stale subtree and certify a false quiet).
     ///
-    /// **Fire-tail residual reset, every entry.** `final_window_residual` (the events
-    /// `absorb_event_into_fire_tail` captured) is cleared at *every* entry. Under `WholeSubtree` it
-    /// is not an obligation source — the walk observes the tree regardless — only the final-window
-    /// restart seed: clearing per entry means a concluding rebase sees only events from the *final*
-    /// probe round-trip and restarts solely for that genuine race, not for every tree-touching
-    /// command. Earlier-round absorbs are not lost; the next `WholeSubtree` read reads them.
+    /// **The residual is emptied here.** What was said while the command ran is the run's, and the
+    /// walk sent here reads it: the burst a rebase restarts is told only what is said after.
     ///
-    /// **Non-Active early return.** Every caller has verified `Active(PostFire)` (phase `Awaiting`
-    /// for the natural completion and the gate-deadline-recovery skip, `Settling` for the
-    /// settle-expiry and ceiling-driven loop advances) before reaching here. Defensively
-    /// early-returning on non-Active matches `transition_to_verifying`'s strict policy and avoids
-    /// the latent bug where a stray call mints a correlation and emits a Probe op while failing to
-    /// write the phase — orphaning the correlation, whose late response would stale-detect against
-    /// an unarmed state.
+    /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
+    /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
+    /// strict policy and avoids the latent bug where a stray call mints a correlation and emits a
+    /// Probe op while failing to write the phase — orphaning the correlation, whose late response
+    /// would stale-detect against an unarmed state.
     pub(crate) fn transition_to_rebasing(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToRebasing, out) {
             return;
@@ -770,100 +658,12 @@ impl Engine {
                  Active(PostFire) after require_active_post_fire proved it"
             );
         };
-        // Reset the fire-tail residual at every Rebasing entry: under `WholeSubtree` it is only the
-        // final-window restart seed, not an obligation source, so clearing here keeps a concluding
-        // rebase from spuriously restarting on every tree-touching command. Earlier-round absorbs
-        // are not lost — the `WholeSubtree` walk observes them regardless.
         post.reset_residual();
         post.phase = PostFirePhase::Rebasing(ProbeSlot::armed(correlation));
 
         // The choke reads the correlation back off the `Rebasing` slot, targets the anchor, and ships
         // the `WholeSubtree` obligation — no accumulator drain.
         self.emit_owner_probe(profile_id, out);
-    }
-
-    /// `Rebasing → Settling`: a rebase that could not read — a walk that could not read a directory
-    /// it had cause to, or one that failed for want of a resource, the ceiling not yet reached —
-    /// waits a `settle` before the next `WholeSubtree` read. The natural rebase entry is probe-first
-    /// (`Awaiting → Rebasing`), so this is the *only* post-fire `Settling` entry — the wait half of
-    /// the bounded `Rebasing ⇄ Settling` loop, not a debounce of the fire's own events.
-    ///
-    /// **Two callers.** `dispatch_rebase_unread` (the walker's refusal) and the post-fire
-    /// [`specter_core::ProbeFailure::Transient`] arm in `dispatch_rebase_failed`. Both run with the
-    /// rebase slot already disarmed at the top of `on_profile_probe_response`. The loop ceiling was
-    /// armed once at the `Awaiting → Rebasing` entry ([`Self::arm_rebase_loop_ceiling`]); no re-arm
-    /// here.
-    ///
-    /// Writes `phase = Settling { settle_timer }`, pins `last_event_time = Some(now)` (the
-    /// unfavorable-response instant), and arms a fresh [`TimerKind::PostFireSettle`] timer. Ceiling
-    /// arming is not this helper's job — it is single-purpose.
-    ///
-    /// **Prior phase carries no probe slot.** `Rebasing`'s slot was disarmed by `take_owner_probe`
-    /// at the `on_profile_probe_response` entry, before `dispatch_rebase_unread` ran, so the phase
-    /// overwrite below drops an *empty* `ProbeSlot` — no linearity tripwire. The `debug_assert!`
-    /// pins the sole accepted prior phase.
-    ///
-    /// **`last_event_time` pinned to `Some(now)`.** It removes the `Instant` monotonicity dependency
-    /// from [`Engine::handle_post_fire_settle_expired`]'s reschedule check. The freshly-scheduled
-    /// `settle_timer` fires at `now + settle`, and the expiry handler sees `expiry_now − now ≥
-    /// settle` (true by construction) and transitions cleanly — independent of any clock skew between
-    /// this call and any prior `last_event_time`.
-    pub(crate) fn transition_to_settling(
-        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
-    ) {
-        if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToSettling, out) {
-            return;
-        }
-        let Some(settle) = self.settle_floor(profile_id) else {
-            return;
-        };
-        let settle_timer =
-            self.timers.schedule(now + settle, profile_id, TimerKind::PostFireSettle);
-
-        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
-        {
-            debug_assert!(
-                matches!(post.phase, PostFirePhase::Rebasing(_)),
-                "transition_to_settling off a non-Rebasing phase \
-                 (profile = {profile_id:?})",
-            );
-            post.phase = PostFirePhase::Settling { settle_timer };
-            post.last_event_time = Some(now);
-        }
-    }
-
-    /// `Settling → Settling` settle-timer re-point. The single-source `PostFireBurst.phase` mutator
-    /// for the settle-expiry reschedule.
-    ///
-    /// When an `FsEvent` was absorbed by [`Self::absorb_event_into_fire_tail`] after the live
-    /// `settle_timer` was scheduled but before it fires, `handle_post_fire_settle_expired` schedules
-    /// a fresh `PostFireSettle` timer at `last_event_time + settle` and routes the resulting
-    /// `TimerId` here. The phase *class* is unchanged — only the timer correlation moves.
-    ///
-    /// **Not `transition_to_settling` minus the schedule.** That helper enters Settling from
-    /// `Rebasing` (the loop-back of a rebase that did not settle) and pins `last_event_time = now`.
-    /// This path is *already* `Settling` and must **not** touch `last_event_time`: pinning it would
-    /// push the very deadline the caller's just-made quiet-window decision is rescheduling toward,
-    /// defeating the check that chose to reschedule.
-    ///
-    /// **Timer math stays with the caller.** `handle_post_fire_settle_expired` owns the `now −
-    /// last_event_time < settle` quiet-window decision and the `TimerHeap::schedule` call; this
-    /// helper owns only the phase write, a pure single-field mutator.
-    ///
-    /// **Gate-free by design.** This helper carries no `require_active_post_fire` precondition: its
-    /// sole caller has already validated `Active(PostFire(Settling))` via `is_timer_referenced` plus
-    /// its own defensive phase check, so the non-post-fire arm is structurally unreachable and a
-    /// routing diagnostic there would be spurious. The `debug_assert!` is the loud dev/CI backstop
-    /// that the contract held.
-    pub(crate) fn reschedule_settling(&mut self, profile_id: ProfileId, settle_timer: TimerId) {
-        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
-        {
-            debug_assert!(
-                matches!(post.phase, PostFirePhase::Settling { .. }),
-                "reschedule_settling off a non-Settling phase (profile = {profile_id:?})",
-            );
-            post.phase = PostFirePhase::Settling { settle_timer };
-        }
     }
 
     /// Active → Idle. The active burst's timers are not explicitly cancelled — lazy invalidation in
@@ -896,10 +696,9 @@ impl Engine {
         // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
         // Every production caller consumes the slot first by structural category — the categories
         // are mutually exclusive and each call site satisfies exactly one:
-        //  - Response-path dispatchers (every dispatch arm reached through `on_probe_response`:
-        //    dispatch_{seed,standard, rebase}_{ok,vanished,failed}, plus the ceiling-forced /
-        //    ceiling-unreadable / walker-contract-violated arms) run only after the typed demux
-        //    disarmed via take_owner_probe; nothing between that disarm and the call re-arms.
+        //  - Response-path dispatchers (every arm reached through `on_probe_response`, the
+        //    walker-contract-violated one included) run only after the typed demux disarmed via
+        //    take_owner_probe; nothing between that disarm and the call re-arms.
         //  - Awaiting-phase callers (on_effect_complete reap, handle_gate_deadline zombie) are
         //    guarded to Active(PostFire(Awaiting)) — Awaiting holds no slot.
         //  - Pure-teardown callers (finalize_anchor_lost, detach_sub_inner's last-Sub Active arm,
@@ -983,27 +782,17 @@ impl Engine {
         }
     }
 
-    /// Absorb a post-fire FsEvent — the self-trigger guard. The post-fire phases (`Awaiting |
-    /// Rebasing | Settling`) must not start a fresh burst: the command the burst just fired writes
+    /// Absorb what was said after the fire — the self-trigger guard. The post-fire phases
+    /// (`Awaiting | Rebasing`) must not start a fresh burst: the command the burst just fired writes
     /// to the watched tree, and every such write would otherwise drive its own burst (the
-    /// self-trigger loop). The event is deferred into `PostFireBurst.final_window_residual` (the
-    /// restart seed) and the absorb timestamp is recorded on `PostFireBurst.last_event_time`.
+    /// self-trigger loop). It is noted into `PostFireBurst.final_window_residual`, which the
+    /// `Rebasing` entry empties: what was said while the command ran is the run's, and the rebase's
+    /// whole read takes it in; what is said once the rebase is sent is told to the burst it restarts.
     ///
-    /// The rebase loop's soundness does **not** depend on the residual set: the rebase probe walks
-    /// `WholeSubtree`, so every absorbed event is re-observed by the next read whether or not it is
-    /// recorded here. The residual survives only as the final-window restart seed (reset at every
-    /// `Rebasing` entry by `transition_to_rebasing`); it is the POSIX content-edit hole's closure
-    /// for the *restart* decision, not the walk.
-    ///
-    /// **`last_event_time` is the settle-debounce deadline source of truth.** The post-fire
-    /// `Settling` window's quiet-check reckons from this field: `handle_post_fire_settle_expired`
-    /// reads it on expiry to decide reschedule (events arrived since the timer was scheduled) vs
-    /// transition to `Rebasing` (quiet for ≥ settle).
-    ///
-    /// What it absorbs is what was said while the command runs — by an event, or by a bind that found
-    /// its entry not as read; its caller narrates which.
+    /// What it absorbs is said by an event, or by a bind that found its entry not as read; its caller
+    /// narrates which.
     pub(crate) fn absorb_event_into_fire_tail(
-        &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, noted: &Noted, out: &mut StepOutput,
     ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::AbsorbEventIntoFireTail, out) {
             return;
@@ -1011,7 +800,6 @@ impl Engine {
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
             post.final_window_residual.note(noted.clone());
-            post.last_event_time = Some(now);
         }
     }
 
@@ -1021,12 +809,11 @@ impl Engine {
     /// [`specter_core::PostFireBurst::into_pre_fire_residual`]); the inverse of
     /// `transition_to_awaiting`'s fire move.
     ///
-    /// **Caller.** The verdict-terminal router (`finish_verdict_terminal`, `Restart` disposition)
-    /// only — reached from `dispatch_rebase_read` where a rebase settles (natural or at its ceiling),
-    /// after `rebase_baseline`, and only once the router has established the residual is non-empty
-    /// and the burst is [`BurstFinish::ReturnToIdle`]. Origin-agnostic — a Seed-origin residual
-    /// restarts too; `into_pre_fire_residual` sets `intent: Standard` because a restarted debounce
-    /// burst *is* Standard by definition.
+    /// **Caller.** The verdict-terminal router (`finish_verdict_terminal`) only — reached once a
+    /// rebase answered, read or not, and only once the router has established the residual is
+    /// non-empty and the burst is [`BurstFinish::ReturnToIdle`]. Origin-agnostic — a Seed-origin
+    /// residual restarts too; `into_pre_fire_residual` sets `intent: Standard` because a restarted
+    /// debounce burst *is* Standard by definition.
     ///
     /// **No refcount edges.** The typed `PostFire → PreFire` move preserves the watched anchor: it
     /// neither installs nor releases a contribution, so the restarted burst keeps the original
@@ -1036,8 +823,8 @@ impl Engine {
     /// **Slot-consumed precondition.** The `map_state` below consumes the post-fire burst (its
     /// closure discards the burst payload); an armed `Rebasing` slot reaching that drop trips
     /// `ProbeSlot`'s linearity tripwire. The sole caller runs only after `on_profile_probe_response`
-    /// disarmed via `take_owner_probe` — the same precondition `finish_burst_to_idle` carries on
-    /// the path this replaces. Debug-asserted at entry.
+    /// disarmed via `take_owner_probe` — the precondition `finish_burst_to_idle` carries too.
+    /// Debug-asserted at entry.
     ///
     /// The restart re-enters `Batching` (not an immediate re-probe), so it is settle-debounced and
     /// burst-deadline-bounded exactly like a fresh `start_standard_burst` — it self-heals at the
@@ -1073,9 +860,8 @@ impl Engine {
         };
         let (max_settle, fold_latched) = (p.max_settle(), p.absorb_window_live(now));
         // The restart is a pre-fire burst birth, so it begins from the drained standing obligation
-        // like the other two constructors — the restarted burst owes it. Parks pair with burst
-        // finishes, so it is empty here in every current sequence; the uniform drain keeps the birth
-        // rule one rule and a future park edge cannot strand evidence.
+        // like the other two constructors, and owes it: a rebase that could not read parks the whole
+        // subtree before it gets here.
         let parked = self
             .profiles
             .get_mut(profile_id)

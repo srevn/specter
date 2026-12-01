@@ -22,7 +22,7 @@ use specter_core::program::SpawnBody;
 use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, proven, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
-    BurstIntent, CeilingState, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
+    BurstIntent, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
     DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
     Named, NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
@@ -701,7 +701,7 @@ fn standard_burst_stable_emits_effect_and_awaits() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
-    // FsEvent at anchor → Standard Settling.
+    // FsEvent at anchor → Standard Batching.
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     // Settle fires.
     while let Some(entry) = e.pop_expired(now + SETTLE) {
@@ -1559,7 +1559,7 @@ fn count_gate_zero_iff_no_carrier_and_anchor_loss_while_idle_balances_nonsteady(
 // ---- TimerExpired dispatch ----
 
 #[test]
-fn timer_expired_settle_in_settling_transitions_to_probing() {
+fn timer_expired_settle_in_batching_transitions_to_probing() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let now = Instant::now();
@@ -3454,8 +3454,7 @@ fn drive_to_standard_verifying(
 /// response.
 ///
 /// The last `EffectComplete::Ok` goes probe-first: `Awaiting → Rebasing` directly, minting the
-/// `WholeSubtree` rebase probe in the same step. There is no first `Settling` window before the first
-/// sample.
+/// `WholeSubtree` rebase probe in the same step.
 fn drive_to_rebasing(
     e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, now: Instant,
 ) -> specter_core::ProbeCorrelation {
@@ -3622,10 +3621,11 @@ fn dispatch_rebase_failed_clears_profile_kind() {
 
 /// (Standard, Transient). FD pressure on a Standard verify re-batches for another window, its
 /// deadline not reached — the anchor watch and baseline retained, the pressure surfaced — then, once
-/// the deadline is reached, finishes to Idle with the anchor watch and baseline **still** retained,
-/// so the anchor's own next event re-bursts without waiting on the parent (a `Denied`-class failure
-/// would instead tear it down). Pins both Standard-route Transient arms in one lifecycle; the
-/// retained baseline is the central regression guard a baseline-less Seed cannot assert.
+/// the deadline is reached, parks what the burst owed a read and finishes to Idle with the anchor
+/// watch and baseline **still** retained, so the anchor's own next event re-bursts without waiting
+/// on the parent (a `Denied`-class failure would instead tear it down). Pins both Standard-route
+/// Transient arms in one lifecycle; the retained baseline is the central regression guard a
+/// baseline-less Seed cannot assert.
 #[test]
 fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -3703,6 +3703,10 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
         1,
         "the terminal retains the anchor watch — recovery is the anchor's own next event",
     );
+    assert!(
+        !e.profiles.get_mut(pid).unwrap().take_standing_obligation().is_empty(),
+        "what the burst owed a read is parked for the next burst",
+    );
 }
 
 /// (Seed, Transient). A cold Seed under FD pressure re-batches with no baseline established, its
@@ -3779,86 +3783,6 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
         e.tree.get(root).unwrap().watch_demand(),
         1,
         "the anchor watch is retained — the anchor's next event re-seeds",
-    );
-}
-
-/// (Rebase, Transient, `!forced`). FD pressure on a rebase loops back through `Rebasing → Settling`,
-/// as a rebase that could not read does, bounded by the already-armed `RebaseCeiling`.
-#[test]
-fn rebase_transient_not_forced_settles() {
-    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    let correlation = drive_to_rebasing(&mut e, pid, root, now);
-
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
-        }),
-        now + SETTLE * 4,
-    );
-
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => assert!(
-            matches!(post.phase, PostFirePhase::Settling { .. }),
-            "Transient !forced settle-spaces the next rebase sample; got {:?}",
-            post.phase,
-        ),
-        other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
-    }
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::ProbeFailed { profile, failure, .. }
-                if *profile == pid && matches!(failure, ProbeFailure::Transient { errno: 24 }),
-        )),
-        "the rebase pressure signal is surfaced; got {:?}",
-        out.diagnostics,
-    );
-}
-
-/// (Rebase, Transient, `forced`). Once the `RebaseCeiling` forces, FD pressure finishes the burst
-/// with the prior baseline frozen in place — never rebased blind, mirroring the
-/// `RebaseCeilingUnreadable` refusal.
-#[test]
-fn rebase_transient_forced_finishes_with_baseline_frozen() {
-    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    let correlation = drive_to_rebasing(&mut e, pid, root, now);
-    let baseline_before = baseline_hash(&e, pid);
-
-    // Latch the ceiling while the rebase probe is in flight (set-only — the in-flight response
-    // carries the terminal as forced=true).
-    let ceiling = rebase_ceiling_timer(&e, pid);
-    e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-        now + SETTLE * 4,
-    );
-
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
-        }),
-        now + SETTLE * 5,
-    );
-
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "forced Transient is the post-fire terminal — the burst finishes",
-    );
-    assert_eq!(
-        baseline_hash(&e, pid),
-        baseline_before,
-        "the terminal never rebases blind — the prior baseline is frozen",
-    );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::ProbeFailed { profile, .. } if *profile == pid,
-        )),
-        "the forced rebase terminal surfaces the pressure signal; got {:?}",
-        out.diagnostics,
     );
 }
 
@@ -4076,371 +4000,7 @@ fn rebasing_without_absorbs_still_probes_whole_subtree() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-// ---------- post-fire Settling debounce & loop-back ----------
-
-/// An `FsEvent` absorbed during the post-fire `Settling` window updates
-/// `PostFireBurst.last_event_time`, and the next `PostFireSettle` expiry reschedules (now −
-/// last_event_time < settle) instead of transitioning to `Rebasing` — the post-fire mirror of a
-/// pre-fire `Settle` pop that re-arms where its window's close moved. A subsequent expiry past the
-/// quiet window then completes the natural Settling → Rebasing advance.
-#[test]
-fn post_fire_settling_reschedules_on_absorbed_event() {
-    // Use a CONTENT-mask Sub so a content change at the anchor's covered descendant reaches the
-    // absorb arm. The anchor itself also accepts events unconditionally (anchor events bypass the
-    // class filter).
-    let mut e = Engine::new();
-    let root = e.tree.ensure_root("anchor", ResourceRole::User);
-    e.tree.set_kind(root, ResourceKind::Dir);
-    let req = SubAttachRequest::for_anchor(
-        "test-sub".into(),
-        SubAttachAnchor::Resource(root),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        DEFAULT_EVENTS,
-    );
-    let attach_out = e.step(Input::AttachSub(req), Instant::now());
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs.get(sid).unwrap().profile();
-
-    let now = Instant::now();
-    let stable_out = drive_to_first_effect(&mut e, pid, root, now);
-    let effect = &stable_out.effects()[0];
-
-    // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first), with the WholeSubtree rebase
-    // probe in flight.
-    let _ = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
-        now + SETTLE * 3,
-    );
-    let rebase_corr = e
-        .pending_probe_for(pid)
-        .expect("rebase probe in flight after EffectComplete drove Awaiting → Rebasing");
-
-    // Answer the first rebase unread (a walker refusal) so the burst enters the Settling wait — the
-    // only post-fire Settling entry. `now_a` is the unread response's instant: `last_event_time`
-    // and the PostFireSettle timer are set here, scheduled at `now_a + SETTLE`.
-    let now_a = now + SETTLE * 3;
-    let unread: std::sync::Arc<std::path::Path> =
-        std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
-    let degraded = dir_tree_snap(vec![("ghost", EntryKind::File, 9)]);
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: degraded,
-                authority: ProofAuthority::certify(BTreeSet::from([unread])),
-            },
-        }),
-        now_a,
-    );
-    let settle_timer_1 = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => panic!("an unread rebase must wait in Settling; got {other:?}"),
-        },
-        other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
-    };
-
-    // Absorb an anchor FsEvent strictly inside the settle window (now_a + 5ms ≪ SETTLE). The absorb
-    // updates last_event_time and notes into final_window_residual.
-    let now_b = now_a + Duration::from_millis(5);
-    let absorb_out = e
-        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now_b);
-    assert!(
-        absorb_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EventAbsorbedByFireTail { resource, .. } if *resource == root,
-        )),
-        "Settling absorb must emit EventAbsorbedByFireTail",
-    );
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => {
-            assert!(
-                matches!(post.phase, PostFirePhase::Settling { .. }),
-                "absorb keeps the burst in Settling",
-            );
-            assert!(
-                !post.final_window_residual.is_empty(),
-                "absorb noted the anchor event into final_window_residual",
-            );
-            assert_eq!(
-                post.last_event_time,
-                Some(now_b),
-                "absorb advanced last_event_time to the event instant",
-            );
-        }
-        other => panic!("expected Active(PostFire(Settling)) after absorb; got {other:?}"),
-    }
-
-    // First PostFireSettle expiry lands at the original deadline (now_a + SETTLE). The reschedule
-    // check: now_c − last_event_time = now_a + SETTLE − now_b < SETTLE (since now_b > now_a). The
-    // handler must schedule a fresh PostFireSettle timer and stay in Settling; no rebase probe.
-    let now_c = now_a + SETTLE;
-    let out_resched = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::PostFireSettle, id: settle_timer_1 },
-        now_c,
-    );
-    let settle_timer_2 = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => {
-                panic!("reschedule must keep Settling; got phase {other:?}")
-            }
-        },
-        other => panic!("expected Active(PostFire(Settling)) after reschedule; got {other:?}"),
-    };
-    assert_ne!(
-        settle_timer_1, settle_timer_2,
-        "reschedule mints a fresh PostFireSettle timer id (the old id is no \
-         longer referenced)",
-    );
-    assert!(
-        out_resched.probe_ops().is_empty(),
-        "reschedule emits no rebase probe — the quiet window has not closed",
-    );
-
-    // Second PostFireSettle expiry at the new deadline (now_b + SETTLE). Now the quiet window has
-    // closed; the handler transitions Settling → Rebasing and mints the rebase probe.
-    let now_d = now_b + SETTLE;
-    let out_rebase = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::PostFireSettle, id: settle_timer_2 },
-        now_d,
-    );
-    assert!(
-        matches!(
-            e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(post.phase, PostFirePhase::Rebasing(_)),
-        ),
-        "second expiry (past the rescheduled deadline) transitions Settling → Rebasing",
-    );
-    assert!(
-        out_rebase.probe_ops().iter().any(|op| matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == pid,
-        )),
-        "Settling → Rebasing mints a fresh rebase probe",
-    );
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-/// A rebase response the walker could not fully read waits through `transition_to_settling` (no
-/// commit), the next `PostFireSettle` expiry re-enters `Rebasing` with a fresh probe, and a follow-up
-/// fully read response commits and finishes — the only post-fire loop. Pairs with
-/// `rebase_unread_does_not_poison_current` (which pins the first loop-back); this test pins the
-/// COMPLETE path: loop entry → settle expiry → re-Rebasing → commit.
-#[test]
-fn post_fire_unread_loops_via_settling() {
-    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-    let baseline_before = baseline_hash(&e, pid);
-
-    // First Rebasing response: unread, the ceiling not reached → Settling. No commit; the baseline
-    // must not move.
-    let unread: std::sync::Arc<std::path::Path> =
-        std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
-    let degraded = dir_tree_snap(vec![("ghost", EntryKind::File, 9)]);
-    let now_loop = now + SETTLE * 4;
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: degraded,
-                authority: ProofAuthority::certify(BTreeSet::from([unread])),
-            },
-        }),
-        now_loop,
-    );
-    let retry_settle_id = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Settling { settle_timer } => *settle_timer,
-            other => panic!("an unread rebase must wait in Settling; got {other:?}"),
-        },
-        other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
-    };
-    assert_eq!(
-        baseline_hash(&e, pid),
-        baseline_before,
-        "an unread rebase must not commit — baseline stays put",
-    );
-
-    // PostFireSettle expiry past the settle window: Settling → Rebasing with a fresh probe (different
-    // correlation from the first).
-    let now_retry = now_loop + SETTLE * 2;
-    let out_retry = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::PostFireSettle, id: retry_settle_id },
-        now_retry,
-    );
-    let retry_corr = out_retry
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("the next read mints a fresh Rebasing probe correlation");
-    assert_ne!(
-        retry_corr, rebase_corr,
-        "the next read's correlation is fresh (the loop-back disarmed before re-emitting)",
-    );
-    assert!(
-        matches!(
-            e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(post.phase, PostFirePhase::Rebasing(_)),
-        ),
-        "the next read transitioned Settling → Rebasing",
-    );
-
-    // A fully read answer to the next read: commit + finish. The baseline moves to the fresh
-    // snapshot.
-    let fresh = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: retry_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: fresh.clone(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now_retry,
-    );
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "a fully read next read commits and finishes the burst",
-    );
-    assert_eq!(
-        baseline_hash(&e, pid),
-        Some(fresh.dir_hash()),
-        "its commit rebases the baseline to the fresh snapshot",
-    );
-}
-
-/// The gate-deadline non-zombie recovery skips the rebase-loop ceiling entirely:
-/// `handle_gate_deadline` calls `reach_rebase_loop_ceiling` (lockstep `forced := true; rebase_ceiling
-/// := None`) then `transition_to_rebasing` directly — there is no `Settling` window between
-/// `Awaiting` and `Rebasing`. Pairs with `fire_cycle_gate_deadline_force_transitions_to_rebasing`
-/// (which pins the phase and probe emission); this test additionally pins the field-level shape
-/// (`forced == true`, `rebase_ceiling.is_none()`) and the absence of a `PostFireSettle` schedule on
-/// the path.
-#[test]
-fn gate_deadline_non_zombie_drives_rebase_with_forced_directly() {
-    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
-    let now = Instant::now();
-    let stable_out = drive_to_first_effect(&mut e, pid, root, now);
-    assert_eq!(stable_out.effects().len(), 1, "stable verdict fires one Effect");
-    let before = baseline_hash(&e, pid);
-
-    // Confirm Awaiting (precondition for gate-deadline recovery).
-    let gate_deadline_id = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Awaiting { gate_deadline, .. } => *gate_deadline,
-            other => panic!("expected Active(PostFire(Awaiting)) post-fire; got {other:?}"),
-        },
-        other => panic!("expected Active(PostFire); got {other:?}"),
-    };
-
-    // Fire the AwaitGateDeadline timer past the gate window. Use `step` directly with the captured
-    // id so the test runs the single transition under inspection (not a multi-timer drain).
-    let now_gate = now + MAX_SETTLE * 8;
-    let out_gate = e.step(
-        Input::TimerExpired {
-            profile: pid,
-            kind: TimerKind::AwaitGateDeadline,
-            id: gate_deadline_id,
-        },
-        now_gate,
-    );
-
-    // Phase: Awaiting → Rebasing directly (no Settling in between). CeilingState: gate-deadline
-    // latches directly from NotStarted to Reached without arming a timer (the prior `forced = true` +
-    // `rebase_ceiling = None` lockstep, now a single state).
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => {
-            assert!(
-                matches!(post.phase, PostFirePhase::Rebasing(_)),
-                "gate-deadline transitions Awaiting → Rebasing directly; got {:?}",
-                post.phase,
-            );
-            assert!(
-                matches!(post.ceiling, CeilingState::Reached),
-                "gate-deadline latches CeilingState::Reached directly from \
-                 NotStarted without arming a timer; got {:?}",
-                post.ceiling,
-            );
-        }
-        other => panic!("expected Active(PostFire(Rebasing)); got {other:?}"),
-    }
-
-    // The Rebasing burst carries no PostFireSettle token: the gate-deadline went Awaiting → Rebasing
-    // directly, never opening a Settling window.
-    assert!(
-        e.profiles.get(pid).unwrap().state().timer_token(TimerKind::PostFireSettle).is_none(),
-        "gate-deadline skips Settling entirely — no PostFireSettle armed",
-    );
-
-    // Rebase probe emitted; respond Authoritative to confirm the forced=true commit terminal.
-    let retry_corr = out_gate
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("gate-deadline emitted the rebase probe");
-    let fresh = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
-    let final_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: retry_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: fresh.clone(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now_gate + Duration::from_millis(1),
-    );
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Authoritative + forced=true commits and finishes",
-    );
-    assert_ne!(before, Some(fresh.dir_hash()));
-    assert_eq!(
-        baseline_hash(&e, pid),
-        before,
-        "the run the gate gave up failed whole: its rebase moves the baseline over none of it",
-    );
-    assert!(
-        final_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::RebaseCeilingForced {
-                profile,
-                observed_change: false,
-                ..
-            } if *profile == pid,
-        )),
-        "forced=true commit emits RebaseCeilingForced; the single gate-deadline sample \
-         (prior=None) saw no disagreement ⇒ observed_change=false",
-    );
-}
-
-// ---------- post-fire rebase-loop consequence table ----------
-
-/// The `RebaseCeiling` timer armed on the in-flight post-fire loop.
-fn rebase_ceiling_timer(e: &Engine, pid: specter_core::ProfileId) -> specter_core::TimerId {
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => post
-            .timer_token(TimerKind::RebaseCeiling)
-            .expect("RebaseCeiling armed at the loop's first entry"),
-        other => panic!("expected Active(PostFire); got {other:?}"),
-    }
-}
+// ---------- the rebase: one read ----------
 
 fn baseline_hash(e: &Engine, pid: specter_core::ProfileId) -> Option<u128> {
     match e.profiles.get(pid).unwrap().baseline() {
@@ -4453,8 +4013,69 @@ fn current_hash(e: &Engine, pid: specter_core::ProfileId) -> Option<u128> {
     e.profiles.get(pid).unwrap().current().map(|s| s.hash())
 }
 
-/// A rebase that read all it was sent for, its ceiling not reached, commits the snapshot, rebases
-/// the baseline, and finishes — no loop, no second read.
+/// An answer the rebase's walk could not read: `anchor/opaque` denied it.
+fn unread_rebase_answer() -> ProbeOutcome {
+    ProbeOutcome::SubtreeProven {
+        snapshot: dir_tree_snap(vec![("ghost", EntryKind::File, 9)]),
+        authority: ProofAuthority::certify(BTreeSet::from([Arc::from(std::path::Path::new(
+            "anchor/opaque",
+        ))])),
+    }
+}
+
+/// The gate gives the run up: it fails whole, its one read is sent at once, and the answer moves
+/// the baseline over none of the run's input.
+#[test]
+fn the_gate_gives_the_run_up_and_its_rebase_moves_the_baseline_over_none_of_it() {
+    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
+    let now = Instant::now();
+    let stable_out = drive_to_first_effect(&mut e, pid, root, now);
+    assert_eq!(stable_out.effects().len(), 1, "stable verdict fires one Effect");
+    let before = baseline_hash(&e, pid);
+    let gate_deadline_id = match e.profiles.get(pid).unwrap().state() {
+        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
+            PostFirePhase::Awaiting { gate_deadline, .. } => *gate_deadline,
+            other => panic!("expected Active(PostFire(Awaiting)) post-fire; got {other:?}"),
+        },
+        other => panic!("expected Active(PostFire); got {other:?}"),
+    };
+
+    let now_gate = now + MAX_SETTLE * 8;
+    let out_gate = e.step(
+        Input::TimerExpired {
+            profile: pid,
+            kind: TimerKind::AwaitGateDeadline,
+            id: gate_deadline_id,
+        },
+        now_gate,
+    );
+    let rebase_corr =
+        crate::testkit::first_probe_correlation(&out_gate).expect("the gate sends the rebase");
+    let fresh = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
+    let _ = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation: rebase_corr,
+            outcome: ProbeOutcome::SubtreeProven {
+                snapshot: fresh.clone(),
+                authority: ProofAuthority::Authoritative,
+            },
+        }),
+        now_gate + Duration::from_millis(1),
+    );
+    assert!(
+        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
+        "the rebase that read ends the burst",
+    );
+    assert_ne!(before, Some(fresh.dir_hash()));
+    assert_eq!(
+        baseline_hash(&e, pid),
+        before,
+        "the run the gate gave up failed whole: its rebase moves the baseline over none of it",
+    );
+}
+
+/// A rebase that read all it was sent for commits the snapshot, rebases the baseline, and finishes.
 #[test]
 fn rebase_authoritative_commits_baseline_and_finishes() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -4484,313 +4105,130 @@ fn rebase_authoritative_commits_baseline_and_finishes() {
     );
 }
 
-/// A rebase whose walker could not read a directory it had cause to waits through
-/// `transition_to_settling` and reads again a settle later: its answer is never committed — an unread
-/// region must not poison `current` — and the baseline stays.
+/// A rebase that could not read names the directory it could not, commits nothing and is not read
+/// again: the view stays the tree the fire was decided on, the baseline where the run's end left
+/// it, and, nothing said since it was sent, the watch rests. The whole subtree is parked: the next
+/// burst's closing read is whole, on a mask that hears both classes.
 #[test]
-fn rebase_unread_does_not_poison_current() {
+fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_the_whole_subtree() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-    let baseline_before = baseline_hash(&e, pid);
-    let current_before = current_hash(&e, pid);
+    let (baseline_before, current_before) = (baseline_hash(&e, pid), current_hash(&e, pid));
 
-    // An unread response — the walk could not read a directory it had cause to — waits while
-    // unforced.
-    let unread: std::sync::Arc<std::path::Path> =
-        std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
-    let degraded = dir_tree_snap(vec![("ghost", EntryKind::File, 9)]);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: degraded,
-                authority: ProofAuthority::certify(BTreeSet::from([unread])),
-            },
-        }),
-        now + SETTLE * 4,
-    );
-
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => assert!(
-            matches!(post.phase, PostFirePhase::Settling { .. }),
-            "an unread rebase waits in Settling; got {:?}",
-            post.phase,
-        ),
-        other => panic!("expected Active(PostFire(Settling)); got {other:?}"),
-    }
-    assert_eq!(
-        current_hash(&e, pid),
-        current_before,
-        "an unread answer is not committed — an unread region cannot poison current",
-    );
-    assert_eq!(baseline_hash(&e, pid), baseline_before, "an unread rebase never rebases");
-}
-
-/// A rebase that read all it was sent for at its **reached** ceiling (forced=true): pin it as the
-/// new baseline (a deliberate, loud terminal — not a wedge), narrated once, and finish.
-#[test]
-fn rebase_authoritative_at_ceiling_pins_freshest_and_diagnoses() {
-    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-
-    // Latch the ceiling while the probe is in flight (set-only — the in-flight response carries the
-    // terminal as forced=true).
-    let ceiling = rebase_ceiling_timer(&e, pid);
-    e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-        now + SETTLE * 4,
-    );
-
-    let freshest =
-        dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("late.rs", EntryKind::File, 5)]);
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: freshest.clone(),
-                authority: ProofAuthority::Authoritative,
-            },
+            outcome: unread_rebase_answer(),
         }),
-        now + SETTLE * 5,
+        now + SETTLE * 4,
     );
-
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "a fully read rebase at its ceiling is a terminal — the burst finishes",
+        "not read again: the watch rests",
     );
-    assert_eq!(
-        baseline_hash(&e, pid),
-        Some(freshest.dir_hash()),
-        "it pins the read taken at the ceiling as the rebased baseline",
-    );
-    let forced = out
+    assert_eq!(current_hash(&e, pid), current_before, "an unread answer is not committed");
+    assert_eq!(baseline_hash(&e, pid), baseline_before, "the baseline stays where the run left it");
+    let named: Vec<&std::path::Path> = out
         .diagnostics
         .iter()
-        .filter(|d| {
-            matches!(
-                d,
-                Diagnostic::RebaseCeilingForced { profile, intent, observed_change: false }
-                    if *profile == pid && *intent == BurstIntent::Standard,
-            )
+        .filter_map(|d| match d {
+            Diagnostic::QuiescenceUnreadable { profile, unread, .. } if *profile == pid => {
+                Some(&**unread)
+            }
+            _ => None,
         })
-        .count();
-    assert_eq!(
-        forced, 1,
-        "exactly one RebaseCeilingForced, observed_change false: a rebase compares no samples; \
-         got {:?}",
-        out.diagnostics,
+        .collect();
+    assert_eq!(named, [std::path::Path::new("anchor/opaque")], "the directory is named once");
+
+    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let said_at = now + SETTLE * 5;
+    let _ =
+        e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, said_at);
+    let close = e.step(
+        Input::TimerExpired {
+            profile: pid,
+            kind: TimerKind::Settle,
+            id: crate::testkit::batching_settle_id(&e, pid),
+        },
+        said_at + SETTLE,
     );
+    assert!(
+        close.probe_ops().iter().any(|op| matches!(
+            op,
+            ProbeOp::Probe {
+                request: ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. },
+            }
+        )),
+        "the next burst's closing read reads the parked whole subtree; got {:?}",
+        close.probe_ops(),
+    );
+    let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A rebase the walker still could not fully read at its **reached** ceiling (forced=true) refuses
-/// to rebase blind. No commit, no rebase — the prior baseline stays in place — plus the loud
-/// `RebaseCeilingUnreadable` carrying `first_unread`.
-#[test]
-fn rebase_unread_at_its_ceiling_refuses_blind_rebase_and_diagnoses() {
+/// Drive `a.rs`'s watch to a rebase, say a change at `a.rs` while it reads, and answer it with
+/// `answer`: the step the answer took, and `a.rs`'s path.
+fn rebase_told_something(
+    answer: ProbeOutcome,
+) -> (Engine, specter_core::ProfileId, std::sync::Arc<std::path::Path>, StepOutput) {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-    let baseline_before = baseline_hash(&e, pid);
-
-    let ceiling = rebase_ceiling_timer(&e, pid);
-    e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-        now + SETTLE * 4,
-    );
-
-    let unread: std::sync::Arc<std::path::Path> =
-        std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
+    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let said_at = now + SETTLE * 3 + Duration::from_millis(1);
+    let _ =
+        e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, said_at);
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: dir_tree_snap(vec![("ghost", EntryKind::File, 9)]),
-                authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
-            },
+            outcome: answer,
         }),
-        now + SETTLE * 5,
+        said_at + Duration::from_millis(1),
     );
+    let path = e.tree.path_of(a).expect("a.rs resolves");
+    (e, pid, path, out)
+}
 
+/// A rebase that could not read ends as one that read does: what was said since it was sent restarts
+/// a burst, told what was said and owing the whole subtree the rebase parked.
+#[test]
+fn an_unread_rebase_told_something_restarts_a_burst_owing_the_whole_subtree() {
+    let (e, pid, said, out) = rebase_told_something(unread_rebase_answer());
     assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "an unread rebase at its ceiling is a terminal — the burst finishes",
-    );
-    assert_eq!(
-        baseline_hash(&e, pid),
-        baseline_before,
-        "it never rebases blind — the prior baseline stays in place",
-    );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::RebaseCeilingUnreadable { profile, first_unread, intent }
-                if *profile == pid
-                    && first_unread.as_ref() == std::path::Path::new("anchor/opaque")
-                    && *intent == BurstIntent::Standard,
-        )),
-        "it emits RebaseCeilingUnreadable carrying first_unread; got {:?}",
+        out.diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceUnreadable { .. })),
+        "the directory is named; got {:?}",
         out.diagnostics,
     );
+    let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("a burst restarts");
+    assert!(matches!(pre.owed, Owed::Whole), "it owes the parked whole subtree: {:?}", pre.owed);
+    assert!(pre.named.files.contains(&said), "it is told what was said since the rebase was sent");
 }
 
-/// B4 mirror — ceiling expiry **in `Rebasing`** (a probe in flight, the `Verifying` analogue):
-/// set-only. No immediate re-drive, no new probe; the in-flight response applies the terminal via
-/// `dispatch_rebase_read`'s and `dispatch_rebase_unread`'s `forced` read.
+/// A rebase that lacked a resource is one that could not read: named once, and the whole subtree
+/// parked for the burst it restarts.
 #[test]
-fn rebase_ceiling_in_rebasing_is_set_only_inflight_response_applies_terminal() {
-    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-    let ceiling = rebase_ceiling_timer(&e, pid);
-
-    let ceiling_out = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-        now + SETTLE * 4,
-    );
-    assert!(
-        ceiling_out.probe_ops().iter().all(|op| !matches!(op, ProbeOp::Probe { .. })),
-        "ceiling in Rebasing is set-only — no fresh probe driven; got {:?}",
-        ceiling_out.probe_ops(),
-    );
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => {
-            assert!(
-                matches!(post.phase, PostFirePhase::Rebasing(_)),
-                "still Rebasing — the in-flight probe was not cancelled; got {:?}",
-                post.phase,
-            );
-            assert!(
-                matches!(post.ceiling, CeilingState::Reached),
-                "the ceiling latched: CeilingState::Reached raised by \
-                 reach_rebase_loop_ceiling; got {:?}",
-                post.ceiling,
-            );
-        }
-        other => panic!("expected Active(PostFire(Rebasing)); got {other:?}"),
-    }
-
-    // The original in-flight probe's response applies the terminal.
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now + SETTLE * 5,
-    );
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "the in-flight response, seeing reached, applies the terminal → Idle",
-    );
-}
-
-/// B4 mirror — `RebaseCeiling` expiry while the burst is in `Settling` (no probe in flight) latches
-/// `forced = true` and drives `Rebasing` in the same step — the post-fire mirror of
-/// `handle_burst_deadline` driving a verify when no Verifying probe is in flight. The driven read's
-/// fully read answer then commits and emits `RebaseCeilingForced`.
-#[test]
-fn rebase_ceiling_in_settling_drives_rebasing_with_forced() {
-    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
-    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-
-    // Loop back through Settling via an unread response, the ceiling not reached (the only post-fire
-    // loop: a fully read one concludes at once); the burst must still be alive in Settling to fire
-    // the ceiling there.
-    let unread: std::sync::Arc<std::path::Path> =
-        std::sync::Arc::from(std::path::Path::new("anchor/opaque"));
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: dir_tree_snap(vec![]),
-                authority: ProofAuthority::certify(BTreeSet::from([unread])),
-            },
-        }),
-        now + SETTLE * 4,
-    );
-    assert!(
-        matches!(
-            e.profiles.get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(post.phase, PostFirePhase::Settling { .. }),
-        ),
-        "an unread rebase waits in Settling",
-    );
-
-    // Now fire the RebaseCeiling in Settling.
-    let ceiling = rebase_ceiling_timer(&e, pid);
-    let ceiling_out = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::RebaseCeiling, id: ceiling },
-        now + SETTLE * 5,
-    );
-    let driven = ceiling_out.probe_ops().iter().find_map(|op| match op {
-        ProbeOp::Probe { request } => Some(request.correlation()),
-        ProbeOp::Cancel { .. } => None,
-    });
-    assert!(
-        driven.is_some(),
-        "ceiling in Settling latches forced=true and drives Rebasing — fresh probe emitted",
-    );
-    match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => {
-            assert!(
-                matches!(post.phase, PostFirePhase::Rebasing(_)),
-                "driven immediately back into Rebasing; got {:?}",
-                post.phase,
-            );
-            assert!(
-                matches!(post.ceiling, CeilingState::Reached),
-                "the ceiling latched: CeilingState::Reached; got {:?}",
-                post.ceiling,
-            );
-        }
-        other => panic!("expected Active(PostFire(Rebasing)); got {other:?}"),
-    }
-
-    // That driven read answers fully at the reached ceiling: commit + diagnose + finish.
-    let freshest = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
-    let final_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: driven.unwrap(),
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: freshest.clone(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now + SETTLE * 6,
-    );
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "a fully read rebase at its ceiling is the terminal → Idle",
-    );
+fn a_rebase_that_lacked_a_resource_parks_the_whole_subtree() {
+    let (e, pid, _said, out) =
+        rebase_told_something(ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }));
     assert_eq!(
-        baseline_hash(&e, pid),
-        Some(freshest.dir_hash()),
-        "it pins the read taken at the ceiling",
+        out.diagnostics
+            .iter()
+            .filter(|d| matches!(
+                d,
+                Diagnostic::ProbeFailed { failure: ProbeFailure::Transient { errno: 24 }, .. }
+            ))
+            .count(),
+        1,
+        "the want of a resource is named once; got {:?}",
+        out.diagnostics,
     );
-    assert!(
-        final_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::RebaseCeilingForced {
-                profile,
-                observed_change: false,
-                ..
-            } if *profile == pid,
-        )),
-        "the ceiling terminal emits RebaseCeilingForced (observed_change=false); got {:?}",
-        final_out.diagnostics,
-    );
+    let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("a burst restarts");
+    assert!(matches!(pre.owed, Owed::Whole), "it owes the parked whole subtree: {:?}", pre.owed);
 }
 
 /// A rebase is a cut of the post-command tree and proves nothing: on a mask whose events cannot
 /// witness quiescence it concludes on its first fully read answer as on any other — that answer is
-/// the baseline, with no `Settling` wait and no second read.
+/// the baseline, with no second read.
 #[test]
 fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
     let mut e = Engine::new();

@@ -1,6 +1,6 @@
-//! Fire-cycle integration tests. The fire-cycle unifies the observe → fire → rebase loop into a
-//! single Burst whose phase walks Batching → Verifying → Awaiting → Rebasing → Idle. Tests in this
-//! file pin the structural invariants:
+//! Fire-cycle integration tests. The fire-cycle unifies observe → fire → rebase into a single Burst
+//! whose phase walks Batching → Verifying → Awaiting → Rebasing → Idle. Tests in this file pin the
+//! structural invariants:
 //!
 //! - The cycle terminates in one run for an idempotent command.
 //! - Concurrent FsEvents during Awaiting / Rebasing are absorbed and folded into the post-fire
@@ -15,9 +15,7 @@
 //!   read, and a Standard burst over the tree its last run left.
 
 use compact_str::CompactString;
-use specter_core::testkit::{
-    covered, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
-};
+use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven};
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey,
     Departure, Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope,
@@ -204,7 +202,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     let _ = rebase_post_fire_to_idle(&mut e, pid, &changed, seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
+        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
     );
     assert!(matches!(e.profiles().get(pid).unwrap().baseline(), Baseline::Snapshot(_)));
 
@@ -392,107 +390,6 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         watch_before,
         "anchor watch held across the restart, no finish-then-start flicker",
     );
-}
-
-#[test]
-fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
-    // The Forced rebase terminal runs the identical final-round-trip race window as the Natural one,
-    // so it takes the identical restart exit. Drive a hung actuator to the gate deadline (which
-    // latches `CeilingState::Reached` and forces the FINAL rebase walk), absorb a kernel-delivered
-    // in-mask event while that walk is in flight, and answer Authoritative: `Stable(Forced)` must
-    // narrate the ceiling AND restart a debounced Standard burst from the residual — the companion
-    // pin to `fire_cycle_post_rebase_residual_restarts_debounced_burst` (the Natural terminal). The
-    // restarted burst then fires the absorbed change.
-    //
-    // The seed snapshot carries a `Covered` child Dir (not `dir_snap`'s `Uncovered` shape): the
-    // restarted burst's verify targets the LCA of what it was told — the child — and the response
-    // graft must splice through the baseline's child hop.
-    let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let child =
-        e.tree_mut().ensure_child(r, "child", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(child, ResourceKind::Dir);
-    let now = Instant::now();
-    let child_listing = || covered(dir_snap(&[("f", EntryKind::File, 10)]));
-    let snap = dir_snap_nested(&[("child", child_listing())]);
-    let (_sid, pid, seed_done) =
-        attach_and_complete_seed_with(&mut e, subtree_request_with_content("test", r), &snap, now);
-    let changed =
-        dir_snap_nested(&[("child", child_listing()), ("a.rs", leaf(EntryKind::File, 1))]);
-
-    // Drive to Awaiting over `a.rs`, which the baseline lacks; the actuator hangs (the effect never
-    // completes). The gate deadline (4 × max_settle) expires → handle_gate_deadline cancels the
-    // effect, latches the forced ceiling, and drives the final rebase walk.
-    let t_fire = seed_done + Duration::from_millis(10);
-    let _ = drive_to_awaiting(&mut e, pid, r, &changed, t_fire);
-    let t_gate = t_fire + MAX_SETTLE * 8;
-    let gate_diags = drain_due(&mut e, t_gate);
-    assert!(
-        gate_diags.iter().any(|d| matches!(d, Diagnostic::AwaitGateDeadlineForceRebasing { .. })),
-        "gate deadline forces Awaiting → Rebasing; got {gate_diags:?}",
-    );
-    let rebase_corr = e.pending_probe_for(pid).expect("forced rebase probe in flight");
-
-    // A kernel-delivered, in-mask change lands during the FINAL probe round-trip — the residual reset
-    // at the Rebasing entry means this absorb is exactly the final-window race the residual exists
-    // to save.
-    let absorb_out = e.step(
-        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
-        t_gate + Duration::from_millis(2),
-    );
-    assert!(
-        absorb_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EventAbsorbedByFireTail { profile, resource, .. }
-                if *profile == pid && *resource == child,
-        )),
-        "the final-window event is absorbed into the residual",
-    );
-
-    // The forced walk reads all it was sent for (it raced the write — same snapshot). The gate
-    // projects forced = true off `CeilingState::Reached`, so the read concludes: the ceiling narrates
-    // BEFORE the exit, then the non-empty residual restarts.
-    let t_term = t_gate + Duration::from_millis(5);
-    let term_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: proven(Arc::clone(&changed)),
-        }),
-        t_term,
-    );
-    assert!(
-        term_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::RebaseCeilingForced { .. })),
-        "the forced terminal still diagnoses; got {:?}",
-        term_out.diagnostics,
-    );
-    let child_path = Arc::clone(e.tree().get(child).unwrap().path());
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
-            if matches!(pre.phase, PreFirePhase::Batching { .. })
-                && pre.intent == BurstIntent::Standard =>
-        {
-            assert!(
-                pre.named.chains().contains(&child_path),
-                "the restarted burst is told the residual, its closing read's chains",
-            );
-        }
-        other => {
-            panic!("expected a restarted Batching burst after the Forced terminal, got {other:?}")
-        }
-    }
-    assert!(
-        first_probe_correlation(&term_out).is_none(),
-        "restart re-enters Batching, emits no probe — settle-debounced, no livelock",
-    );
-
-    // The restarted burst fires the absorbed change: its window's close reads at the child, where
-    // the fresh read observes the changed subtree (a different file identity than the rebased
-    // baseline) — an entry seen for the first time, which reopens the window — and the read a
-    // `settle` on fires: its view differs from the baseline the rebase moved.
-    let Verify { out: fire_out, .. } =
-        conclude_with(&mut e, pid, || proven(dir_snap(&[("f", EntryKind::File, 11)])), t_term);
-    assert!(!fire_out.effects().is_empty(), "the restarted burst fires the absorbed change");
 }
 
 #[test]
@@ -972,11 +869,11 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
 }
 
 #[test]
-fn fire_cycle_zombie_rebase_unread_short_circuits_to_reap() {
-    // A burst whose last Sub detached mid-tail (`BurstFinish::Reap`) has no consumer for the baseline
-    // its rebase would settle. The next unread response must finish the burst (and reap the Profile)
-    // instead of walking settle-spaced `WholeSubtree` probes to the ceiling — mirroring
-    // `handle_gate_deadline`'s zombie route.
+fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
+    // A burst whose last Sub detached mid-tail (`BurstFinish::Reap`) ends at its rebase's answer as
+    // any burst does, and is reaped there, though something was said while it read: an unread answer
+    // parks, and the park dies with the Profile. No burst restarts, no probe follows, and no timer
+    // wakes it.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -992,29 +889,9 @@ fn fire_cycle_zombie_rebase_unread_short_circuits_to_reap() {
     let _ = complete_effect_to_rebasing(&mut e, effect, t_rebase);
     let corr = e.pending_probe_for(pid).expect("rebase probe in flight");
 
-    // First refusal (unforced `Undischarged`): the live burst waits in Settling.
-    let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/opaque"));
-    let undischarged = || ProbeOutcome::SubtreeProven {
-        snapshot: Arc::clone(&changed),
-        authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
-    };
-    let t1 = t_rebase + Duration::from_millis(5);
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: undischarged(),
-        }),
-        t1,
-    );
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Settling { .. }) => {}
-        other => panic!("unforced Undischarged rebase response loops to Settling; got {other:?}"),
-    }
-
-    // The last Sub detaches mid-Settling — the burst is now a zombie.
-    let _ = e.step(Input::DetachSub(sid), t1 + Duration::from_millis(1));
+    // The last Sub detaches while the rebase reads — the burst is now a zombie.
+    let t1 = t_rebase + Duration::from_millis(1);
+    let _ = e.step(Input::DetachSub(sid), t1);
     assert!(
         matches!(
             e.profiles().get(pid).unwrap().state().burst_finish(),
@@ -1022,26 +899,26 @@ fn fire_cycle_zombie_rebase_unread_short_circuits_to_reap() {
         ),
         "last-Sub detach mid-burst defers the reap to burst end",
     );
+    let _ = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        t1 + Duration::from_millis(1),
+    );
 
-    // The settle expiry drives the already-armed loop once more (Settling → Rebasing probe); the
-    // unread response then short-circuits: finish + reap in this step, zero further probes.
-    let t2 = t1 + SETTLE * 2;
-    let _ = drain_due(&mut e, t2);
-    let corr = e.pending_probe_for(pid).expect("loop probe in flight after the settle expiry");
+    let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/opaque"));
     let term_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: corr,
-            outcome: undischarged(),
+            outcome: ProbeOutcome::SubtreeProven {
+                snapshot: Arc::clone(&changed),
+                authority: ProofAuthority::certify(BTreeSet::from([unread])),
+            },
         }),
-        t2 + Duration::from_millis(1),
+        t1 + Duration::from_millis(2),
     );
-    assert!(term_out.probe_ops().is_empty(), "the zombie short-circuit emits no further probe");
-    assert!(
-        e.profiles().get(pid).is_none(),
-        "the zombie burst finished and the Profile reaped — not another Settling window",
-    );
-    let _ = drain_due(&mut e, t2 + Duration::from_hours(1));
+    assert!(term_out.probe_ops().is_empty(), "the zombie's end emits no further probe");
+    assert!(e.profiles().get(pid).is_none(), "the zombie burst ended and the Profile reaped");
+    let _ = drain_due(&mut e, t1 + Duration::from_hours(1));
     assert!(e.profiles().get(pid).is_none(), "an hour of timer drains produces nothing further");
 }
 
@@ -1143,7 +1020,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     );
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
+        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
     );
     // No second Effect — the rebase path never emits; the user's edit folded into baseline silently.
     assert!(
@@ -1206,7 +1083,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
         rebase_post_fire_to_idle(&mut e, pid, &post_effect, seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
+        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
     );
 
     // Post-rebase: baseline := current (= post_effect).
@@ -1379,7 +1256,7 @@ fn fire_cycle_perfile_refires_on_real_change() {
     let _ = rebase_post_fire_to_idle(&mut e, pid, &v1, seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
+        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
     );
     // Burst 2 — a *real* change: foo.rs rewritten in place (same inode 42, size 0 → 1). The diff
     // carries foo.rs as modified, so the PerFile Effect MUST re-fire: PerFile emission is gated by

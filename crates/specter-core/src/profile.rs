@@ -140,7 +140,7 @@ impl ProfileState {
     /// Variant-tag projection used by diagnostics that need to name "what state was the Profile
     /// actually in" without copying the payload. The five discriminants line up with the routing
     /// classes burst helpers care about: `Idle` (pre-burst), `Parked` (anchorless rest), `Pending`
-    /// (descent in flight), `ActivePreFire` (settling / verifying / draining), `ActivePostFire`
+    /// (descent in flight), `ActivePreFire` (batching / verifying / draining), `ActivePostFire`
     /// (awaiting / rebasing). The fire transition (`PreFire → PostFire`) is the only edge that
     /// crosses the pre-vs-post-fire discriminator, which is exactly the same boundary the
     /// [`ActiveBurst`] type split enforces.
@@ -162,10 +162,10 @@ impl ProfileState {
 
     /// Operator-display projection — one [`StateLabel`] per visible phase. Distinct from
     /// [`Self::discriminant`]: the discriminant names the *routing classes* the burst helpers branch
-    /// on (collapsing `Batching | Verifying | Draining` to `ActivePreFire` and `Awaiting | Rebasing |
-    /// Settling` to `ActivePostFire`), whereas this projection names the nine *phases* an operator
-    /// reading `specter status` / `specter list` would expect to see — every leaf of the
-    /// [`PreFirePhase`] / [`PostFirePhase`] split, plus `Idle`, `Parked`, and `Pending`.
+    /// on (collapsing `Batching | Verifying | Draining` to `ActivePreFire` and `Awaiting | Rebasing`
+    /// to `ActivePostFire`), whereas this projection names the eight *phases* an operator reading
+    /// `specter status` / `specter list` would expect to see — every leaf of the [`PreFirePhase`] /
+    /// [`PostFirePhase`] split, plus `Idle`, `Parked`, and `Pending`.
     ///
     /// [`BurstFinish`] is collapsed (a zombie burst displays the same label as a live one — the
     /// directive is operationally irrelevant to the phase name).
@@ -183,7 +183,6 @@ impl ProfileState {
             Self::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
                 PostFirePhase::Awaiting { .. } => StateLabel::Awaiting,
                 PostFirePhase::Rebasing(_) => StateLabel::Rebasing,
-                PostFirePhase::Settling { .. } => StateLabel::Settling,
             },
         }
     }
@@ -323,8 +322,8 @@ impl ProfileState {
     }
 
     /// True iff the state is an Active **Standard** burst, in *any* phase — pre-fire (`Batching |
-    /// Verifying | Draining`) or post-fire (`Awaiting | Rebasing | Settling`). Wildcard-free,
-    /// mirroring [`Self::is_draining`].
+    /// Verifying | Draining`) or post-fire (`Awaiting | Rebasing`). Wildcard-free, mirroring
+    /// [`Self::is_draining`].
     ///
     /// This is the per-Profile half of the Standard-descendant coverage query. A Standard descendant
     /// covers its ancestor for the burst's *entire* lifetime — pre-fire through post-fire, across a
@@ -397,7 +396,7 @@ impl ProfileState {
             },
             Self::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
                 PostFirePhase::Rebasing(slot) => slot.correlation(),
-                PostFirePhase::Awaiting { .. } | PostFirePhase::Settling { .. } => None,
+                PostFirePhase::Awaiting { .. } => None,
             },
             Self::Pending(d) => d.probe_correlation(),
             Self::Idle | Self::Parked => None,
@@ -419,7 +418,7 @@ impl ProfileState {
             },
             Self::Active(ActiveBurst::PostFire(burst), _) => match &mut burst.phase {
                 PostFirePhase::Rebasing(slot) => slot.disarm(),
-                PostFirePhase::Awaiting { .. } | PostFirePhase::Settling { .. } => None,
+                PostFirePhase::Awaiting { .. } => None,
             },
             Self::Pending(d) => d.disarm_probe(),
             Self::Idle | Self::Parked => None,
@@ -448,14 +447,14 @@ pub enum ProfileStateDiscriminant {
     ActivePostFire,
 }
 
-/// Operator-display label for a [`ProfileState`] — the nine visible phases an operator reading
+/// Operator-display label for a [`ProfileState`] — the eight visible phases an operator reading
 /// `specter status` / `specter list` would expect to see.
 ///
 /// Distinct from [`ProfileStateDiscriminant`]: the discriminant names the *routing classes* the
 /// engine's burst helpers branch on, whereas this enum names the *phases* the state can occupy. Two
 /// enums, two consumers — diagnostics keep their stable `ActivePreFire` / `ActivePostFire` tag,
-/// operator surfaces print the phase (`Batching` / `Verifying` / `Draining` / `Awaiting` / `Rebasing`
-/// / `Settling`).
+/// operator surfaces print the phase (`Batching` / `Verifying` / `Draining` / `Awaiting` /
+/// `Rebasing`).
 ///
 /// Constructed via [`ProfileState::label`]; the projection is exhaustive over the type space, so a
 /// future phase addition is a compile error rather than a silently-collapsing display.
@@ -477,10 +476,8 @@ pub enum StateLabel {
     Draining,
     /// [`PostFirePhase::Awaiting`] — Effects emitted, gate counter open.
     Awaiting,
-    /// [`PostFirePhase::Rebasing`] — post-fire baseline-capture probe.
+    /// [`PostFirePhase::Rebasing`] — the run's one read.
     Rebasing,
-    /// [`PostFirePhase::Settling`] — the wait before a rebase that could not read reads again.
-    Settling,
 }
 
 /// What a descent has observed of its anchor's appearance ([`DescentState::witness`]).
@@ -1174,16 +1171,16 @@ pub struct Profile {
     /// [`Self::note_suppressed`]; read via [`Self::suppressed_count`].
     suppressed_count: u64,
     /// What owes a fresh read before the next fire — what a verdict terminal that read nothing
-    /// (`Abandon`, a ceiling-forced transient probe failure) parked of its burst, surviving the burst
-    /// that was told it. Without the park, the terminal's evidence dies with the burst and the region
-    /// it named mtime-skips against the stale baseline on every later burst: loud once at the
-    /// terminal, then silent forever. Written by [`Self::park_burst_evidence`] (consecutive parks
-    /// union), drained by [`Self::take_standing_obligation`] at every pre-fire burst birth, which
-    /// owes it: every closing read of the next burst reads it, and what that burst is told of it
-    /// again is its own announcement. Parks pair with burst finishes and every constructor drains,
-    /// so it is non-empty only between a parking terminal and the next burst construction. Outlives
-    /// anchor loss deliberately: what was parked testifies to witnessed-but-unfired activity, so it
-    /// rightly asks the recovery Seed for quiet and makes it first-fire-owing.
+    /// (`Abandon`, a rebase that could not read) parked of what its burst owed a read, surviving
+    /// the burst. Without the park, the terminal's evidence dies with the burst and the region it
+    /// named mtime-skips against the stale baseline on every later burst: loud once at the terminal,
+    /// then silent forever. Written by [`Self::park_burst_evidence`] (consecutive parks union),
+    /// drained by [`Self::take_standing_obligation`] at every pre-fire burst birth, which owes it:
+    /// every closing read of the next burst reads it, and what that burst is told of it again is
+    /// its own announcement. Every park ends its burst and every constructor drains, so it is
+    /// non-empty only between a parking terminal and the next burst's birth. Outlives anchor loss
+    /// deliberately: what was parked testifies to witnessed-but-unfired activity, so it rightly asks
+    /// the recovery Seed for quiet.
     ///
     /// **Recovery rides the next signal, never a poll.** A parked residue still never fires if no
     /// in-mask event ever arrives again — parking converts "lost forever" into "lost until the next
@@ -1764,10 +1761,10 @@ impl Profile {
         self.state.note_effect_completion(correlation, failed)
     }
 
-    /// Park what the live burst was told and owes in the standing obligation, unioned onto what is
-    /// already parked; outside an active burst there is none. The cat-(b) edge of the verdict
-    /// terminals that read nothing (`Abandon`, a ceiling-forced transient probe failure): the next
-    /// pre-fire burst drains it ([`Self::take_standing_obligation`]) and re-proves it.
+    /// Park what the live burst owes a read in the standing obligation, unioned onto what is already
+    /// parked; outside an active burst there is none. The cat-(b) edge of the verdict terminals that
+    /// read nothing (`Abandon`, a rebase that could not read): the next pre-fire burst drains it
+    /// ([`Self::take_standing_obligation`]) and re-proves it.
     pub fn park_burst_evidence(&mut self) {
         let evidence = self.state.take_burst_evidence();
         self.standing_obligation.union(evidence);
@@ -2737,13 +2734,7 @@ mod tests {
     #[test]
     fn profile_state_timer_token_idle_returns_none_for_every_kind() {
         let s = ProfileState::Idle;
-        for k in [
-            TimerKind::Settle,
-            TimerKind::BurstDeadline,
-            TimerKind::AwaitGateDeadline,
-            TimerKind::PostFireSettle,
-            TimerKind::RebaseCeiling,
-        ] {
+        for k in [TimerKind::Settle, TimerKind::BurstDeadline, TimerKind::AwaitGateDeadline] {
             assert!(s.timer_token(k).is_none());
         }
     }
@@ -2758,13 +2749,7 @@ mod tests {
             ProbeSlot::empty(),
             DescentWitness::Unobserved,
         ));
-        for k in [
-            TimerKind::Settle,
-            TimerKind::BurstDeadline,
-            TimerKind::AwaitGateDeadline,
-            TimerKind::PostFireSettle,
-            TimerKind::RebaseCeiling,
-        ] {
+        for k in [TimerKind::Settle, TimerKind::BurstDeadline, TimerKind::AwaitGateDeadline] {
             assert!(s.timer_token(k).is_none());
         }
     }
@@ -2840,14 +2825,6 @@ mod tests {
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                     BurstIntent::Standard,
                     PostFirePhase::Rebasing(ProbeSlot::empty()),
-                    Named::default(),
-                ))),
-                BurstFinish::ReturnToIdle,
-            ),
-            ProfileState::Active(
-                ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    BurstIntent::Standard,
-                    PostFirePhase::Settling { settle_timer: tid(4) },
                     Named::default(),
                 ))),
                 BurstFinish::ReturnToIdle,
@@ -3025,11 +3002,12 @@ mod tests {
         PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
-    /// The standing-obligation park edge takes what the live burst was told and owes as one
-    /// obligation — pre-fire, what it was told, what a walk in flight covers and what it owes;
-    /// post-fire, its fire-tail residual — empties it, and unions consecutive parks, where the whole
-    /// subtree absorbs every path. The drain ([`Profile::take_standing_obligation`]) empties it.
-    /// Engine integration covers the terminal routing; this pins the cat-(b) cascade's own contract.
+    /// The standing-obligation park edge parks what the live burst owes a read, unioned onto what
+    /// is parked: pre-fire, what it was told, what a walk in flight covers and what it owes, taken
+    /// from it; post-fire, the whole subtree its rebase reads, which absorbs every path parked beside
+    /// it, its residual staying for the burst it restarts. The drain
+    /// ([`Profile::take_standing_obligation`]) empties it. Engine integration covers the terminal
+    /// routing; this pins the cat-(b) cascade's own contract.
     #[test]
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
         let mut tree = Tree::new();
@@ -3061,18 +3039,18 @@ mod tests {
         let parked = p.pre_fire_burst().expect("still PreFire");
         assert!(parked.named.is_empty() && parked.owed.is_empty(), "the park empties the burst");
 
-        // Post-fire: the residual, unioned onto what is parked.
-        let mut residual = Named::default();
-        residual.note(Noted::File(at("/w/c2")));
+        // A second pre-fire park unions onto the first.
+        let mut told = batching_burst(tid(1), tid(2));
+        told.named.note(Noted::File(at("/w/c4")));
         let _ = p.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(rebasing_post(BurstIntent::Standard, residual))),
+            ActiveBurst::PreFire(Box::new(told)),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
         let drained = p.take_standing_obligation();
         assert!(
             matches!(&drained, Owed::Paths(paths) if held(paths) == [
-                Path::new("/w/c0"), Path::new("/w/c2"), Path::new("/w/c3"), Path::new("/w/d"),
+                Path::new("/w/c0"), Path::new("/w/c3"), Path::new("/w/c4"), Path::new("/w/d"),
             ]),
             "consecutive parks union: {drained:?}",
         );
@@ -3081,15 +3059,25 @@ mod tests {
             "the drain empties the standing obligation",
         );
 
-        // A burst owing the whole subtree parks it, absorbing every path parked beside it.
-        let mut seed = batching_burst(tid(1), tid(2));
-        seed.owed = Owed::Whole;
-        seed.named.note(Noted::File(at("/w/c4")));
+        // Post-fire: the whole subtree, absorbing what is parked beside it; the residual stays.
+        let mut owing = batching_burst(tid(1), tid(2));
+        owing.owed = Owed::Paths(path_set(&["/w/c5"]));
         let _ = p.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(seed)),
+            ActiveBurst::PreFire(Box::new(owing)),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
+        let mut residual = Named::default();
+        residual.note(Noted::File(at("/w/c2")));
+        let _ = p.transition_state(ProfileState::Active(
+            ActiveBurst::PostFire(Box::new(rebasing_post(BurstIntent::Standard, residual))),
+            BurstFinish::ReturnToIdle,
+        ));
+        p.park_burst_evidence();
+        assert!(
+            p.post_fire_burst().is_some_and(|post| !post.final_window_residual.is_empty()),
+            "the residual stays for the burst a rebase restarts",
+        );
         assert!(matches!(p.take_standing_obligation(), Owed::Whole), "the whole subtree absorbs");
     }
 

@@ -69,9 +69,7 @@ pub(crate) const fn state(label: WireStateLabel) -> Style {
         WireStateLabel::Batching | WireStateLabel::Verifying | WireStateLabel::Draining => {
             AnsiColor::Yellow.on_default()
         }
-        WireStateLabel::Awaiting | WireStateLabel::Rebasing | WireStateLabel::Settling => {
-            AnsiColor::Blue.on_default()
-        }
+        WireStateLabel::Awaiting | WireStateLabel::Rebasing => AnsiColor::Blue.on_default(),
     }
 }
 
@@ -389,7 +387,6 @@ mod tests {
             WireStateLabel::Draining,
             WireStateLabel::Awaiting,
             WireStateLabel::Rebasing,
-            WireStateLabel::Settling,
         ] {
             assert_ne!(state(label), Style::new(), "{label:?} should carry a hue");
         }

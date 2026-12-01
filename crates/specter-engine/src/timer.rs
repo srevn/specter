@@ -47,9 +47,8 @@ impl PartialOrd for TimerEntry {
 ///
 /// Sizing: live count is at most two per Active Profile — `Batching` holds `Settle` +
 /// `BurstDeadline`; `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` holds
-/// `AwaitGateDeadline` alone; `Rebasing` holds the rebase loop's `RebaseCeiling` once it is armed,
-/// and `Settling` its `PostFireSettle` beside it. Stale entries are bounded by reads, not events: a
-/// note in `Batching` moves the burst's window and inserts nothing, but for the one that makes a
+/// `AwaitGateDeadline` alone; `Rebasing` holds none. Stale entries are bounded by reads, not events:
+/// a note in `Batching` moves the burst's window and inserts nothing, but for the one that makes a
 /// look due before the close, which re-arms the rest once a read, and a popped `Settle` re-arms only
 /// where the window's close moved later. What goes stale is a timer a phase change overtakes: that
 /// re-armed rest, the resting `Settle` a closing read sent at once leaves (the deadline's, a cold

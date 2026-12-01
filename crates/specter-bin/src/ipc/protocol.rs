@@ -193,7 +193,7 @@ pub(crate) enum WireErrorCode {
     /// and the actuator is in the middle of its SIGTERM → grace → SIGKILL → reap-drain pipeline.
     /// Read-only verbs (`Status`, `List`, `Show`, `Subscribe`) continue working so operators can
     /// observe in-flight shutdown via `specter tail`; the engine still emits diagnostics during
-    /// shutdown (late effect completions, post-fire rebase ceilings, etc.).
+    /// shutdown (late effect completions, a rebase that could not read, etc.).
     ///
     /// Operator-script branch: a `code == "shutting_down"` Err surfaces "daemon is going away; don't
     /// retry against this PID"; the operator can re-issue the verb against the next boot. Subscribe

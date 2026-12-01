@@ -135,7 +135,7 @@ impl Engine {
                 self.on_timer_expired(profile, kind, id, now, &mut out);
             }
             Input::EffectComplete(completion) => {
-                self.on_effect_complete(completion, now, &mut out);
+                self.on_effect_complete(completion, &mut out);
             }
             Input::WatchResponse(response) => {
                 self.on_watch_response(response, now, &mut out);

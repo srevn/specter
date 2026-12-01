@@ -1407,8 +1407,8 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     ));
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the WholeSubtree rebase
-    // probe is minted in this very step, with no first Settling window. Read its correlation straight
-    // off the in-flight probe for the Vanished response below.
+    // probe is minted in this very step. Read its correlation straight off the in-flight probe for
+    // the Vanished response below.
     let _ = complete_effect_to_rebasing(&mut e, &effect, v.at);
     let rebase_corr = e
         .pending_probe_for(pid)

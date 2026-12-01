@@ -437,18 +437,6 @@ pub(crate) enum WireDiagnostic {
         profile: WireId,
         intent: WireBurstIntent,
     },
-    RebaseCeilingForced {
-        at: WireTime,
-        profile: WireId,
-        intent: WireBurstIntent,
-        observed_change: bool,
-    },
-    RebaseCeilingUnreadable {
-        at: WireTime,
-        profile: WireId,
-        first_unread: WirePath,
-        intent: WireBurstIntent,
-    },
     ChangeOutsideEventMask {
         at: WireTime,
         profile: WireId,
@@ -766,22 +754,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                     intent: WireBurstIntent::from(*intent),
                 }
             }
-            Diagnostic::RebaseCeilingForced { profile, intent, observed_change } => {
-                Self::RebaseCeilingForced {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                    intent: WireBurstIntent::from(*intent),
-                    observed_change: *observed_change,
-                }
-            }
-            Diagnostic::RebaseCeilingUnreadable { profile, first_unread, intent } => {
-                Self::RebaseCeilingUnreadable {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                    first_unread: WirePath::from(first_unread),
-                    intent: WireBurstIntent::from(*intent),
-                }
-            }
             Diagnostic::ChangeOutsideEventMask { profile, intent, retries } => {
                 Self::ChangeOutsideEventMask {
                     at: at.clone(),
@@ -928,8 +900,6 @@ impl WireDiagnostic {
             Self::QuiescenceCeilingForcedDespiteChange { .. } => {
                 "quiescence_ceiling_forced_despite_change"
             }
-            Self::RebaseCeilingForced { .. } => "rebase_ceiling_forced",
-            Self::RebaseCeilingUnreadable { .. } => "rebase_ceiling_unreadable",
             Self::ChangeOutsideEventMask { .. } => "change_outside_event_mask",
             Self::SensorOverflow { .. } => "sensor_overflow",
             Self::SubAttached { .. } => "sub_attached",
@@ -1004,8 +974,6 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "quiescence_ceiling_unreadable",
     "quiescence_unreadable",
     "quiescence_ceiling_forced_despite_change",
-    "rebase_ceiling_forced",
-    "rebase_ceiling_unreadable",
     "change_outside_event_mask",
     "sensor_overflow",
     "sub_attached",
@@ -1687,7 +1655,6 @@ pub(crate) enum WireBurstHelper {
     TransitionToDraining,
     TransitionToAwaiting,
     TransitionToRebasing,
-    TransitionToSettling,
     AbsorbEventIntoFireTail,
     RestartBurstFromFireTailResidual,
 }
@@ -1703,7 +1670,6 @@ impl From<BurstHelper> for WireBurstHelper {
             BurstHelper::TransitionToDraining => Self::TransitionToDraining,
             BurstHelper::TransitionToAwaiting => Self::TransitionToAwaiting,
             BurstHelper::TransitionToRebasing => Self::TransitionToRebasing,
-            BurstHelper::TransitionToSettling => Self::TransitionToSettling,
             BurstHelper::AbsorbEventIntoFireTail => Self::AbsorbEventIntoFireTail,
             BurstHelper::RestartBurstFromFireTailResidual => Self::RestartBurstFromFireTailResidual,
         }
@@ -1712,7 +1678,7 @@ impl From<BurstHelper> for WireBurstHelper {
 
 impl WireBurstHelper {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 10] = [
         Self::StartSeedBurst,
         Self::StartStandardBurst,
         Self::Note,
@@ -1721,7 +1687,6 @@ impl WireBurstHelper {
         Self::TransitionToDraining,
         Self::TransitionToAwaiting,
         Self::TransitionToRebasing,
-        Self::TransitionToSettling,
         Self::AbsorbEventIntoFireTail,
         Self::RestartBurstFromFireTailResidual,
     ];
@@ -1736,7 +1701,6 @@ impl WireBurstHelper {
             Self::TransitionToDraining => "transition_to_draining",
             Self::TransitionToAwaiting => "transition_to_awaiting",
             Self::TransitionToRebasing => "transition_to_rebasing",
-            Self::TransitionToSettling => "transition_to_settling",
             Self::AbsorbEventIntoFireTail => "absorb_event_into_fire_tail",
             Self::RestartBurstFromFireTailResidual => "restart_burst_from_fire_tail_residual",
         }
@@ -1756,9 +1720,8 @@ const _: () = {
             WireBurstHelper::TransitionToDraining => WireBurstHelper::ALL[5],
             WireBurstHelper::TransitionToAwaiting => WireBurstHelper::ALL[6],
             WireBurstHelper::TransitionToRebasing => WireBurstHelper::ALL[7],
-            WireBurstHelper::TransitionToSettling => WireBurstHelper::ALL[8],
-            WireBurstHelper::AbsorbEventIntoFireTail => WireBurstHelper::ALL[9],
-            WireBurstHelper::RestartBurstFromFireTailResidual => WireBurstHelper::ALL[10],
+            WireBurstHelper::AbsorbEventIntoFireTail => WireBurstHelper::ALL[8],
+            WireBurstHelper::RestartBurstFromFireTailResidual => WireBurstHelper::ALL[9],
         }
     }
     const _: fn(WireBurstHelper) -> WireBurstHelper = all_complete;
@@ -1843,7 +1806,6 @@ pub(crate) enum WireStateLabel {
     Draining,
     Awaiting,
     Rebasing,
-    Settling,
 }
 
 impl From<StateLabel> for WireStateLabel {
@@ -1857,14 +1819,13 @@ impl From<StateLabel> for WireStateLabel {
             StateLabel::Draining => Self::Draining,
             StateLabel::Awaiting => Self::Awaiting,
             StateLabel::Rebasing => Self::Rebasing,
-            StateLabel::Settling => Self::Settling,
         }
     }
 }
 
 impl WireStateLabel {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 8] = [
         Self::Idle,
         Self::Parked,
         Self::Pending,
@@ -1873,7 +1834,6 @@ impl WireStateLabel {
         Self::Draining,
         Self::Awaiting,
         Self::Rebasing,
-        Self::Settling,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -1886,7 +1846,6 @@ impl WireStateLabel {
             Self::Draining => "draining",
             Self::Awaiting => "awaiting",
             Self::Rebasing => "rebasing",
-            Self::Settling => "settling",
         }
     }
 }
@@ -1904,7 +1863,6 @@ const _: () = {
             WireStateLabel::Draining => WireStateLabel::ALL[5],
             WireStateLabel::Awaiting => WireStateLabel::ALL[6],
             WireStateLabel::Rebasing => WireStateLabel::ALL[7],
-            WireStateLabel::Settling => WireStateLabel::ALL[8],
         }
     }
     const _: fn(WireStateLabel) -> WireStateLabel = all_complete;
@@ -2451,18 +2409,6 @@ mod tests {
                 at: at(),
                 profile: WireId(123),
                 intent: WireBurstIntent::Standard,
-            },
-            WireDiagnostic::RebaseCeilingForced {
-                at: at(),
-                profile: WireId(124),
-                intent: WireBurstIntent::Seed,
-                observed_change: true,
-            },
-            WireDiagnostic::RebaseCeilingUnreadable {
-                at: at(),
-                profile: WireId(122),
-                first_unread: WirePath::from(Path::new("/tmp/z")),
-                intent: WireBurstIntent::Seed,
             },
             WireDiagnostic::ChangeOutsideEventMask {
                 at: at(),

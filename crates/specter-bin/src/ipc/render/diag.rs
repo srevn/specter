@@ -88,8 +88,6 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
         | WireDiagnostic::QuiescenceCeilingUnreadable { at, .. }
         | WireDiagnostic::QuiescenceUnreadable { at, .. }
         | WireDiagnostic::QuiescenceCeilingForcedDespiteChange { at, .. }
-        | WireDiagnostic::RebaseCeilingForced { at, .. }
-        | WireDiagnostic::RebaseCeilingUnreadable { at, .. }
         | WireDiagnostic::ChangeOutsideEventMask { at, .. }
         | WireDiagnostic::SensorOverflow { at, .. }
         | WireDiagnostic::SubAttached { at, .. }
@@ -174,8 +172,6 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::QuiescenceCeilingUnreadable { .. }
         | W::QuiescenceUnreadable { .. }
         | W::QuiescenceCeilingForcedDespiteChange { .. }
-        | W::RebaseCeilingForced { .. }
-        | W::RebaseCeilingUnreadable { .. }
         | W::ChangeOutsideEventMask { .. }
         | W::SensorOverflow { .. }
         | W::RebindUnknownSub { .. }
@@ -365,8 +361,7 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
             field(out, sty, "profile", profile.0);
             field(out, sty, "outstanding", outstanding);
         }
-        WireDiagnostic::QuiescenceCeilingUnreadable { profile, first_unread, intent, .. }
-        | WireDiagnostic::RebaseCeilingUnreadable { profile, first_unread, intent, .. } => {
+        WireDiagnostic::QuiescenceCeilingUnreadable { profile, first_unread, intent, .. } => {
             field(out, sty, "profile", profile.0);
             field(out, sty, "first_unread", first_unread);
             field(out, sty, "intent", intent);
@@ -379,11 +374,6 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
         WireDiagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent, .. } => {
             field(out, sty, "profile", profile.0);
             field(out, sty, "intent", intent);
-        }
-        WireDiagnostic::RebaseCeilingForced { profile, intent, observed_change, .. } => {
-            field(out, sty, "profile", profile.0);
-            field(out, sty, "intent", intent);
-            field(out, sty, "observed_change", observed_change);
         }
         WireDiagnostic::ChangeOutsideEventMask { profile, intent, retries, .. } => {
             field(out, sty, "profile", profile.0);
@@ -744,7 +734,7 @@ mod tests {
             "await_gate_deadline_force_rebasing" | "await_gate_deadline_reap" => {
                 json!({"diag": tag, "at": at, "profile": id, "outstanding": 1})
             }
-            "quiescence_ceiling_unreadable" | "rebase_ceiling_unreadable" => json!({
+            "quiescence_ceiling_unreadable" => json!({
                 "diag": tag, "at": at, "profile": id,
                 "first_unread": "/x", "intent": "standard",
             }),
@@ -755,10 +745,6 @@ mod tests {
             "quiescence_ceiling_forced_despite_change" => {
                 json!({"diag": tag, "at": at, "profile": id, "intent": "standard"})
             }
-            "rebase_ceiling_forced" => json!({
-                "diag": tag, "at": at, "profile": id,
-                "intent": "standard", "observed_change": false,
-            }),
             "change_outside_event_mask" => json!({
                 "diag": tag, "at": at, "profile": id,
                 "intent": "standard", "retries": 3,

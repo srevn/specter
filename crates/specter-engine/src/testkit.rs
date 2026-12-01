@@ -14,8 +14,8 @@ use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed};
 use specter_core::{
     ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
-    PostFirePhase, PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
+    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
     SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId, TimerKind,
 };
 use std::collections::BTreeMap;
@@ -104,17 +104,6 @@ pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
             "expected {pid:?} in Active(PreFire) with its deadline armed, got {:?}",
             p.state()
         ),
-    }
-}
-
-/// Read `pid`'s `Active(PostFire(Settling))` settle-timer id, or panic with the actual state — the
-/// post-fire sibling of [`batching_settle_id`].
-#[must_use]
-pub fn post_fire_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
-    let p = e.profiles().get(pid).unwrap();
-    match p.post_fire_burst().map(|post| &post.phase) {
-        Some(PostFirePhase::Settling { settle_timer }) => *settle_timer,
-        _ => panic!("expected {pid:?} in Active(PostFire(Settling)), got {:?}", p.state()),
     }
 }
 
@@ -442,9 +431,8 @@ pub fn conclude_with(
 /// before the first sample. Answers the in-flight rebase probe with `proven(snap)`; the response
 /// settles → commit + finish (or restart on a non-empty residual).
 ///
-/// Returns the finish step output and its instant. **Carve-out:** a test that injects a custom absorb
-/// in the final window or exercises the loop-back (which re-enters `Settling`) composes the finer
-/// primitives inline.
+/// Returns the finish step output and its instant. **Carve-out:** a test that injects an absorb while
+/// the rebase reads, or answers it unread, composes the finer primitives inline.
 #[derive(Debug)]
 pub struct RebasePostFire {
     pub finish: StepOutput,

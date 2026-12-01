@@ -45,10 +45,10 @@ use crate::Engine;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
-    ActiveBurst, BurstIntent, CeilingState, DirSnapshot, EntryKind, LeafEntry, PostFirePhase,
-    PreFirePhase, ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile,
-    ProfileId, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind,
-    StepOutput, subtree_at_dir,
+    ActiveBurst, BurstIntent, DirSnapshot, EntryKind, LeafEntry, PostFirePhase, PreFirePhase,
+    ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileId,
+    ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind, StepOutput,
+    subtree_at_dir,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -67,9 +67,8 @@ use std::time::Instant;
 /// A proof route carries `target`, the walk's root and where its answer is committed: the `Verifying`
 /// phase's, or the anchor a rebase always walks. `Verifying` also carries the burst's `intent`, for
 /// the per-intent fan-out, `reach`, which read the walk is — a look's answer is never folded — and
-/// `sent`, the window a closing read's answer is judged against; `Rebasing` carries `forced`,
-/// projected from [`specter_core::CeilingState::Reached`]. `Descent` needs no payload — the owner
-/// the handler already holds is the whole routing decision.
+/// `sent`, the window a closing read's answer is judged against. `Descent` needs no payload — the
+/// owner the handler already holds is the whole routing decision.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProfileProbeRoute {
     /// Pending-path descent (Profile `Pending`). The handler routes on the owner it already holds;
@@ -78,7 +77,7 @@ pub(crate) enum ProfileProbeRoute {
     /// Profile pre-fire stability probe.
     Verifying { intent: BurstIntent, reach: Reach, target: ResourceId, sent: Instant },
     /// Profile post-fire rebase probe.
-    Rebasing { forced: bool, target: ResourceId },
+    Rebasing { target: ResourceId },
 }
 
 /// Engine-side proof-route payload. A `Verifying` / `Rebasing` probe — a `Subtree` / `AnchorFile`
@@ -242,10 +241,10 @@ impl Engine {
     ///
     /// `Some((correlation, route))` iff the Profile is in a probe-bearing carrier with an armed slot;
     /// `None` otherwise — an absent `ProfileId`, a non-probe-bearing phase (`Idle` / `Batching` /
-    /// `Draining` / `Awaiting` / `Settling`), or no probe in flight — ⇒ the caller emits
-    /// `StaleProbeResponse`. "Armed slot but no route" is unrepresentable: every state whose
-    /// `probe_correlation` is `Some` is, by the same case split, a routable carrier, so there is no
-    /// armed-but-unroutable arm — that case folds structurally into this single `None`.
+    /// `Draining` / `Awaiting`), or no probe in flight — ⇒ the caller emits `StaleProbeResponse`.
+    /// "Armed slot but no route" is unrepresentable: every state whose `probe_correlation` is `Some`
+    /// is, by the same case split, a routable carrier, so there is no armed-but-unroutable arm —
+    /// that case folds structurally into this single `None`.
     ///
     /// Distinct from [`Self::pending_probe_for`], the standalone *liveness* projection the launch
     /// guards, double-arm backstops, and integration tests read; the gate is the response path's
@@ -273,11 +272,10 @@ impl Engine {
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-                PostFirePhase::Rebasing(_) => Some(ProfileProbeRoute::Rebasing {
-                    forced: matches!(post.ceiling, CeilingState::Reached),
-                    target: p.resource(),
-                }),
-                PostFirePhase::Awaiting { .. } | PostFirePhase::Settling { .. } => None,
+                PostFirePhase::Rebasing(_) => {
+                    Some(ProfileProbeRoute::Rebasing { target: p.resource() })
+                }
+                PostFirePhase::Awaiting { .. } => None,
             },
             // No slot, structurally — the read-back above already returned `None` for both.
             ProfileState::Idle | ProfileState::Parked => None,
@@ -459,9 +457,9 @@ impl Engine {
         // reaches past the state surface into a carrier's private slot). `?` on an empty slot ⇒
         // `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — its root
         // and obligation — independently of the correlation just read. A `Some` correlation *implies*
-        // a probe-bearing carrier (Batching / Draining / Awaiting / Settling / Idle hold no slot),
-        // so those arms are structurally dead when the read-back succeeded; they fold to `None`
-        // exactly as the response gate's twin arms do.
+        // a probe-bearing carrier (Batching / Draining / Awaiting / Idle hold no slot), so those
+        // arms are structurally dead when the read-back succeeded; they fold to `None` exactly as
+        // the response gate's twin arms do.
         let correlation = p.state().probe_correlation()?;
         let carrier = match p.state() {
             ProfileState::Pending(d) => Carrier::Descent {
@@ -476,9 +474,7 @@ impl Engine {
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
                 PostFirePhase::Rebasing(_) => Carrier::Rebase,
-                PostFirePhase::Awaiting { .. } | PostFirePhase::Settling { .. } => {
-                    return None;
-                }
+                PostFirePhase::Awaiting { .. } => return None,
             },
             ProfileState::Idle | ProfileState::Parked => return None,
         };

@@ -27,13 +27,10 @@ use std::time::{Duration, Instant};
 /// each answer by [`quiescence_verdict`] — the answer's certificate, the burst's [`Deadline`] and
 /// the [`Window`] the answer met.
 ///
-/// **Post-fire** (`Awaiting | Rebasing | Settling`): the actuator gate, then the rebase — a
-/// `WholeSubtree` read of the *post-command* tree that concludes on its first fully read answer;
-/// one that could not read waits in `Settling` and reads again, bounded by its own [`CeilingState`].
-/// Nothing of the pre-fire burst's window crosses the fire. Its one accumulator, the fire-tail
-/// residual, is not a proof-obligation source (the `WholeSubtree` walk observes everything
-/// regardless), only the restart seed, reset at every `Rebasing` re-entry so a concluding rebase
-/// restarts only on the genuine final-window race.
+/// **Post-fire** (`Awaiting | Rebasing`): the run, then the rebase — one `WholeSubtree` read of the
+/// *post-command* tree, a cut that proves nothing and is not read again. Nothing of the pre-fire
+/// burst's window crosses the fire. Its one accumulator, the fire-tail residual, holds what was said
+/// since the rebase was sent, which the burst it restarts is told.
 ///
 /// Each side is boxed: a burst is the one large state a Profile holds, and holds only while it runs,
 /// so an idle Profile is the size of its other states.
@@ -429,28 +426,25 @@ pub enum Reach {
 
 /// Post-fire lifecycle — the run, then the rebase over the *post-command* tree.
 ///
-/// The rebase concludes on its first fully read answer; one that could not read waits a `settle`
-/// past `last_event_time`, captured by `absorb_event_into_fire_tail` on every absorbed FsEvent, and
-/// reads again, bounded by a [`CeilingState`], the post-fire twin of pre-fire's [`Deadline`]. Nothing
-/// of the pre-fire burst's decision crosses the boundary ([`PreFireBurst::into_post_fire`] keeps
-/// its `intent` alone): the ceiling opens [`CeilingState::NotStarted`] — the stale pre-fire deadline
-/// timer lazy-drops via [`PostFireBurst::timer_token`]'s `Settle | BurstDeadline` arm — the residual
-/// opens empty, and `last_event_time` opens `None`, so the absorb tail reckons from its own first
-/// absorbed event. No probe target on the post-fire side: Rebasing always targets the Profile's
-/// anchor (the variant carries the `ProbeSlot` only).
+/// The rebase is one read of the whole subtree at the anchor: its answer is a cut, not a proof, and
+/// it is not read again. Nothing of the pre-fire burst's decision crosses the boundary
+/// ([`PreFireBurst::into_post_fire`] keeps its `intent` alone): the stale pre-fire deadline timer
+/// lazy-drops via [`PostFireBurst::timer_token`]'s `Settle | BurstDeadline` arm, and the residual
+/// opens empty. No probe target on the post-fire side: `Rebasing` always targets the Profile's anchor
+/// (the variant carries the `ProbeSlot` only).
 ///
-/// `intent: BurstIntent` survives post-fire so `dispatch_rebase_{vanished,failed}` can tag the
-/// `ProbeVanished` / `ProbeFailed` diagnostic with it (Seed-driven drift rebases and Standard-driven
-/// post-fire rebases both reach PostFire, and the diagnostic distinguishes them). It is also the
-/// field [`crate::ProfileState::in_active_standard_burst`] reads — the reconfirm query treats a
-/// post-fire Standard burst as still covering its ancestors for the burst's full lifetime. The
-/// fire-tail residual restart is **not** gated on it: the reconfirm is a fresh query, not a
-/// per-origin refcount, so a Seed origin restarts just as a Standard one does.
+/// `intent: BurstIntent` survives post-fire so `dispatch_rebase_{unread,vanished,failed}` can tag
+/// their diagnostics with it (Seed-driven drift rebases and Standard-driven post-fire rebases both
+/// reach PostFire, and the diagnostic distinguishes them). It is also the field
+/// [`crate::ProfileState::in_active_standard_burst`] reads — the reconfirm query treats a post-fire
+/// Standard burst as still covering its ancestors for the burst's full lifetime. The fire-tail
+/// residual restart is **not** gated on it: the reconfirm is a fresh query, not a per-origin
+/// refcount, so a Seed origin restarts just as a Standard one does.
 ///
-/// **Single construction seam.** Every `PostFireBurst` is born fresh — `ceiling:
-/// CeilingState::NotStarted` — through [`Self::new`]; [`PreFireBurst::into_post_fire`] (the typed
-/// fire move) is its only production caller. The post-command tree is a *different tree* than the
-/// one the pre-fire burst observed, so no pre-fire fold input carries across the fire.
+/// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
+/// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller. The
+/// post-command tree is a *different tree* than the one the pre-fire burst observed, so no pre-fire
+/// fold input carries across the fire.
 #[derive(Debug)]
 pub struct PostFireBurst {
     pub intent: BurstIntent,
@@ -459,133 +453,43 @@ pub struct PostFireBurst {
     /// Effect, or the whole subtree where a subtree Effect failed or the gate gave the run up. The
     /// baseline moves over none of it ([`crate::Profile::rebase_baseline`]).
     pub failed: Owed,
-    /// The final-window restart seed — what was said during the post-fire tail (`Awaiting |
-    /// Rebasing | Settling`), noted in `absorb_event_into_fire_tail` in `drive_burst`'s post-fire
-    /// arm. Single-purpose: when the rebase concludes — on its first fully read answer, at its
-    /// ceiling or before; both run the identical final-round-trip race window — on a `ReturnToIdle`
-    /// burst with a non-empty residual, restart a fresh debounced Standard burst seeded from it
-    /// (`into_pre_fire_residual` moves it whole, so the restarted burst is born with it named). The
-    /// terminals that read nothing into the view (a rebase still unread at its ceiling, a
-    /// ceiling-forced transient probe failure) park it into [`crate::Profile::park_burst_evidence`]'s
-    /// standing obligation instead, for the next burst to re-prove. A zombie (`Reap`) burst or an
-    /// empty residual drops it at `finish_burst_to_idle`. The restarted burst's settle window reckons
-    /// from the rebase-response instant, not the absorbed events', a bounded ≤ one-`settle` extra
-    /// re-fire latency.
-    ///
-    /// **Per-entry reset.** Cleared at *every* `Rebasing` entry (`transition_to_rebasing`, both the
-    /// first `Awaiting → Rebasing` walk and each `Settling → Rebasing` re-read), so when the rebase
-    /// concludes the residual holds only events from the **final** probe round-trip — the genuine
-    /// final-window race (a change observed by the sensor's certifying walk's instant but after the
-    /// engine could fold it). Without this per-entry reset, any tree-touching command would leave a
-    /// non-empty residual and spuriously restart; with it the restart fires only for the real race.
-    ///
-    /// **Not a proof-obligation source.** The rebase probe walks `WholeSubtree`, so earlier-round
-    /// absorbs are read by the walk directly — never read off this accumulator.
+    /// What was said since the rebase was sent, noted by `absorb_event_into_fire_tail` in
+    /// `drive_burst`'s post-fire arm and emptied at the `Rebasing` entry ([`Self::reset_residual`]):
+    /// what was said while the command ran is the run's, and its rebase reads it whole. Once the
+    /// rebase answers, read or not, a `ReturnToIdle` burst with a residual restarts a fresh debounced
+    /// Standard burst told it (`into_pre_fire_residual` moves it whole); a zombie (`Reap`) burst or
+    /// an empty residual finishes. The restarted burst's window opens at the rebase's answer, not
+    /// at what was said: at most one `settle` of extra latency.
     pub final_window_residual: Named,
-    /// Wall-clock instant of the most recent `FsEvent` absorbed into this post-fire burst by
-    /// `absorb_event_into_fire_tail` (or the `Rebasing → Settling` transition instant via
-    /// `transition_to_settling`, where the wait before the next read is reckoned from); born `None`
-    /// (the absorb tail reckons from its own first absorbed event, not from the fire instant).
-    ///
-    /// **Writers** (cat-a, both `engine/burst.rs`):
-    /// - `absorb_event_into_fire_tail` — on every absorbed event.
-    /// - `transition_to_settling` — at the sole Settling entry (`Rebasing → Settling`, a rebase that
-    ///   could not read), pinning `Some(now)` so the wait's quiet-check is anchored on the transition
-    ///   instant rather than a stale absorb instant.
-    ///
-    /// **Reader.** `handle_post_fire_settle_expired` consumes the timestamp to decide reschedule vs
-    /// transition.
-    pub last_event_time: Option<Instant>,
-    /// The rebase-loop ceiling lifecycle, the post-fire twin of [`PreFireBurst::deadline`]. See
-    /// [`CeilingState`] for the three valid states and the algorithmic-edge writers.
-    ///
-    /// Read at the dispatch as `forced = matches!(self.ceiling, CeilingState::Reached)`, its one
-    /// response-path reader; the [`Self::timer_token`] projection for [`TimerKind::RebaseCeiling`]
-    /// reads the [`CeilingState::Armed`] payload.
-    pub ceiling: CeilingState,
 }
 
 /// Post-fire phase discriminator.
 ///
-/// `Awaiting` has no pre-fire peer (the actuator gate); `Settling ⇄ Rebasing` is the rebase loop,
-/// bounded by [`PostFireBurst::ceiling`].
-///
 /// `Awaiting { run, gate_deadline }`: the fire's Effects are out, and each completion its [`Run`]
 /// holds counts down; the last advances to `Rebasing` (or, when the burst carries
 /// [`crate::BurstFinish::Reap`], finishes the burst). `gate_deadline` is the recovery timer for an
-/// actuator that never reports completion: its expiry forces the burst into `Rebasing`, or a zombie
-/// burst straight into [`crate::ProfileState::Idle`] via reap.
+/// actuator that never reports completion: its expiry gives the run up and forces the burst into
+/// `Rebasing`, or a zombie burst straight into [`crate::ProfileState::Idle`] via reap.
 ///
-/// `Rebasing` carries a [`ProbeSlot`]: the post-fire baseline-capture probe's liveness *and* identity
-/// live on the phase, so a rebase in flight without its correlation is unconstructable. A rebase
-/// response that read all it was sent for moves the baseline to `current`, but for what the run
-/// failed, and finishes (or restarts on a non-empty residual); one that could not loops back through
-/// `Settling`.
-///
-/// `Settling { settle_timer }`: the settle-sized wait before a rebase that could not read reads again
-/// — the `Rebasing ⇄ Settling` loop (the natural rebase entry is probe-first, so `Settling` waits
-/// out only that loop, not the command's own event tail). No [`ProbeSlot`]: no probe is in flight
-/// while it waits (the slot lives on `Rebasing`), only the settle timer.
-/// `absorb_event_into_fire_tail` updates [`PostFireBurst::last_event_time`] on every absorbed
-/// `FsEvent`; `handle_post_fire_settle_expired` reads the same field on expiry and either reschedules
-/// (events arrived since the timer was scheduled) or transitions to `Rebasing`. `settle_timer` is
-/// the phase's correlation token, exactly as `Batching`'s is.
+/// `Rebasing` carries a [`ProbeSlot`]: the rebase's liveness *and* identity live on the phase, so a
+/// rebase in flight without its correlation is unconstructable. An answer that read all it was sent
+/// for moves the baseline to `current`, but for what the run failed; one that could not commits
+/// nothing and parks the whole subtree. Either ends the burst.
 #[derive(Debug)]
 pub enum PostFirePhase {
     Awaiting {
         run: Run,
         gate_deadline: TimerId,
     },
-    /// Post-fire baseline-capture probe at the anchor. The [`ProbeSlot`] holds the correlation the
-    /// rebase response must echo while it is in flight; the single disarm at response dispatch is
-    /// the consume-once guarantee. The variant requires the slot, so a rebase phase without a
-    /// correlation is unrepresentable:
+    /// The rebase at the anchor. The [`ProbeSlot`] holds the correlation its response must echo while
+    /// it is in flight; the single disarm at response dispatch is the consume-once guarantee. The
+    /// variant requires the slot, so a rebase phase without a correlation is unrepresentable:
     ///
     /// ```compile_fail
     /// use specter_core::PostFirePhase;
     /// let _: PostFirePhase = PostFirePhase::Rebasing;
     /// ```
     Rebasing(ProbeSlot),
-    /// The settle-sized wait before a rebase that could not read reads again (the `Rebasing ⇄
-    /// Settling` loop). `settle_timer` is the live settle deadline; absorbed `FsEvent`s update
-    /// [`PostFireBurst::last_event_time`], and on expiry `handle_post_fire_settle_expired`
-    /// reschedules if events arrived since, otherwise drives `Settling → Rebasing` for the next read.
-    /// No [`ProbeSlot`]: a stray `EffectComplete` / probe response here is a late, untracked arrival
-    /// (folded to the same routing as `Rebasing`).
-    Settling {
-        settle_timer: TimerId,
-    },
-}
-
-/// The rebase-loop ceiling lifecycle — three valid states.
-///
-/// The post-fire twin of pre-fire's [`Deadline`], with a state before it is armed: a timer held while
-/// the ceiling is armed, then a terminal latch the next rebase response reads as `forced`.
-///
-/// **Two writers, one edge each.** Both cat-a in `engine/burst.rs`:
-/// - `Engine::arm_rebase_loop_ceiling` — [`Self::NotStarted`] → [`Self::Armed`] at the natural
-///   `Awaiting → Rebasing` entry. Single caller: `on_effect_complete::LastReached + ReturnToIdle`.
-/// - `Engine::reach_rebase_loop_ceiling` — [`Self::Armed`] → [`Self::Reached`] (natural ceiling
-///   expiry; the prior timer reference is dropped at the same write) or [`Self::NotStarted`] →
-///   [`Self::Reached`] (gate-deadline-recovery latches the ceiling without an in-heap timer entry).
-///
-/// The single-source falsifiability grep is one line: `rg 'self\.ceiling = ' --type rust crates/` —
-/// expect exactly the two writers plus the burst-fresh default in `PostFireBurst::new`.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum CeilingState {
-    /// Pre-`Settling` entry — no ceiling timer exists yet. The burst-fresh default at
-    /// [`PostFireBurst::new`].
-    NotStarted,
-    /// Ceiling timer live in the heap. Reachable only via `Engine::arm_rebase_loop_ceiling`'s sole
-    /// edge, from [`Self::NotStarted`]. The payload is the [`TimerId`] the `Engine`'s `pop_expired`
-    /// resolves the heap entry against; the post-fire [`PostFireBurst::timer_token`] projection for
-    /// [`TimerKind::RebaseCeiling`] reads it.
-    Armed(TimerId),
-    /// Ceiling fired (`handle_rebase_ceiling`'s `reach_rebase_loop_ceiling` call, from
-    /// [`Self::Armed`]) OR gate-deadline-recovery latched the ceiling without arming a timer
-    /// (`handle_gate_deadline`'s non-zombie arm, from [`Self::NotStarted`]). Both routes land here;
-    /// the next rebase response reads it as `forced`.
-    Reached,
 }
 
 /// The Effects one fire emitted, as the consecutive correlations it minted for them, and how many
@@ -1022,9 +926,8 @@ impl PreFireBurst {
     ///   `Verifying`/`Draining` and the arm returns `None`.
     /// - [`TimerKind::BurstDeadline`] — held by [`Deadline::Armed`]; `None` once
     ///   [`Deadline::Reached`].
-    /// - [`TimerKind::AwaitGateDeadline`] / [`TimerKind::PostFireSettle`] /
-    ///   [`TimerKind::RebaseCeiling`] — type-impossible here (these fields live on [`PostFireBurst`]
-    ///   only); the arms return `None` to encode the structural absence.
+    /// - [`TimerKind::AwaitGateDeadline`] — type-impossible here (the field lives on
+    ///   [`PostFireBurst`] only); the arm returns `None` to encode the structural absence.
     ///
     /// Consumed via the [`ActiveBurst`] / [`crate::ProfileState`] delegation chain by the engine's
     /// stale-timer filter; each layer only enumerates the kinds its data shape can actually carry,
@@ -1040,9 +943,7 @@ impl PreFireBurst {
                 Deadline::Armed(timer) => Some(timer),
                 Deadline::Reached => None,
             },
-            TimerKind::AwaitGateDeadline | TimerKind::PostFireSettle | TimerKind::RebaseCeiling => {
-                None
-            }
+            TimerKind::AwaitGateDeadline => None,
         }
     }
 
@@ -1139,16 +1040,14 @@ impl PreFireBurst {
     ///
     /// Drops, by leaving them out of the [`PostFireBurst::new`] construction this delegates to:
     /// - `deadline` — an armed timer lazy-drops by [`PostFireBurst::timer_token`]'s `None` arm once
-    ///   it expires post-fire; the post-fire loop has its own ceiling, a disjoint decision over the
-    ///   post-command tree.
+    ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
     /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase. Rebasing always targets the anchor.
     /// - `named`, `owed` and `unread` — pre-fire-only. Post-fire opens a *fresh, empty*
     ///   `final_window_residual` (the fire-tail residual); what a forced fire left unread is not
     ///   owed across it.
-    /// - `opened`, `next_read` and `surprised` — the pre-fire window and pace. Post-fire opens its
-    ///   own `last_event_time = None`; the absorb tail reckons from its own first absorbed event,
-    ///   not the fire instant.
+    /// - `opened`, `next_read` and `surprised` — the pre-fire window and pace, which nothing after
+    ///   the fire reads.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
     ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
     ///   fail-stopping a routing bug. Post-fire has no latch.
@@ -1193,17 +1092,7 @@ impl PostFireBurst {
     ///
     /// Post-fire owns:
     /// - [`TimerKind::AwaitGateDeadline`] — lives on [`PostFirePhase::Awaiting`]'s `gate_deadline`
-    ///   field; `None` once the burst leaves `Awaiting` (the field doesn't exist on `Rebasing` /
-    ///   `Settling`).
-    /// - [`TimerKind::PostFireSettle`] — lives on [`PostFirePhase::Settling`]'s `settle_timer` field;
-    ///   `None` in `Awaiting` / `Rebasing` (no settle window in flight).
-    /// - [`TimerKind::RebaseCeiling`] — lives on the [`Self::ceiling`] field as the
-    ///   [`CeilingState::Armed`] payload. The other two states ([`CeilingState::NotStarted`] /
-    ///   [`CeilingState::Reached`]) hold no live timer and fold to `None` — covering both the pre-arm
-    ///   state (no `Settling` entry yet) and the post-fire latched state (timer consumed by
-    ///   `pop_expired`, the terminal bit now structurally [`CeilingState::Reached`]). The
-    ///   just-expired ceiling id lazy-drops either way — `timer_token` is `&self`, it does not
-    ///   observe the consume.
+    ///   field; `None` once the burst leaves `Awaiting` (the field doesn't exist on `Rebasing`).
     /// - [`TimerKind::Settle`] / [`TimerKind::BurstDeadline`] — type-impossible here (the fields
     ///   were dropped at [`PreFireBurst::into_post_fire`]); the arm returns `None` to encode the
     ///   structural absence.
@@ -1212,15 +1101,7 @@ impl PostFireBurst {
         match kind {
             TimerKind::AwaitGateDeadline => match &self.phase {
                 PostFirePhase::Awaiting { gate_deadline, .. } => Some(*gate_deadline),
-                PostFirePhase::Rebasing(_) | PostFirePhase::Settling { .. } => None,
-            },
-            TimerKind::PostFireSettle => match &self.phase {
-                PostFirePhase::Settling { settle_timer } => Some(*settle_timer),
-                PostFirePhase::Awaiting { .. } | PostFirePhase::Rebasing(_) => None,
-            },
-            TimerKind::RebaseCeiling => match self.ceiling {
-                CeilingState::Armed(t) => Some(t),
-                CeilingState::NotStarted | CeilingState::Reached => None,
+                PostFirePhase::Rebasing(_) => None,
             },
             TimerKind::Settle | TimerKind::BurstDeadline => None,
         }
@@ -1228,47 +1109,36 @@ impl PostFireBurst {
 
     /// Construct a post-fire burst — the single construction seam.
     ///
-    /// Born fresh, always: its run has failed nothing, `ceiling` is [`CeilingState::NotStarted`]
-    /// (no ceiling timer armed yet, no terminal latched) and `last_event_time` is `None` (the absorb
-    /// tail reckons from its own first absorbed event, not from the fire instant). Those
-    /// invariant-bearing fields take no parameter precisely because *no* construction path may seed
-    /// them — the only mutations are the cat-a engine helpers (`arm_rebase_loop_ceiling`,
-    /// `reach_rebase_loop_ceiling`, `transition_to_settling`, `absorb_event_into_fire_tail` — each
-    /// documented at its production writer), the no-bypass discipline applied to construction.
+    /// Born fresh, always: its run has failed nothing, so `failed` takes no parameter — the no-bypass
+    /// discipline applied to construction.
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
     pub const fn new(
         intent: BurstIntent, phase: PostFirePhase, final_window_residual: Named,
     ) -> Self {
-        Self {
-            intent,
-            phase,
-            failed: Owed::Paths(PathSet::new()),
-            final_window_residual,
-            last_event_time: None,
-            ceiling: CeilingState::NotStarted,
-        }
+        Self { intent, phase, failed: Owed::Paths(PathSet::new()), final_window_residual }
     }
 
-    /// Empty the fire-tail residual, at a `Rebasing` entry: the `WholeSubtree` walk it starts reads
-    /// whatever the residual named, so a concluding rebase restarts only on what its final walk
-    /// missed. [`PreFireBurst`] has no analogue: no edge drops a fire-bearing burst's paths.
+    /// Empty the fire-tail residual at the `Rebasing` entry: what was said while the command ran is
+    /// the run's, and the `WholeSubtree` walk the entry sends reads it, so a burst restarts only on
+    /// what is said after that. [`PreFireBurst`] has no analogue: no edge drops a fire-bearing
+    /// burst's paths.
     pub fn reset_residual(&mut self) {
         self.final_window_residual = Named::default();
     }
 
     /// Apply the completion of the Effect minted `correlation`, which failed over `failed` (nothing
     /// for one that exited Ok), returning its verdict: the awaited [`Run`] counts it, and what it
-    /// failed joins [`Self::failed`]; `Rebasing` / `Settling` await none, and a completion no run
-    /// awaits joins nothing.
+    /// failed joins [`Self::failed`]; `Rebasing` awaits none, and a completion no run awaits joins
+    /// nothing.
     #[must_use]
     pub fn note_effect_completion(
         &mut self, correlation: CorrelationId, failed: Owed,
     ) -> AwaitVerdict {
         let verdict = match &mut self.phase {
             PostFirePhase::Awaiting { run, .. } => run.note(correlation),
-            PostFirePhase::Rebasing(_) | PostFirePhase::Settling { .. } => AwaitVerdict::Unawaited,
+            PostFirePhase::Rebasing(_) => AwaitVerdict::Unawaited,
         };
         if verdict != AwaitVerdict::Unawaited {
             self.failed.union(failed);
@@ -1279,10 +1149,10 @@ impl PostFireBurst {
     /// Typed move from post-fire back to a fresh pre-fire `Batching` burst — the symmetric inverse
     /// of [`PreFireBurst::into_post_fire`].
     ///
-    /// Consumes the post-fire burst at the rebase-ok boundary and re-arms a Standard debounce burst,
+    /// Consumes the post-fire burst at its rebase's answer and re-arms a Standard debounce burst,
     /// moving the `final_window_residual` over whole: what `absorb_event_into_fire_tail` noted while
-    /// the rebase probe was already in flight. Without this the residual has no consumer — it drops
-    /// when the post-fire burst is torn down, so a descendant change that landed during the rebase
+    /// the rebase probe was in flight. Without this the residual has no consumer — it drops when
+    /// the post-fire burst is torn down, so a descendant change that landed during the rebase
     /// round-trip is seen only by the next unrelated event. The restarted burst is born with it
     /// named, so its reads cover it and its announcements stand.
     ///
@@ -1303,9 +1173,8 @@ impl PostFireBurst {
     /// one-`settle` extra re-fire latency in exchange for never losing the residual. It rests for
     /// its first read as every burst is born to ([`PreFireBurst::new`], on the timer `arm`
     /// schedules), so no probe is in flight: a look at once where the residual holds a listing that
-    /// moved or an entry that left, its window's close otherwise. The post-fire ceiling is dropped
-    /// by omission; the restarted burst arms its own `deadline`, as a fresh `start_standard_burst`
-    /// does.
+    /// moved or an entry that left, its window's close otherwise. It arms its own `deadline`, as a
+    /// fresh `start_standard_burst` does.
     ///
     /// `fold_latched` is **threaded, not dropped** — it is a fresh birth consult (a construction
     /// param like `deadline` / `now`), because the restart *is* the next pre-fire burst's birth.
@@ -1315,10 +1184,8 @@ impl PostFireBurst {
     ///
     /// `parked` is the caller's drained standing obligation
     /// ([`crate::Profile::take_standing_obligation`]) — every pre-fire burst birth begins from the
-    /// drained obligation, this one included — and the restarted burst owes it. Parks pair with burst
-    /// finishes, so in every current sequence it is empty by the time a live post-fire burst
-    /// restarts; draining it here regardless keeps the birth rule uniform across the three
-    /// constructors, and a future park edge cannot strand evidence.
+    /// drained obligation, this one included — and the restarted burst owes it: a rebase that could
+    /// not read parks the whole subtree before it restarts, so the burst it restarts reads it whole.
     ///
     /// Sole production caller: `restart_burst_from_fire_tail_residual` in `burst.rs`.
     #[must_use]
@@ -1382,13 +1249,17 @@ impl ActiveBurst {
         }
     }
 
-    /// Take what the live burst was told and owes, leaving it empty — `PreFire ⇒` its `named`, its
-    /// `owed` and what a walk in flight covers, `PostFire ⇒` its fire-tail residual — as one
-    /// obligation: what an earlier burst was told is not the next one's announcement. The lifecycle
-    /// layer of the park cascade ([`crate::Profile::park_burst_evidence`]); wildcard-free dispatch
-    /// with both variants taking (each side owns an evidence store), the same layered shape as
-    /// [`Self::timer_token`]. Crate-private: the only legitimate reader is the park edge — the take
-    /// runs immediately before the burst finish, so the emptied store never feeds another verify.
+    /// What the live burst owes a read where its walk read nothing, as one obligation — the lifecycle
+    /// layer of the park cascade ([`crate::Profile::park_burst_evidence`]), wildcard-free as
+    /// [`Self::timer_token`] is:
+    ///
+    /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
+    ///   burst was told is not the next one's announcement.
+    /// - `PostFire ⇒` the whole subtree, which its rebase was sent to read; what it was told stays,
+    ///   for the burst it restarts.
+    ///
+    /// Crate-private: the only legitimate reader is the park edge, which ends the burst at once, so
+    /// the emptied store never feeds another read.
     #[must_use]
     pub(crate) fn take_evidence(&mut self) -> Owed {
         match self {
@@ -1400,9 +1271,7 @@ impl ActiveBurst {
                 }
                 evidence
             }
-            Self::PostFire(post) => {
-                Owed::Paths(std::mem::take(&mut post.final_window_residual).chains())
-            }
+            Self::PostFire(_) => Owed::Whole,
         }
     }
 
@@ -1436,19 +1305,9 @@ pub enum BurstIntent {
 /// [`Deadline::Armed`]. Expiry reaches the deadline and dispatches by current phase. Once the burst
 /// crosses [`PreFireBurst::into_post_fire`] no field holds it, and a stale fire is filtered out by
 /// the [`PostFireBurst::timer_token`] projection (the engine's stale-drain consumes the projection
-/// through [`crate::ProfileState::timer_token`]). `AwaitGateDeadline` — recovery timer armed at
-/// [`PostFirePhase::Awaiting`] entry. Expiry indicates the actuator is taking longer than expected
-/// (likely a hung child); the engine force-transitions to `Rebasing` to re-establish a baseline
-/// against disk reality. `PostFireSettle` — the post-fire mirror of `Settle`: the wait armed during
-/// [`PostFirePhase::Settling`] before a rebase that could not read reads again. On expiry,
-/// `Engine::handle_post_fire_settle_expired` decides whether to reschedule (events arrived since
-/// the timer was scheduled) or drive `Settling → Rebasing` for the next read — the post-fire analogue
-/// of pre-fire's `on_settle_expired`. Carried on [`PostFireBurst`]; structurally `None` on pre-fire
-/// (the post-fire analogue of how `Settle` is `None` on `Verifying`/`Draining`). `RebaseCeiling` —
-/// the post-fire mirror of `BurstDeadline`: the rebase loop's max bound, armed once at the natural
-/// `Awaiting → Rebasing` entry and tracked on the `rebase_ceiling` lifecycle. Expiry latches the
-/// loop's terminal, applied at the next `Rebasing` response. Like `BurstDeadline`, it is filtered
-/// to `None` once consumed (here: once `Reached`), so the stale entry lazy-drops.
+/// through [`crate::ProfileState::timer_token`]). `AwaitGateDeadline` — the post-fire side's one
+/// timer, armed at [`PostFirePhase::Awaiting`]'s entry. Expiry means the actuator has not reported
+/// the run, likely a hung child: the engine gives the run up and sends its rebase.
 ///
 /// Carried alongside [`TimerId`] on the engine's heap entry and on
 /// [`crate::input::Input::TimerExpired`] so dispatch routes directly on the kind without re-deriving
@@ -1460,8 +1319,6 @@ pub enum TimerKind {
     Settle,
     BurstDeadline,
     AwaitGateDeadline,
-    PostFireSettle,
-    RebaseCeiling,
 }
 
 #[cfg(test)]
@@ -1648,31 +1505,10 @@ mod tests {
         for phase in [
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(99) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
-            PostFirePhase::Settling { settle_timer: tid(77) },
         ] {
             let post = PostFireBurst::new(BurstIntent::Standard, phase, Named::default());
             assert!(post.timer_token(TimerKind::Settle).is_none());
             assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
-        }
-    }
-
-    /// `PostFireSettle` is the post-fire `Settle`: it lives only on `Settling`'s `settle_timer`,
-    /// `None` on the other phases.
-    #[test]
-    fn timer_token_post_fire_settle_lives_only_on_settling() {
-        let settling = PostFireBurst::new(
-            BurstIntent::Standard,
-            PostFirePhase::Settling { settle_timer: tid(31) },
-            Named::default(),
-        );
-        assert_eq!(settling.timer_token(TimerKind::PostFireSettle), Some(tid(31)));
-
-        for phase in [
-            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(1) },
-            PostFirePhase::Rebasing(ProbeSlot::empty()),
-        ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, Named::default());
-            assert!(post.timer_token(TimerKind::PostFireSettle).is_none());
         }
     }
 

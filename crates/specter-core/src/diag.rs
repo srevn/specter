@@ -53,18 +53,9 @@ pub enum BurstHelper {
     TransitionToDraining,
     /// `Engine::transition_to_awaiting` — fire transition (PreFire → PostFire).
     TransitionToAwaiting,
-    /// `Engine::transition_to_rebasing` — Awaiting → Rebasing (natural post-`EffectComplete`
-    /// unforced, or gate-deadline-recovery forced) or Settling → Rebasing (settle-expiry or
-    /// ceiling-driven force, out of the wait after a rebase that could not read). Rebase-loop ceiling
-    /// arming lives separately on `Engine::arm_rebase_loop_ceiling` (the natural `Awaiting →
-    /// Rebasing` entry only); this helper is single-purpose (mint correlation, clear residual, write
-    /// phase, emit probe).
+    /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, or the gate gave it
+    /// up, and its one read is sent.
     TransitionToRebasing,
-    /// `Engine::transition_to_settling` — the wait before a rebase that could not read reads again.
-    /// Reached only from the `Rebasing → Settling` loop-back (`dispatch_rebase_unread`,
-    /// `dispatch_rebase_failed`). The natural rebase entry is probe-first (`Awaiting → Rebasing`),
-    /// so there is no `Awaiting → Settling` advance.
-    TransitionToSettling,
     /// `Engine::absorb_event_into_fire_tail` — post-fire FsEvent absorb.
     AbsorbEventIntoFireTail,
     /// `Engine::restart_burst_from_fire_tail_residual` — post-rebase residual restart
@@ -194,10 +185,11 @@ pub enum Diagnostic {
     /// Probe returned [`crate::op::ProbeOutcome::Failed`] where it says something of the Profile:
     /// at its anchor, or for want of a resource. The engine forks on the typed [`ProbeFailure`]:
     /// `Denied` at the anchor tears the anchor watch down (like `Vanished`); `Transient` (FD
-    /// pressure) retries a `settle` on and finishes only once the deadline is reached — so the
-    /// diagnostic can recur across a burst's retries, each one an honest signal bounded by the
-    /// deadline. A pre-fire walk denied its root below the anchor is an unread directory
-    /// ([`Self::QuiescenceUnreadable`]). The variant preserves the routing target + intent;
+    /// pressure) is a walk that read nothing — before a fire the burst reads again a `settle` on
+    /// and finishes only once the deadline is reached, so the diagnostic can recur across a burst's
+    /// retries, each one an honest signal bounded by the deadline; a rebase is not read again, and
+    /// parks the whole subtree. A pre-fire walk denied its root below the anchor is an unread
+    /// directory ([`Self::QuiescenceUnreadable`]). The variant preserves the routing target + intent;
     /// operator-visible errno reads off `failure.errno()` at the IPC seam.
     ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
     /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in no class of
@@ -360,12 +352,10 @@ pub enum Diagnostic {
     /// signals an upstream target / Tree lifecycle regression.
     SpliceCrossedUncovered { profile: ProfileId, target: ResourceId, cause: SpliceFailureCause },
     /// `FsEvent` arrived while the Profile's burst was past its fire, in any [`crate::PostFirePhase`]
-    /// — the post-fire tail of a burst. The engine absorbs the event into the fire-tail residual:
-    /// no fresh burst, and in `Settling` the next read waits a `settle` past it. The rebase's whole
-    /// read captures the disk state (including whatever triggered this event) into the new baseline,
-    /// but for what the run failed, so the change is folded into the fire-cycle's terminal rebase
-    /// rather than driving a second burst against an in-flight one. Informational; the event is not
-    /// lost, merely deferred.
+    /// — the post-fire tail of a burst. The engine absorbs the event into the fire-tail residual
+    /// rather than driving a second burst against an in-flight one. While the command runs it is
+    /// the run's: the rebase's whole read takes the disk state into the new baseline, but for what
+    /// the run failed. Once the rebase is sent, the burst it restarts is told it. Informational.
     EventAbsorbedByFireTail { profile: ProfileId, resource: ResourceId, event: FsEvent },
     /// `AwaitGateDeadline` timer elapsed before all outstanding `EffectComplete`s arrived on a live
     /// (non-Reap) burst — the actuator likely has a hung child or a slow command. The engine fails
@@ -393,44 +383,27 @@ pub enum Diagnostic {
     /// held. `intent` tells a Seed that could not establish a baseline from a Standard that could
     /// not reconfirm; the consequence is one.
     QuiescenceCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
-    /// A pre-fire walk could not read `unread`, a directory it had cause to read: named at the first
-    /// answer that meets it, once a burst, and again where it joins anew after a read that read all
-    /// it was sent for. The burst reads again a `settle` later, to its deadline, where
-    /// [`Self::QuiescenceCeilingUnreadable`] names what it still could not read.
+    /// A walk could not read `unread`, a directory it had cause to read, named once a burst. Before
+    /// a fire it is named at the first answer that meets it, and again where it joins anew after a
+    /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
+    /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
+    /// not read again: it commits nothing, and parks the whole subtree for the next burst to read.
     QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path>, intent: BurstIntent },
     /// The pre-fire deadline cut short a window a read had reopened — it found a change no event
     /// announced — and the burst concluded on its freshest answer anyway (a bounded terminal, not a
     /// wedge). The distinction is operator-visible only: a run the deadline forced on a window an
     /// event held open is silent, `forced` riding `Effect.forced`.
     ///
-    /// The pre-fire counterpart of [`Self::RebaseCeilingForced`]. Reachable only where the burst
-    /// owed a proof its events could not witness ([`crate::Profile::events_witness_quiescence`]
-    /// `false`); a conclusion that runs nothing — a view equal to its baseline, a burst an `absorb`
-    /// window folds ([`Self::QuiescenceAbsorbed`]) — narrates it too, so this is a "concluded despite
-    /// change" signal, independent of whether an Effect fired.
+    /// Reachable only where the burst owed a proof its events could not witness
+    /// ([`crate::Profile::events_witness_quiescence`] `false`); a conclusion that runs nothing — a
+    /// view equal to its baseline, a burst an `absorb` window folds ([`Self::QuiescenceAbsorbed`])
+    /// — narrates it too, so this is a "concluded despite change" signal, independent of whether an
+    /// Effect fired.
     ///
     /// Where at least `CHANGE_OUTSIDE_MASK_RETRY_FLOOR` reads since the last event found such a
     /// change, the dispatch upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak
     /// witnesses a mask blindspot, not a slow writer caught by the deadline.
     QuiescenceCeilingForcedDespiteChange { profile: ProfileId, intent: BurstIntent },
-    /// The post-fire rebase loop reached its `RebaseCeiling` and the read it took there read all it
-    /// was sent for: the baseline moved to it, but for what the run failed — none of it where the
-    /// gate gave the run up — (a bounded terminal, not a wedge), and the burst finished.
-    /// `observed_change` is always `false`: a rebase concludes on its first fully read answer and
-    /// compares no samples.
-    ///
-    /// The post-fire forced arm is always **loud**, because no `Effect` carries `forced` downstream
-    /// to record that the rebase was a ceiling fallback. This is the principled asymmetry with the
-    /// pre-fire counterpart [`Self::QuiescenceCeilingForcedDespiteChange`], which emits *only* where
-    /// a read's surprise held the window open and stays silent otherwise (there `forced` already
-    /// rides `Effect.forced`). `intent` distinguishes a Standard post-fire rebase from a Seed-drift
-    /// one, exactly as on [`Self::ProbeVanished`] / [`Self::ProbeFailed`].
-    RebaseCeilingForced { profile: ProfileId, intent: BurstIntent, observed_change: bool },
-    /// The post-fire twin of [`Self::QuiescenceCeilingUnreadable`]: the rebase ceiling fired and
-    /// the walk of the post-command tree still could not read a directory it had cause to,
-    /// `first_unread` the first. The baseline is never rebased blind: it stays where the run's end
-    /// left it, and the next burst re-proves the final window.
-    RebaseCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
     /// The pre-fire forced terminal's mask-blindspot refinement of
     /// [`Self::QuiescenceCeilingForcedDespiteChange`], where `retries` consecutive reads found the
     /// tree moved with **not one mask-admitted event** between them: the commits that reopened the

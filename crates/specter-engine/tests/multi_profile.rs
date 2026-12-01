@@ -73,10 +73,10 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // A parent that stabilised while a covered child was mid-Standard-burst sits in `Draining`; its
     // exit is the fresh `coverage::has_active_standard_descendant` sweep run at every
     // `finish_burst_to_idle` — a query, not a cached counter. The parent must NOT reconfirm while
-    // the child cycles Verifying → Awaiting → Settling → Rebasing → (residual restart) → Batching →
-    // Verifying: the child never leaves the Active Standard burst — the residual restart is an
-    // in-place PostFire→PreFire move, so there is no finish-then-start flicker for the sweep to
-    // misread as a gap — and the parent reconfirms exactly once, at the restarted burst's single
+    // the child cycles Verifying → Awaiting → Rebasing → (residual restart) → Batching → Verifying:
+    // the child never leaves the Active Standard burst — the residual restart is an in-place
+    // PostFire→PreFire move, so there is no finish-then-start flicker for the sweep to misread as a
+    // gap — and the parent reconfirms exactly once, at the restarted burst's single
     // `finish_burst_to_idle`.
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
@@ -202,9 +202,8 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     // rebase_post_fire_to_idle shape).
     //
     // EffectComplete (last completion, ReturnToIdle) routes Awaiting → Rebasing DIRECTLY
-    // (probe-first): the WholeSubtree rebase probe is minted in this very step — no first Settling
-    // window, no PostFireSettle timer. No finish, no sweep — the child stays
-    // Active(PostFire(Rebasing)) for the whole loop, so the parent stays gated.
+    // (probe-first): the WholeSubtree rebase probe is minted in this very step. No finish, no sweep
+    // — the child stays Active(PostFire(Rebasing)) while it reads, so the parent stays gated.
     let rebase_out = e.step(
         Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
         child_parked_at,
@@ -226,9 +225,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
         "child entered Active(PostFire(Rebasing)) directly on EffectComplete (probe-first)",
     );
 
-    // Descendant edit absorbed during the Rebasing round-trip — the final-window residual that seeds
-    // the restart. `last_event_time` is also updated; no PostFireSettle is in flight while Rebasing,
-    // so the absorb writes purely into the residual.
+    // Descendant edit absorbed during the Rebasing round-trip — the residual that seeds the restart.
     let t_absorb = child_parked_at + SETTLE;
     let absorb_out = e.step(
         Input::FsEvent { resource: bar, event: FsEvent::Changed(ClassSet::CONTENT) },

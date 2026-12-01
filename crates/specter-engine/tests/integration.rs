@@ -155,7 +155,7 @@ fn golden_path_full_lifecycle() {
     let snap_seed = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap_seed, t0);
 
-    // FsEvent on anchor → Standard Settling. The Seed consumed its settle window; keep instants
+    // FsEvent on anchor → Standard Batching. The Seed consumed its settle window; keep instants
     // monotonic by opening the Standard burst strictly after.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
     let fs_out =
@@ -184,7 +184,7 @@ fn golden_path_full_lifecycle() {
     );
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "idempotent rebase loop closes Stable → Idle",
+        "the idempotent command's rebase ends at Idle",
     );
 }
 
@@ -233,7 +233,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     );
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "idempotent rebase loop closes Stable → Idle",
+        "the idempotent command's rebase ends at Idle",
     );
 
     // Trailing latched anchor event opens a spurious Standard burst.
@@ -363,7 +363,7 @@ fn force_fire_emits_effect_with_forced_true() {
     let snap = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap, t0);
 
-    // FsEvent → Standard Settling. Open it after the Seed's settle window so instants stay monotonic.
+    // FsEvent → Standard Batching. Open it after the Seed's settle window so instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 

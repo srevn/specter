@@ -135,7 +135,7 @@ fn c05_a_create_half_a_settle_after_the_exit_structure_only() {
     );
 }
 
-/// C6, F7: `locked/` is unreadable to the exit's first walk; an append lands 490 ms after the exit.
+/// C6, F7: `locked/` is unreadable to the exit's walk; an append lands 490 ms after the exit.
 #[test]
 fn c06_a_change_after_a_refused_exit_read() {
     w(DEFAULT)
@@ -150,7 +150,9 @@ fn c06_a_change_after_a_refused_exit_read() {
             "
             4 idle
             2002 #1 held {big.bin=2 locked/{}} diff m:[big.bin]
-            3794 idle
+            2304 idle
+            3794 #2 held {big.bin=3 locked/{}} diff m:[big.bin]
+            4096 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -378,8 +380,8 @@ fn c11_a_failed_run_on_an_anchor_lost_and_restored() {
         );
 }
 
-/// The run makes `out/o1`; `d/` is unreadable from fire + 100, before the exit's first read, to
-/// exit + 6000, past the deadline: no read after the exit is whole, so `out/` never enters the view.
+/// The run makes `out/o1`; `d/` is unreadable from fire + 100, before the exit's read, to exit +
+/// 6000, past `max_settle`: the read after the exit is not whole, so `out/` never enters the view.
 fn unreadable_after_the_exit() -> Scenario {
     primed(on(Watch::at("w").events(STRUCTURE).max_settle(4000)).with(Op::mkdir("w/d")))
         .at(At::fire(1, 50), Op::mkdir("w/out"))
@@ -396,7 +398,7 @@ fn c12_the_exits_read_unreadable_to_the_ceiling_structure_only() {
         "
         4 idle
         2004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
-        6306 idle
+        2306 idle
         end: idle; disk {d/{} out/{late.txt=1 o1=1} prime.txt=1}; view {d/{} prime.txt=1}; \
         reference {d/{} prime.txt=1}
         ",
@@ -414,7 +416,7 @@ fn c12_the_exits_read_unreadable_then_a_later_change_structure_only() {
             "
             4 idle
             2004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
-            6306 idle
+            2306 idle
             12308 #2 held {d/{} later.txt=1 out/{late.txt=1 o1=1} prime.txt=1} diff \
             c:[later.txt,out,out/late.txt,out/o1]
             12610 idle

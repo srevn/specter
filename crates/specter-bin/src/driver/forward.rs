@@ -425,29 +425,15 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?intent,
             ?unread,
             "quiescence unreadable (the walk could not read unread, a directory it had cause to \
-             read); reading again each settle until it can, or until max_settle sets the burst's \
-             evidence aside (named once a burst)",
+             read); before a run, reading again each settle until it can, or until max_settle sets \
+             the burst's evidence aside; after a run, left for the next burst to read whole (named \
+             once a burst)",
         ),
         Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent } => tracing::warn!(
             ?profile,
             ?intent,
             "pre-fire burst deadline reached while a read that found a change no event announced \
              held the window open; fired against the freshest read anyway",
-        ),
-        Diagnostic::RebaseCeilingForced { profile, intent, .. } => tracing::warn!(
-            ?profile,
-            ?intent,
-            "post-fire rebase ceiling reached; moved the baseline to the read taken at the \
-             ceiling, but for what the run failed, and finished the burst",
-        ),
-        Diagnostic::RebaseCeilingUnreadable { profile, first_unread, intent } => tracing::warn!(
-            ?profile,
-            ?intent,
-            ?first_unread,
-            "post-fire rebase ceiling reached on an unreadable response (the walk could not read \
-             first_unread, a directory it had cause to read); refused to rebase blind, baseline \
-             left where the run's end left it, burst finished to Idle (self-recovers once \
-             readable, or excluded)",
         ),
         Diagnostic::ChangeOutsideEventMask { profile, intent, retries } => tracing::warn!(
             ?profile,
@@ -616,8 +602,6 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::QuiescenceCeilingUnreadable { .. }
         | D::QuiescenceUnreadable { .. }
         | D::QuiescenceCeilingForcedDespiteChange { .. }
-        | D::RebaseCeilingForced { .. }
-        | D::RebaseCeilingUnreadable { .. }
         | D::ChangeOutsideEventMask { .. }
         | D::SensorOverflow { .. }
         | D::QuiescenceAbsorbed { .. }

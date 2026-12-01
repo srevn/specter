@@ -27,9 +27,9 @@ mod sub;
 mod tree;
 
 pub use burst::{
-    ActiveBurst, AwaitVerdict, BurstIntent, CeilingState, Deadline, Named, Noted, Opened, Owed,
-    PathSet, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach,
-    Reopened, Run, StableReason, TimerKind, Unsettled, Window, quiescence_verdict, reopens,
+    ActiveBurst, AwaitVerdict, BurstIntent, Deadline, Named, Noted, Opened, Owed, PathSet,
+    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Reopened,
+    Run, StableReason, TimerKind, Unsettled, Window, quiescence_verdict, reopens,
 };
 pub use diag::{BurstHelper, ClaimKind, DetachReason, Diagnostic, SpliceFailureCause};
 pub use diff::{Diff, EntryRef, Rename};
