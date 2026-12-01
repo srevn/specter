@@ -94,6 +94,11 @@ one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
 `SUB_ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the lossless
 `ListRow` shape, where a match's row names its template in `minted_by`.
 
+`DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
+settled as its last successful run left it, so nothing ran. Watches that
+share an anchor path and scan config share the count, as they share
+`absorb`'s.
+
 `REACTION` is `spawn` for a watch or a match that runs actions, and `mint`
 for a dynamic watch's own row: it runs nothing itself, so its fire columns
 stay `-`.

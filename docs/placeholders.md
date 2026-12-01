@@ -33,6 +33,10 @@ the entire surrounding slot.
 | `${specter.renamed_to}`    | Target side of each rename                   |
 | `${specter.excluded}`      | The watch's `exclude` patterns               |
 
+The five change lists say what changed since the watch's last successful
+run — before its first, since the tree it found when it attached. A
+watched path that appears lists everything it holds as created.
+
 Example — `rsync` with one `--exclude=` per pattern:
 
 ```toml
