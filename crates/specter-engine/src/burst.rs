@@ -415,6 +415,16 @@ impl Engine {
         }
     }
 
+    /// The run is given up before its last completion: no completion says what its outstanding
+    /// Effects did, so it failed whole ([`Owed::Whole`]). Field write only — the caller decides when
+    /// the rebase reads.
+    pub(crate) fn fail_run(&mut self, profile_id: ProfileId) {
+        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
+        {
+            post.failed = Owed::Whole;
+        }
+    }
+
     /// Phase: `Batching` (or `Draining`) → `Verifying`, a walk of `reach` sent at `now`. Mints a
     /// fresh correlation; emits `ProbeOp::Probe`.
     ///

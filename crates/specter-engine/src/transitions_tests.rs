@@ -3296,6 +3296,42 @@ fn clears_fired_subs_on_effect_complete_failed() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
+/// The run's last completion moves the baseline over the run's input with no read: `Awaiting` commits
+/// nothing, so the view is the tree the fire was decided on, and a walk's answer stepped while the
+/// command runs is stale.
+#[test]
+fn the_last_completion_moves_the_baseline_to_the_tree_the_fire_was_decided_on() {
+    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
+    let now = Instant::now();
+    let out = drive_to_first_effect(&mut e, pid, root, now);
+    let fired_on =
+        e.profiles.get(pid).and_then(specter_core::Profile::current).expect("the fire's view");
+    assert_ne!(
+        e.profiles.get(pid).and_then(specter_core::Profile::baseline),
+        Some(fired_on.clone())
+    );
+
+    let stale = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation: specter_core::ProbeCorrelation::from(99_999),
+            outcome: ProbeOutcome::SubtreeProven {
+                snapshot: dir_tree_snap(vec![("b.rs", EntryKind::File, 2)]),
+                authority: ProofAuthority::Authoritative,
+            },
+        }),
+        now,
+    );
+    assert!(stale.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. })));
+
+    let _ = e.step(
+        Input::EffectComplete(EffectCompletion::of(&out.effects()[0], EffectOutcome::Ok)),
+        now,
+    );
+    assert_eq!(e.profiles.get(pid).and_then(specter_core::Profile::baseline), Some(fired_on));
+    let _ = e.cancel_all_in_flight_probes();
+}
+
 #[test]
 fn fresh_seed_without_activity_does_not_fire() {
     // Fresh attach, **no FsEvents witnessed** → silent Seed pin. With nothing asking its burst for
@@ -4461,6 +4497,7 @@ fn gate_deadline_non_zombie_drives_rebase_with_forced_directly() {
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
     assert_eq!(stable_out.effects().len(), 1, "stable verdict fires one Effect");
+    let before = baseline_hash(&e, pid);
 
     // Confirm Awaiting (precondition for gate-deadline recovery).
     let gate_deadline_id = match e.profiles.get(pid).unwrap().state() {
@@ -4535,10 +4572,11 @@ fn gate_deadline_non_zombie_drives_rebase_with_forced_directly() {
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
         "Authoritative + forced=true commits and finishes",
     );
+    assert_ne!(before, Some(fresh.dir_hash()));
     assert_eq!(
         baseline_hash(&e, pid),
-        Some(fresh.dir_hash()),
-        "forced commit rebases the baseline to the freshest observation",
+        before,
+        "the run the gate gave up failed whole: its rebase moves the baseline over none of it",
     );
     assert!(
         final_out.diagnostics.iter().any(|d| matches!(

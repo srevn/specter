@@ -515,8 +515,9 @@ pub struct PostFireBurst {
 ///
 /// `Rebasing` carries a [`ProbeSlot`]: the post-fire baseline-capture probe's liveness *and* identity
 /// live on the phase, so a rebase in flight without its correlation is unconstructable. A rebase
-/// response that read all it was sent for rebases `baseline := current` and finishes (or restarts
-/// on a non-empty residual); one that could not loops back through `Settling`.
+/// response that read all it was sent for moves the baseline to `current`, but for what the run
+/// failed, and finishes (or restarts on a non-empty residual); one that could not loops back through
+/// `Settling`.
 ///
 /// `Settling { settle_timer }`: the settle-sized wait before a rebase that could not read reads again
 /// — the `Rebasing ⇄ Settling` loop (the natural rebase entry is probe-first, so `Settling` waits
@@ -1254,14 +1255,22 @@ impl PostFireBurst {
         self.final_window_residual = Named::default();
     }
 
-    /// Apply the completion of the Effect minted `correlation`, returning its verdict: the awaited
-    /// [`Run`] counts it, and `Rebasing` / `Settling` await none.
+    /// Apply the completion of the Effect minted `correlation`, which failed over `failed` (nothing
+    /// for one that exited Ok), returning its verdict: the awaited [`Run`] counts it, and what it
+    /// failed joins [`Self::failed`]; `Rebasing` / `Settling` await none, and a completion no run
+    /// awaits joins nothing.
     #[must_use]
-    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
-        match &mut self.phase {
+    pub fn note_effect_completion(
+        &mut self, correlation: CorrelationId, failed: Owed,
+    ) -> AwaitVerdict {
+        let verdict = match &mut self.phase {
             PostFirePhase::Awaiting { run, .. } => run.note(correlation),
             PostFirePhase::Rebasing(_) | PostFirePhase::Settling { .. } => AwaitVerdict::Unawaited,
+        };
+        if verdict != AwaitVerdict::Unawaited {
+            self.failed.union(failed);
         }
+        verdict
     }
 
     /// Typed move from post-fire back to a fresh pre-fire `Batching` burst — the symmetric inverse
@@ -1361,9 +1370,11 @@ impl ActiveBurst {
     /// Delegate to the post-fire run; [`Self::PreFire`] carries no fire, folding to
     /// [`AwaitVerdict::Unawaited`] — same shape-fold as [`Self::timer_token`], no wildcard.
     #[must_use]
-    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
+    pub fn note_effect_completion(
+        &mut self, correlation: CorrelationId, failed: Owed,
+    ) -> AwaitVerdict {
         match self {
-            Self::PostFire(post) => post.note_effect_completion(correlation),
+            Self::PostFire(post) => post.note_effect_completion(correlation, failed),
             Self::PreFire(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -1724,14 +1735,31 @@ mod tests {
     /// first or after its last, or one of its own once all have completed — counts nothing.
     #[test]
     fn note_effect_completion_counts_only_its_own_run() {
+        let mut post = awaiting_post(run(5, 3));
+        let mut ok = |n| post.note_effect_completion(CorrelationId::from(n), Owed::default());
+        assert_eq!(ok(4), AwaitVerdict::Unawaited, "before its first");
+        assert_eq!(ok(8), AwaitVerdict::Unawaited, "after its last");
+        assert_eq!(ok(6), AwaitVerdict::Decremented);
+        assert_eq!(ok(5), AwaitVerdict::Decremented);
+        assert_eq!(ok(7), AwaitVerdict::LastReached);
+        assert_eq!(ok(7), AwaitVerdict::Unawaited, "all completed");
+    }
+
+    /// What a completion failed joins what the run failed only where the run counts it.
+    #[test]
+    fn note_effect_completion_joins_what_failed_where_its_run_counts_it() {
         let c = CorrelationId::from;
         let mut post = awaiting_post(run(5, 3));
-        assert_eq!(post.note_effect_completion(c(4)), AwaitVerdict::Unawaited, "before its first");
-        assert_eq!(post.note_effect_completion(c(8)), AwaitVerdict::Unawaited, "after its last");
-        assert_eq!(post.note_effect_completion(c(6)), AwaitVerdict::Decremented);
-        assert_eq!(post.note_effect_completion(c(5)), AwaitVerdict::Decremented);
-        assert_eq!(post.note_effect_completion(c(7)), AwaitVerdict::LastReached);
-        assert_eq!(post.note_effect_completion(c(7)), AwaitVerdict::Unawaited, "all completed");
+        let _ = post.note_effect_completion(c(5), Owed::Paths(path_set(&["/w/a"])));
+        let _ = post.note_effect_completion(c(9), Owed::Paths(path_set(&["/w/stray"])));
+        let _ = post.note_effect_completion(c(6), Owed::default());
+        assert!(
+            matches!(&post.failed, Owed::Paths(failed) if held(failed) == [Path::new("/w/a")]),
+            "one no run awaits joins nothing: {:?}",
+            post.failed,
+        );
+        let _ = post.note_effect_completion(c(7), Owed::Whole);
+        assert!(matches!(post.failed, Owed::Whole));
     }
 
     /// `Rebasing` awaits no run, so a completion there counts nothing.
@@ -1742,7 +1770,10 @@ mod tests {
             PostFirePhase::Rebasing(ProbeSlot::empty()),
             Named::default(),
         );
-        assert_eq!(post.note_effect_completion(CorrelationId::from(1)), AwaitVerdict::Unawaited);
+        assert_eq!(
+            post.note_effect_completion(CorrelationId::from(1), Owed::default()),
+            AwaitVerdict::Unawaited
+        );
     }
 
     fn rebasing_post(intent: BurstIntent, residual: Named) -> PostFireBurst {

@@ -437,8 +437,8 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
         Diagnostic::RebaseCeilingForced { profile, intent, .. } => tracing::warn!(
             ?profile,
             ?intent,
-            "post-fire rebase ceiling reached; pinned the read taken at the ceiling as baseline \
-             and finished the burst",
+            "post-fire rebase ceiling reached; moved the baseline to the read taken at the \
+             ceiling, but for what the run failed, and finished the burst",
         ),
         Diagnostic::RebaseCeilingUnreadable { profile, first_unread, intent } => tracing::warn!(
             ?profile,

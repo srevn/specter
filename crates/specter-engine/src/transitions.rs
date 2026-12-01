@@ -17,8 +17,8 @@ use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
     Deadline, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff,
     Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
-    NonEmptyPathSet, Noted, OverflowScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
+    NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
     QuiescenceVerdict, Reach, Reaction, Reopened, ResourceId, ResourceKind, Run, StableReason,
     StepOutput, SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot,
     Unsettled, diff_leaf, quiescence_verdict, reopens,
@@ -673,6 +673,11 @@ impl Engine {
     /// The Profile is resolved from the completion's key ([`DedupKey::profile`] is O(1)); the Sub
     /// registry is consulted only for the late-completion diagnostic.
     ///
+    /// What a completion its run counts failed joins what the run failed
+    /// ([`specter_core::PostFireBurst::failed`]), over which the baseline does not move: nothing
+    /// where its Effect exited Ok, the whole subtree where a subtree Effect failed, and a failed
+    /// per-file Effect's file, the path of the slot its key names.
+    ///
     /// A Failed arrival clears the Sub's per-Sub fire history
     /// ([`specter_core::SubRegistry::clear_fired`]) — only for a `Subtree` key; `PerFile` carries
     /// no fire history. A failed Effect produced no observable state to deduplicate against, so the
@@ -684,11 +689,12 @@ impl Engine {
     /// resolves the route (read borrow), pass 2 applies the completion (`&mut`). The awaited run
     /// owns its count and its zero-edge ([`specter_core::Profile::note_effect_completion`]); this
     /// only routes the verdict:
-    /// - `LastReached` ⇒ route on [`BurstFinish`]: `ReturnToIdle` → arm the rebase-loop ceiling at
-    ///   the `Awaiting → Rebasing` edge ([`Engine::arm_rebase_loop_ceiling`], scheduled at `now +
-    ///   max_settle`), then [`Engine::transition_to_rebasing`] to probe the post-command tree
-    ///   immediately — probe-first, no driving FS event to debounce (the Cold-Seed invariant); `Reap`
-    ///   → `finish_burst_to_idle`.
+    /// - `LastReached` ⇒ route on [`BurstFinish`]: `ReturnToIdle` → move the baseline over the run's
+    ///   input, but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read
+    ///   leaves that input consumed; then arm the rebase-loop ceiling at the `Awaiting → Rebasing`
+    ///   edge ([`Engine::arm_rebase_loop_ceiling`], scheduled at `now + max_settle`), and
+    ///   [`Engine::transition_to_rebasing`] to probe the post-command tree immediately — probe-first,
+    ///   no driving FS event to debounce (the Cold-Seed invariant); `Reap` → `finish_burst_to_idle`.
     /// - `Decremented` ⇒ stay Awaiting.
     /// - else (no Awaiting, or a run that did not emit this Effect) ⇒ a completion no run awaits:
     ///   `EffectCompleteForUnknownSub` / `EffectCompleteOutsideAwaiting`.
@@ -732,34 +738,49 @@ impl Engine {
         // Pass 2 (`&mut` borrow): the run owns the count and the zero-edge; this dispatcher only
         // routes the verdict.
         match route {
-            CompletionRoute::CountDown(finish) => match self
-                .profiles
-                .get_mut(profile_id)
-                .map(|profile| profile.note_effect_completion(correlation))
-            {
-                Some(AwaitVerdict::Decremented) => {}
-                Some(AwaitVerdict::LastReached) => match finish {
-                    BurstFinish::ReturnToIdle => {
-                        // No driving FS event — the command's own writes were absorbed during
-                        // Awaiting and the WholeSubtree rebase re-observes them regardless, so go
-                        // probe-first (the Cold-Seed invariant). Arm the loop ceiling at its start
-                        // (the sole natural arming site), then drive the rebase now. NOT
-                        // reach_rebase_loop_ceiling — that is the gate-deadline forced variant; on
-                        // the natural path a rebase that could not read waits and reads again.
-                        self.arm_rebase_loop_ceiling(profile_id, now);
-                        self.transition_to_rebasing(profile_id, out);
+            CompletionRoute::CountDown(finish) => {
+                let failed = match (outcome, key) {
+                    (EffectOutcome::Ok, _) => Owed::default(),
+                    (EffectOutcome::Failed(_), DedupKey::Subtree { .. }) => Owed::Whole,
+                    // A slot another watch's release reaped while the run was in flight resolves no
+                    // path: the whole subtree, so the baseline moves less, never more.
+                    (EffectOutcome::Failed(_), DedupKey::PerFile { resource, .. }) => self
+                        .tree
+                        .path_of(resource)
+                        .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
+                };
+                match self
+                    .profiles
+                    .get_mut(profile_id)
+                    .map(|profile| profile.note_effect_completion(correlation, failed))
+                {
+                    Some(AwaitVerdict::Decremented) => {}
+                    Some(AwaitVerdict::LastReached) => match finish {
+                        BurstFinish::ReturnToIdle => {
+                            // `Awaiting` commits nothing, so the view is still the tree the fire
+                            // was decided on. No driving FS event — the command's own writes were
+                            // absorbed during Awaiting and the WholeSubtree rebase re-observes them
+                            // regardless, so go probe-first (the Cold-Seed invariant). Arm the loop
+                            // ceiling at its start (the sole natural arming site), then drive the
+                            // rebase now. NOT reach_rebase_loop_ceiling — that is the gate-deadline
+                            // forced variant; on the natural path a rebase that could not read waits
+                            // and reads again.
+                            self.rebase_baseline(profile_id);
+                            self.arm_rebase_loop_ceiling(profile_id, now);
+                            self.transition_to_rebasing(profile_id, out);
+                        }
+                        // No Subs left to rebase for; finish_burst_to_idle runs the burst-end
+                        // Draining-sweep reconfirm then the deferred reap (a direct reap_profile
+                        // would skip the sweep).
+                        BurstFinish::Reap { .. } => self.finish_burst_to_idle(profile_id, out),
+                    },
+                    // An Effect the awaited run did not emit: an earlier run's, the Profile having
+                    // fired again since.
+                    Some(AwaitVerdict::Unawaited) | None => {
+                        self.diagnose_late_completion(key, correlation, out);
                     }
-                    // No Subs left to rebase for; finish_burst_to_idle runs the burst-end
-                    // Draining-sweep reconfirm then the deferred reap (a direct reap_profile would
-                    // skip the sweep).
-                    BurstFinish::Reap { .. } => self.finish_burst_to_idle(profile_id, out),
-                },
-                // An Effect the awaited run did not emit: an earlier run's, the Profile having fired
-                // again since.
-                Some(AwaitVerdict::Unawaited) | None => {
-                    self.diagnose_late_completion(key, correlation, out);
                 }
-            },
+            }
             CompletionRoute::Diagnose => self.diagnose_late_completion(key, correlation, out),
         }
     }
@@ -1862,12 +1883,12 @@ impl Engine {
     }
 
     /// (Rebase, read) — the rebase read all it was sent for: a cut of the post-command tree proves
-    /// nothing, so it concludes, on every mask. Rebase `baseline := current`, the post-command tree
-    /// the answer was committed to. One read at the ceiling (`forced`,
-    /// [`specter_core::CeilingState::Reached`]) is narrated, because no Effect records it:
-    /// [`Diagnostic::RebaseCeilingForced`], its `observed_change` `false`. Then a
-    /// [`BurstFinish::ReturnToIdle`] burst with a final-window residual restarts from it, so a change
-    /// in that window is not lost, whatever the burst's origin; any other finishes.
+    /// nothing, so it concludes, on every mask. The baseline moves to the post-command tree the
+    /// answer was committed to, but for what the run failed ([`Engine::rebase_baseline`]). One read
+    /// at the ceiling (`forced`, [`specter_core::CeilingState::Reached`]) is narrated, because no
+    /// Effect records it: [`Diagnostic::RebaseCeilingForced`], its `observed_change` `false`. Then
+    /// a [`BurstFinish::ReturnToIdle`] burst with a final-window residual restarts from it, so a
+    /// change in that window is not lost, whatever the burst's origin; any other finishes.
     fn dispatch_rebase_read(
         &mut self, profile_id: ProfileId, forced: bool, now: Instant, out: &mut StepOutput,
     ) {
@@ -2118,9 +2139,10 @@ impl Engine {
 
     /// `gate_deadline` row — actuator-hang recovery. Force-transitions the burst from `Awaiting` to
     /// `Rebasing`: the actuator has already hung for 4× max_settle, so the bounded wait is spent.
-    /// Latches the ceiling via [`Engine::reach_rebase_loop_ceiling`], as pre-fire's
-    /// `handle_burst_deadline` reaches its deadline, then drives [`Engine::transition_to_rebasing`]
-    /// for the final walk.
+    /// The run is failed whole ([`Engine::fail_run`]): no completion says what its outstanding
+    /// Effects did, so the rebase moves the baseline over none of its input. Latches the ceiling
+    /// via [`Engine::reach_rebase_loop_ceiling`], as pre-fire's `handle_burst_deadline` reaches its
+    /// deadline, then drives [`Engine::transition_to_rebasing`] for the final walk.
     ///
     /// The next rebase response answers `forced`: one that read rebases on the first walk
     /// ([`Engine::dispatch_rebase_read`]), one that could not surfaces `RebaseCeilingUnreadable`
@@ -2177,6 +2199,7 @@ impl Engine {
             // the `Awaiting → Rebasing` edge with the natural completion path (`on_effect_complete`)
             // but takes it *forced*: no follow-up timer is scheduled — the latched ceiling makes
             // the next rebase response the loop's last, in one walk.
+            self.fail_run(profile_id);
             self.reach_rebase_loop_ceiling(profile_id);
             self.transition_to_rebasing(profile_id, out);
         }

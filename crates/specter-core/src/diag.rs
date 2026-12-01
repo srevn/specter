@@ -363,14 +363,16 @@ pub enum Diagnostic {
     /// — the post-fire tail of a burst. The engine absorbs the event into the fire-tail residual:
     /// no fresh burst, and in `Settling` the next read waits a `settle` past it. The rebase's whole
     /// read captures the disk state (including whatever triggered this event) into the new baseline,
-    /// so the change is folded into the fire-cycle's terminal rebase rather than driving a second
-    /// burst against an in-flight one. Informational; the event is not lost, merely deferred.
+    /// but for what the run failed, so the change is folded into the fire-cycle's terminal rebase
+    /// rather than driving a second burst against an in-flight one. Informational; the event is not
+    /// lost, merely deferred.
     EventAbsorbedByFireTail { profile: ProfileId, resource: ResourceId, event: FsEvent },
     /// `AwaitGateDeadline` timer elapsed before all outstanding `EffectComplete`s arrived on a live
-    /// (non-Reap) burst — the actuator likely has a hung child or a slow command. The engine
-    /// force-transitions the burst from [`crate::PostFirePhase::Awaiting`] to
-    /// [`crate::PostFirePhase::Rebasing`] so it can re-establish a baseline against disk reality.
-    /// Late completions for this profile land in [`Self::EffectCompleteOutsideAwaiting`].
+    /// (non-Reap) burst — the actuator likely has a hung child or a slow command. The engine fails
+    /// the run whole and force-transitions the burst from [`crate::PostFirePhase::Awaiting`] to
+    /// [`crate::PostFirePhase::Rebasing`], whose read brings the view to the tree as it stands; the
+    /// baseline moves over none of the run's input. Late completions for this profile land in
+    /// [`Self::EffectCompleteOutsideAwaiting`].
     ///
     /// Paired with [`Self::AwaitGateDeadlineReap`] — the same trigger on a zombie burst takes the
     /// reap path instead, and operators see distinct vocabularies for the two recoveries.
@@ -412,9 +414,10 @@ pub enum Diagnostic {
     /// witnesses a mask blindspot, not a slow writer caught by the deadline.
     QuiescenceCeilingForcedDespiteChange { profile: ProfileId, intent: BurstIntent },
     /// The post-fire rebase loop reached its `RebaseCeiling` and the read it took there read all it
-    /// was sent for: the engine pinned it as the new baseline (a bounded terminal, not a wedge),
-    /// then finished the burst. `observed_change` is always `false`: a rebase concludes on its first
-    /// fully read answer and compares no samples.
+    /// was sent for: the baseline moved to it, but for what the run failed — none of it where the
+    /// gate gave the run up — (a bounded terminal, not a wedge), and the burst finished.
+    /// `observed_change` is always `false`: a rebase concludes on its first fully read answer and
+    /// compares no samples.
     ///
     /// The post-fire forced arm is always **loud**, because no `Effect` carries `forced` downstream
     /// to record that the rebase was a ceiling fallback. This is the principled asymmetry with the

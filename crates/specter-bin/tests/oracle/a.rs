@@ -191,7 +191,7 @@ fn a08_an_entry_outside_the_scope_the_last_run_failed() {
             2004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
             2306 idle
             4806 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
-            target.txt=10} diff ∅
+            target.txt=10} diff c:[prime.txt]
             5108 idle
             10608 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
             10910 idle

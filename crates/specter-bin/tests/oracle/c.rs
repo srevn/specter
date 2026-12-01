@@ -300,7 +300,7 @@ fn c11_a_failed_run_then_a_change() {
             4 idle
             2004 #1 held {a=1 trig=1} diff c:[trig]
             2306 idle
-            7004 #2 held {a=1 new=1 out=1 trig=1} diff c:[new]
+            7004 #2 held {a=1 new=1 out=1 trig=1} diff c:[new,out,trig]
             7306 idle
             end: idle; view = disk; reference = disk
             ",
@@ -320,7 +320,7 @@ fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
             4 idle
             2004 #1 held {prime.txt=1} diff c:[prime.txt]
             2306 idle
-            8402 #2 held {prime.txt=1} diff ∅
+            8402 #2 held {prime.txt=1} diff c:[prime.txt]
             8704 idle
             end: idle; view = disk; reference = disk
             ",
@@ -345,8 +345,8 @@ fn c11_a_run_failing_for_one_of_two_watches_of_one_mask() {
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
             2306 one idle
-            7004 one #2 held {new=1 trig=1} diff c:[new]
-            7004 two #2 held {new=1 trig=1} diff c:[new]
+            7004 one #2 held {new=1 trig=1} diff c:[new,trig]
+            7004 two #2 held {new=1 trig=1} diff c:[new,trig]
             7306 one idle
             end one: idle; view = disk; reference = disk
             ",
@@ -398,7 +398,7 @@ fn c12_the_exits_read_unreadable_to_the_ceiling_structure_only() {
         2004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
         6306 idle
         end: idle; disk {d/{} out/{late.txt=1 o1=1} prime.txt=1}; view {d/{} prime.txt=1}; \
-        reference {d/{}}
+        reference {d/{} prime.txt=1}
         ",
     );
 }
@@ -416,7 +416,7 @@ fn c12_the_exits_read_unreadable_then_a_later_change_structure_only() {
             2004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
             6306 idle
             12308 #2 held {d/{} later.txt=1 out/{late.txt=1 o1=1} prime.txt=1} diff \
-            c:[later.txt,out,out/late.txt,out/o1,prime.txt]
+            c:[later.txt,out,out/late.txt,out/o1]
             12610 idle
             end: idle; view = disk; reference = disk
             ",
@@ -478,7 +478,7 @@ fn an_overflow_inside_the_exits_read() {
         "
         4 idle
         2004 #1 held {trig=1} diff c:[trig]
-        5009 #2 held {out=1 trig=1} diff c:[out,trig]
+        5009 #2 held {out=1 trig=1} diff c:[out]
         5311 idle
         end: idle; view = disk; reference = disk
         ",

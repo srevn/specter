@@ -269,9 +269,11 @@ impl ProfileState {
     /// to [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as
     /// [`Self::timer_token`].
     #[must_use]
-    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
+    pub fn note_effect_completion(
+        &mut self, correlation: CorrelationId, failed: Owed,
+    ) -> AwaitVerdict {
         match self {
-            Self::Active(burst, _) => burst.note_effect_completion(correlation),
+            Self::Active(burst, _) => burst.note_effect_completion(correlation, failed),
             Self::Idle | Self::Parked | Self::Pending(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -1952,11 +1954,14 @@ impl Profile {
         self.state.clear_active_reap()
     }
 
-    /// Count the completion of the Effect minted `correlation` toward the run the Profile awaits —
-    /// pure delegation through the state machine to the [`crate::Run`], the count's one writer.
+    /// Count the completion of the Effect minted `correlation`, which failed over `failed`, toward
+    /// the run the Profile awaits — pure delegation through the state machine to the
+    /// [`PostFireBurst`] whose [`crate::Run`] is the count's one writer.
     #[must_use]
-    pub fn note_effect_completion(&mut self, correlation: CorrelationId) -> AwaitVerdict {
-        self.state.note_effect_completion(correlation)
+    pub fn note_effect_completion(
+        &mut self, correlation: CorrelationId, failed: Owed,
+    ) -> AwaitVerdict {
+        self.state.note_effect_completion(correlation, failed)
     }
 
     /// Park what the live burst was told and owes in the standing obligation, unioned onto what is
@@ -3204,18 +3209,18 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
-        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
+        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Unawaited);
         p.transition_state(pending(r));
-        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
+        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Unawaited);
         p.transition_state(active_prefire());
-        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Unawaited);
+        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Unawaited);
 
         p.transition_state(ProfileState::Active(
             ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 2)))),
             BurstFinish::ReturnToIdle,
         ));
-        assert_eq!(p.note_effect_completion(c(1)), AwaitVerdict::Decremented);
-        assert_eq!(p.note_effect_completion(c(2)), AwaitVerdict::LastReached);
+        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Decremented);
+        assert_eq!(p.note_effect_completion(c(2), Owed::default()), AwaitVerdict::LastReached);
     }
 
     fn rebasing_post(intent: BurstIntent, residual: Named) -> PostFireBurst {

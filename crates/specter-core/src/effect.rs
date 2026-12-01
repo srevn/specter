@@ -229,8 +229,9 @@ impl Default for DedupKey {
 
 /// Terminal outcome of an Effect's plan at the engine boundary.
 ///
-/// The engine's v1 policy is Ignore — it discriminates only `Ok` vs `Failed`. The [`Termination`]
-/// payload is diagnostic (logging); it is not a routing input.
+/// The engine discriminates only `Ok` vs `Failed`: what a failed Effect was handed stays out of the
+/// baseline ([`crate::PostFireBurst::failed`]). The [`Termination`] payload is diagnostic (logging);
+/// it is not a routing input.
 ///
 /// `Hash` is intentionally not derived — outcomes are consumed by name (`Ok` vs `Failed`) at the
 /// engine's effect-completion dispatcher; no caller keys a map by an outcome, so a `Hash` impl would

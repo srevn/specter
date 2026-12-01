@@ -95,7 +95,7 @@ fn f09_a_failed_per_file_run_then_a_change() {
             4 idle
             2004 #1 held {a=1 trig=1} per-file[trig]
             2306 idle
-            7004 #2 held {a=1 new=1 out=1 trig=1} per-file[new]
+            7004 #2 held {a=1 new=1 out=1 trig=1} per-file[trig,new]
             7306 idle
             end: idle; view = disk; reference = disk
             ",
@@ -263,7 +263,7 @@ fn f13_the_command_writes_as_it_dies() {
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         10006 idle
-        11011 #2 held {a=1 late=1 trig=1} diff c:[late]
+        11011 #2 held {a=1 late=1 trig=1} diff c:[late,trig]
         11313 idle
         end: idle; view = disk; reference = disk
         ",

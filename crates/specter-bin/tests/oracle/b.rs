@@ -167,7 +167,7 @@ fn b06_the_command_never_reports() {
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         10006 idle
-        14102 #2 held {a=1 trig=1} diff ∅
+        14102 #2 held {a=1 trig=1} diff c:[trig]
         14404 idle
         end: idle; view = disk; reference = disk
         ",
@@ -188,7 +188,7 @@ fn b07_a_per_file_run_failing_for_one_file() {
             4 idle
             2004 #1 held {a=1 b=1} per-file[a,b]
             2306 idle
-            7004 #2 held {a=1 b=1 c=1} per-file[c]
+            7004 #2 held {a=1 b=1 c=1} per-file[a,c]
             7306 idle
             end: idle; view = disk; reference = disk
             ",
@@ -211,7 +211,7 @@ fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
             4 idle
             2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
             2306 idle
-            7004 #2 held {c=1 d/{a=1 b=1}} per-file[c]
+            7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
             7306 idle
             end: idle; view = disk; reference = disk
             ",
@@ -221,7 +221,8 @@ fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
 /// A per-file watch on `structure` alone, which holds no watch of its files, beside a second watch
 /// of `w`: `a` and `b` made at 1000. The per-file command moves `a` out of `w` 100 ms into its
 /// two-second run, which fails for it; the second watch's command is over at 300 ms, and its read
-/// commits `w` without `a` while that run is in flight. `c` made at 6000.
+/// commits `w` without `a` while that run is in flight, reaping the slot the failed Effect names,
+/// so the run keeps the whole subtree out of the baseline and `b` runs again. `c` made at 6000.
 #[test]
 fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
     on(Watch::at("w").per_file().events(STRUCTURE))
@@ -241,7 +242,7 @@ fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() 
             2004 w2 #1 held {a=1 b=1} diff c:[a,b]
             2306 w2 idle
             4006 w idle
-            7004 w #2 held {b=1 c=1} per-file[c]
+            7004 w #2 held {b=1 c=1} per-file[c,b]
             7004 w2 #2 held {b=1 c=1} diff c:[c]
             7306 w idle
             7306 w2 idle
