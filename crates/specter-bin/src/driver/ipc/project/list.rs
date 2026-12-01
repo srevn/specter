@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
 use specter_config::Config;
-use specter_core::{Sub, SubId};
+use specter_core::{Profile, Sub, SubId};
 use specter_engine::Engine;
 
 use crate::driver::DriverState;
@@ -77,7 +77,7 @@ fn project_attached(sid: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) ->
         anchor,
         last_fired_at,
         fire_count: history.map(|h| h.fire_count),
-        dedup_suppressed_count: history.map(|h| h.dedup_suppressed_count),
+        dedup_suppressed_count: history.and(profile).map(Profile::suppressed_count),
         settle_ms: Some(settle_ms(sub.settle())),
         reaction: Some(WireReactionKind::from(sub.reaction())),
         disabled: None,

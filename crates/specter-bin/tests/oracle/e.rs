@@ -307,7 +307,7 @@ fn e17_a_file_renamed_over_a_watched_fifo() {
         .run()
         .pins(
             "
-            2006 #1 held file=1 diff -
+            2006 #1 held file=1 diff c:[.]
             2308 idle
             end: idle; view = disk; reference = disk
             ",

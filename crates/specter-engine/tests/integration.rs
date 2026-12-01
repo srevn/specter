@@ -150,8 +150,8 @@ fn golden_path_full_lifecycle() {
     assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
     assert!(attach_out.effects().is_empty());
 
-    // Seed quiescence proof → baseline = current = empty snapshot; → Idle. Never emits Effects (fresh
-    // Profile).
+    // Seed quiescence proof → baseline = current = empty snapshot; → Idle. Never emits Effects (a
+    // first read is the baseline).
     let snap_seed = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap_seed, t0);
 
@@ -162,10 +162,11 @@ fn golden_path_full_lifecycle() {
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     assert!(fs_out.effects().is_empty());
 
-    // Drive the Standard burst to a stable verdict (probing against the empty snapshot; the burst
-    // stabilizes when current matches the response). The walker advances time and injects probe
-    // responses.
-    let stable_out = drive_standard_burst_to_stable(&mut e, pid, &snap_seed, t1);
+    // Drive the Standard burst to a stable verdict (its reads show `a.rs`, which the empty baseline
+    // lacks; the burst stabilizes when current matches the response). The walker advances time and
+    // injects probe responses.
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let stable_out = drive_standard_burst_to_stable(&mut e, pid, &changed, t1);
     assert_eq!(stable_out.effects().len(), 1);
     assert!(!stable_out.effects()[0].forced);
 
@@ -178,7 +179,7 @@ fn golden_path_full_lifecycle() {
     let _ = rebase_post_fire_to_idle(
         &mut e,
         pid,
-        &snap_seed,
+        &changed,
         t1 + SETTLE * 16 + Duration::from_millis(1),
     );
     assert!(
@@ -191,8 +192,8 @@ fn golden_path_full_lifecycle() {
 fn trailing_latched_anchor_event_does_not_double_fire() {
     // After a fire cycle completes (Profile → Idle, baseline := the post-command tree), a trailing
     // latched anchor FsEvent — the late event the watcher now delivers post-burst — opens a spurious
-    // Standard burst. Its verdict is `baseline == current` (the rebase just set it) and the Sub has
-    // already fired, so B1 dedup suppresses: the burst finishes to Idle with no second Effect.
+    // Standard burst. Its view equals the baseline the rebase just set, so it concludes without a
+    // run: the burst finishes to Idle with no second Effect.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -213,18 +214,23 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     let snap = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap, t0);
 
-    // First fire cycle: FsEvent → Standard → Effect → EffectComplete → Rebase Ok → Idle. The Sub's
-    // has_fired is set by the emission. Open the Standard burst after the Seed's settle window so
+    // First fire cycle over `a.rs`, which the empty baseline lacks: FsEvent → Standard → Effect →
+    // EffectComplete → Rebase Ok → Idle. Open the Standard burst after the Seed's settle window so
     // instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let stable_out = drive_standard_burst_to_stable(&mut e, pid, &snap, t1);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let stable_out = drive_standard_burst_to_stable(&mut e, pid, &changed, t1);
     assert_eq!(stable_out.effects().len(), 1, "first fire emits one Effect");
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
     // Post-fire rebase (idempotent) → Idle; baseline := the post-command tree. The loop closes to
     // Idle before the trailing event below.
-    let _ =
-        rebase_post_fire_to_idle(&mut e, pid, &snap, t1 + SETTLE * 16 + Duration::from_millis(1));
+    let _ = rebase_post_fire_to_idle(
+        &mut e,
+        pid,
+        &changed,
+        t1 + SETTLE * 16 + Duration::from_millis(1),
+    );
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "idempotent rebase loop closes Stable → Idle",
@@ -234,8 +240,8 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     let t2 = t1 + SETTLE * 20;
     e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
 
-    // Drive the spurious burst: every verify responds with the same unchanged tree. B1 dedup must
-    // suppress — no Effect ever — and the burst must finish cleanly back to Idle.
+    // Drive the spurious burst: every verify responds with the tree the rebase pinned, a view equal
+    // to its baseline — no Effect ever — and the burst must finish cleanly back to Idle.
     let mut t = t2;
     let mut returned_to_idle = false;
     for _ in 0..8 {
@@ -245,13 +251,13 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
                 Input::ProbeResponse(ProbeResponse {
                     owner: pid,
                     correlation: c,
-                    outcome: proven(snap.clone()),
+                    outcome: proven(changed.clone()),
                 }),
                 t,
             );
             assert!(
                 out.effects().is_empty(),
-                "trailing latched anchor event must not re-fire (B1 dedup); got {:?}",
+                "trailing latched anchor event must not re-fire; got {:?}",
                 out.effects(),
             );
         }
@@ -267,7 +273,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
 }
 
 #[test]
-fn vanished_during_seed_clears_baseline_and_diagnoses() {
+fn vanished_during_seed_diagnoses() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "log.txt");
     e.tree_mut().set_kind(r, ResourceKind::File);

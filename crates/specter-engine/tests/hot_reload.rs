@@ -260,9 +260,9 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
 
 /// Settle-change rebind on a post-Seed Idle Profile: the SubId, the ProfileId, and the kernel watch
 /// all survive; the next window opens for the new settle; the `SubRebound` diagnostic narrates the
-/// edge; no fresh probe or Unwatch is emitted. T2 in the validate-then-act plan. (The orthogonal
-/// `has_fired`-preservation claim is pinned by [`specter_core::SubRegistry::rebind`]'s own unit test
-/// — driving a real fire here would over-couple the integration test to actuator-side mechanics.)
+/// edge; no fresh probe or Unwatch is emitted. (The orthogonal run-history preservation claim is
+/// pinned by [`specter_core::SubRegistry::rebind`]'s own unit test — driving a real fire here would
+/// over-couple the integration test to actuator-side mechanics.)
 #[test]
 fn config_diff_modified_params_settle_change_moves_the_next_window() {
     let mut e = Engine::new();

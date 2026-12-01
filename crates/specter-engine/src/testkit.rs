@@ -307,11 +307,10 @@ pub fn assert_seed_verifying(
 /// Drive a fresh cold Seed burst for `pid` through its quiescence verdict to pinned `Idle`, answering
 /// its read at its birth with `make_outcome()`.
 ///
-/// The cold Seed burst pins on the first `Authoritative` response: a `SilentPin` consequence owes
-/// no quiescence proof, so its answer is not sorted, its window is closed, and the fold reaches
-/// `Stable(StableReason::Natural)`; dispatch then commits the `SilentPin` (a fresh Seed with no
-/// activity) and the burst finishes to Idle. A Seed reads at its birth — no Batching settle to drain
-/// on the way in.
+/// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline, so
+/// its answer is not sorted, its window is closed, and the fold reaches
+/// `Stable(StableReason::Natural)` over a view equal to its baseline, and the burst finishes to Idle.
+/// A Seed reads at its birth — no Batching settle to drain on the way in.
 ///
 /// `start` is the instant the Seed burst was constructed; the probe response steps at `start +
 /// SETTLE` (one settle window past its birth so later bursts get a clean rebase window). Returns
@@ -367,10 +366,10 @@ pub struct Verify {
 /// sent ([`answer_walk`]).
 ///
 /// The response is folded by [`specter_core::quiescence_verdict`]. An answer whose commit reopens
-/// nothing — or a burst that owes no proof (cold Seed → `SilentPin`) — meets its window closed, and
-/// the dispatch fires or pins inline. One that shows what the window reopens for (an entry for the
-/// first time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`],
-/// and the helper returns that step; the caller drains the window's close and calls [`verify`] again.
+/// nothing — or a Profile's first read, which is its baseline — meets its window closed, and the
+/// dispatch fires or pins inline. One that shows what the window reopens for (an entry for the first
+/// time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`], and the
+/// helper returns that step; the caller drains the window's close and calls [`verify`] again.
 #[must_use]
 pub fn verify_with(
     e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
@@ -513,9 +512,9 @@ pub fn respond_anchor_file(e: &mut Engine, pid: ProfileId, inode: u64, at: Insta
 /// `settle` on fires exactly one Effect → `EffectComplete(Ok)` → the rebase (same `inode`) commits
 /// → Idle. Returns the instant the cycle rests at.
 ///
-/// `inode` should differ from the baseline's so B1 dedup never suppresses the fire. Another object
-/// under the anchor's name is a change its own event did not announce, so the first read reopens
-/// the window and the second, finding nothing new, fires.
+/// `inode` should differ from the baseline's, so the view differs from it and the read fires. Another
+/// object under the anchor's name is a change its own event did not announce, so the first read
+/// reopens the window and the second, finding nothing new, fires.
 #[must_use]
 pub fn fire_standard_once(
     e: &mut Engine, sid: SubId, anchor: ResourceId, inode: u64, now: Instant,

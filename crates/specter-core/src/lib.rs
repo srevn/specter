@@ -48,7 +48,7 @@ pub use output::{CancelEffects, ProbeOps, SortedEffects, StepOutput, StepOutputP
 pub use pattern::{PatternError, PatternSpec};
 pub use probe::ProbeSlot;
 pub use profile::{
-    AbsorbMode, AbsorbWindow, AnchorClaim, BurstFinish, DescentRemaining, DescentState,
+    AbsorbMode, AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentRemaining, DescentState,
     DescentWitness, DetachLifecycle, Profile, ProfileMap, ProfileState, ProfileStateDiscriminant,
     ReapTrigger, StateLabel,
 };

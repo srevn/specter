@@ -8,9 +8,9 @@
 
 use specter_core::testkit::{anchor_ok, dir_snap, empty_program, file_leaf};
 use specter_core::{
-    ActiveBurst, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, FsEvent, Input,
+    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, FsEvent, Input,
     ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind,
+    Sub, SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -111,15 +111,15 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // Profile should now be Idle with baseline established.
     let p = e.profiles().get(pid).unwrap();
     assert!(matches!(p.state(), ProfileState::Idle));
-    assert!(p.baseline().is_some());
+    assert!(matches!(p.baseline(), Baseline::Snapshot(_)));
 }
 
 /// The watched file APPEARS after attach: the first descent probe observes the awaited segment absent
 /// (the standing absence half), the parent's STRUCTURE event drives a re-probe, and the response
 /// that finds the segment completes the absence→presence appearance witness — so materialization
-/// opens a Seed told the appearance, which FIRES on its second read, a settle after its first
-/// (`FreshSeedFire`). The witnessed counterpart of [`attach_sub_path_pending_then_anchor_appears`]'s
-/// cold pin.
+/// opens a Seed told the appearance, which FIRES on its second read, a settle after its first: the
+/// appearance makes its baseline absence. The witnessed counterpart of
+/// [`attach_sub_path_pending_then_anchor_appears`]'s cold pin.
 #[test]
 fn pending_path_witnessed_appearance_fires() {
     let mut e = Engine::new();
@@ -158,7 +158,7 @@ fn pending_path_witnessed_appearance_fires() {
     assert!(out.effects().is_empty(), "materialization itself never fires");
 
     // That read is over no view, which reopens the window at its commit; the closing read a `settle`
-    // on, the burst's second, classifies FreshSeedFire.
+    // on, the burst's second, runs: its view differs from the absent baseline the appearance set.
     let rested = respond_anchor_file(&mut e, pid, 1, t1);
     assert!(rested.effects().is_empty(), "a read over no view reopens the window");
     let t2 = t1 + SETTLE;
@@ -169,7 +169,7 @@ fn pending_path_witnessed_appearance_fires() {
         1,
         "the witnessed appearance fires on its second read, a settle after its first",
     );
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let effect = &out.effects()[0];
@@ -311,8 +311,8 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         "the latch preserved the witness through the wedge",
     );
 
-    // Its read at its birth is over no view, which reopens the window; the read a `settle` on
-    // classifies FreshSeedFire.
+    // Its read at its birth is over no view, which reopens the window; the read a `settle` on runs:
+    // its view differs from the absent baseline the appearance set.
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert_eq!(
@@ -320,7 +320,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         1,
         "the witnessed appearance fires once it settles — same outcome as the non-racing path",
     );
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -328,9 +328,9 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
 /// effects. The flake shape this pins against: a daemon whose attach path crosses a busy shared
 /// directory (`/tmp`, `$TMPDIR`, `/var/log`) receives STRUCTURE events at the live descent prefix
 /// from churn entirely outside the Sub's scope; a directory event names no segment on either backend,
-/// so treating it as a witness would false-first-fire a never-fired Sub whose anchor sat unchanged
-/// on disk the whole descent. Every probe here finds its segment on first observation — no absence
-/// half is ever observed — so the terminus Seed stays cold no matter how much churn the prefixes saw.
+/// so treating it as a witness would run a Sub whose anchor sat unchanged on disk the whole descent.
+/// Every probe here finds its segment on first observation — no absence half is ever observed — so
+/// the terminus Seed stays cold no matter how much churn the prefixes saw.
 ///
 /// Accepted narrow miss (uniform with the recovery arm's): an anchor created between attach and the
 /// first probe's response is found on first observation and is indistinguishable from having existed
@@ -390,7 +390,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
 
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
     assert!(
-        !e.subs().get(sid).unwrap().has_fired(),
+        e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
         "sibling churn at descent prefixes must not fire an attach over an existing tree",
     );
 }
@@ -446,8 +446,8 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
 
-    // Its read at its birth is over no view, which reopens the window; the read a `settle` on
-    // classifies FreshSeedFire.
+    // Its read at its birth is over no view, which reopens the window; the read a `settle` on runs:
+    // its view differs from the absent baseline the appearance set.
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t1);
     assert_eq!(
@@ -455,7 +455,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
         1,
         "the observed delete-then-recreate of the anchor's path fires once it settles",
     );
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_in_flight_probes();
 }
 

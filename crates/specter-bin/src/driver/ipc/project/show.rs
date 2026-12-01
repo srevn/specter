@@ -86,7 +86,7 @@ fn project_details(
             program: program::render(spawn.program()),
             last_fired_at: history.last_fired_at.map(|t| project_wall(ds, t)),
             fire_count: history.fire_count,
-            dedup_suppressed_count: history.dedup_suppressed_count,
+            dedup_suppressed_count: profile.map_or(0, Profile::suppressed_count),
             absorb: profile.and_then(|p| p.absorb_window_if_live(now)).map(|w| wire_window(ds, w)),
             absorb_count: profile.map_or(0, Profile::absorb_count),
         },

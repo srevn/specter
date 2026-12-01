@@ -16,10 +16,11 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, drain_due,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, conclude_with, drain_due,
     rebase_post_fire_to_idle, reconfirm_probed, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -84,16 +85,17 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     e.tree_mut().set_kind(foo, ResourceKind::Dir);
     let bar = e.tree_mut().ensure_child(foo, "bar", ResourceRole::User).expect("test live parent");
     // A File leaf: the restarted burst's LCA of the residual `{bar}` is a leaf the listing holds,
-    // so the restart re-probes the directory that lists it, the anchor `foo` — a deterministic
-    // stable + B1-dedup finish.
+    // so the restart re-probes the directory that lists it, the anchor `foo` — a deterministic stable
+    // finish on its baseline.
     e.tree_mut().set_kind(bar, ResourceKind::File);
 
     let cfg = SubtreeScan::builder().build();
     let now = Instant::now();
     // The child's view of /src/foo carries `bar` so the engine covers it as a descendant — an FsEvent
-    // there can then absorb. Reused for every child response so all hashes match (stable verdicts +
-    // B1 dedup on the restarted burst).
+    // there can then absorb. Its burst reads `baz` beside it, which the baseline lacks, and every
+    // later child response reads that same tree, so the restarted burst concludes on its baseline.
     let child_snap = dir_snap(&[("bar", EntryKind::File, 9)]);
+    let child_changed = dir_snap(&[("bar", EntryKind::File, 9), ("baz", EntryKind::File, 10)]);
 
     // Parent: recursive @ /src, `metadata` alone — its own anchor's change drives it, and the content
     // events below it do not (the test's later residual-absorb step drives only the child). No watch
@@ -158,13 +160,16 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     };
 
     // Parent verifies and stabilises while the child is still mid-Standard-burst → `Draining` (gated
-    // by the covered child): its whole read shows nothing changed, which reopens nothing, and the
-    // gate diverts it to Draining because `has_active_standard_descendant` is true.
+    // by the covered child): its read shows `a.rs`, which its baseline lacks, for the first time,
+    // reopening its window; its closing read a settle on shows nothing new, and the gate diverts it
+    // to Draining because `has_active_standard_descendant` is true.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child gates the parent before the parent stabilises",
     );
-    let v_p = verify(&mut e, pid_parent, &dir_snap(&[]), t2);
+    let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let v_p =
+        conclude_with(&mut e, pid_parent, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_p.at;
     assert!(
         !reconfirm_probed(&v_p.out, pid_parent),
@@ -172,13 +177,19 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     );
     assert!(parent_is_draining(&e), "parent enters Draining (stable verdict gated by the child)");
 
-    // Child verifies stable → fires (`Awaiting`). The parent is parked in Draining holding only its
-    // `BurstDeadline`, so the child's verify response leaves the parent untouched.
+    // Child verifies stable → fires (`Awaiting`): its first read shows `baz` for the first time,
+    // reopening its window, and its closing read a settle on fires. The parent is parked in Draining
+    // holding only its `BurstDeadline`, so the child's reads leave the parent untouched.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child still gates the parent before it stabilises",
     );
-    let v_c = verify(&mut e, pid_child, &child_snap, parent_parked_at);
+    let v_c = conclude_with(
+        &mut e,
+        pid_child,
+        || proven(Arc::clone(&child_changed)),
+        parent_parked_at + SETTLE,
+    );
     let child_parked_at = v_c.at;
     let child_effect =
         v_c.out.effects().first().cloned().expect("child fired one Effect at the stable verdict");
@@ -238,7 +249,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
             owner: pid_child,
             correlation: rebase_corr,
             outcome: ProbeOutcome::SubtreeProven {
-                snapshot: child_snap.clone(),
+                snapshot: child_changed.clone(),
                 authority: ProofAuthority::Authoritative,
             },
         }),
@@ -262,11 +273,9 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     );
 
     // Drive the restarted burst to its single finish. The restarted Standard burst's first
-    // Authoritative response folds to a single fire decision: baseline.hash() == current.hash() (the
-    // rebase just synced them) AND Sub.has_fired == true ⇒ every Sub suppresses via B1 dedup,
-    // emit_effects returns count == 0, and fire_and_settle short-circuits to finish_burst_to_idle.
-    // One walk, one response, then finish. The Draining sweep at that finish releases the parent
-    // onto a timer already due.
+    // Authoritative response concludes on its baseline — baseline.hash() == current.hash(), the
+    // rebase just synced them — so it runs nothing and finishes to Idle. One walk, one response,
+    // then finish. The Draining sweep at that finish releases the parent onto a timer already due.
     let t_rdrain = t_restart + SETTLE;
     drain_due(&mut e, t_rdrain);
     let verify_corr =
@@ -276,7 +285,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
             owner: pid_child,
             correlation: verify_corr,
             outcome: ProbeOutcome::SubtreeProven {
-                snapshot: child_snap.clone(),
+                snapshot: child_changed.clone(),
                 authority: ProofAuthority::Authoritative,
             },
         }),
@@ -284,7 +293,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
     );
     assert!(
         finish_out.effects().is_empty(),
-        "restarted-burst Authoritative is B1-dedup-suppressed (baseline == current)",
+        "restarted-burst Authoritative concludes on its baseline (baseline == current)",
     );
     assert!(
         matches!(e.profiles().get(pid_child).unwrap().state(), ProfileState::Idle),
@@ -341,14 +350,16 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     let child = attach(&mut e, "child", foo);
     let child_seeded = seed_to_idle(&mut e, child, &dir_snap(&[]), parent_seeded);
 
-    // One change at `foo` opens both bursts, each with a look at once; the parent's closing read
-    // concludes while the child's look is in flight, so the gate holds the parent in `Draining`.
+    // One change at `foo` opens both bursts, each with a look at once; the parent's look shows `x`,
+    // which its baseline lacks, and its closing read concludes while the child's look is in flight,
+    // so the gate holds the parent in `Draining`.
     let opened = child_seeded + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) }, opened);
     drain_due(&mut e, opened);
-    let _ = answer_walk(&mut e, parent, proven(dir_snap(&[])), opened);
+    let changed = dir_snap(&[("x", EntryKind::File, 1)]);
+    let _ = answer_walk(&mut e, parent, proven(Arc::clone(&changed)), opened);
     drain_due(&mut e, opened + SETTLE * 2);
-    let _ = verify(&mut e, parent, &dir_snap(&[]), opened + SETTLE * 2);
+    let _ = verify(&mut e, parent, &changed, opened + SETTLE * 2);
     assert!(
         matches!(
             e.profiles().get(parent).unwrap().state(),
@@ -361,7 +372,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     // Both deadlines are reached; the parent reads at once, the child's walk is still in flight.
     let reached = opened + MAX_SETTLE;
     drain_due(&mut e, reached);
-    let fired = verify(&mut e, parent, &dir_snap(&[]), reached);
+    let fired = verify(&mut e, parent, &changed, reached);
     let effect = fired.out.effects().first().expect("the parent fires past the running child");
     assert!(!effect.forced, "its read met the window closed: the run is not forced");
     assert!(
@@ -393,8 +404,8 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     let now = Instant::now();
 
     // Parent @ /src (recursive) — covers /src/mid/foo, no Profile at /src/mid yet, so the child's
-    // covering chain is child → parent. DEFAULT_EVENTS so the parent's single Authoritative verify
-    // folds to Stable (the gated-Draining path the test pins).
+    // covering chain is child → parent. DEFAULT_EVENTS so the parent's closing read folds to Stable
+    // (the gated-Draining path the test pins).
     let out_p = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
             "parent".into(),
@@ -441,14 +452,17 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // Parent stabilises while the child gates it → Draining. The parent's Standard burst folds its
-    // single Authoritative verify response to `Stable` directly, and the child still being mid-burst
-    // routes the parent through `transition_to_draining` instead of firing.
+    // Parent stabilises while the child gates it → Draining. The parent's read shows `a.rs`, which
+    // its baseline lacks, for the first time, reopening its window; its closing read a settle on
+    // folds to `Stable`, and the child still being mid-burst routes the parent through
+    // `transition_to_draining` instead of firing.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child gates the parent before the parent stabilises",
     );
-    let v_parent = verify(&mut e, pid_parent, &dir_snap(&[]), t2);
+    let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let v_parent =
+        conclude_with(&mut e, pid_parent, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_parent.at;
     assert!(
         matches!(
@@ -488,14 +502,22 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // parent.
     assert!(!e.profiles().get(pid_mid).unwrap().state().in_active_standard_burst());
 
-    // Drive the child through its full fire cycle. The parent is parked in Draining holding only
-    // its BurstDeadline, and the interposed `mid` Profile sits in Seed with no expirable settle
-    // timer, so the child's settle drain disturbs neither. No reconfirm until the child finishes.
+    // Drive the child through its full fire cycle: its read shows `b.rs`, which its baseline lacks,
+    // for the first time, and its closing read a settle on fires. The parent is parked in Draining
+    // holding only its BurstDeadline, and the interposed `mid` Profile sits in Seed with no expirable
+    // settle timer, so the child's settle drain disturbs neither. No reconfirm until the child
+    // finishes.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child still gates the Draining parent before it stabilises",
     );
-    let v_child = verify(&mut e, pid_child, &dir_snap(&[]), parent_parked_at);
+    let child_changed = dir_snap(&[("b.rs", EntryKind::File, 2)]);
+    let v_child = conclude_with(
+        &mut e,
+        pid_child,
+        || proven(Arc::clone(&child_changed)),
+        parent_parked_at + SETTLE,
+    );
     let child_parked_at = v_child.at;
     let stable_out = v_child.out;
     let child_effect = stable_out
@@ -517,7 +539,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // Active(PostFire(Rebasing)) until that single response step (the EffectComplete step above
     // already proved no reconfirm while it is Rebasing), so the parent reconfirms only at the child's
     // single finish_burst_to_idle, which now runs on this rebase-response step.
-    let r = rebase_post_fire_to_idle(&mut e, pid_child, &dir_snap(&[]), child_parked_at);
+    let r = rebase_post_fire_to_idle(&mut e, pid_child, &child_changed, child_parked_at);
 
     // Response Authoritative ⇒ commit → child finish_burst_to_idle. The sweep re-evaluates the
     // parent's fresh query (child now Idle, interposed Profile only Seed) → false → parent
@@ -565,7 +587,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let a_cfg = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let unbounded = SubtreeScan::builder().build();
 
-    // A: DEFAULT_EVENTS, so a read that shows nothing new folds to Stable directly. max_depth=1 keeps
+    // A: DEFAULT_EVENTS, so a closing read that shows nothing new folds to Stable. max_depth=1 keeps
     // A off P's covering set anyway, so the descendant `foo` event never reaches A.
     let out_a = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
@@ -608,7 +630,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // — exactly the state the later immediate-reap detach requires.
     let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), a_seed_done);
 
-    // P @ /src/mid/foo (recursive), on DEFAULT_EVENTS: a read that shows nothing new fires directly,
+    // P @ /src/mid/foo (recursive), on DEFAULT_EVENTS: a closing read that shows nothing new fires,
     // and the rebase concludes on its one fully read answer.
     let out_pp = e.step(
         Input::AttachSub(SubAttachRequest::for_anchor(
@@ -643,14 +665,16 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // A stabilises while P gates it through the chain P → B → A → A enters Draining. A's single read,
-    // showing nothing new, folds to `Stable` directly; P still being mid-burst routes A through
-    // `transition_to_draining` instead of firing.
+    // A stabilises while P gates it through the chain P → B → A → A enters Draining. A's read shows
+    // `a.rs`, which its baseline lacks, for the first time; its closing read a settle on folds to
+    // `Stable`, and P still being mid-burst routes A through `transition_to_draining` instead of
+    // firing.
     assert!(
         e.profiles().get(pid_p).unwrap().state().in_active_standard_burst(),
         "P gates A (via the intermediate B) before A stabilises",
     );
-    let v_a = verify(&mut e, pid_a, &dir_snap(&[]), t2);
+    let a_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let v_a = conclude_with(&mut e, pid_a, || proven(Arc::clone(&a_changed)), t2 + SETTLE);
     let a_parked_at = v_a.at;
     assert!(
         matches!(
@@ -672,16 +696,18 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
          still-bursting P, just no longer through a chain that reaches it",
     );
 
-    // Drive P through its full fire cycle. A is parked in Draining holding only its BurstDeadline,
-    // so P's settle drain does not disturb it (and no `finish_burst_to_idle` runs in a drain, so
-    // the sweep cannot fire early). At P's single finish the sweep re-checks *every* Draining
-    // Profile; A is found and reconfirmed even though P's chain no longer reaches it. (A
+    // Drive P through its full fire cycle: its read shows `p.rs`, which its baseline lacks, for the
+    // first time, and its closing read a settle on fires. A is parked in Draining holding only its
+    // BurstDeadline, so P's settle drain does not disturb it (and no `finish_burst_to_idle` runs in
+    // a drain, so the sweep cannot fire early). At P's single finish the sweep re-checks *every*
+    // Draining Profile; A is found and reconfirmed even though P's chain no longer reaches it. (A
     // chain-coupled trigger would strand A here forever.)
     assert!(
         e.profiles().get(pid_p).unwrap().state().in_active_standard_burst(),
         "P still gates the Draining A before it stabilises",
     );
-    let v_p = verify(&mut e, pid_p, &dir_snap(&[]), a_parked_at);
+    let p_changed = dir_snap(&[("p.rs", EntryKind::File, 3)]);
+    let v_p = conclude_with(&mut e, pid_p, || proven(Arc::clone(&p_changed)), a_parked_at + SETTLE);
     let p_parked_at = v_p.at;
     let p_stable = v_p.out;
     let p_effect =
@@ -699,7 +725,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // Active(PostFire(Rebasing)) until that single response step (the EffectComplete step above
     // already proved no reconfirm while it is Rebasing), so A reconfirms only at P's single
     // finish_burst_to_idle, which now runs on this rebase-response step.
-    let p_r = rebase_post_fire_to_idle(&mut e, pid_p, &dir_snap(&[]), p_parked_at);
+    let p_r = rebase_post_fire_to_idle(&mut e, pid_p, &p_changed, p_parked_at);
 
     // Response Authoritative ⇒ commit → P finish_burst_to_idle → the sweep re-checks every Draining
     // Profile.
@@ -829,6 +855,8 @@ struct DrainingFixture {
     pid_parent: ProfileId,
     pid_child: ProfileId,
     sid_parent: SubId,
+    /// The tree the parent's burst read, which its baseline lacks `a.rs` of.
+    parent_tree: Arc<specter_core::DirSnapshot>,
     /// The fixture clock at the point the parent reached `Draining` (after the quiescence confirm);
     /// subsequent steps reuse it so the scenario stays deterministic.
     parked_at: Instant,
@@ -914,14 +942,17 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // Parent stabilises while the child still gates it → Draining: its whole read shows nothing
-    // changed, which reopens nothing, and the child still being mid-burst routes the parent through
+    // Parent stabilises while the child still gates it → Draining: its read shows `a.rs`, which its
+    // baseline lacks, for the first time, reopening its window; its closing read a settle on shows
+    // nothing new, and the child still being mid-burst routes the parent through
     // `transition_to_draining` instead of firing.
     assert!(
         e.profiles().get(pid_child).unwrap().state().in_active_standard_burst(),
         "child gates the parent before the parent stabilises",
     );
-    let parked_at = verify(&mut e, pid_parent, &dir_snap(&[]), t2).at;
+    let parent_tree = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let parked_at =
+        conclude_with(&mut e, pid_parent, || proven(Arc::clone(&parent_tree)), t2 + SETTLE).at;
     assert!(
         matches!(
             e.profiles().get(pid_parent).unwrap().state(),
@@ -935,7 +966,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
         "fixture: child's Verify probe still in flight (gating descendant)",
     );
 
-    DrainingFixture { e, src, pid_parent, pid_child, sid_parent, parked_at }
+    DrainingFixture { e, src, pid_parent, pid_child, sid_parent, parent_tree, parked_at }
 }
 
 #[test]
@@ -1068,8 +1099,9 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
     // a timer already due, the `Reap` directive rides through unchanged, and the reap is correctly
     // deferred to that reconfirm's resolution (the standard Draining-exit contract, covered
     // elsewhere).
-    let DrainingFixture { mut e, pid_parent, pid_child, sid_parent, parked_at, .. } =
-        draining_parent_gated_by_child();
+    let DrainingFixture {
+        mut e, pid_parent, pid_child, sid_parent, parent_tree, parked_at, ..
+    } = draining_parent_gated_by_child();
 
     // Detach the ancestor's sole Sub mid-Draining → deferred Reap.
     let _ = e.step(Input::DetachSub(sid_parent), parked_at);
@@ -1120,14 +1152,15 @@ fn overflow_on_draining_reap_ancestor_defers_reap_to_reconfirm() {
     );
 
     // The deferred reap completes on the reconfirm's resolution: the child reseed left it non-gating
-    // (Seed), so the reconfirm settles and `finish_burst_to_idle` honours `Reap`.
+    // (Seed), so the reconfirm, reading the tree the burst read, settles and `finish_burst_to_idle`
+    // honours `Reap`.
     let reconfirm = e.pending_probe_for(pid_parent).expect("ancestor reconfirm probe in flight");
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid_parent,
             correlation: reconfirm,
             outcome: ProbeOutcome::SubtreeProven {
-                snapshot: dir_snap(&[]),
+                snapshot: parent_tree,
                 authority: ProofAuthority::Authoritative,
             },
         }),

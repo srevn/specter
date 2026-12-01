@@ -52,12 +52,12 @@ use compact_str::CompactString;
 use scenario::{Change, Placed, Target};
 use specter_core::testkit::single_exec_program;
 use specter_core::{
-    ArgPart, ArgTemplate, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectScope,
-    EffectTarget, Input, OverflowScope, PatternSpec, Placeholder, ProbeCorrelation, ProbeFailure,
-    ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority,
-    ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubRegistryDiff, TreeSnapshot,
-    WatchFailure,
+    ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
+    EffectScope, EffectTarget, Input, OverflowScope, PatternSpec, Placeholder, ProbeCorrelation,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId,
+    ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
+    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams, SubRegistryDiff,
+    TreeSnapshot, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_sensor::{
@@ -670,8 +670,12 @@ impl World {
 
     fn end(&self, tracked: &Tracked, walking: bool) -> End {
         let profile = self.engine.profiles().get(tracked.profile).expect("a tracked Profile lives");
-        let (view, reference) = (profile.current(), profile.baseline());
-        let disk = view.as_ref().or(reference.as_ref()).and_then(|read| {
+        let view = profile.current();
+        let reference = match profile.baseline() {
+            Baseline::Snapshot(tree) => Some(tree),
+            Baseline::Absent | Baseline::Unset => None,
+        };
+        let disk = view.as_ref().or(reference).and_then(|read| {
             let anchor = self.engine.tree().path_of(profile.resource())?;
             let correlation = ProbeCorrelation::from(u64::MAX);
             let request = match read {
@@ -703,7 +707,10 @@ impl World {
             label: profile.state().label(),
             walking,
             view: Side::of(view.as_ref(), disk.as_ref()),
-            reference: Side::of(reference.as_ref(), disk.as_ref()),
+            reference: match profile.baseline() {
+                Baseline::Absent => Side::Absent,
+                Baseline::Snapshot(_) | Baseline::Unset => Side::of(reference, disk.as_ref()),
+            },
             disk: disk.as_ref().map(answer::tree),
         }
     }

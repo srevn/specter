@@ -15,7 +15,9 @@ use specter_core::{
     ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{Verify, anchor_dir, conclude_with, drain_due, pid_of, seed_to_idle};
+use specter_engine::testkit::{
+    Verify, anchor_dir, answer_walk, conclude_with, drain_due, pid_of, seed_to_idle,
+};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -189,9 +191,10 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     );
 }
 
-/// Evidence an abandoned burst parked testifies to a change no run answered: the Seed born over it —
-/// here an overflow's reseed — is asked for quiet by it, so a Sub that never fired is owed its first
-/// fire, where a Seed nothing asked for quiet would pin the change silently.
+/// Evidence an abandoned burst parked testifies to a change no run answered: the Seed born over it
+/// — here an overflow's reseed — is asked for quiet by it, so its window is open from its birth and
+/// it rests on its first read for a closing read a `settle` on, where a Seed nothing asked for quiet
+/// concludes on its first. That conclusion runs where its view differs from its baseline.
 #[test]
 fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     let mut e = Engine::new();
@@ -238,10 +241,28 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     );
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "abandoned");
 
-    // An overflow reseeds the Profile over what was parked: the Seed concludes on its second read,
-    // and owes the Sub that never fired its first fire.
+    // An overflow reseeds the Profile over what was parked: the evidence opens the window of the
+    // Seed born over it.
     let t2 = t1 + Duration::from_secs(1);
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
-    let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&snap)), t2);
-    assert_eq!(out.effects().len(), 1, "the parked evidence owes the never-fired Sub its fire");
+    assert!(
+        e.profiles()
+            .get(pid)
+            .and_then(specter_core::Profile::pre_fire_burst)
+            .is_some_and(|pre| pre.opened.is_some()),
+        "the parked evidence opens the window of the Seed born over it",
+    );
+
+    // `a` was replaced while the change went unread. The Seed's first read meets its window open
+    // and rests; its closing read a `settle` on concludes, and runs: its view differs from its
+    // baseline.
+    let replaced = dir_snap(&[("a", EntryKind::File, 9)]);
+    let rested = answer_walk(&mut e, pid, proven(Arc::clone(&replaced)), t2);
+    assert!(rested.effects().is_empty(), "the Seed rests on its first read");
+    let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&replaced)), t2);
+    assert_eq!(
+        out.effects().len(),
+        1,
+        "the Seed's conclusion runs: its view differs from its baseline",
+    );
 }

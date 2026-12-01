@@ -122,13 +122,11 @@ impl Engine {
     ///
     /// - **`None`** — the engine decided the Seed, with no kernel signal behind it. Nothing asks it
     ///   for quiet unless an earlier burst parked evidence, so its first fully read answer meets
-    ///   the window closed, and a Profile that never fired pins on it silently
-    ///   (`seed_owes_first_fire`).
+    ///   the window closed, and the burst concludes on it.
     /// - **`Some(noted)`** — kernel activity stands behind it: an event reached a Profile at rest
-    ///   with no baseline, or its anchor was seen appearing ([`Self::seed_at_anchor`]). The first
-    ///   read covers the trigger, so what it shows under it is announced; the window, open from the
-    ///   birth, holds the conclusion for a closing read a `settle` on, and owes
-    ///   `seed_owes_first_fire` the fire it witnesses.
+    ///   with no view, or its anchor was seen appearing ([`Self::seed_at_anchor`]). The first read
+    ///   covers the trigger, so what it shows under it is announced; the window, open from the birth,
+    ///   holds the conclusion for a closing read a `settle` on.
     ///
     /// Its deadline bounds that window and a first read that runs past `max_settle` (slow disk, NFS)
     /// alike: reached while the first read is in flight, its answer is the burst's last, and a run
@@ -163,18 +161,15 @@ impl Engine {
         };
         let max_settle = p.max_settle();
         // Birth consult, on the borrow already in hand: a Seed burst born under a live `absorb`
-        // window freezes the fold latch. A would-be first-fire / recovery-drift fire then folds; a
-        // redundant Cold-Seed stays `SilentPin` (non-firing), leaving the window unconsumed for the
-        // first genuinely fireable burst.
+        // window freezes the fold latch, so a conclusion that would have run folds instead.
         let fold_latched = p.absorb_window_live(now);
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Every pre-fire burst birth begins from the drained standing obligation — a semantic feature
-        // on the Seed path, not defensive padding: what was parked testifies to witnessed-but-unfired
-        // activity, so it asks this Seed for quiet, and a never-fired one owes its first fire
-        // (`seed_owes_first_fire`) — preserving the testimony across an Abandon → anchor-loss →
-        // recovery chain. The whole subtree it owes holds whatever was parked. A genuinely cold
-        // attach has nothing parked (fresh Profile), so the restart-safe `SilentPin` is untouched.
+        // on the Seed path, not defensive padding: what was parked testifies to activity no run
+        // answered, so it asks this Seed for quiet — preserving the testimony across an Abandon →
+        // anchor-loss → recovery chain. The whole subtree it owes holds whatever was parked. A
+        // genuinely cold attach has nothing parked (fresh Profile).
         let parked = self
             .profiles
             .get_mut(profile_id)
@@ -535,10 +530,10 @@ impl Engine {
     /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
     /// the phase variant.
     ///
-    /// The sole caller (`gated_fire`, on the deferred fire branch) is reached only from the Verifying
-    /// probe response (slot disarmed before dispatch), so the prior phase is always `Verifying`.
-    /// The unit `Draining` has no `ProbeSlot::Drop` tripwire like its slot-bearing peers; the
-    /// `debug_assert!` is the symmetric backstop.
+    /// The sole caller (`Engine::conclude`, on the deferred fire branch) is reached only from the
+    /// Verifying probe response (slot disarmed before dispatch), so the prior phase is always
+    /// `Verifying`. The unit `Draining` has no `ProbeSlot::Drop` tripwire like its slot-bearing
+    /// peers; the `debug_assert!` is the symmetric backstop.
     pub(crate) fn transition_to_draining(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToDraining, out) {
             return;
@@ -553,8 +548,7 @@ impl Engine {
     }
 
     /// Phase: `Verifying` → `Awaiting`. The single source of the post-fire transition:
-    /// `fire_and_settle` calls this with the run `emit_effects` emitted — every fireable
-    /// Seed/Standard consequence funnels through that one helper.
+    /// `Engine::conclude` calls this with the run `Engine::emit` emitted.
     ///
     /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed; the
     /// last advances to `Rebasing` (or, when the burst carries [`BurstFinish::Reap`], finishes the

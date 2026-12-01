@@ -7,26 +7,21 @@
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
-use crate::graft::{Committed, ensure_descendant, graft, lookup_descendant};
-use crate::path::empty_path;
+use crate::graft::{Committed, Over, graft};
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
-    Deadline, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, Diff,
-    Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent,
-    NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    QuiescenceVerdict, Reach, Reaction, Reopened, ResourceId, ResourceKind, Run, StableReason,
-    StepOutput, SubId, SubParams, SubRegistryDiff, TimerId, TimerKind, Tree, TreeSnapshot,
-    Unsettled, diff_leaf, quiescence_verdict, reopens,
+    Deadline, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic,
+    EffectCompletion, EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet,
+    PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState,
+    ProofAuthority, QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason,
+    StepOutput, SubId, SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf,
+    quiescence_verdict, reopens,
 };
-use std::cell::LazyCell;
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -147,10 +142,10 @@ impl Engine {
             // Proof-relevance guard: of a boundary — a directory the shape lists but does not descend
             // into; never the anchor, which is Interior — the proof object folds only its identity,
             // where its parent lists it, so no change at one can move it. Such a change drops before
-            // `drive_burst`: it neither opens a burst, which could end only on `nothing_changed` (a
-            // never-fired Sub's spurious first fire), nor extends one. A departure moves that
-            // identity, and drives: a discovery terminus's deletion drives the discovery burst beside
-            // its parent chain directory's own STRUCTURE event.
+            // `drive_burst`: it neither opens a burst, which could only conclude on its baseline,
+            // nor extends one. A departure moves that identity, and drives: a discovery terminus's
+            // deletion drives the discovery burst beside its parent chain directory's own STRUCTURE
+            // event.
             if matches!(event, FsEvent::Changed(_)) && matches!(class, CoverageClass::Boundary) {
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
                     resource,
@@ -198,13 +193,12 @@ impl Engine {
     ///
     /// **Unwitnessed entry — the trigger does not latch the descent's appearance witness.** The
     /// selecting event can be sibling churn entirely out of the Sub's scope (and an overflow / a
-    /// re-attach carries no observation at all); latching it would false-first-fire a never-fired
-    /// Sub whose anchor the entry probe then finds unchanged on disk. Fired Subs are protected by
-    /// witness-drift either way. A genuine replacement is witnessed by the probes themselves: an
-    /// entry probe finding the anchor absent records the absence half, and the later probe that finds
-    /// it completes the appearance — descent-wide semantics, not a recovery special case. Accepted
-    /// narrow miss: when the entry probe finds the replacement already present (no absence half ever
-    /// observed), a never-fired Sub misses that one fire.
+    /// re-attach carries no observation at all); latching it would measure an anchor that never left
+    /// against absence. A genuine replacement is witnessed by the probes themselves: an entry probe
+    /// finding the anchor absent records the absence half, and the later probe that finds it
+    /// completes the appearance — descent-wide semantics, not a recovery special case. Either way
+    /// the return is measured against the baseline the loss left; an anchor never read before its
+    /// loss pins what it returns with, where the entry probe finds it already present.
     ///
     /// **Recovery overlap.** A channel-bearing park's parent already holds `+1 STRUCTURE` from
     /// `Profile.watch_root_parent` (set at the original anchor materialization, never cleared on
@@ -487,44 +481,22 @@ impl Engine {
         }
     }
 
-    /// Whether the pre-fire burst `pre`'s consequence requires a tree-quiescence proof (Contract B
-    /// — "fire when the tree settles") rather than mere baseline establishment (Contract A — the
-    /// cold-Seed `SilentPin` path, which records a reference freely). A burst that owes none is not
-    /// sorted: a cold Seed's first answer shows everything for the first time, and must still pin
-    /// on it.
-    ///
-    /// Returns `false` only for the cold-Seed quiet case: a `Seed`-intent burst nothing asked for
-    /// quiet AND no prior fires on the Profile. Every other shape — Standard (any), Seed with
-    /// witnessed activity, recovery Seed (`any_fired`) — owes a quiescence proof.
-    ///
-    /// **Composed.** Reads the burst's window and `SubRegistry::any_fired`: the predicate spans two
-    /// stores, so it lives on `Engine` rather than as a burst method.
-    ///
-    /// **Conservative for recovery Seed.** `any_fired = true` Seed bursts nothing asked for quiet
-    /// are marked proof-owing even though [`Self::classify_consequence`] may, past the commit,
-    /// resolve them to `SilentPin` (no drift). The drift discriminant is computed only over the
-    /// committed answer, so the floor must commit conservatively.
-    #[must_use]
-    fn owes_proof_from(&self, pre: &PreFireBurst, profile_id: ProfileId) -> bool {
-        match pre.intent {
-            BurstIntent::Standard => true,
-            // Cold Seed (nothing asked for quiet, never fired) ⇒ `SilentPin` (Contract A); any other
-            // Seed ⇒ fire-bearing (`FreshSeedFire` / `RecoveryFire`) ⇒ Contract B.
-            BurstIntent::Seed => pre.opened.is_some() || self.subs.any_fired(profile_id),
-        }
-    }
-
     /// What `committed`, the answer of `profile_id`'s walk rooted at `target`, reopens the burst's
     /// window for ([`reopens`]), against what the walk covered, what was noted while it ran and what
-    /// the burst owes. Nothing where the burst owes no proof ([`Self::owes_proof_from`]), and nothing
-    /// past its fire: a rebase's cut proves nothing.
+    /// the burst owes. Nothing where the commit was the Profile's first read, which is its baseline,
+    /// and nothing past its fire: a rebase's cut proves nothing.
     fn reopened(
         &self, profile_id: ProfileId, target: ResourceId, committed: &Committed,
     ) -> Option<Reopened> {
         let p = self.profiles.get(profile_id)?;
-        let pre = p.pre_fire_burst().filter(|pre| self.owes_proof_from(pre, profile_id))?;
+        let pre = p.pre_fire_burst()?;
         let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
             return None;
+        };
+        let prior = match &committed.over {
+            Over::Nothing => return None,
+            Over::Absence => None,
+            Over::View(prior) => Some(prior),
         };
         // The commit has just reached `target`, so its path resolves; a miss reopens the window
         // rather than conclude over a diff nothing sorted.
@@ -535,7 +507,7 @@ impl Engine {
         reopens(
             &committed.diff,
             &base,
-            committed.prior.as_ref(),
+            prior,
             &committed.answer,
             [covers, &pre.named],
             &pre.owed,
@@ -599,12 +571,9 @@ impl Engine {
                 let p = self.profiles.get_mut(profile_id)?;
                 let prior = p.current_file().cloned();
                 let diff = diff_leaf(prior.as_ref(), &leaf);
+                let over = Over::of(prior.map(TreeSnapshot::File), p.baseline());
                 p.install_file_current(leaf.clone());
-                Some(Committed {
-                    diff,
-                    prior: prior.map(TreeSnapshot::File),
-                    answer: TreeSnapshot::File(leaf),
-                })
+                Some(Committed { diff, over, answer: TreeSnapshot::File(leaf) })
             }
         }
     }
@@ -678,13 +647,6 @@ impl Engine {
     /// where its Effect exited Ok, the whole subtree where a subtree Effect failed, and a failed
     /// per-file Effect's file, the path of the slot its key names.
     ///
-    /// A Failed arrival clears the Sub's per-Sub fire history
-    /// ([`specter_core::SubRegistry::clear_fired`]) — only for a `Subtree` key; `PerFile` carries
-    /// no fire history. A failed Effect produced no observable state to deduplicate against, so the
-    /// next stable verdict for that Sub must fire fresh even on an unchanged tree. Whichever run
-    /// the completion names, and whatever the phase: a no-op if the Sub already detached (its flag
-    /// died with the slotmap entry).
-    ///
     /// Two passes for borrow shapes (single-threaded `step` ⇒ no change between them): pass 1
     /// resolves the route (read borrow), pass 2 applies the completion (`&mut`). The awaited run
     /// owns its count and its zero-edge ([`specter_core::Profile::note_effect_completion`]); this
@@ -712,10 +674,6 @@ impl Engine {
         // completions arrive, but the Profile is still alive and waiting for its run to drain — we
         // must NOT short-circuit here, or the run would never end.
         let profile_id = key.profile();
-
-        if let (EffectOutcome::Failed(_), DedupKey::Subtree { sub, .. }) = (&outcome, key) {
-            self.subs.clear_fired(sub);
-        }
 
         // Pass 1 (read borrow): route only. Capture the `Copy` `BurstFinish` here — a Sub detaching
         // mid-Awaiting flips it via `mark_active_for_reap`, so the captured value is post-flip;
@@ -1054,17 +1012,15 @@ impl Engine {
     }
 
     /// Note what `noted` says for `profile_id`'s next read, as what the Profile is doing takes it:
-    /// at rest a burst opens on it — Seed if no baseline yet, Standard if one is established;
-    /// pre-fire `Active` is told it ([`Self::note`]: named, its window opened, a walk in flight
-    /// kept); post-fire `Active` (`Awaiting`, `Rebasing` or `Settling`) defers it via
-    /// `absorb_event_into_fire_tail`. Each caller narrates its own cause, by where the entry went.
+    /// at rest a burst opens on it — over a view, a Standard burst resting for its first read; with
+    /// none (a first read that could not read), a Seed reading whole at its birth; pre-fire `Active`
+    /// is told it ([`Self::note`]: named, its window opened, a walk in flight kept); post-fire
+    /// `Active` (`Awaiting`, `Rebasing` or `Settling`) defers it via `absorb_event_into_fire_tail`.
+    /// Each caller narrates its own cause, by where the entry went.
     ///
     /// Post-fire it goes into the fire-tail residual: the next `WholeSubtree` rebase read re-observes
     /// it by construction, and a non-empty residual restarts a fresh Standard burst instead of
     /// finishing to Idle — the post-command self-trigger guard.
-    ///
-    /// The "no baseline → Seed" branch handles the degenerate post-`Vanished` Idle state
-    /// (`current.is_none()`): a Standard burst with no baseline cannot dispatch a stability verdict.
     pub(crate) fn drive_burst(
         &mut self, profile_id: ProfileId, noted: &Noted, now: Instant, out: &mut StepOutput,
     ) -> Driven {
@@ -1073,22 +1029,9 @@ impl Engine {
         };
         match p.state() {
             ProfileState::Idle => {
-                // The fork's real question is "do I have a trustworthy *settled baseline* to debounce
-                // against, or must I re-Seed?". `current_is_some()` was only ever a faithful proxy
-                // because `current` and `settled` were once installed atomically; a Seed that grafts
-                // `current` while deferring the pin (the `Retry` re-batch loop, or a loop terminated
-                // by the `Abandon` ceiling) leaves Idle with `current = Some` but no settled baseline
-                // — routing that to a Standard burst would make a never-fired Profile *fire* on first
-                // quiescence where Seed deliberately stays silent. Branch on the baseline's presence
-                // directly. (`classify_event_carriers`'s `!current_is_some()` is a different question
-                // — "is the anchor absent ⇒ loss-recovery candidate?" — and correctly stays
-                // `current_is_some()`.)
-                if p.baseline_is_some() {
+                if p.current_is_some() {
                     self.start_standard_burst(profile_id, noted.clone(), now, out);
                 } else {
-                    // Thread what was said into the Seed's provenance so an isolated post-recovery
-                    // change (Idle+!baseline reached via the `Abandon` ceiling terminal) is witnessed
-                    // — symmetric with `start_standard_burst`.
                     self.start_seed_burst(profile_id, Some(noted.clone()), now, out);
                 }
                 Driven::Opened
@@ -1216,8 +1159,9 @@ impl Engine {
     }
 
     /// Observed-loss terminal: [`Self::finalize_anchor_lost`], then re-enter pending descent at the
-    /// anchor's recovery parent *inside the loss step itself* — witnessed, so the terminus Seed owes
-    /// a fire (`seed_owes_first_fire` / witness drift).
+    /// anchor's recovery parent *inside the loss step itself* — witnessed, so what the anchor returns
+    /// with is measured against the baseline the loss left, or, where it was never read, against
+    /// absence ([`specter_core::Profile::appeared`]).
     ///
     /// "Anchor lost" and "anchor doesn't yet exist" are the same state: Resource identity is
     /// `(parent, segment)` and survives delete-and-recreate, so an observed loss re-enters the same
@@ -1316,243 +1260,6 @@ impl Engine {
         }
     }
 
-    /// Emit [`Diagnostic::PerFileDriftDroppedOnRecovery`] iff a live survival witness exists, the
-    /// post-graft `current` drifted from it, and the Profile carries a `PerStableFile` Sub. A Seed-Ok
-    /// that closes an anchor-loss window rebases `baseline := observed`, absorbing the whole
-    /// loss-window delta in one move: the Subtree side re-fires its drifted Subs from the witness,
-    /// but a `PerStableFile` Sub has no per-leaf witness, so its loss-window reactions vanish without
-    /// a trace — exactly the case to flag.
-    ///
-    /// Standalone witness-drift predicate, **not** folded into the drift fork: a PerFile-only
-    /// recovery never records a fire (so it classifies [`Consequence::SilentPin`], never
-    /// [`Consequence::RecoveryFire`]) yet is precisely this signal's target, so the condition cannot
-    /// piggy-back on the fork. Invoked while the witness is still live — at the recovery fire
-    /// (post-gate, once) and on the seal-only terminal, each *before*
-    /// [`specter_core::Profile::rebase_baseline`] consumes it. A byte-identical recovery (`current ==
-    /// witness`) dropped nothing and emits nothing.
-    fn warn_perfile_dropped_on_recovery(&self, profile_id: ProfileId, out: &mut StepOutput) {
-        if let Some(p) = self.profiles.get(profile_id)
-            && let Some(witness) = p.survival_witness()
-            && let Some(current_h) = p.current_hash()
-            && current_h != witness
-            && self.subs.has_per_stable_file_sub(profile_id)
-        {
-            out.diagnostics.push(Diagnostic::PerFileDriftDroppedOnRecovery { profile: profile_id });
-        }
-    }
-
-    /// Map a fireable verdict to its [`Consequence`] for a burst of known
-    /// [`specter_core::BurstIntent`] — the single home of the [`Engine::seed_owes_first_fire`] /
-    /// [`Engine::seed_drift_observed`] fork. Pure `&self`; reads the post-graft state the caller
-    /// ([`Engine::fire_or_seal`]) committed immediately before.
-    ///
-    /// **The shape layer precedes both the intent fork and the fold override.** A `MatchChain`-shaped
-    /// Profile classifies [`Consequence::Reconcile`] for *any* intent: cold Seed (first enumeration),
-    /// triggered Seed, Standard, and post-recovery Seed all converge on the same idempotent reconcile
-    /// (the registry dedup query makes a re-reconcile a no-op), so the Seed-flag machinery below is
-    /// never consulted for discovery. The early return also keeps the fold override off a chain
-    /// verdict, whatever its Profile holds: no input arms that Profile's window (an absorb addressed
-    /// to a template arms the Profiles it minted onto,
-    /// [`specter_core::SubRegistry::firing_profiles`]), and a window armed there would have no Effect
-    /// to suppress — minting proceeds and the latch stays unconsumed.
-    ///
-    /// A Standard burst always fires the Standard consequence. A Seed burst splits three disjoint
-    /// ways: a fresh Profile that witnessed activity owes a *first* fire (the Standard consequence
-    /// — no baseline yet, the post-command rebase establishes it); a recovery whose tree drifted
-    /// re-fires its previously-fired Subs and seals the witness; everything else (fresh-static
-    /// restart, no-drift or empty-fired recovery) is a silent witness-sealing pin.
-    /// `seed_owes_first_fire` and `seed_drift_observed` stay the disjoint building blocks, **not**
-    /// flattened: a Seed-Ok that owes a first fire and one that re-fires a recovery are different
-    /// consequences reached through different settled-reference reasoning, and the per-Sub vs
-    /// per-Profile split is load-bearing for B1 dedup.
-    ///
-    /// **The fold override is the single, final layer** atop the intent fork: a burst that froze
-    /// the fold latch at birth (a live operator `absorb` window —
-    /// [`specter_core::ProfileState::burst_fold_latched`]) folds rather than fires. A firing `base`
-    /// ([`Consequence::is_firing`]) becomes [`Consequence::AbsorbFold`]; a non-firing `base`
-    /// ([`Consequence::SilentPin`]) passes through, so a redundant Cold-Seed leaves the window armed
-    /// for the first fireable burst. This is the **sole** verdict-time consult of the fold decision,
-    /// and it reads the burst's frozen latch, never the window — the
-    /// orthogonal-to-[`specter_core::BurstIntent`] terminal-consequence switch the latch was designed
-    /// to be.
-    fn classify_consequence(&self, profile_id: ProfileId, intent: BurstIntent) -> Consequence {
-        // Shape layer: a discovery Profile's stable verdict reconciles the match set, whatever the
-        // intent, ahead of the fold override.
-        if self.profiles.get(profile_id).is_some_and(|p| p.config().match_chain().is_some()) {
-            return Consequence::Reconcile;
-        }
-
-        let base = match intent {
-            BurstIntent::Standard => Consequence::StandardFire,
-            BurstIntent::Seed => {
-                if self.seed_owes_first_fire(profile_id) {
-                    Consequence::FreshSeedFire
-                } else if self.seed_drift_observed(profile_id) {
-                    // `seed_drift_observed` implies `any_fired`, which within this single `&self`
-                    // resolution implies a non-empty fired set — so the empty arm is a
-                    // registry-timing defensive (a detached Sub's flag died with its slotmap entry).
-                    // It falls to the silent seal, exactly as the prior pin's `!drifted.is_empty()`
-                    // guard did.
-                    let drifted = self.subs.fired_in(profile_id);
-                    if drifted.is_empty() {
-                        Consequence::SilentPin
-                    } else {
-                        Consequence::RecoveryFire(drifted)
-                    }
-                } else {
-                    Consequence::SilentPin
-                }
-            }
-        };
-
-        // The single fold override. A burst born (or retro-latched) under a live `absorb` window
-        // folds instead of firing: a firing `base` is replaced with the silent baseline advance.
-        // Read the *latch* the burst froze at birth — never the window — so a long transfer that
-        // outlived its settle window still folds (the window may already read inert; the latch does
-        // not). A non-firing `base` passes through untouched, so a Cold-Seed `SilentPin` (which
-        // proves nothing) leaves the window unconsumed for the first genuinely fireable burst.
-        if base.is_firing()
-            && self.profiles.get(profile_id).is_some_and(|p| p.state().burst_fold_latched())
-        {
-            Consequence::AbsorbFold
-        } else {
-            base
-        }
-    }
-
-    /// Route the verdict's [`Consequence`], over the view the concluding answer was committed to —
-    /// the drift read needs it. The shared [`QuiescenceVerdict::Stable`] consequence for **both**
-    /// intents, so there is no Seed special case to fork at this layer. A fire is marked forced where
-    /// the deadline cut its window short ([`StableReason::Forced`]).
-    ///
-    /// The three non-firing arms — [`Consequence::SilentPin`], [`Consequence::AbsorbFold`], and
-    /// [`Consequence::Reconcile`] — share the silent-seal terminus
-    /// ([`Engine::seal_baseline_silently`]): no Effect to defer, so none consults the Draining gate.
-    /// `AbsorbFold` and `Reconcile` each run a per-cause prologue first (the
-    /// [`Diagnostic::QuiescenceAbsorbed`] narration + count bump; the reconcile's mint pass), since
-    /// the seal may reap the Profile. The three firing consequences cross the single gate in
-    /// [`Engine::gated_fire`].
-    fn fire_or_seal(
-        &mut self, profile_id: ProfileId, reason: StableReason, intent: BurstIntent, now: Instant,
-        out: &mut StepOutput,
-    ) {
-        let forced = matches!(reason, StableReason::Forced(_));
-        match self.classify_consequence(profile_id, intent) {
-            Consequence::StandardFire => {
-                self.gated_fire(profile_id, EmitMode::Standard { forced }, false, now, out);
-            }
-            Consequence::FreshSeedFire => {
-                self.gated_fire(profile_id, EmitMode::Standard { forced }, true, now, out);
-            }
-            Consequence::RecoveryFire(drifted) => {
-                self.gated_fire(
-                    profile_id,
-                    EmitMode::SeedDrift { drifted: &drifted },
-                    false,
-                    now,
-                    out,
-                );
-            }
-            Consequence::Reconcile => {
-                // Prologue-before-seal, `AbsorbFold`'s ordering rationale: the seal can reap the
-                // Profile (a template detached mid-burst marks the burst for reap), so the mint pass
-                // lands while it is live. `reconcile_matches` derives its template set from the live
-                // registry, so that same zombie burst mints nothing — and it touches no burst state;
-                // the burst exits through the seal's `finish_burst_to_idle` alone.
-                self.reconcile_matches(profile_id, now, out);
-                self.seal_baseline_silently(profile_id, out);
-            }
-            Consequence::SilentPin => self.seal_baseline_silently(profile_id, out),
-            Consequence::AbsorbFold => {
-                // Per-cause prologue, then the SAME silent-seal terminus as `SilentPin`. The
-                // bookkeeping runs *before* the seal: `seal_baseline_silently` finishes the burst,
-                // which can reap the Profile (and its Subs), so the diagnostic and the count
-                // bump/consume must land while the Profile is still live.
-                out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: profile_id });
-                if let Some(p) = self.profiles.get_mut(profile_id) {
-                    p.note_absorb_fold();
-                }
-                self.seal_baseline_silently(profile_id, out);
-            }
-        }
-    }
-
-    /// Move `profile_id`'s baseline to its view, but for what its live burst keeps
-    /// ([`specter_core::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
-    /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
-    /// left as it is rather than moved over it.
-    fn rebase_baseline(&mut self, profile_id: ProfileId) {
-        let Some(p) = self.profiles.get_mut(profile_id) else {
-            return;
-        };
-        let Some(base) = self.tree.path_of(p.resource()) else {
-            debug_assert!(
-                false,
-                "a live Profile's anchor resolves a path (profile = {profile_id:?})"
-            );
-            return;
-        };
-        p.rebase_baseline(&base);
-    }
-
-    /// Seal `baseline := current` silently and finish the burst — the shared terminus for a
-    /// non-firing commit.
-    ///
-    /// Flags the per-file drop *while the witness is still live* (the predicate self-gates to a live
-    /// witness + a `PerStableFile` Sub), then rebases and finishes. The warn must precede
-    /// [`specter_core::Profile::rebase_baseline`], which consumes the witness it reads. No Effect
-    /// to defer ⇒ never Draining-gated. It seals over the view the concluding answer was committed
-    /// to.
-    fn seal_baseline_silently(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        self.warn_perfile_dropped_on_recovery(profile_id, out);
-        self.rebase_baseline(profile_id);
-        self.finish_burst_to_idle(profile_id, out);
-    }
-
-    /// The single Draining-gate site. Fire iff the burst's deadline is reached (out of time, fire
-    /// regardless of a churning covered descendant) **or** no covered strict-descendant Profile is
-    /// in an Active Standard burst; otherwise defer via [`Engine::transition_to_draining`] (don't
-    /// fire an ancestor's "tree settled" command while a nested watched subtree churns — the
-    /// `finish_burst_to_idle` sweep reconfirms once the descendant settles). The descendant query
-    /// is evaluated fresh here, never cached; a reached deadline short-circuits it, so a fire past
-    /// the deadline neither pays for nor consults the gate.
-    ///
-    /// On the fire branch, post-gate and exactly once: the fresh-Seed per-file-skip narration
-    /// (`fresh_seed`), then — for the recovery consequence (`EmitMode::SeedDrift`) — the
-    /// per-file-drop honesty, while the witness is still live ([`Engine::fire_and_settle`] seals
-    /// after the emit). The defer emits neither; both re-derive at the reconfirm terminal, so each
-    /// surfaces exactly once.
-    ///
-    /// **Two readers of "the deadline was reached", kept apart.** This gate reads the burst's
-    /// [`specter_core::Deadline`]: past it, a burst fires past a running descendant. The Effect reads
-    /// the verdict ([`EmitMode::Standard`]'s `forced`, from [`StableReason::Forced`]): it is marked
-    /// forced only where the deadline cut its window short, so an answer that met its window closed
-    /// at the deadline passes the gate unforced. [`EmitMode::SeedDrift`] carries no bit — a recovery
-    /// drift fire is never a time-pressured force-fire on its `Effect`.
-    fn gated_fire(
-        &mut self, profile_id: ProfileId, mode: EmitMode<'_>, fresh_seed: bool, now: Instant,
-        out: &mut StepOutput,
-    ) {
-        if self.deadline_reached(profile_id)
-            || !crate::coverage::has_active_standard_descendant(
-                &self.tree,
-                &self.profiles,
-                profile_id,
-                &mut self.coverage_scratch,
-            )
-        {
-            if fresh_seed {
-                self.warn_perfile_skipped_on_fresh_seed(profile_id, out);
-            }
-            if matches!(mode, EmitMode::SeedDrift { .. }) {
-                self.warn_perfile_dropped_on_recovery(profile_id, out);
-            }
-            self.fire_and_settle(profile_id, mode, now, out);
-        } else {
-            self.transition_to_draining(profile_id, out);
-        }
-    }
-
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
     /// reopened the window by `reopened`: the walk is [`Engine::walked`]; a closing read's verdict
     /// follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
@@ -1609,12 +1316,11 @@ impl Engine {
 
     /// Fold a closing read's certificate `authority` over the burst's deadline and the window the
     /// read, `sent` then, met ([`quiescence_verdict`]), and act on the verdict — one router for both
-    /// intents, `intent` selecting the [`Consequence`] split and labelling the diagnostics:
+    /// intents, `intent` labelling the diagnostics:
     ///
-    /// - [`QuiescenceVerdict::Stable`] — [`Engine::fire_or_seal`] fires or seals over the view the
-    ///   answer was committed to. A run the deadline forced rides `forced` on its Effect, so only a
-    ///   window a surprise held open is narrated:
-    ///   [`Diagnostic::QuiescenceCeilingForcedDespiteChange`], or
+    /// - [`QuiescenceVerdict::Stable`] — [`Engine::conclude`] runs or pins over the view the answer
+    ///   was committed to. A run the deadline forced rides `forced` on its Effect, so only a window
+    ///   a surprise held open is narrated: [`Diagnostic::QuiescenceCeilingForcedDespiteChange`], or
     ///   [`Diagnostic::ChangeOutsideEventMask`] where at least [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`]
     ///   commits since the last event reopened it by a surprise.
     /// - [`QuiescenceVerdict::Retry`] — the burst rests for its next read, a look or its window's
@@ -1654,7 +1360,7 @@ impl Engine {
                         }
                     });
                 }
-                self.fire_or_seal(profile_id, reason, intent, now, out);
+                self.conclude(profile_id, reason, now, out);
             }
             QuiescenceVerdict::Retry => self.transition_to_batching(profile_id, out),
             QuiescenceVerdict::Abandon { first_unread } => {
@@ -1670,110 +1376,6 @@ impl Engine {
                     out,
                 );
             }
-        }
-    }
-
-    /// Decide whether a Seed-Ok should fire conservative-recovery Effects: `true` iff the Profile
-    /// has fired before AND the post-graft `current` snapshot's anchor-rooted hash differs from the
-    /// settled reference.
-    ///
-    /// [`Profile::settled_hash`] is the single settled-reference oracle: in active mode it digests
-    /// the baseline snapshot; across the loss→recovery window it returns the survival witness the
-    /// anchor carried through the loss (covering anchor-loss recovery via descent → Seed-Ok, and
-    /// `on_sensor_overflow` reseed); a not-yet-settled anchor yields `None`. The settled snapshot
-    /// and the survival witness are mutually exclusive *in the anchor sum*, so the
-    /// survival-mode-authoritative priority is structural — there is no ordering to maintain here
-    /// and the witness cannot be silently lost on recovery. `None` (a fresh, never-fired Profile)
-    /// preserves "a fresh Seed with **no witnessed activity** never fires an Effect" — a fresh Seed
-    /// that *did* witness activity is diverted upstream by [`Engine::seed_owes_first_fire`] and never
-    /// reaches this predicate.
-    ///
-    /// The boolean answer is per-Profile; the caller ([`Engine::classify_consequence`]) builds the
-    /// SeedDrift fire filter from the Profile's fired Subs ([`specter_core::SubRegistry::fired_in`]).
-    fn seed_drift_observed(&self, profile_id: ProfileId) -> bool {
-        // Never fired ⇒ no prior emission to re-fire on recovery. The per-Sub flags live on the
-        // registry (disjoint field from `profiles`); `any_fired` short-circuits on the first hit.
-        if !self.subs.any_fired(profile_id) {
-            return false;
-        }
-        let Some(p) = self.profiles.get(profile_id) else {
-            return false;
-        };
-        let Some(curr) = p.current_hash() else {
-            return false;
-        };
-        match p.settled_hash() {
-            Some(settled) => settled != curr,
-            None => false,
-        }
-    }
-
-    /// Whether this Seed-Ok must fire a *first* time: a fresh, never-fired Profile that **witnessed
-    /// activity** — something asked its burst for quiet (`opened`). The discriminant for the three
-    /// disjoint Seed-Ok consequences, split on the `any_fired` axis (and, for `!any_fired`, the
-    /// witnessed-activity axis):
-    ///
-    /// 1. `!any_fired && opened.is_some()` ⇒ **true** — a fresh Seed that saw events. Specter's
-    ///    contract ("fire when the tree settles") owes a fire; the consequence is
-    ///    [`Consequence::FreshSeedFire`] (no baseline yet ⇒ the fire's diff is `None`, and the
-    ///    post-command rebase establishes the baseline).
-    /// 2. `!any_fired && opened.is_none()` ⇒ false — a fresh Seed over a static tree (a daemon
-    ///    restart; Specter persists no baseline). Restart-safe silent [`Consequence::SilentPin`].
-    /// 3. `any_fired` ⇒ false — a recovery Seed: [`Consequence::RecoveryFire`]
-    ///    ([`Self::seed_drift_observed`] re-fires the drifted Subs from the survival witness) or,
-    ///    with no drift, the silent [`Consequence::SilentPin`].
-    ///
-    /// Mutually exclusive with [`Self::seed_drift_observed`] by construction (that predicate is
-    /// `false` whenever `!any_fired`), so the fresh-first-fire and recovery-drift paths never
-    /// overlap.
-    fn seed_owes_first_fire(&self, profile_id: ProfileId) -> bool {
-        if self.subs.any_fired(profile_id) {
-            return false;
-        }
-        self.profiles
-            .get(profile_id)
-            .and_then(specter_core::Profile::pre_fire_burst)
-            .is_some_and(|pre| pre.opened.is_some())
-    }
-
-    /// Emit Effects for `mode`, seal the survival witness for the recovery consequence, then settle
-    /// the burst: awaiting the run it emitted, or, where it emitted none, finished to Idle. The
-    /// single home for the shared `emit_effects → run ? awaiting : finish` triple — the one funnel
-    /// every fireable Seed/Standard consequence reaches.
-    ///
-    /// **The seal is keyed on `EmitMode::SeedDrift`, not a separate discriminant.** Only a recovery
-    /// drift-fire emits `SeedDrift`, so the mode *is* the witness-consumption signal:
-    /// [`specter_core::Profile::rebase_baseline`] (`Witness → Snapshot`) runs before the
-    /// `Awaiting`/finish split, whether or not the fire emitted a run. This binds witness consumption
-    /// to the certified-recovery decision — the two settle-spaced equal Seed-Ok reads — rather than
-    /// deferring it into the post-fire phase machinery. It is load-bearing, not defensive: the
-    /// post-fire rebase loop's "keep the prior baseline" terminals (a ceiling hit on an unreadable
-    /// region; the Vanished / Failed cleanup) then need no per-intent witness reasoning, because by
-    /// then the prior baseline is always a legitimate recovered `Snapshot`. Without the seal a
-    /// recovery that hit such a terminal would finish in the loss window and re-fire on the next
-    /// event. A recovery that emits nothing (every Sub dedup-suppressed, or detached) seals too.
-    fn fire_and_settle(
-        &mut self, profile_id: ProfileId, mode: EmitMode<'_>, now: Instant, out: &mut StepOutput,
-    ) {
-        let run = self.emit_effects(profile_id, mode, now, out);
-        if matches!(mode, EmitMode::SeedDrift { .. }) {
-            self.rebase_baseline(profile_id);
-        }
-        match run {
-            Some(run) => self.transition_to_awaiting(profile_id, run, now, out),
-            None => self.finish_burst_to_idle(profile_id, out),
-        }
-    }
-
-    /// Emit [`Diagnostic::PerFileFireSkippedOnFreshSeed`] iff the Profile carries a `PerStableFile`
-    /// Sub — the single home for the fresh-Seed per-file-skip narration. A fresh Profile has no
-    /// baseline, so `emit_effects` builds no per-leaf diff and the per-file reactions have nothing
-    /// to enumerate on the first fire (they begin from the post-command baseline). Called only on
-    /// the genuine fresh-Seed fire — never the Draining-gated defer, which re-enters here on the
-    /// reconfirm pass, so the note emits exactly once.
-    fn warn_perfile_skipped_on_fresh_seed(&self, profile_id: ProfileId, out: &mut StepOutput) {
-        if self.subs.has_per_stable_file_sub(profile_id) {
-            out.diagnostics.push(Diagnostic::PerFileFireSkippedOnFreshSeed { profile: profile_id });
         }
     }
 
@@ -1910,11 +1512,9 @@ impl Engine {
     /// (Rebase, unread) — the rebase had cause to read `denied` and could not, so nothing is
     /// committed. At its ceiling: [`Diagnostic::RebaseCeilingUnreadable`], and the baseline is never
     /// rebased blind — it stays where the run's end left it, and the residual parks rather than
-    /// restarting into the region the walk could not read (a recovery's baseline is safe to keep:
-    /// the recovery fire already sealed its witness into a snapshot, so the next event routes
-    /// Standard). Before it: the next read, a settle window later
-    /// ([`Engine::transition_to_settling`]); a zombie burst, which has no consumer for the baseline
-    /// the read would settle, finishes instead.
+    /// restarting into the region the walk could not read. Before it: the next read, a settle window
+    /// later ([`Engine::transition_to_settling`]); a zombie burst, which has no consumer for the
+    /// baseline the read would settle, finishes instead.
     fn dispatch_rebase_unread(
         &mut self, profile_id: ProfileId, denied: &NonEmptyPathSet, forced: bool, now: Instant,
         out: &mut StepOutput,
@@ -1936,13 +1536,12 @@ impl Engine {
 
     /// (Rebase, Vanished). Anchor disappeared between fire and rebase. Symmetric path with
     /// `dispatch_pre_fire_vanished`: route through [`Self::finalize_anchor_lost_and_descend`]. A
-    /// command whose effect atomically replaces its own anchor lands here and re-fires once per
-    /// settle window until its output stabilizes (witness equality / B1 terminate idempotent commands
-    /// after one extra cycle) — the same semantics the anchor-terminal route already carries for
-    /// self-replacing commands. Diagnostic carries the burst's actual intent so logs can distinguish
-    /// Seed-driven (drift) vs Standard-driven Rebasing; the lookup falls back to `Standard` only on
-    /// a stale-Profile or non-Active defensive path (the routing in `on_probe_response` guarantees
-    /// `Active(Rebasing)` at entry).
+    /// command whose effect atomically replaces its own anchor lands here, or at the loss while it
+    /// runs, and its anchor's return is measured against the baseline: one that makes its anchor
+    /// again on every run runs again on every run. Diagnostic carries the burst's actual intent so
+    /// logs can distinguish Seed-driven (drift) vs Standard-driven Rebasing; the lookup falls back
+    /// to `Standard` only on a stale-Profile or non-Active defensive path (the routing in
+    /// `on_probe_response` guarantees `Active(Rebasing)` at entry).
     fn dispatch_rebase_vanished(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if self.profiles.get(profile_id).is_none() {
             return;
@@ -2008,7 +1607,7 @@ impl Engine {
     /// and unforced-`Transient` rebase loop-backs short-circuit on it (no baseline reader — mirroring
     /// `handle_gate_deadline`'s zombie route), and the verdict-terminal router degrades `ParkResidue`
     /// / `Restart` to a plain finish (parked evidence would die with the Profile; a restart would
-    /// extend a burst whose Subs are gone). The same projection `emit_effects` and
+    /// extend a burst whose Subs are gone). The same projection `Engine::emit` and
     /// `on_effect_complete` read.
     fn burst_is_zombie(&self, profile_id: ProfileId) -> bool {
         self.profiles
@@ -2018,7 +1617,7 @@ impl Engine {
 
     /// True iff the Profile's pre-fire burst has reached its deadline ([`Deadline::Reached`]): its
     /// next answer that read is its last, and the outer gate lets it fire past a running descendant.
-    fn deadline_reached(&self, profile_id: ProfileId) -> bool {
+    pub(crate) fn deadline_reached(&self, profile_id: ProfileId) -> bool {
         self.profiles
             .get(profile_id)
             .and_then(Profile::pre_fire_burst)
@@ -2304,180 +1903,6 @@ impl Engine {
             self.transition_to_rebasing(profile_id, out);
         }
     }
-
-    /// Emit Effects at a stable verdict. Routes per scope: `SubtreeRoot` Subs fire one Effect
-    /// anchored at the Profile's resource; `PerStableFile` Subs fire one Effect per file
-    /// [`stable_file_targets`] yields. The `Diff` is built at most once and shared by every Effect
-    /// through one `Arc`.
-    ///
-    /// `mode` ([`EmitMode`]) selects the fire mode — Standard burst stable verdict vs Seed-drift
-    /// fire — and carries the per-mode configuration (Standard's `forced`; SeedDrift's pre-narrowed
-    /// `drifted` key set). The variant determines:
-    ///
-    /// - which `SubtreeRoot` Subs fire (Standard: all; SeedDrift: only those whose
-    ///   `DedupKey::Subtree` is in `drifted`),
-    /// - whether dedup-hash suppression applies (Standard: yes unless `forced`; SeedDrift:
-    ///   structurally unreachable),
-    /// - whether `PerStableFile` Subs fire (Standard: yes; SeedDrift: skipped — Seed-time drift is
-    ///   Subtree-only), and
-    /// - the [`Effect::forced`] value carried into the spawned process.
-    ///
-    /// A burst flagged [`BurstFinish::Reap`] suppresses all emission — the Profile is on its way
-    /// out (its last Sub detached mid-burst) and any Effect would fire against a Sub registry that
-    /// no longer holds the Subs.
-    ///
-    /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none:
-    /// dedup suppressed every one, no Sub matched, or the burst is flagged [`BurstFinish::Reap`].
-    ///
-    /// **Per-Sub observational bookkeeping.** Each emission triggers
-    /// [`specter_core::SubRegistry::record_fired`] (bumps `fire_count`, stamps `last_fired_at = now`)
-    /// and pushes one [`Diagnostic::SubFired`] carrying the aggregated per-pass count (1 for
-    /// SubtreeRoot, the per-leaf count for PerStableFile). A `FireVerdict::SuppressDedup` verdict
-    /// instead bumps `dedup_suppressed_count` and emits nothing. The B1-dedup-load-bearing
-    /// [`specter_core::SubRegistry::mark_fired`] stays the SubtreeRoot edge — separate signal,
-    /// separate writer.
-    #[must_use = "a fire that emitted Effects owes the wait for their run"]
-    fn emit_effects(
-        &mut self, profile_id: ProfileId, mode: EmitMode<'_>, now: Instant, out: &mut StepOutput,
-    ) -> Option<Run> {
-        let p = self.profiles.get(profile_id)?;
-        // Burst carrying `BurstFinish::Reap` is on its way out. Any remaining Subs (none, by
-        // construction of the directive's writers) would fire against a Sub registry that no longer
-        // holds them — suppress emission entirely.
-        if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
-            return None;
-        }
-        let resource = p.resource();
-        // Read the cached anchor classification. `None` falls back to `Dir` — the actuator's
-        // `compute_cwd` then anchors at the path itself; if the actuator's later `chdir` discovers
-        // the path doesn't behave as a directory, the Effect surfaces `EffectOutcome::Failed`.
-        // Reaching `None` here implies a fresh resource-based attach whose Seed probe hasn't returned
-        // — the commit of the Seed's first answer classifies the anchor (`install_{dir,file}_current`
-        // writes the kind as the anchor-sum discriminant).
-        let anchor_kind = p.kind().unwrap_or(ResourceKind::Dir);
-        // Substitution-side projection of `ScanConfig.exclude`. The resolver iterates source strings;
-        // the sensor consults compiled matchers. The order is the exclude list's build-time canonical
-        // form — `SubtreeScanBuilder::build` sorts and dedups — which `Profile::new` copies out
-        // verbatim, so the projection is already canonical without a re-sort here.
-        let exclude_strings = Arc::clone(p.exclude_strings());
-
-        let anchor_path: Arc<Path> = self.tree.path_of(resource).unwrap_or_else(empty_path);
-
-        // The net change since the last `EffectComplete::Ok`, built when the first Sub asks for it:
-        // `None` where the Profile has no baseline or no current snapshot to diff.
-        let net_diff = LazyCell::new(|| {
-            let (baseline, current) = p.baseline().zip(p.current())?;
-            Some(Arc::new(specter_core::diff_tree(&baseline, &current)))
-        });
-
-        // Per-Profile structural component of B1 dedup. The full Subtree suppress decision combines
-        // `nothing_changed` with the per-Sub `has_fired` flag (read with each Sub's other facts at
-        // the loop head): a Sub that has never fired suppresses nothing — it is its own "first
-        // emission" — even when the tree happens to match.
-        let nothing_changed = p.baseline_hash().zip(p.current_hash()).is_some_and(|(b, c)| b == c);
-
-        let effect_forced = mode.effect_forced();
-
-        // Snapshot the Sub IDs to avoid holding `&self.subs` across the loop body (which re-borrows
-        // it `&` for `get` and `&mut` for `mark_fired` / `record_fired`). Inline-2 mirrors the
-        // registry's own `by_profile` storage, so the dominant 1–2-Sub Profile snapshots heap-free.
-        let sub_ids: SmallVec<[SubId; 2]> = self.subs.at(profile_id).into();
-        // Each Effect this fire emits takes the next correlation: its run is the `count` that follow
-        // from here.
-        let first = self.effect_correlations.upcoming();
-        let mut count: u32 = 0;
-        for sub_id in sub_ids {
-            let Some((name, spec, already_fired, minted_by)) =
-                self.subs.get(sub_id).and_then(|sub| match sub.reaction() {
-                    Reaction::Spawn { params: SubParams { spawn, .. }, minted_by, history } => {
-                        Some((&sub.name, spawn, history.has_fired, *minted_by))
-                    }
-                    Reaction::Mint { .. } => None,
-                })
-            else {
-                // Neither a stale id nor a template reaches here: `sub_ids` is the registry's own
-                // list, which nothing in this loop shrinks, and a template's Profile classifies to
-                // Reconcile before the fire fork. A breach degrades to a skip — a template must never
-                // fire — loud in dev, never daemon-fatal in release.
-                debug_assert!(
-                    false,
-                    "emit_effects reached no firing Sub \
-                     (sub = {sub_id:?}, profile = {profile_id:?})",
-                );
-                continue;
-            };
-            match fire_decision(mode, spec.scope(), sub_id, already_fired, nothing_changed) {
-                FireVerdict::SkipScope => continue,
-                FireVerdict::SuppressDedup => {
-                    // Observational only: count the B1-dedup-suppressed verdict so the
-                    // operator-facing `list --wide` surfaces how often a Sub's reaction *would* have
-                    // fired against an unchanged tree.
-                    self.subs.record_dedup_suppressed(sub_id);
-                    continue;
-                }
-                FireVerdict::Emit => {}
-            }
-            let effect_common = |correlation| EffectCommon {
-                sub: sub_id,
-                profile: profile_id,
-                anchor: resource,
-                correlation,
-                forced: effect_forced,
-                sub_name: name.clone(),
-                program: Arc::clone(spec.program()),
-                anchor_path: Arc::clone(&anchor_path),
-                anchor_kind,
-                exclude: Arc::clone(&exclude_strings),
-            };
-            let pushed: u32 = match spec.scope() {
-                EffectScope::SubtreeRoot => {
-                    let diff = if spec.needs_diff() { Option::clone(&net_diff) } else { None };
-                    out.push_effect(Effect::subtree(
-                        effect_common(self.effect_correlations.next()),
-                        diff,
-                    ));
-                    self.subs.mark_fired(sub_id);
-                    1
-                }
-                EffectScope::PerStableFile => {
-                    // A fresh Seed's first fire has no baseline to diff against, so it runs no file
-                    // (`warn_perfile_skipped_on_fresh_seed` narrates it).
-                    let Some(diff) = net_diff.as_ref() else {
-                        continue;
-                    };
-                    let mut files: u32 = 0;
-                    for (target, segment) in stable_file_targets(&mut self.tree, resource, diff) {
-                        out.push_effect(Effect::per_file(
-                            effect_common(self.effect_correlations.next()),
-                            target,
-                            segment.clone(),
-                            Arc::clone(diff),
-                        ));
-                        files = files.saturating_add(1);
-                    }
-                    files
-                }
-            };
-            if pushed > 0 {
-                // One `SubFired` per pass, however many files it ran: the wire stream stays linear
-                // in Subs, not in diff size; the per-file Effects carry the per-file granularity.
-                self.subs.record_fired(sub_id, pushed, now);
-                out.diagnostics.push(Diagnostic::SubFired {
-                    sub: sub_id,
-                    profile: profile_id,
-                    count: pushed,
-                    minted_by,
-                });
-            }
-            count = count.saturating_add(pushed);
-        }
-        debug_assert_eq!(
-            self.effect_correlations.upcoming().as_u64() - first.as_u64(),
-            u64::from(count),
-            "every correlation a fire mints is one of its Effects",
-        );
-        NonZeroU32::new(count).map(|len| Run::new(first, len))
-    }
 }
 
 /// Where [`Engine::drive_burst`] put a named entry — what the Profile was doing decided it.
@@ -2506,204 +1931,6 @@ pub(crate) enum Driven {
 pub(crate) enum ParkNarration {
     Operational,
     Teardown,
-}
-
-/// Fire-mode for [`Engine::emit_effects`]. Captures the structural distinction between Standard burst
-/// stable-verdict emission and Seed-drift emission, replacing the prior `(forced: bool, drift_filter:
-/// Option<&[DedupKey]>)` parameter pair where the interaction between the two flags was load-bearing
-/// but unmodelled.
-///
-/// The two modes differ along three axes that all fall out of the variant — no separate field
-/// discipline:
-///
-/// - **Subtree key gating.** Standard fires every `SubtreeRoot` Sub on the Profile (modulo the
-///   suppress check). SeedDrift fires only the Subs in `drifted` (one [`SubId`] per drifted
-///   Subtree-keyed Sub).
-/// - **Suppress.** Standard honours dedup-hash suppression unless `forced` is set. SeedDrift's
-///   `drifted` is built from keys where `last_emitted ≠ current` by construction, so suppression is
-///   structurally unreachable on this mode — `fire_decision`'s SeedDrift arm yields `Emit` directly
-///   (no analytical claim, just a variant arm).
-/// - **PerStableFile.** Standard emits `PerStableFile` Effects per matching diff entry. SeedDrift
-///   skips PerFile entirely — the Seed-time drift signal is Subtree-only (per
-///   [`Engine::seed_drift_observed`]'s documented limitation: a post-Seed `current` lacks the
-///   per-leaf history needed for a faithful per-file diff). On a witness-bearing loss→recovery Seed
-///   this skip drops the `PerStableFile` Sub's loss-window reactions; that (witness-gated) drop is
-///   surfaced via [`Diagnostic::PerFileDriftDroppedOnRecovery`]. A plain `Input::SensorOverflow`
-///   reseed of a `Snapshot`-baseline Profile drops them the same way but carries no witness, so it
-///   is a further v1 limitation the diagnostic does not cover.
-///
-/// **Payload type.** `drifted: &[SubId]` rather than `&[DedupKey]`. By construction the slice carries
-/// only `DedupKey::Subtree { sub, profile }` entries whose `profile == profile_id` (the focal
-/// Profile); projecting to `SubId` upstream drops the redundant profile field AND removes the
-/// variant-ambiguity (a `DedupKey::PerFile` cannot be represented in `&[SubId]`). The SeedDrift
-/// Subtree-arm filter becomes `drifted.contains(&sub_id)` — same cost class as `contains(&dk)`,
-/// stronger type contract.
-///
-/// [`Effect::forced`] is derived from the variant via [`Self::effect_forced`]: `true` only on
-/// `Standard { forced: true }`. SeedDrift always emits with `forced = false` — the engine reached a
-/// stable verdict; drift is the trigger, not a time-pressured force-fire. Conflating the two would
-/// silently change the meaning of the user-visible `SPECTER_FORCED` env signal.
-#[derive(Copy, Clone)]
-enum EmitMode<'a> {
-    Standard { forced: bool },
-    SeedDrift { drifted: &'a [SubId] },
-}
-
-impl EmitMode<'_> {
-    /// Value to mirror into [`Effect::forced`] for emissions on this mode. `true` only on `Standard
-    /// { forced: true }`.
-    const fn effect_forced(self) -> bool {
-        matches!(self, Self::Standard { forced: true })
-    }
-}
-
-/// The consequence of a fireable quiescence verdict ([`QuiescenceVerdict::Stable`], inner
-/// [`StableReason::Natural`] or [`StableReason::Forced`]) for a burst whose
-/// [`specter_core::BurstIntent`] is known — computed once by [`Engine::classify_consequence`] *after*
-/// the observed tree is committed, so the drift read sees the post-graft `current`.
-///
-/// **Owned payload by design.** [`Self::RecoveryFire`] carries the drifted Sub set so the classifier
-/// stays a total `&self` function; the `&[SubId]` borrow [`EmitMode::SeedDrift`] needs is taken at
-/// the `emit_effects` boundary, never stored on the classification (the classify and the emit are
-/// different stack frames — a stored borrow would outlive the local it points at).
-///
-/// Each variant's emission mode, Draining-gate participation, witness seal, and honesty narration
-/// are a total function of the variant. No derived `bool` or `Seal` discriminant is threaded
-/// alongside: the seal and the per-file-drop narration are read off `EmitMode::SeedDrift` at the
-/// single fire site, and the fresh-Seed skip narration — the one fact `EmitMode` cannot carry, since
-/// [`Self::StandardFire`] and [`Self::FreshSeedFire`] share `EmitMode::Standard` — is the only bit
-/// passed on.
-#[derive(Debug)]
-#[must_use]
-enum Consequence {
-    /// Standard burst. `EmitMode::Standard`; Draining-gated; no seal; no honesty narration.
-    StandardFire,
-    /// Fresh Profile that witnessed activity ([`Engine::seed_owes_first_fire`]).
-    /// `EmitMode::Standard`; Draining-gated; no seal; [`Diagnostic::PerFileFireSkippedOnFreshSeed`]
-    /// post-gate.
-    FreshSeedFire,
-    /// Recovery whose post-graft tree drifted from the settled reference, with a non-empty fired
-    /// set. `EmitMode::SeedDrift`; Draining-gated; **seals the survival witness at this
-    /// certified-recovery decision** (pre-`Awaiting`); [`Diagnostic::PerFileDriftDroppedOnRecovery`]
-    /// post-gate.
-    RecoveryFire(SmallVec<[SubId; 2]>),
-    /// The non-firing arm reached by the *intent classification itself*. Four disjoint origins reach
-    /// it: a fresh-static daemon restart (no witnessed activity, no baseline to drift against), a
-    /// no-drift recovery, a recovery whose fired set is empty (PerFile-only), or a recovery whose
-    /// fired set is empty (all Subs detached). No emission; rebases the baseline (consuming a live
-    /// witness if any) and finishes; **never Draining-gated** — no Effect to defer.
-    /// [`Diagnostic::PerFileDriftDroppedOnRecovery`] (self-gating predicate) before the rebase.
-    SilentPin,
-    /// The non-firing arm reached by the operator `absorb` *override* of a would-have-fired verdict:
-    /// the live pre-fire burst carries the fold latch
-    /// ([`specter_core::ProfileState::burst_fold_latched`]), so a firing `base` ([`Self::is_firing`])
-    /// is replaced with a silent baseline advance — the echo of an expected replication is folded
-    /// into the settled reference instead of re-fired.
-    ///
-    /// Shares [`Self::SilentPin`]'s seal *terminus* ([`Engine::seal_baseline_silently`]) but is a
-    /// **distinct variant**, not a `SilentPin` flag: it differs in *bookkeeping* (one
-    /// [`Diagnostic::QuiescenceAbsorbed`] + a [`specter_core::Profile::note_absorb_fold`]
-    /// bump/consume) and in *cause* (an operator window, not the intent fork), so burying it in
-    /// `SilentPin`'s four-origin arm would hide an operator-visible event. No emission; **never
-    /// Draining-gated** — like `SilentPin`, no Effect to defer.
-    AbsorbFold,
-    /// The discovery consequence — the Profile's scan shape is `MatchChain`, so a stable verdict
-    /// reconciles the match set ([`Engine::reconcile_matches`]: mint a Sub per chain terminus ×
-    /// template) instead of firing Effects. Reached by the *shape pre-check* for any intent, before
-    /// the intent fork and the fold override run: reconcile is idempotent via the registry dedup
-    /// query, so first enumeration and re-reconcile are the same operation, and a forced ceiling
-    /// reconciles from the forced graft identically (`forced` is ignored — fresh data, same
-    /// consequence). Non-firing: never Draining-gated, never absorb-folded (structural — the early
-    /// return precedes the override), exits through the silent seal after the mints.
-    Reconcile,
-}
-
-impl Consequence {
-    /// True for the three arms that run the Subs' reactions ([`Self::StandardFire`] /
-    /// [`Self::FreshSeedFire`] / [`Self::RecoveryFire`]); false for the silent-seal arms
-    /// ([`Self::SilentPin`] / [`Self::AbsorbFold`]) and for [`Self::Reconcile`] (discovery mints
-    /// attachments, not Effects — there is nothing for an `absorb` window to suppress). The
-    /// [`Engine::classify_consequence`] override consults this to decide whether a fold latch has a
-    /// fire to override: a non-firing `base` passes through untouched (so a Cold-Seed `SilentPin`
-    /// leaves the `absorb` window unconsumed for the first genuinely fireable burst). Wildcard-free
-    /// — a future firing variant is a compile error here, not a silently-unfoldable fire.
-    #[must_use]
-    const fn is_firing(&self) -> bool {
-        match self {
-            Self::StandardFire | Self::FreshSeedFire | Self::RecoveryFire(_) => true,
-            Self::SilentPin | Self::AbsorbFold | Self::Reconcile => false,
-        }
-    }
-}
-
-/// One Sub's fire verdict in an [`Engine::emit_effects`] pass — the total fold of the three fire
-/// gates. Distinguishing `SuppressDedup` from `SkipScope` keeps the *reason* inspectable (unit table,
-/// future per-cause metrics) even though the loop currently treats both as "don't emit".
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum FireVerdict {
-    /// Emit for this Sub (Subtree: one Effect; PerStableFile: one per matching diff entry).
-    Emit,
-    /// B1 dedup suppression — a `SubtreeRoot` Sub that has fired before on a tree unchanged since
-    /// the last rebase, not forced.
-    SuppressDedup,
-    /// This `(scope, mode)` does not fire: a `SubtreeRoot` Sub outside SeedDrift's `drifted` set,
-    /// or any `PerStableFile` Sub under SeedDrift (Seed-time drift is Subtree-only).
-    SkipScope,
-}
-
-/// Total, pure fire decision over `(scope, mode)` for one Sub. No engine state, no `Effect` sink —
-/// exhaustively unit-testable. Folds three fire gates:
-///
-/// - **SeedDrift Subtree narrowing.** A `SubtreeRoot` Sub fires under SeedDrift only if it is in
-///   the pre-filtered `drifted` set.
-/// - **B1 dedup suppress.** A `SubtreeRoot` Sub under `Standard` suppresses iff it is not
-///   force-fired, the tree is unchanged since the last rebase (`nothing_changed`), AND it has fired
-///   before (`already_fired`) — a never-fired Sub is its own first emission even on an unchanged
-///   tree. SeedDrift's `drifted` holds only drifted Subs, so suppression is structurally unreachable
-///   on that mode (its arm yields `Emit`).
-/// - **PerStableFile under SeedDrift.** Skipped entirely — Seed-time drift is Subtree-only (PerFile
-///   keeps no per-leaf fire history).
-fn fire_decision(
-    mode: EmitMode<'_>, scope: EffectScope, sub_id: SubId, already_fired: bool,
-    nothing_changed: bool,
-) -> FireVerdict {
-    match (scope, mode) {
-        (EffectScope::SubtreeRoot, EmitMode::SeedDrift { drifted }) => {
-            if drifted.contains(&sub_id) { FireVerdict::Emit } else { FireVerdict::SkipScope }
-        }
-        (EffectScope::SubtreeRoot, EmitMode::Standard { forced }) => {
-            if !forced && nothing_changed && already_fired {
-                FireVerdict::SuppressDedup
-            } else {
-                FireVerdict::Emit
-            }
-        }
-        (EffectScope::PerStableFile, EmitMode::SeedDrift { .. }) => FireVerdict::SkipScope,
-        (EffectScope::PerStableFile, EmitMode::Standard { .. }) => FireVerdict::Emit,
-    }
-}
-
-/// The files a per-stable-file fire runs on: each file or symlink `diff` created, modified or renamed
-/// into, as its slot under `anchor` and its segment. A deleted entry runs nothing, nor does a
-/// directory or a special file; a symlink does, as it targets a file in practice.
-///
-/// Each entry resolves to the slot `graft` materialized for it, or, where the Tree no longer holds
-/// one, to one [`ensure_descendant`] materializes under reconcile's own rules, so no file goes unrun
-/// for want of a slot.
-fn stable_file_targets<'a>(
-    tree: &'a mut Tree, anchor: ResourceId, diff: &'a Diff,
-) -> impl Iterator<Item = (ResourceId, &'a CompactString)> {
-    diff.created
-        .iter()
-        .chain(&diff.modified)
-        .chain(diff.renamed.iter().map(|r| &r.to))
-        .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
-        .filter_map(move |entry| {
-            let segment = entry.segment.as_str();
-            lookup_descendant(tree, anchor, segment)
-                .or_else(|| ensure_descendant(tree, anchor, segment, entry.kind))
-                .map(|resource| (resource, &entry.segment))
-        })
 }
 
 /// Certified outcome of a Verifying / Rebase probe response — the shared result of

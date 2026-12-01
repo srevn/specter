@@ -11,19 +11,19 @@
 //!   completions diagnose.
 //! - `reap_pending` mid-Awaiting reaps without re-probing.
 //! - Anchor loss during Awaiting / Rebasing finishes the burst cleanly.
-//! - The Seed-side drift path that produces zero effects skips Awaiting; the Standard-side hash-dedup
-//!   suppression skips Awaiting too.
+//! - A burst that concludes on its baseline runs nothing and skips Awaiting: a fresh Seed's first
+//!   read, and a Standard burst over the tree its last run left.
 
 use compact_str::CompactString;
 use specter_core::testkit::{
     covered, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
 };
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
-    Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
-    FsEvent, FsIdentity, Input, LeafEntry, Opened, OverflowScope, PostFirePhase, PreFirePhase,
-    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
+    ActiveBurst, Baseline, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey,
+    Departure, Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope,
+    EntryKind, FsEvent, FsIdentity, Input, LeafEntry, Opened, OverflowScope, PostFirePhase,
+    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
     SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled,
 };
 use specter_engine::Engine;
@@ -168,21 +168,21 @@ fn drive_to_awaiting(
 
 #[test]
 fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
-    // Subtree-root Sub on /src; baseline = empty. FsEvent → Standard burst → stable verdict
-    // (response == seed snap) → Awaiting (one Effect). EffectComplete::Ok → Rebasing directly
-    // (probe-first; the rebase probe is already in flight). The post-fire rebase closes on the
-    // Authoritative response (idempotent command) → Idle, baseline == current. A fresh FsEvent
-    // identical to the first must NOT re-fire — hash dedup catches it because fired_subs matches
-    // the current view.
+    // Subtree-root Sub on /src; baseline = empty. FsEvent → Standard burst → stable verdict over
+    // `a.rs`, which the baseline lacks → Awaiting (one Effect). EffectComplete::Ok → Rebasing
+    // directly (probe-first; the rebase probe is already in flight). The post-fire rebase closes on
+    // the Authoritative response (idempotent command) → Idle, baseline == current. A fresh FsEvent
+    // over the same tree must NOT re-fire: its view equals the baseline the rebase moved.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
 
     // Standard burst → Awaiting.
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     assert_eq!(stable_out.effects().len(), 1, "one Effect emitted at stable verdict");
     let effect = &stable_out.effects()[0];
     let phase = match e.profiles().get(pid).unwrap().state() {
@@ -201,19 +201,20 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     assert!(matches!(phase, PostFirePhase::Rebasing(_)));
 
     // Post-fire rebase (answer the in-flight probe → commit) → Idle, baseline rebased.
-    let _ = rebase_post_fire_to_idle(&mut e, pid, &snap, seed_done + Duration::from_millis(30));
+    let _ = rebase_post_fire_to_idle(&mut e, pid, &changed, seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
     );
-    assert!(e.profiles().get(pid).unwrap().baseline().is_some());
+    assert!(matches!(e.profiles().get(pid).unwrap().baseline(), Baseline::Snapshot(_)));
 
-    // Fresh FsEvent identical to the first → Standard burst starts but hash dedup suppresses the
-    // Effect (current == fired_subs).
-    let later_out = drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(40));
+    // Fresh FsEvent over the same tree → a Standard burst starts and concludes on its baseline: no
+    // Effect.
+    let later_out =
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(40));
     assert!(
         later_out.effects().is_empty(),
-        "hash dedup suppresses idempotent re-fire — fire-cycle terminated cleanly",
+        "a view equal to its baseline does not re-fire — fire-cycle terminated cleanly",
     );
     // Burst returned to Idle directly (no Awaiting because count==0).
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
@@ -247,9 +248,10 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
         "Seed reconciler watched the descendant Dir",
     );
 
-    // Drive to Awaiting using the same snap → stable.
-    let _ =
-        drive_to_awaiting(&mut e, pid, r, &snap_with_child, seed_done + Duration::from_millis(10));
+    // Drive to Awaiting over `a.rs`, which the baseline lacks → stable.
+    let changed =
+        dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+    let _ = drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let phase_before = match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => format!("{:?}", post.phase),
         _ => panic!("expected Active(Awaiting)"),
@@ -301,10 +303,12 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     let snap = dir_snap_nested(&[("child", covered_at(7, &[]))]);
     let (_sid, pid, seed_done) =
         attach_and_complete_seed_with(&mut e, subtree_request_with_content("test", r), &snap, now);
+    let changed =
+        dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
 
-    // Drive to Awaiting (a Standard burst — the FsEvent path).
+    // Drive to Awaiting (a Standard burst — the FsEvent path) over `a.rs`, which the baseline lacks.
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly. `transition_to_rebasing`
@@ -347,7 +351,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: rebase_corr,
-            outcome: proven(snap),
+            outcome: proven(changed),
         }),
         t_restart,
     );
@@ -409,15 +413,18 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
         e.tree_mut().ensure_child(r, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap = dir_snap_nested(&[("child", covered(dir_snap(&[("f", EntryKind::File, 10)])))]);
+    let child_listing = || covered(dir_snap(&[("f", EntryKind::File, 10)]));
+    let snap = dir_snap_nested(&[("child", child_listing())]);
     let (_sid, pid, seed_done) =
         attach_and_complete_seed_with(&mut e, subtree_request_with_content("test", r), &snap, now);
+    let changed =
+        dir_snap_nested(&[("child", child_listing()), ("a.rs", leaf(EntryKind::File, 1))]);
 
-    // Drive to Awaiting; the actuator hangs (the effect never completes). The gate deadline (4 ×
-    // max_settle) expires → handle_gate_deadline cancels the effect, latches the forced ceiling,
-    // and drives the final rebase walk.
+    // Drive to Awaiting over `a.rs`, which the baseline lacks; the actuator hangs (the effect never
+    // completes). The gate deadline (4 × max_settle) expires → handle_gate_deadline cancels the
+    // effect, latches the forced ceiling, and drives the final rebase walk.
     let t_fire = seed_done + Duration::from_millis(10);
-    let _ = drive_to_awaiting(&mut e, pid, r, &snap, t_fire);
+    let _ = drive_to_awaiting(&mut e, pid, r, &changed, t_fire);
     let t_gate = t_fire + MAX_SETTLE * 8;
     let gate_diags = drain_due(&mut e, t_gate);
     assert!(
@@ -450,7 +457,7 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: rebase_corr,
-            outcome: proven(Arc::clone(&snap)),
+            outcome: proven(Arc::clone(&changed)),
         }),
         t_term,
     );
@@ -482,7 +489,7 @@ fn fire_cycle_forced_rebase_terminal_restarts_from_residual() {
     // The restarted burst fires the absorbed change: its window's close reads at the child, where
     // the fresh read observes the changed subtree (a different file identity than the rebased
     // baseline) — an entry seen for the first time, which reopens the window — and the read a
-    // `settle` on fires rather than dedup-suppressing.
+    // `settle` on fires: its view differs from the baseline the rebase moved.
     let Verify { out: fire_out, .. } =
         conclude_with(&mut e, pid, || proven(dir_snap(&[("f", EntryKind::File, 11)])), t_term);
     assert!(!fire_out.effects().is_empty(), "the restarted burst fires the absorbed change");
@@ -498,8 +505,9 @@ fn fire_cycle_gate_deadline_force_transitions_to_rebasing() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let _stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
 
     // Advance clock past gate_deadline (4 * MAX_SETTLE).
     let gate_t = seed_done + Duration::from_millis(10) + MAX_SETTLE * 8;
@@ -561,8 +569,9 @@ fn fire_cycle_gate_deadline_on_zombie_burst_reaps_profile() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let _stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
 
     let _detach_out = e.step(Input::DetachSub(sid), seed_done + Duration::from_millis(15));
     assert!(
@@ -623,8 +632,9 @@ fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
     // Force gate-deadline.
@@ -673,8 +683,9 @@ fn fire_cycle_anchor_loss_during_awaiting_drops_burst() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
     // Anchor terminal event → finalize_anchor_lost → finish_burst_to_idle.
@@ -686,9 +697,14 @@ fn fire_cycle_anchor_loss_during_awaiting_drops_burst() {
     let cancels =
         lost_out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Cancel { .. })).count();
     assert_eq!(cancels, 0, "no probe in flight during Awaiting; nothing to cancel");
-    // Root anchor — no recovery parent, so the loss wrapper's fallback parks; baseline cleared.
+    // Root anchor — no recovery parent, so the loss wrapper's fallback parks; the baseline is kept
+    // across the loss.
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
-    assert!(e.profiles().get(pid).unwrap().baseline().is_none());
+    assert_eq!(
+        e.profiles().get(pid).unwrap().baseline(),
+        &Baseline::Snapshot(TreeSnapshot::Dir(snap)),
+        "baseline kept across the loss",
+    );
 
     // Late EffectComplete → diagnoses (Profile is Parked, not Awaiting).
     let late_out = e.step(
@@ -714,8 +730,9 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, rebase probe already in
@@ -803,12 +820,8 @@ fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
 
 #[test]
 fn fire_cycle_fresh_seed_skips_awaiting() {
-    // Covers the **no-activity** fresh Seed: a fresh attach with NO FsEvents injected. With nothing
-    // asking its burst for quiet, `seed_owes_first_fire` is false and `seed_drift_observed` is false
-    // (never-fired) ⇒ `classify_consequence` yields the silent `SilentPin` ⇒ finish_to_idle directly
-    // on its one read, no Awaiting tail. The witnessed-activity case (a fresh Seed that *did* see
-    // events fires one Effect and *does* enter Awaiting) is covered by the `fresh_seed_fires::*`
-    // reproduction tests — this test deliberately exercises only the silent-pin path.
+    // A fresh attach with NO FsEvents injected: its first read is the baseline, so the Seed pins
+    // and finishes to Idle on that one read, with no Awaiting tail.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -821,9 +834,8 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     );
 
     let snap = dir_snap(&[]);
-    // The cold Seed burst pins on the first Authoritative read: dispatch reaches `SilentPin` (no
-    // fired Subs, no drift) and finishes to Idle. A fresh Seed never fires an Effect and never lands
-    // in a post-fire Awaiting tail.
+    // The cold Seed burst pins on the first Authoritative read, which is its baseline, and finishes
+    // to Idle without a post-fire Awaiting tail.
     let corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let resp_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -833,12 +845,16 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
         }),
         now,
     );
-    assert!(
-        resp_out.effects().is_empty(),
-        "fresh Seed never fires Effects on the Authoritative pin",
-    );
+    assert!(resp_out.effects().is_empty(), "a fresh Seed's first read pins: no Effect");
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
-    assert!(!e.subs().any_fired(pid), "fresh Seed leaves all Subs unfired");
+    assert!(
+        e.subs().at(pid).iter().all(|&s| e
+            .subs()
+            .get(s)
+            .and_then(Sub::fire_history)
+            .is_none_or(|h| h.fire_count == 0)),
+        "fresh Seed leaves all Subs unfired",
+    );
 }
 
 #[test]
@@ -922,8 +938,9 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
     // Detach the only Sub. Profile is Active(Awaiting) → reap_pending=true.
@@ -965,10 +982,11 @@ fn fire_cycle_zombie_rebase_unread_short_circuits_to_reap() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
 
     // Standard fire → Awaiting → EffectComplete::Ok → Rebasing (probe in flight).
     let t_fire = seed_done + Duration::from_millis(10);
-    let stable_out = drive_to_awaiting(&mut e, pid, r, &snap, t_fire);
+    let stable_out = drive_to_awaiting(&mut e, pid, r, &changed, t_fire);
     let effect = &stable_out.effects()[0];
     let t_rebase = t_fire + SETTLE * 8;
     let _ = complete_effect_to_rebasing(&mut e, effect, t_rebase);
@@ -977,7 +995,7 @@ fn fire_cycle_zombie_rebase_unread_short_circuits_to_reap() {
     // First refusal (unforced `Undischarged`): the live burst waits in Settling.
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/opaque"));
     let undischarged = || ProbeOutcome::SubtreeProven {
-        snapshot: Arc::clone(&snap),
+        snapshot: Arc::clone(&changed),
         authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
     };
     let t1 = t_rebase + Duration::from_millis(5);
@@ -1038,7 +1056,8 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     let now = Instant::now();
     let snap = dir_snap(&[]);
     let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
-    let _ = drive_to_awaiting(&mut e, pid, r, &snap, seed_done + Duration::from_millis(10));
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let _ = drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let pending_probe_before = e.pending_probe_for(pid);
 
     // Advance well past max_settle (the BurstDeadline) but stop short of the gate_deadline (4 *
@@ -1091,8 +1110,10 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         now,
     );
 
+    let changed =
+        dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
     let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &snap_initial, seed_done + Duration::from_millis(10));
+        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
     // User edits the child (concurrent with the in-flight Effect). The event is absorbed into the
@@ -1111,6 +1132,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // baseline reflects the new state.
     let snap_after_edit = dir_snap_nested(&[
         ("child", covered_at(7, &[])),
+        ("a.rs", leaf(EntryKind::File, 1)),
         ("user_edit.txt", leaf(EntryKind::File, 99)),
     ]);
     let r = rebase_post_fire_to_idle(
@@ -1129,7 +1151,9 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         "v1 loss-of-fidelity: user edit during fire-tail does not fire its own Effect",
     );
     // baseline reflects the post-edit tree.
-    let baseline = e.profiles().get(pid).unwrap().baseline().unwrap();
+    let Baseline::Snapshot(baseline) = e.profiles().get(pid).unwrap().baseline() else {
+        panic!("expected a baseline");
+    };
     match baseline {
         TreeSnapshot::Dir(arc) => {
             assert!(
@@ -1142,28 +1166,30 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
 }
 
 #[test]
-fn fire_cycle_standard_b1_suppresses_post_rebase_phantom_for_non_idempotent_command() {
+fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_command() {
     // A non-idempotent command rewrites the watched tree mid-burst. The post-fire rebase sets
     // baseline := current := the post-Effect tree. The next Standard burst probes that same
-    // post-Effect tree, so structural B1 (`baseline.hash() == current.hash()` AND the Sub already
-    // fired) suppresses the phantom — no second Effect for the same intent.
+    // post-Effect tree, a view equal to its baseline, so the phantom concludes without a run — no
+    // second Effect for the same intent.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
 
-    let pre_emit = dir_snap(&[]);
-    let post_effect = dir_snap(&[("post.rs", EntryKind::File, 42)]);
+    let seeded = dir_snap(&[]);
+    let pre_emit = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let post_effect = dir_snap(&[("a.rs", EntryKind::File, 1), ("post.rs", EntryKind::File, 42)]);
     assert_ne!(
         pre_emit.dir_hash(),
         post_effect.dir_hash(),
         "test sanity: pre/post-Effect hashes differ",
     );
 
-    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &pre_emit, now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &seeded, now);
+    let suppressed = |e: &Engine| e.profiles().get(pid).unwrap().suppressed_count();
+    assert_eq!(suppressed(&e), 0, "the first read's pin: nothing asked it for quiet");
 
-    // Burst 1 — verify response = pre_emit. The Standard verify folds against the seed baseline to
-    // `Stable`; emit_effects fires one Effect and records the Sub's fire history (the B1 gate for
-    // burst 2).
+    // Burst 1 — verify response = pre_emit, which the seed's baseline lacks `a.rs` of. The Standard
+    // verify folds to `Stable` and fires one Effect.
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &pre_emit, seed_done + Duration::from_millis(10));
     assert_eq!(stable_out.effects().len(), 1, "burst 1 fires one Effect");
@@ -1183,27 +1209,59 @@ fn fire_cycle_standard_b1_suppresses_post_rebase_phantom_for_non_idempotent_comm
         "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
     );
 
-    // Post-rebase: baseline := current (= post_effect). The fire history records the Sub's Subtree
-    // key — used to gate the B1 suppress in the phantom burst below.
+    // Post-rebase: baseline := current (= post_effect).
     let p = e.profiles().get(pid).unwrap();
     assert!(matches!(p.state(), ProfileState::Idle));
+    let Baseline::Snapshot(baseline) = p.baseline() else {
+        panic!("expected a baseline");
+    };
     assert_eq!(
-        p.baseline().unwrap().hash(),
+        baseline.hash(),
         post_effect.dir_hash(),
         "rebase aligned baseline with the post-Effect tree",
     );
 
     // Burst 2 — phantom event. The verify probe responds with post_effect (the tree the user actually
-    // has now). B1 dedup derives suppress from `baseline.hash() == current.hash()` AND
-    // `fired_subs.contains(dk)` — both true here, so the phantom is suppressed.
+    // has now), a view equal to its baseline, so the phantom concludes without a run.
     let phantom_out =
         drive_to_awaiting(&mut e, pid, r, &post_effect, seed_done + Duration::from_millis(40));
     assert!(
         phantom_out.effects().is_empty(),
-        "B1 dedup suppresses post-rebase phantom for non-idempotent command",
+        "a post-rebase phantom does not re-fire for a non-idempotent command",
     );
     // Burst returned to Idle (no Awaiting because count==0).
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
+    assert_eq!(suppressed(&e), 1, "a burst an event woke, settled on the baseline, is counted");
+}
+
+/// A per-file watch whose change holds no file — a deletion — runs nothing, and its view is the
+/// baseline the next change is measured against.
+#[test]
+fn fire_cycle_perfile_change_holding_no_file_pins_its_view() {
+    let mut e = Engine::new();
+    let r = anchor_dir(&mut e, "src");
+    let now = Instant::now();
+    let req = SubAttachRequest::for_anchor(
+        "fmt".into(),
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        MAX_SETTLE,
+        SETTLE,
+        empty_program(),
+        EffectScope::PerStableFile,
+        ClassSet::CONTENT,
+    );
+    let seeded = dir_snap(&[("x", EntryKind::File, 1)]);
+    let (_sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &seeded, now);
+
+    let gone = dir_snap(&[]);
+    let out = drive_to_awaiting(&mut e, pid, r, &gone, seed_done + Duration::from_millis(10));
+    assert!(out.effects().is_empty(), "a deletion hands a per-file Sub no file");
+    assert_eq!(
+        e.profiles().get(pid).unwrap().baseline(),
+        &Baseline::Snapshot(TreeSnapshot::Dir(gone)),
+        "the view is the baseline",
+    );
 }
 
 #[test]
@@ -1276,15 +1334,13 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
 
 /// PerStableFile contract regression: a `PerStableFile` Sub's Effect fires iff its file is in the
 /// diff, re-fires on a *subsequent real change* to that file, and is deduped by **nothing but diff
-/// membership** — in particular it is NOT gated by the per-Sub `Sub.has_fired` flag (which the
-/// relocation introduced for the Subtree B1 path only).
+/// membership**.
 ///
-/// The load-bearing step is Burst 2: `Sub.has_fired` is already `true` from Burst 1, yet a real
-/// `foo.rs` content change must still fire a fresh PerFile Effect. If a future maintainer
-/// re-introduces a spurious PerFile suppression gate keyed on fire history, Burst 2 emits zero
-/// effects and this test fails.
+/// The load-bearing step is Burst 2: the Sub ran in Burst 1, yet a real `foo.rs` content change must
+/// still fire a fresh PerFile Effect. A suppression gate keyed on the Sub having run makes Burst 2
+/// emit zero effects, and this test fail.
 #[test]
-fn fire_cycle_perfile_refires_on_real_change_not_gated_by_fire_history() {
+fn fire_cycle_perfile_refires_on_real_change() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -1325,17 +1381,9 @@ fn fire_cycle_perfile_refires_on_real_change_not_gated_by_fire_history() {
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "idempotent rebase loop closes Stable → Idle (empty residual ⇒ no restart)",
     );
-    // A PerStableFile Sub's fire-history flag is NEVER set: `mark_fired` is called only by the
-    // SubtreeRoot emit arm. PerFile has no B1 fire-history suppression — it is diff-membership-gated
-    // only, so there is no flag to set and none to dedup against.
-    assert!(
-        !e.subs().get(sid).unwrap().has_fired(),
-        "PerStableFile Sub is never fire-history-marked (mark_fired is SubtreeRoot-only)",
-    );
-
     // Burst 2 — a *real* change: foo.rs rewritten in place (same inode 42, size 0 → 1). The diff
-    // carries foo.rs as modified, so the PerFile Effect MUST re-fire. PerFile emission is gated by
-    // diff membership alone, never by any fire-history suppression.
+    // carries foo.rs as modified, so the PerFile Effect MUST re-fire: PerFile emission is gated by
+    // diff membership alone.
     let v2 = sized_file_snap("foo.rs", EntryKind::File, 42, 1);
     let out2 = drive_to_awaiting(&mut e, pid, r, &v2, seed_done + Duration::from_millis(40));
     let perfile2 = out2
@@ -1346,7 +1394,7 @@ fn fire_cycle_perfile_refires_on_real_change_not_gated_by_fire_history() {
     assert_eq!(
         perfile2, 1,
         "Burst 2: PerFile Effect RE-FIRES on a real foo.rs change; \
-         PerFile is gated by diff membership alone, never fire history",
+         PerFile is gated by diff membership alone",
     );
 }
 
@@ -1366,8 +1414,8 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
     let now = Instant::now();
     let (_sid, pid) = attach_structure_only(&mut e, r, now);
 
-    // Cold-Seed bypass: an empty-dir baseline pins on one Authoritative read (no events, no fires ⇒
-    // `owes_proof_from` is false ⇒ its answer is not sorted, even on a structure-only mask).
+    // Cold-Seed bypass: an empty-dir baseline pins on one Authoritative read (a first read is the
+    // baseline ⇒ its answer is not sorted, even on a structure-only mask).
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Open the Standard burst — the `scp` create at the anchor.

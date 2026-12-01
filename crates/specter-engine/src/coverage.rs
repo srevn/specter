@@ -16,7 +16,7 @@
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned `&mut PathBuf` scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
-//! `FsEvent`) and the per-fire Draining gate (`gated_fire` consults
+//! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults
 //! [`has_active_standard_descendant`] on **every natural fire**, not only the rarer
 //! `finish_burst_to_idle` Draining sweep). Engine callers pass `Engine.coverage_scratch`; tests hold
 //! a local. The same economy drives the walk shape: the upward-walking queries collect the target's
@@ -318,8 +318,8 @@ pub(crate) fn covering_profiles(
 /// the raw Tree subtree and **not** a single direct [`covers`] test (`covers` is not transitive: an
 /// intermediate broader Profile keeps a deeper one on `ancestor`'s chain even where `ancestor`'s
 /// own `max_depth`/`pattern` would exclude it). Evaluated fresh at each of its two consult points —
-/// the `gated_fire` Draining gate and the `finish_burst_to_idle` Draining sweep — never accumulated,
-/// so no mid-burst topology move can desynchronise it.
+/// the `Engine::conclude` Draining gate and the `finish_burst_to_idle` Draining sweep — never
+/// accumulated, so no mid-burst topology move can desynchronise it.
 ///
 /// **Profile-major scan, never subtree-major.** Iterates the Profile map directly
 /// ([`ProfileMap::iter`]), keeps each candidate in an Active **Standard** burst whose shape is not
@@ -332,7 +332,7 @@ pub(crate) fn covering_profiles(
 /// [`chain_reaches`] is the exact filter. Returns on the first witness.
 ///
 /// Profile-major (`O(profiles × depth)`), not subtree-major (`O(covered slots)`): this consult is
-/// hot — `gated_fire` runs it on **every** natural fire — and a Tree-subtree walk visited every
+/// hot — `Engine::conclude` runs it on **every** natural fire — and a Tree-subtree walk visited every
 /// covered Resource slot beneath the anchor (with `has_per_file_fds`, every covered *file* slot)
 /// even when no Profile sat below. The query is existential, so the changed iteration order is
 /// unobservable, and freshness — the load-bearing property — is untouched. With the superset producer
@@ -342,7 +342,7 @@ pub(crate) fn covering_profiles(
 /// **Chain-shaped (`MatchChain`) descendants are excluded.** The gate exists to keep an ancestor's
 /// "tree settled" command from racing descendant *command* activity; a discovery burst fires no
 /// command (its consequence is a reconcile), so holding an ancestor in Draining for it would defer
-/// real work for nothing. Both consumers — the `gated_fire` gate and the `finish_burst_to_idle`
+/// real work for nothing. Both consumers — the `Engine::conclude` gate and the `finish_burst_to_idle`
 /// Draining-exit sweep — re-evaluate this same query, so they inherit the filter together. The
 /// exclusion is *not* transitive: [`chain_reaches`] stays shape-agnostic, so a mid-burst **minted**
 /// Standard descendant still holds the outer ancestor, resolving its chain *through* the discovery

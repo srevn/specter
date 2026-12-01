@@ -91,7 +91,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     );
 
     // The descent finds the anchor present — the terminus re-installs the claim and opens a cold
-    // (unwitnessed-recovery) Seed, which never fires.
+    // (unwitnessed-recovery) Seed, its read in flight.
     let out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), t3 + SETTLE);
     let fired = out.effects().len();
 

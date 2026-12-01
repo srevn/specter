@@ -4,20 +4,44 @@
 use crate::watch::{claim_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind, Profile,
-    ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, SpliceResult, StepOutput, Tree,
-    TreeSnapshot, diff_dir_pair, splice, subtree_at_dir,
+    Baseline, ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind,
+    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, SpliceResult,
+    StepOutput, Tree, TreeSnapshot, diff_dir_pair, splice, subtree_at_dir,
 };
 use std::sync::Arc;
 
 /// A walk's answer that read all it was sent for, as its commit took it: the diff the view moved
-/// by, its entries read at the walk's root, and the view there before the commit and after it.
+/// by, its entries read at the walk's root, what the commit was made over there, and the answer.
 #[derive(Debug)]
 pub(crate) struct Committed {
     pub(crate) diff: Diff,
-    /// `None` where the view held nothing there: the Profile's first read.
-    pub(crate) prior: Option<TreeSnapshot>,
+    pub(crate) over: Over,
     pub(crate) answer: TreeSnapshot,
+}
+
+/// What a commit was made over, at its walk's root.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// No view and no baseline: the Profile's first read, which its install takes as the baseline.
+    /// Everything it shows is what the watch attached over.
+    Nothing,
+    /// No view, over a baseline: the anchor appeared, or returned. Every entry is seen for the first
+    /// time.
+    Absence,
+    /// The view there before the commit.
+    View(TreeSnapshot),
+}
+
+impl Over {
+    /// What a commit made over `prior`, the view at its walk's root, finds: the view, or, where there
+    /// is none, the Profile's first read or a return to its baseline.
+    pub(crate) fn of(prior: Option<TreeSnapshot>, baseline: &Baseline) -> Self {
+        match (prior, baseline) {
+            (Some(prior), _) => Self::View(prior),
+            (None, Baseline::Unset) => Self::Nothing,
+            (None, Baseline::Absent | Baseline::Snapshot(_)) => Self::Absence,
+        }
+    }
 }
 
 /// Walk `rel_path` component-by-component beneath `anchor`, ensuring each slot. Sets the leaf's
@@ -195,6 +219,7 @@ pub(crate) fn graft(
 ) -> Option<Committed> {
     let profile = profiles.get(profile_id)?;
     let (anchor, prior) = (profile.resource(), profile.current_dir());
+    let baseline = profile.baseline();
 
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
     let at_target = prior.and_then(|root| subtree_at_dir(root, anchor, target, tree));
@@ -221,17 +246,14 @@ pub(crate) fn graft(
     release_deleted(&diff, profile_id, target, tree, out);
     claim_created(&diff, profile, profile_id, target, answer, tree, out);
     claim_departed(profile_id, target, tree, out);
+    let over = Over::of(at_target.map(TreeSnapshot::Dir), baseline);
     profiles.get_mut(profile_id)?.install_dir_current(view);
-    Some(Committed {
-        diff,
-        prior: at_target.map(TreeSnapshot::Dir),
-        answer: TreeSnapshot::Dir(Arc::clone(answer)),
-    })
+    Some(Committed { diff, over, answer: TreeSnapshot::Dir(Arc::clone(answer)) })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{claim_created, graft, lookup_descendant, release_deleted};
+    use super::{Over, claim_created, graft, lookup_descendant, release_deleted};
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::{
@@ -596,7 +618,7 @@ mod tests {
         let committed = graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
         assert_eq!(committed.diff, Diff::all_created(&response));
-        assert_eq!(committed.prior, None, "the view held nothing at the root");
+        assert_eq!(committed.over, Over::Nothing, "the view held nothing at the root");
         let p = profiles.get(pid).unwrap();
         assert!(p.current().is_some());
         let current = p.current().unwrap();

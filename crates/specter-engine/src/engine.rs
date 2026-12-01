@@ -272,11 +272,13 @@ impl Engine {
     /// parsed here.
     ///
     /// The Profile is found or created at `terminus` under the spec's minted identity. A fresh one
-    /// seeds at its anchor with the entry's witness: an enumeration pins cold, an appearance owes
-    /// its first fire. One that already stood takes the join, and an appearance is noted into
-    /// whatever burst it runs as what it is at the anchor — a directory's listing moved, a file
-    /// changed — so its verdict fires instead of pinning cold; a Pending or Parked Profile drops
-    /// the note, its descent keeping its own witness.
+    /// seeds at its anchor with the entry's witness: an enumeration pins cold, an appearance is
+    /// measured against absence and runs. One that already stood takes the join, and an appearance
+    /// is noted into whatever burst it runs as what it is at the anchor — a directory's listing
+    /// moved, a file changed — which concludes against the Profile's baseline: the minted Sub runs
+    /// where its match differs from what the Profile's last run left, so one minted onto a tree that
+    /// Profile already ran on runs at the next change; a Pending or Parked Profile drops the note,
+    /// its descent keeping its own witness.
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the Sub's own `SubAttached`.
     pub(crate) fn mint_sub(
@@ -429,9 +431,9 @@ impl Engine {
     /// 3. Start the Seed burst, which reads the anchor whole at its birth
     ///    ([`Self::start_seed_burst`]). `Appeared` is drained into its two readers, one per kind of
     ///    reaction: every template on the Profile closes its enumeration ([`Self::prefix_appeared`]),
-    ///    and the appearance is the Seed's trigger, noted as what it is at the anchor — a directory's
-    ///    listing moved, a file changed — so its window opens and a firing Sub's stable verdict owes
-    ///    the first fire. `Cold` tells the Seed nothing.
+    ///    the appearance makes a baseline never set absence ([`specter_core::Profile::appeared`]),
+    ///    and it is the Seed's trigger, noted as what it is at the anchor — a directory's listing
+    ///    moved, a file changed — so its window opens. `Cold` tells the Seed nothing.
     ///
     /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
     /// — around this call.
@@ -449,6 +451,9 @@ impl Engine {
             SeedWitness::Cold => None,
             SeedWitness::Appeared => {
                 self.prefix_appeared(profile_id);
+                if let Some(p) = self.profiles.get_mut(profile_id) {
+                    p.appeared();
+                }
                 Some(Noted::new(self.anchor_path(anchor), &appearance(kind.unwrap_or_default())))
             }
         };
@@ -1150,9 +1155,9 @@ mod tests {
     }
 
     /// Counter saturation on the effect side — release-runnable. The effect counter has no
-    /// per-call-site wrapper — the minting is inline at the two `emit_effects` push sites in
-    /// `transitions.rs` — so this test exercises the counter directly to prove the field is wired
-    /// up. Pairs with the `MonotonicCounter` unit tests in `counter.rs`.
+    /// per-call-site wrapper — the minting is inline at the two `Engine::emit` push sites in
+    /// `fire.rs` — so this test exercises the counter directly to prove the field is wired up. Pairs
+    /// with the `MonotonicCounter` unit tests in `counter.rs`.
     #[test]
     #[should_panic(expected = "MonotonicCounter")]
     fn effect_correlations_panic_on_counter_saturation() {
@@ -1368,11 +1373,6 @@ mod tests {
         //   - keep `anchor_claim` Held,
         //   - emit `Diagnostic::ReapPendingCancelled`,
         //   - open the burst's next window for B's settle, not the floor A left the zombie.
-        //
-        // (No fire-history cleanup is asserted because there is none to assert: the history is
-        // per-Sub (`FireHistory` on the Spawn reaction) and dies with the slotmap entry on detach.
-        // A revived Profile's freshly-attached Subs start unfired structurally — there is no
-        // per-Profile fire container to purge.)
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", specter_core::ResourceRole::User);
         e.tree.set_kind(r, specter_core::ResourceKind::Dir);

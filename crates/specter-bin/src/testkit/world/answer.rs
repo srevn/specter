@@ -82,6 +82,8 @@ pub(super) struct End {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Side {
     Unset,
+    /// A reference that is the anchor's absence: it was seen to appear, and no run has left it.
+    Absent,
     /// The fresh read itself.
     Disk,
     /// The fresh read's names and sizes, not all its stamps or identities.
@@ -123,6 +125,7 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
     lines.extend(ends.iter().map(|end| {
         let side = |side: &Side| match side {
             Side::Unset => "unset".to_owned(),
+            Side::Absent => "absent".to_owned(),
             Side::Disk => "= disk".to_owned(),
             Side::Alike => "~ disk".to_owned(),
             Side::Other(label) => label.clone(),

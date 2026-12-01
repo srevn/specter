@@ -20,8 +20,9 @@
 //! stood, and as an enumeration in one that opened. The rule reads the template and the baseline,
 //! never the burst's intent, so a reseed after an overflow or a recovery still fires for a match
 //! that appeared in the blind window: `M` outlives anchor loss, overflow and baseline clears. The
-//! baseline does not outlive an anchor loss, so a branch that opened across one enters by the
-//! template's miss.
+//! baseline outlives an anchor loss, and is the pass's prior where the anchor returns as the same
+//! directory: a branch that opened across a loss enters by the template's miss where the anchor was
+//! made again.
 //!
 //! Membership is slot identity: `(parent, segment)` survives delete-and-recreate, so a match replaced
 //! in place stays in `M ∩ T` and keeps its Sub — id, fire history, dedup identity — while its own
@@ -194,7 +195,7 @@ impl Engine {
     }
 
     /// Reconcile the match set of the discovery Profile `discovery` against its post-graft `current`
-    /// — the [`Consequence::Reconcile`](crate::transitions) body: one read of the snapshot
+    /// — what a chain Profile's conclusion does ([`Engine::conclude`]): one read of the snapshot
     /// ([`MatchSet::resolve`]), then each template's [`Self::mint_missing`], [`Self::reap_vanished`]
     /// and [`Self::close_pass`].
     ///

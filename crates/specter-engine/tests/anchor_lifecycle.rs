@@ -3,12 +3,11 @@
 //! An *observed* loss — an anchor terminal event, or probe `Vanished` — re-enters pending descent
 //! at the `watch_root_parent` inside the loss step itself, `witnessed = true`. The descent
 //! re-classifies the anchor from the parent listing and materialises into a Seed told the appearance,
-//! its read at its birth, whose stable verdict owes the recovery fire: `RecoveryFire` for a fired
-//! Sub (survival-witness drift), `FreshSeedFire` for a never-fired one (the loss-entry latch). The
-//! replace family pins the consequences: atomic replaces re-fire with post-replace content, save
-//! storms debounce to one fire per settle window, repeated terminals loop finalize → descend → Seed
-//! safely, a descendant-LCA `Vanished` resolves a live anchor in one hop, and a delete-then-write
-//! save parks the descent (narrated) until the create lands.
+//! its read at its birth, whose stable verdict runs where the returned anchor differs from the
+//! baseline the loss kept. The replace family pins the consequences: atomic replaces re-fire with
+//! post-replace content, save storms debounce to one fire per settle window, repeated terminals loop
+//! finalize → descend → Seed safely, a descendant-LCA `Vanished` resolves a live anchor in one hop,
+//! and a delete-then-write save parks the descent (narrated) until the create lands.
 //!
 //! The probe-shape pins: `discard_anchor_state` clears `Profile.kind` at every loss, so a stale kind
 //! cannot misroute the recovery probe (`Some(File)` against a recreated-as-Dir slot would emit a
@@ -23,9 +22,9 @@
 
 use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven};
 use specter_core::{
-    AnchorClaim, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input, ProbeFailure, ProbeOp,
-    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind,
-    ResourceRole, StepOutput, SubAttachAnchor, SubId, SubtreeScan,
+    AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -166,7 +165,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     let p = e.profiles().get(pid_p).expect("P alive");
     assert!(p.kind().is_none(), "P.kind cleared by discard_anchor_state");
     assert!(p.current().is_none());
-    assert!(p.baseline().is_none());
+    assert!(!matches!(p.baseline(), Baseline::Snapshot(_)));
     assert_eq!(p.anchor_claim(), AnchorClaim::None);
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
@@ -333,53 +332,23 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A static file watch that HAS fired: an atomic replace re-fires via `RecoveryFire` — the fired
-/// Sub's survival witness drifts against the post-graft replacement.
+/// A static file watch replaced atomically runs where its return differs from the baseline: the
+/// replacement differs from the baseline its first read pinned, which the loss keeps, so it runs
+/// once the settle window passes.
 #[test]
-fn replace_of_fired_anchor_recovery_fires() {
+fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
     let mut e = Engine::new();
     let (parent, anchor) = place_file_anchor(&mut e);
 
     let now = Instant::now();
     let (sid, pid, _) =
-        attach_at(&mut e, "static-fired", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
-    let t1 = fire_standard_once(&mut e, sid, anchor, 2, t0 + SETTLE);
-    assert!(e.subs().get(sid).unwrap().has_fired());
-
-    // Replace 2 -> 3: recovery must re-fire.
-    let (verdict, _t2) = replace_cycle(&mut e, pid, parent, 3, t1 + SETTLE);
-    assert_eq!(verdict.effects().len(), 1, "fired Sub: replace -> RecoveryFire re-fires");
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-/// A static file watch that has NEVER fired: the loss-entry latch makes the terminal-driven descent
-/// witnessed, so the first replace classifies `FreshSeedFire` and fires once the settle window passes
-/// — `has_fired` flips through a replace.
-#[test]
-fn replace_of_never_fired_anchor_fires_first_fire() {
-    let mut e = Engine::new();
-    let (parent, anchor) = place_file_anchor(&mut e);
-
-    let now = Instant::now();
-    let (sid, pid, _) = attach_at(
-        &mut e,
-        "static-unfired",
-        anchor,
-        ClassSet::DEFAULT_SUBTREE_ROOT,
-        MAX_SETTLE,
-        now,
-    );
+        attach_at(&mut e, "static", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
     let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
-    // Replace 1 -> 2: the witnessed loss owes — and fires — the first fire.
+    // Replace 1 -> 2: the replacement differs from the baseline, so it runs.
     let (verdict, t1) = replace_cycle(&mut e, pid, parent, 2, t0 + SETTLE);
-    assert_eq!(
-        verdict.effects().len(),
-        1,
-        "never-fired Sub: the witnessed replace fires (FreshSeedFire)"
-    );
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert_eq!(verdict.effects().len(), 1, "the replace runs");
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let _ = complete_effect_to_rebasing(&mut e, &verdict.effects()[0], t1);
@@ -473,7 +442,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
         1,
         "the interrupted change still fires after the one-hop recovery",
     );
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -513,7 +482,7 @@ fn replace_storm_within_settle_window_fires_once() {
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t);
     assert_eq!(out.effects().len(), 1, "the storm debounces to one fire");
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -570,7 +539,7 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "the last save fires exactly once");
-    assert!(e.subs().get(sid).unwrap().has_fired());
+    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_in_flight_probes();
 }
 

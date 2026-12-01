@@ -114,40 +114,21 @@ impl MintSpec {
     }
 }
 
-/// Per-Sub Effect fire history — the four spawn-state fields in one home; `Default` is "never fired".
+/// Per-Sub run history — what a Sub's own runs leave for the operator to read; `Default` is "never
+/// run". Whether a burst runs is its Profile's to decide, by the baseline: nothing here decides.
 ///
 /// Lives on the `Spawn` reaction variant, not in [`SubParams`]: params are what an edit replaces
 /// and a template stamps onto each Sub it mints, while each Sub keeps its own history through both
-/// — state and spec must not share a struct. Mutated only through the registry edges
-/// ([`SubRegistry::mark_fired`] / [`SubRegistry::clear_fired`] / [`SubRegistry::record_fired`] /
-/// [`SubRegistry::record_dedup_suppressed`]; the registry holds the sole `&mut Sub`), and its
-/// lifetime *is* the slotmap entry's — detach drops it with the Sub, so a detached or
-/// hot-reload-replaced reaction can never re-fire on a later drift verdict and a revived Profile's
-/// fresh Subs start unfired structurally (no purge step to forget).
+/// — state and spec must not share a struct. Written only through [`SubRegistry::record_fired`] (the
+/// registry holds the sole `&mut Sub`); its lifetime *is* the slotmap entry's.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FireHistory {
-    /// `true` once this Sub has emitted at least one Effect. Sole load-bearing reader is the B1 dedup
-    /// suppress (`!forced && nothing_changed && has_fired` — a never-fired Sub is its own first
-    /// emission); the per-Profile SeedDrift filter ([`SubRegistry::fired_in`]) and the recovery-drift
-    /// short-circuit ([`SubRegistry::any_fired`]) read it Profile-wide. The invariant is the weakest
-    /// tier in the engine — drift self-corrects on the next real change — so a plain `bool` carries
-    /// it with no edge-method ceremony beyond the registry funnel.
-    pub has_fired: bool,
-    /// Engine instant of this Sub's last Effect emission; `None` until the first fire. Observational
-    /// only — distinct from `has_fired` (the load-bearing B1-dedup signal): this carries the
-    /// timestamp the operator-facing `list` UI renders (via the bin's `start_instant`/`start_wall`
-    /// reference pair). Written only through [`SubRegistry::record_fired`].
+    /// Engine instant of this Sub's last Effect emission; `None` until the first. Rendered by the
+    /// operator-facing `list` through the bin's `start_instant`/`start_wall` reference pair.
     pub last_fired_at: Option<Instant>,
     /// Cumulative Effect emissions across this Sub's lifetime — `SubtreeRoot` increments by 1 per
-    /// fire, `PerStableFile` by the per-file count of the emission pass. Observational; surfaces in
-    /// the IPC `list` projection. Saturating-add on increment (`u64` holds a millennium of
-    /// microsecond-cadence fires).
+    /// fire, `PerStableFile` by the per-file count of the emission pass. Saturating.
     pub fire_count: u64,
-    /// Cumulative B1-dedup-suppressed verdicts — bumped when this `SubtreeRoot` Sub's `fire_decision`
-    /// resolves to `FireVerdict::SuppressDedup` (unchanged tree, already fired, not forced).
-    /// Observational; surfaces in `list --wide`. `PerStableFile` never suppresses (its dedup is
-    /// diff-membership), so this counter stays zero on those Subs.
-    pub dedup_suppressed_count: u64,
 }
 
 /// How a terminus entered a template's match set — what a mint's Seed owes, and what
@@ -628,17 +609,6 @@ impl Sub {
             Reaction::Spawn { .. } => None,
         }
     }
-
-    /// Whether this Sub has emitted at least one Effect — structurally `false` for a `Mint` Sub.
-    /// The total projection of [`FireHistory::has_fired`] the B1-dedup / SeedDrift scans read; a
-    /// "never fired" answer for a template is the truth, not a default.
-    #[must_use]
-    pub const fn has_fired(&self) -> bool {
-        match &self.reaction {
-            Reaction::Spawn { history, .. } => history.has_fired,
-            Reaction::Mint { .. } => false,
-        }
-    }
 }
 
 /// Slotmap-backed Sub store with three secondary indices.
@@ -804,11 +774,10 @@ impl SubRegistry {
         self.by_name.get(name).copied()
     }
 
-    /// The `Spawn` arm's mutable fire history for `sub` — the shared body of the four fire-history
-    /// edges. Two misses, two loudnesses: a stale id is a silent `None` (the history already died
-    /// with the slotmap entry — a benign detach race), while a `Mint` hit is a **debug-loud** `None`
-    /// (a fire-history write on a template is a routing logic error — discovery fires attachments,
-    /// never Effects). `edge` names the calling edge in the assert.
+    /// The `Spawn` arm's mutable run history for `sub`. Two misses, two loudnesses: a stale id is a
+    /// silent `None` (the history already died with the slotmap entry — a benign detach race), while
+    /// a `Mint` hit is a **debug-loud** `None` (a run recorded on a template is a routing logic error
+    /// — discovery fires attachments, never Effects). `edge` names the calling edge in the assert.
     fn spawn_history_mut(&mut self, sub: SubId, edge: &str) -> Option<&mut FireHistory> {
         match &mut self.subs.get_mut(sub)?.reaction {
             Reaction::Spawn { history, .. } => Some(history),
@@ -841,40 +810,18 @@ impl SubRegistry {
         }
     }
 
-    /// Record that `sub` emitted an Effect — the B1-dedup / SeedDrift fire-history mark, written by
-    /// `emit_effects`' SubtreeRoot arm on a successful push. Idempotent. A stale `SubId` (the Sub
-    /// detached between the emit decision and here) is a silent no-op: the flag already died with
-    /// the slotmap entry. A `Mint` hit is a debug-loud no-op (see `spawn_history_mut`).
-    pub fn mark_fired(&mut self, sub: SubId) {
-        if let Some(h) = self.spawn_history_mut(sub, "mark_fired") {
-            h.has_fired = true;
-        }
-    }
-
     /// Record `count` successful Effect emissions on `sub` at `now`. Bumps
     /// [`FireHistory::fire_count`] by `count` (saturating) and writes
-    /// [`FireHistory::last_fired_at`] = `Some(now)`. Observational — [`Self::mark_fired`] is the
-    /// load-bearing B1-dedup edge; this one carries the per-Sub fire history the operator-facing
-    /// `list` projection renders.
+    /// [`FireHistory::last_fired_at`] = `Some(now)`.
     ///
-    /// Called at most once per Sub per `emit_effects` pass on the emit-side. `count` is `1` for a
-    /// `SubtreeRoot` emission and the per-file count for a `PerStableFile` emission (aggregated so
-    /// `Diagnostic::SubFired`'s wire stream isn't amplified by N). A stale `SubId` is a silent no-op
-    /// — the counter already died with the slotmap entry, mirroring [`Self::mark_fired`].
+    /// Called at most once per Sub per emission pass. `count` is `1` for a `SubtreeRoot` emission
+    /// and the per-file count for a `PerStableFile` emission (aggregated so `Diagnostic::SubFired`'s
+    /// wire stream isn't amplified by N). A stale `SubId` is a silent no-op — the counter already
+    /// died with the slotmap entry.
     pub fn record_fired(&mut self, sub: SubId, count: u32, now: Instant) {
         if let Some(h) = self.spawn_history_mut(sub, "record_fired") {
             h.fire_count = h.fire_count.saturating_add(u64::from(count));
             h.last_fired_at = Some(now);
-        }
-    }
-
-    /// Bump [`FireHistory::dedup_suppressed_count`] by one — written when `emit_effects` resolves a
-    /// `SubtreeRoot` Sub to `FireVerdict::SuppressDedup` (unchanged tree + already-fired + not
-    /// forced). Saturating add; observational only. A stale `SubId` is a silent no-op — same shape
-    /// as [`Self::mark_fired`] and [`Self::record_fired`].
-    pub fn record_dedup_suppressed(&mut self, sub: SubId) {
-        if let Some(h) = self.spawn_history_mut(sub, "record_dedup_suppressed") {
-            h.dedup_suppressed_count = h.dedup_suppressed_count.saturating_add(1);
         }
     }
 
@@ -886,12 +833,9 @@ impl SubRegistry {
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
     /// dedup's key outlives every rebind. Ids and Profile joins are invariants of a Sub's lifetime,
     /// and a request carries no provenance to change `minted_by` with; `name` is the key the caller
-    /// found `sub` by ([`Self::find_by_name`]), and params carry none. `has_fired` is preserved
-    /// because the B1 dedup floor reads it as "this Sub has already announced the current stable
-    /// tree state"; a program swap changes *what runs*, not *whether the tree changed*. The three
-    /// observational counters are preserved for the same reason — they record a Sub's history under
-    /// its operator-facing name. A template's enumeration stands as it was, so a match that appears
-    /// after the edit is still an appearance.
+    /// found `sub` by ([`Self::find_by_name`]), and params carry none. A Sub's run history records
+    /// its runs under its operator-facing name, which a program swap leaves. A template's enumeration
+    /// stands as it was, so a match that appears after the edit is still an appearance.
     ///
     /// **Replaces**: the [`SubParams`] wholesale — a firing Sub's own, or a template's spec's and
     /// each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived at
@@ -910,40 +854,6 @@ impl SubRegistry {
         }
         let live = self.subs.get_mut(sub)?.reaction.params_mut();
         Some(std::mem::replace(live, params))
-    }
-
-    /// Clear `sub`'s fire history — the `EffectComplete::Failed` clear. A failed Effect produced no
-    /// observation worth deduplicating against, so the next stable verdict at this Sub must re-fire
-    /// even on an unchanged tree. No-op on a stale `SubId` (already detached ⇒ its history is already
-    /// gone).
-    pub fn clear_fired(&mut self, sub: SubId) {
-        if let Some(h) = self.spawn_history_mut(sub, "clear_fired") {
-            h.has_fired = false;
-        }
-    }
-
-    /// Whether any Sub on `profile` has fired — the fast `seed_drift_observed` short-circuit ("never
-    /// fired ⇒ no prior emission to re-fire on recovery"). The scan legitimately runs Profile-wide:
-    /// a `Mint` Sub reports never-fired through [`Sub::has_fired`] — no assert.
-    #[must_use]
-    pub fn any_fired(&self, profile: ProfileId) -> bool {
-        self.at(profile).iter().any(|sid| self.subs.get(*sid).is_some_and(Sub::has_fired))
-    }
-
-    /// The Subs on `profile` that have fired — the SeedDrift conservative-recovery fire-filter basis.
-    /// `Mint` Subs naturally never qualify ([`Sub::has_fired`] is structurally `false`).
-    ///
-    /// **Order is membership only.** The caller filters with `.contains`; the observable Effect order
-    /// is established globally by [`crate::StepOutput::sort_for_emission`] (the load-bearing `(SubId,
-    /// ResourceId)` canonicalisation every step applies before returning), so the insertion order
-    /// `at` yields here is sufficient and deterministic — there is no per-call re-sort to justify.
-    #[must_use]
-    pub fn fired_in(&self, profile: ProfileId) -> SmallVec<[SubId; 2]> {
-        self.at(profile)
-            .iter()
-            .copied()
-            .filter(|sid| self.subs.get(*sid).is_some_and(Sub::has_fired))
-            .collect()
     }
 
     /// The least settle of the Subs on `profile` — the floor its Profile debounces at; `None` for a
@@ -979,27 +889,6 @@ impl SubRegistry {
         if let Some(state) = self.mint_state_mut(template, "close_enumeration") {
             state.miss = MintEntry::Appeared;
         }
-    }
-
-    /// Whether `profile` has at least one attached Sub that *reacts* per-stable-file — the scope
-    /// test behind the per-file recovery-drop signal. A `Mint` Sub has no scope of its own (its
-    /// template's per-file scope is the *minted* Subs' reaction, answered on their own Profiles),
-    /// so the variant dispatch excludes it structurally.
-    ///
-    /// **Must not be collapsed into [`crate::Profile::has_per_file_fds`].** That predicate is
-    /// events-mask derived (`CONTENT | METADATA` present) and a `SubtreeRoot` Sub watching `CONTENT`
-    /// sets it just as much as a `PerStableFile` Sub does — it is *necessary* for per-file FDs but
-    /// *not sufficient* for "this Profile carries a per-file-*scoped* reaction". Swapping this scan
-    /// for `has_per_file_fds` would false-positive the recovery-drop diagnostic on Subtree-only
-    /// Profiles that happen to watch content. The spawn scope is the only sound witness; the scan
-    /// stays.
-    #[must_use]
-    pub fn has_per_stable_file_sub(&self, profile: ProfileId) -> bool {
-        self.at(profile).iter().any(|sid| {
-            self.subs.get(*sid).is_some_and(|s| {
-                s.spawn_spec().is_some_and(|spec| spec.scope() == EffectScope::PerStableFile)
-            })
-        })
     }
 }
 
@@ -1112,25 +1001,18 @@ mod tests {
         assert!(!spec.needs_diff());
     }
 
-    /// A freshly built Sub starts with no fire history — the B1-dedup / SeedDrift baseline. Relocated
-    /// from the deleted per-Profile `new_profile_initialises_fired_subs_empty`: the history now lives
-    /// per-Sub, so the "starts empty" contract is asserted on the Sub, not the Profile. Also pins
-    /// the three observational counters' fresh state — `record_fired` / `record_dedup_suppressed`
-    /// are the only writers, so a fresh Sub can never carry inherited history from a slotmap slot's
-    /// prior occupant.
+    /// A freshly built Sub has run nothing: `record_fired` is the history's only writer, so a fresh
+    /// Sub never carries a slotmap slot's prior occupant's.
     #[test]
     fn fresh_sub_starts_unfired() {
         let sub = declared(ProfileId::default(), "build");
         let h = sub.fire_history().expect("spawn reaction carries history");
-        assert!(!h.has_fired, "fresh Sub: no prior Effect emission");
         assert!(h.last_fired_at.is_none(), "no fire timestamp");
         assert_eq!(h.fire_count, 0, "no cumulative fires");
-        assert_eq!(h.dedup_suppressed_count, 0, "no suppressed verdicts");
     }
 
     /// `record_fired` accumulates per-pass counts into `fire_count` and stamps `last_fired_at` with
-    /// the supplied instant. The B1-dedup `has_fired` is untouched — `mark_fired` and `record_fired`
-    /// are disjoint edge methods on disjoint pieces of fire history.
+    /// the supplied instant.
     #[test]
     fn record_fired_bumps_count_and_stamps_last_fired() {
         let mut reg = SubRegistry::new();
@@ -1141,7 +1023,6 @@ mod tests {
         let h = reg.get(sid).and_then(Sub::fire_history).expect("Sub alive");
         assert_eq!(h.fire_count, 1, "first fire bumps count by 1");
         assert_eq!(h.last_fired_at, Some(t0), "first fire stamps timestamp");
-        assert!(!h.has_fired, "record_fired must NOT touch has_fired (mark_fired owns it)");
 
         // A PerStableFile-style aggregation: count=3 adds to the running total, timestamp advances.
         let t1 = t0 + Duration::from_millis(10);
@@ -1153,26 +1034,6 @@ mod tests {
         // Stale id is a silent no-op.
         let _ = reg.remove(sid).expect("removed");
         reg.record_fired(sid, 1, t1); // would otherwise panic on missing entry
-    }
-
-    /// `record_dedup_suppressed` increments the dedicated counter and touches no other field — the
-    /// SuppressDedup arm signals "Sub would have fired but the dedup floor said no", distinct from
-    /// fires (`record_fired`) and the B1 flag (`mark_fired`).
-    #[test]
-    fn record_dedup_suppressed_bumps_only_its_own_counter() {
-        let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let sid = reg.insert(declared(pid, "build"));
-        reg.record_dedup_suppressed(sid);
-        reg.record_dedup_suppressed(sid);
-        let h = reg.get(sid).and_then(Sub::fire_history).expect("Sub alive");
-        assert_eq!(h.dedup_suppressed_count, 2);
-        assert_eq!(h.fire_count, 0, "suppression does not bump fire_count");
-        assert!(h.last_fired_at.is_none(), "suppression does not stamp last_fired_at");
-        assert!(!h.has_fired, "suppression does not touch has_fired");
-
-        let _ = reg.remove(sid).expect("removed");
-        reg.record_dedup_suppressed(sid); // stale id is a silent no-op
     }
 
     #[test]
@@ -1428,19 +1289,15 @@ mod tests {
         }
     }
 
-    /// `SubRegistry::rebind` replaces the params and preserves the structural fields — including
-    /// `has_fired`, which the B1 dedup floor reads as "this Sub has already announced the current
-    /// stable tree state." A program swap changes *what runs*, not *whether the tree changed*, so
-    /// the flag must not reset on rebind.
+    /// `SubRegistry::rebind` replaces the params and preserves the structural fields and the run
+    /// history: a program swap changes *what runs*, not what ran.
     #[test]
-    fn rebind_replaces_per_sub_fields_and_preserves_has_fired() {
+    fn rebind_replaces_per_sub_fields_and_preserves_the_run_history() {
         let mut reg = SubRegistry::new();
         let pid = ProfileId::default();
         let sid = reg.insert(declared(pid, "build"));
-        reg.mark_fired(sid);
         let fired_at = Instant::now();
         reg.record_fired(sid, 7, fired_at);
-        reg.record_dedup_suppressed(sid);
 
         let new_program = program_with(Placeholder::Created);
         let new_settle = SETTLE + SETTLE;
@@ -1460,14 +1317,12 @@ mod tests {
         );
         let s = reg.get(sid).expect("Sub preserved across rebind");
         let h = s.fire_history().expect("spawn reaction carries history");
-        assert!(h.has_fired, "has_fired preserved across rebind");
         assert_eq!(
             h.last_fired_at,
             Some(fired_at),
             "last_fired_at preserved — operator-facing fire history",
         );
         assert_eq!(h.fire_count, 7, "fire_count preserved across rebind");
-        assert_eq!(h.dedup_suppressed_count, 1, "dedup_suppressed_count preserved across rebind");
         assert_eq!(s.name, "build", "name preserved");
         assert_eq!(s.profile, pid, "profile preserved");
         assert!(s.minted_by().is_none(), "minted_by preserved");
@@ -1573,7 +1428,7 @@ mod tests {
         let b = reg.insert(minted(at_b, "disc@/b", disc));
         let beside =
             [reg.insert(minted(at_a, "other@/a", other)), reg.insert(declared(at_a, "op"))];
-        reg.mark_fired(a);
+        reg.record_fired(a, 1, Instant::now());
         reg.close_enumeration(disc);
         let identity = |reg: &SubRegistry| {
             let spec = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
@@ -1614,27 +1469,11 @@ mod tests {
             Some(MintEntry::Appeared),
             "its state stands",
         );
-        assert!(reg.get(a).is_some_and(Sub::has_fired), "a minted Sub's history stands");
-    }
-
-    /// A per-file scope on a template's *spawn* is minted-reaction payload, not this Profile's
-    /// reaction — a `Mint` Sub has no scope of its own and must not trip the per-file recovery-drop
-    /// predicate. A plain per-file Sub on the same Profile still does.
-    #[test]
-    fn has_per_stable_file_sub_excludes_template_bearing_subs() {
-        let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        reg.insert(Sub::template(pid, "disc".into(), mint_spec(EffectScope::PerStableFile)));
-        assert!(
-            !reg.has_per_stable_file_sub(pid),
-            "a template's reaction is minting, never a per-file Effect",
+        assert_eq!(
+            reg.get(a).and_then(Sub::fire_history).map(|h| h.fire_count),
+            Some(1),
+            "a minted Sub's history stands",
         );
-        reg.insert(Sub::declared(
-            pid,
-            "fmt".into(),
-            params(anchor_only_program(), EffectScope::PerStableFile),
-        ));
-        assert!(reg.has_per_stable_file_sub(pid), "a plain per-file Sub still trips the predicate");
     }
 }
 

@@ -1173,7 +1173,7 @@ fn names(rel: &Path) -> Option<Vec<&str>> {
 /// This is the typed Dir/Dir surface — its production consumer is `specter_engine::graft::graft`
 /// (Dir prior + Dir response by construction: no variant dispatch, no wrapper-`Arc` clone). The
 /// [`TreeSnapshot`]-keyed [`diff_tree`] is the other production surface (anchor-shape dispatch,
-/// consumed by the engine's `emit_effects`); both are real paths, not test-only.
+/// consumed by [`crate::Profile::net_diff`]); both are real paths, not test-only.
 #[must_use]
 pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
     let mut out = Diff::default();
@@ -1197,9 +1197,9 @@ pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
 /// [`Diff`] over two parallel [`TreeSnapshot`] trees.
 ///
 /// Anchor-shape-dispatching surface: matches the [`TreeSnapshot`] variant pair to [`diff_dir_pair`]
-/// (Dir/Dir) or [`diff_leaf`] (File/File). The production consumer is the engine's `emit_effects`
-/// (diffs owned `baseline()` / `current()` [`TreeSnapshot`]s on the driver thread); test fixtures
-/// also use it to diff over both anchor shapes. The typed Dir/Dir hot path
+/// (Dir/Dir) or [`diff_leaf`] (File/File). The production consumer is [`crate::Profile::net_diff`]
+/// (the baseline against the view, owned [`TreeSnapshot`]s on the driver thread); test fixtures also
+/// use it to diff over both anchor shapes. The typed Dir/Dir hot path
 /// (`specter_engine::graft::graft`) calls [`diff_dir_pair`] directly to skip the variant match.
 /// Per-list ordering is [`diff_dir_pair`]'s — stable depth-first pre-order.
 ///

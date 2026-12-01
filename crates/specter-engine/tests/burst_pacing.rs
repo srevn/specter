@@ -3,11 +3,11 @@
 //! neither backs off — so a storm's burst converges a `settle` after the storm stops, unforced.
 
 use compact_str::CompactString;
-use specter_core::testkit::{dir_snap, empty_program};
+use specter_core::testkit::{dir_snap, dir_snap_nested, empty_program};
 use specter_core::{
-    ChildEntry, ClassSet, DirMeta, DirSnapshot, EffectScope, FsEvent, FsIdentity, Input,
-    ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole, SubAttachAnchor,
-    SubAttachRequest, SubtreeScan,
+    ChildEntry, ClassSet, DirMeta, DirSnapshot, EffectScope, EntryKind, FsEvent, FsIdentity, Input,
+    LeafEntry, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole,
+    SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{MAX_SETTLE, SETTLE, first_probe_correlation, seed_to_idle};
@@ -36,20 +36,21 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs().get(sid).expect("sub").profile();
     assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
-    let snap = dir_snap(&[]);
+    let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
     let seed_settled = seed_to_idle(&mut e, pid, &snap, now);
+    let file = e.tree().lookup(Some(r), "a.rs").expect("the Seed's commit watches a.rs");
 
-    // Storm: 8 modify events at 100 ms intervals, rebased past the Seed-establishment window so the
-    // Profile is Idle when it begins.
+    // Storm: 8 modify events on `a.rs` at 100 ms intervals, rebased past the Seed-establishment
+    // window so the Profile is Idle when it begins.
     let storm_start = seed_settled + Duration::from_millis(10);
     let storm_step = Duration::from_millis(100);
     let storm_count = 8;
     for k in 0..storm_count {
         let t = storm_start + storm_step * k;
-        let _ =
-            e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
+        let _ = e
+            .step(Input::FsEvent { resource: file, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
     }
     let last_event = storm_start + storm_step * (storm_count - 1);
 
@@ -73,15 +74,25 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
         }
     };
 
-    // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
-    // dispatch fires the Effect.
+    // The verify shows `a.rs` grown, a move its events announced over the baseline the Seed pinned:
+    // the response folds to `Stable(StableReason::Natural)` on the first sample — single dispatch
+    // fires the Effect.
+    let grown = dir_snap_nested(&[(
+        "a.rs",
+        ChildEntry::Leaf(LeafEntry::synthetic(
+            EntryKind::File,
+            1,
+            UNIX_EPOCH,
+            FsIdentity::synthetic(1, 0),
+        )),
+    )]);
     let resp_t = probe_emit + Duration::from_millis(1);
     let stable_out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: probe_correlation,
             outcome: ProbeOutcome::SubtreeProven {
-                snapshot: snap,
+                snapshot: grown,
                 authority: ProofAuthority::Authoritative,
             },
         }),

@@ -114,7 +114,7 @@ pub enum SpliceFailureCause {
 ///   detach + attach, so the same operator name briefly leaves the registry. Distinct from the
 ///   in-place `modified_params` arm (which emits [`Diagnostic::SubRebound`] without any
 ///   `SubDetached`). The bucket name is the precise term: `identity` is what changed; `name` and
-///   `has_fired` continuity is what the in-place arm preserves.
+///   run-history continuity is what the in-place arm preserves.
 /// - [`Self::IpcDisabled`]: an operator runtime-disabled the Sub via the bin's IPC `disable` verb;
 ///   the bin sends [`crate::Input::DetachSub`] carrying this reason verbatim.
 /// - [`Self::MatchVanished`]: a discovery reconcile's certified match set no longer contains the
@@ -405,9 +405,9 @@ pub enum Diagnostic {
     ///
     /// The pre-fire counterpart of [`Self::RebaseCeilingForced`]. Reachable only where the burst
     /// owed a proof its events could not witness ([`crate::Profile::events_witness_quiescence`]
-    /// `false`); a conclusion that fires nothing — a no-drift recovery's `SilentPin`, a burst an
-    /// `absorb` window folds ([`Self::QuiescenceAbsorbed`]) — narrates it too, so this is a
-    /// "concluded despite change" signal, independent of whether an Effect fired.
+    /// `false`); a conclusion that runs nothing — a view equal to its baseline, a burst an `absorb`
+    /// window folds ([`Self::QuiescenceAbsorbed`]) — narrates it too, so this is a "concluded despite
+    /// change" signal, independent of whether an Effect fired.
     ///
     /// Where at least `CHANGE_OUTSIDE_MASK_RETRY_FLOOR` reads since the last event found such a
     /// change, the dispatch upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak
@@ -452,18 +452,6 @@ pub enum Diagnostic {
     /// it should tune the load condition (`max_queued_events` saturation, a slow actuator blocking
     /// the watcher's drain).
     SensorOverflow { scope: OverflowScope },
-    /// A `PerStableFile` Sub's loss-window reactions were dropped: a recovery reseed absorbed the
-    /// change into the rebased baseline and the per-file path keeps no survival witness (a v1
-    /// limitation). Emitted once per recovery with real drift and ≥1 `PerStableFile` Sub.
-    /// Informational — the dropped reactions cannot be reconstructed.
-    PerFileDriftDroppedOnRecovery { profile: ProfileId },
-    /// A `PerStableFile` Sub did not fire on a fresh Profile's first-ever fire: the Seed witnessed
-    /// activity (so the Profile's `SubtreeRoot` Subs fired), but a fresh Profile has no baseline,
-    /// so `emit_effects` builds no per-leaf diff and the per-file reactions have nothing to
-    /// enumerate. Emitted once per fresh-with-activity Seed fire that carries ≥1 `PerStableFile`
-    /// Sub. Informational — running the per-file command for every file in the initial tree is never
-    /// the intent; per-file reactions begin from the post-command baseline the fire establishes.
-    PerFileFireSkippedOnFreshSeed { profile: ProfileId },
     /// A Sub has been registered with the engine and assigned `sub`, on every insert — a declared
     /// Sub's and a minted one's alike.
     ///
@@ -476,11 +464,10 @@ pub enum Diagnostic {
     /// `[[watch]].name`; for a minted one the engine's synthesized `<template_name>@<matched_path>`
     /// shape. `minted_by` distinguishes the two.
     SubAttached { sub: SubId, name: CompactString, minted_by: Option<SubId> },
-    /// A Sub emitted [`crate::Effect`]s on this `emit_effects` pass. `count` is `1` for a
-    /// `SubtreeRoot` emission, and the per-leaf emission count for a `PerStableFile` Sub — the
-    /// diagnostic aggregates the pass so a one-Sub-many-files burst is one wire event, not N.
-    /// Suppressed (B1-dedup) and skipped (scope-mismatch) passes emit nothing; `count > 0` is
-    /// structural for every emission of this variant.
+    /// A Sub emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
+    /// emission, and the per-leaf emission count for a `PerStableFile` Sub — the diagnostic
+    /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. A pass that ran
+    /// nothing emits nothing; `count > 0` is structural for every emission of this variant.
     ///
     /// The operator-facing lifecycle signal for a fire — increments the per-Sub `fire_count` /
     /// `last_fired_at` counters.
@@ -488,7 +475,7 @@ pub enum Diagnostic {
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
     /// the Subs' reactions. The fold counterpart of [`Self::SubFired`] — one emission per folded
-    /// episode, at the verdict floor's `AbsorbFold` arm.
+    /// episode, where a concluded burst whose view differs from its baseline folds.
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
     /// replication is the whole point. `profile`-scoped, not `sub`-scoped, because a fold is
@@ -514,14 +501,13 @@ pub enum Diagnostic {
     ///   `SubDetached`.
     /// - [`Self::DiscoverySubReaped`] — the template's line for a match it reaps, carrying the path;
     ///   this variant is the reaped Sub's own `(sub, profile, reason)`.
-    /// - [`Self::SubRebound`] — in-place `modified_params` rebind; `has_fired` and the per-Sub
-    ///   history survive, no `SubDetached`. The `modified_identity` arm IS a detach + attach and
-    ///   DOES emit `SubDetached` with [`DetachReason::ConfigDiffIdentityChanged`].
+    /// - [`Self::SubRebound`] — in-place `modified_params` rebind; the per-Sub history survives, no
+    ///   `SubDetached`. The `modified_identity` arm IS a detach + attach and DOES emit `SubDetached`
+    ///   with [`DetachReason::ConfigDiffIdentityChanged`].
     SubDetached { sub: SubId, profile: ProfileId, reason: DetachReason, minted_by: Option<SubId> },
     /// A Sub's [`crate::SubParams`] were rebound in place — the `modified_params` arm of
-    /// [`crate::SubRegistryDiff`]; what a rebind keeps is [`crate::SubRegistry::rebind`]'s,
-    /// `has_fired` included, so the next fire runs the new program and an unchanged tree does not
-    /// re-fire. Symmetric with [`Self::SubAttached`]; pure operator narration.
+    /// [`crate::SubRegistryDiff`]; what a rebind keeps is [`crate::SubRegistry::rebind`]'s, so the
+    /// next fire runs the new program. Symmetric with [`Self::SubAttached`]; pure operator narration.
     ///
     /// A template's rebind reaches every Sub it minted in that one registry edge and makes one line,
     /// naming the template: a count of the Subs it reached would repeat the minted set's size at

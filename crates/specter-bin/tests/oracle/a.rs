@@ -151,9 +151,8 @@ fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
     hidden_temporary(w(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
         "
         4 idle
-        2002 #1 held {.target.tmp=6 target.txt=10} view {target.txt=10} diff ∅
-        2304 idle
-        7804 #2 held {target.txt=30} diff c:[target.txt] d:[target.txt]
+        2002 idle
+        7804 #1 held {target.txt=30} diff c:[target.txt] d:[target.txt]
         8106 idle
         end: idle; view = disk; reference = disk
         ",
@@ -172,8 +171,7 @@ fn a08_an_excluded_entry_a_sub_never_fired() {
         .pins(
             "
             4 idle
-            2002 #1 held {dl.part=6 target.txt=10} view {target.txt=10} diff ∅
-            2304 idle
+            2002 idle
             end: idle; view = disk; reference = disk
             ",
         );

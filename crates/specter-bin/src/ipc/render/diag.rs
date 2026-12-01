@@ -92,8 +92,6 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
         | WireDiagnostic::RebaseCeilingUnreadable { at, .. }
         | WireDiagnostic::ChangeOutsideEventMask { at, .. }
         | WireDiagnostic::SensorOverflow { at, .. }
-        | WireDiagnostic::PerFileDriftDroppedOnRecovery { at, .. }
-        | WireDiagnostic::PerFileFireSkippedOnFreshSeed { at, .. }
         | WireDiagnostic::SubAttached { at, .. }
         | WireDiagnostic::SubFired { at, .. }
         | WireDiagnostic::QuiescenceAbsorbed { at, .. }
@@ -180,7 +178,6 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::RebaseCeilingUnreadable { .. }
         | W::ChangeOutsideEventMask { .. }
         | W::SensorOverflow { .. }
-        | W::PerFileDriftDroppedOnRecovery { .. }
         | W::RebindUnknownSub { .. }
         | W::DiscoveryUnsupportedAnchorKind { .. }
         | W::DiscoveryFanoutThreshold { .. }
@@ -203,7 +200,6 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::ReapPendingCancelled { .. }
         | W::ProfileReaped { .. }
         | W::EventAbsorbedByFireTail { .. }
-        | W::PerFileFireSkippedOnFreshSeed { .. }
         | W::SubAttached { .. }
         | W::QuiescenceAbsorbed { .. }
         | W::AbsorbArmed { .. }
@@ -324,8 +320,6 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
             field(out, sty, "anchor", anchor.0);
         }
         WireDiagnostic::ReapPendingCancelled { profile, .. }
-        | WireDiagnostic::PerFileDriftDroppedOnRecovery { profile, .. }
-        | WireDiagnostic::PerFileFireSkippedOnFreshSeed { profile, .. }
         | WireDiagnostic::QuiescenceAbsorbed { profile, .. } => {
             field(out, sty, "profile", profile.0);
         }
@@ -720,11 +714,7 @@ mod tests {
             "pending_path_materialized" => {
                 json!({"diag": tag, "at": at, "profile": id, "anchor": id})
             }
-            "reap_pending_cancelled"
-            | "per_file_drift_dropped_on_recovery"
-            | "per_file_fire_skipped_on_fresh_seed" => {
-                json!({"diag": tag, "at": at, "profile": id})
-            }
+            "reap_pending_cancelled" => json!({"diag": tag, "at": at, "profile": id}),
             "profile_reaped" => {
                 json!({"diag": tag, "at": at, "profile": id, "via": "immediate"})
             }

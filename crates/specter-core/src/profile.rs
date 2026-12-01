@@ -6,9 +6,10 @@
 //! `attach`/`detach` are the only mutators of either index.
 
 use crate::burst::{
-    ActiveBurst, AwaitVerdict, BurstIntent, Owed, PathSet, PostFireBurst, PostFirePhase,
-    PreFireBurst, PreFirePhase, TimerKind,
+    ActiveBurst, AwaitVerdict, BurstIntent, Owed, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, TimerKind,
 };
+use crate::diff::Diff;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
 use crate::resource::ResourceKind;
@@ -91,9 +92,9 @@ pub enum ReapTrigger {
 ///   with no recovery parent). No claim, no snapshots, no probe slot. Exits *only* through a recovery
 ///   descent (a parent / anchor-slot event, a sensor overflow, an operator re-attach) — never
 ///   directly into a Seed; the descent terminus is the single re-bootstrap path. A unit variant:
-///   the recovery channel is `Profile.watch_root_parent` and the survival witness rides
-///   `AnchorClassification::Unclassified { witness }`, so a payload here would only duplicate facts
-///   that must outlive the variant anyway. The variant's job is to force match arms, not carry data.
+///   the recovery channel is `Profile.watch_root_parent` and what the return is measured against is
+///   `Profile.baseline`, so a payload here would only duplicate facts that must outlive the variant
+///   anyway. The variant's job is to force match arms, not carry data.
 /// - `Pending(DescentState)`: anchor doesn't yet exist on disk; the engine is probing the deepest
 ///   existing prefix and advancing one path component per response. The anchor's `Profile.resource`
 ///   slot is `DescentScaffold`-roled and carries no `watch_demand` from this Profile (the prefix
@@ -190,7 +191,7 @@ impl ProfileState {
     /// Read the burst-finish directive. `Some(_)` only when the Profile is in an Active burst; `None`
     /// for Idle, Parked, and Pending (where the directive is structurally meaningless).
     ///
-    /// Read by `emit_effects` (suppress emission on zombie), `on_effect_complete` (route last
+    /// Read by `Engine::emit` (suppress emission on zombie), `on_effect_complete` (route last
     /// completion), `handle_gate_deadline` (zombie-skip), and indirectly by every test that inspects
     /// the reap directive.
     #[must_use]
@@ -351,9 +352,8 @@ impl ProfileState {
     ///
     /// `Active(PreFire) ⇒` the burst's latch; every other state ⇒ `false`. The latch lives on
     /// [`PreFireBurst`] only, so post-fire folds to `false` structurally — and the sole consult site
-    /// (`classify_consequence`) only ever resolves this on `Active(PreFire(Verifying))`, a probe
-    /// response having just arrived. Wildcard-free: a future variant is a compile error, not a silent
-    /// `false`.
+    /// (`Engine::conclude`) only ever resolves this on `Active(PreFire(Verifying))`, a probe response
+    /// having just arrived. Wildcard-free: a future variant is a compile error, not a silent `false`.
     #[must_use]
     pub const fn burst_fold_latched(&self) -> bool {
         match self {
@@ -537,9 +537,9 @@ pub struct DescentState {
     /// An event writes it only as the prefix's own departure, which is the observation a probe's
     /// vanished prefix is. A directory event at a descent prefix carries no segment name on either
     /// backend, so event adjacency cannot distinguish the awaited segment from sibling churn entirely
-    /// outside the Sub's scope — moving it on one would false-first-fire a never-fired Sub whose
-    /// anchor sat unchanged on disk the whole time. Such events drive re-probes (mechanism); the
-    /// probes' own observations move the witness (verdict).
+    /// outside the Sub's scope — moving it on one would measure against absence an anchor that sat
+    /// unchanged on disk the whole time, and run on all it holds. Such events drive re-probes
+    /// (mechanism); the probes' own observations move the witness (verdict).
     ///
     /// An explicit field, not inferred: `watch_root_parent.is_some()` happens to distinguish
     /// re-entered from attach-time descents today, but that is incidental — the latch states the
@@ -924,146 +924,63 @@ pub enum AnchorClaim {
     Held,
 }
 
-/// The settled reference a *classified* anchor compares fresh probes against, in the one window each
-/// variant owns:
+/// What a burst's view is measured against.
 ///
-/// - [`Self::Unset`] — no settled baseline yet. A freshly-classified anchor (resource attach against
-///   a known-kind slot, or descent materialisation) before its first successful graft. There is
-///   nothing to drift against; the first graft installs the baseline.
-/// - [`Self::Snapshot`] — active mode. The last settled snapshot; the drift verdict is
-///   `current.hash() != settled.hash()`.
-/// - [`Self::Witness`] — loss→recovery window. The anchor vanished and its baseline snapshot was
-///   dropped, but the pre-loss anchor-rooted hash is retained so the post-recovery Seed-Ok can still
-///   decide whether the tree drifted while the anchor was gone. Consumed (overwritten by
-///   [`Self::Snapshot`]) at the next rebase.
-///
-/// `Snapshot` and `Witness` are mutually exclusive *by construction* — there is no representable
-/// value carrying both a live baseline and a survival witness. The "a present baseline implies no
-/// survival witness" rule is therefore a type property, not a checked convention.
-#[derive(Debug)]
-enum SettledState<S> {
+/// The tree the last Ok run finished on, its own writes in, or the tree a pin found. The Profile's,
+/// not the anchor's: an anchor's loss takes the view and leaves it, so the anchor's return is
+/// measured against what it left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Baseline {
+    /// Never read: the watch attached over a tree that was there. Its first view is the baseline
+    /// ([`Profile::install_dir_current`]), so a view implies a baseline.
     Unset,
-    Snapshot(S),
-    Witness(u128),
+    /// The anchor was seen to appear ([`Profile::appeared`]): all its view holds is new.
+    Absent,
+    /// The tree the last Ok run, or pin, left.
+    Snapshot(TreeSnapshot),
 }
 
-/// The per-payload operations the generic [`SettledState`] / [`AnchorClassification`] projections
-/// need without re-wrapping a [`TreeSnapshot`] just to read it. Implemented once per concrete anchor
-/// payload (`LeafEntry` for File anchors, `Arc<DirSnapshot>` for Dir anchors); keeps the per-kind
-/// hash route and the owned re-wrap localised instead of fanned out across the accessors.
-trait AnchorPayload: Clone {
-    /// Anchor-rooted digest — `LeafEntry::leaf_hash` for File, `DirSnapshot::dir_hash` for Dir.
-    fn payload_hash(&self) -> u128;
-    /// Owned [`TreeSnapshot`] re-wrap (`Arc` bump for Dir, copy for File). The sum stores the inner
-    /// payload, never a `TreeSnapshot`, so the owned-projection accessors mint the wrapper on demand.
-    fn rewrap(&self) -> TreeSnapshot;
-    /// `self`, a view, with each path of `kept`, read under `base`, put back to what `earlier` holds
-    /// there ([`crate::keeping`]).
-    fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self;
-}
-
-impl AnchorPayload for crate::snapshot::tree::LeafEntry {
-    fn payload_hash(&self) -> u128 {
-        self.leaf_hash()
-    }
-    fn rewrap(&self) -> TreeSnapshot {
-        TreeSnapshot::File(self.clone())
-    }
-    /// A file anchor's leaf is kept or not, whole: no path lies below it.
-    fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self {
-        if kept.contains(base) { earlier.clone() } else { self.clone() }
-    }
-}
-
-impl AnchorPayload for Arc<crate::snapshot::tree::DirSnapshot> {
-    fn payload_hash(&self) -> u128 {
-        self.dir_hash()
-    }
-    fn rewrap(&self) -> TreeSnapshot {
-        TreeSnapshot::Dir(self.clone())
-    }
-    fn keeping(&self, earlier: &Self, kept: &PathSet, base: &Path) -> Self {
-        crate::snapshot::tree::keeping(self, Some(earlier), kept, base)
-            .unwrap_or_else(|| Self::clone(earlier))
-    }
-}
-
-impl<S: AnchorPayload> SettledState<S> {
-    /// Become `view`, but for `kept`: each path there keeps the state this reference holds, and the
-    /// whole subtree kept leaves it as it is. Nothing kept consumes a witness.
-    fn rebase(&mut self, view: &S, kept: &Owed, base: &Path) {
+impl Baseline {
+    /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the
+    /// whole subtree kept leaves it as it is. A file anchor's leaf is kept or not, whole; a
+    /// directory's paths are put back by [`crate::keeping`], over this baseline's listing of it.
+    fn rebase(&mut self, view: TreeSnapshot, kept: &Owed, base: &Path) {
         let Owed::Paths(kept) = kept else {
             return;
         };
-        *self = Self::Snapshot(match self {
-            Self::Snapshot(earlier) => view.keeping(earlier, kept, base),
-            Self::Unset | Self::Witness(_) if kept.is_empty() => view.clone(),
-            Self::Unset | Self::Witness(_) => {
-                // A path is kept where an Effect was handed it, and a per-file Sub is handed no file
-                // where no tree stands to diff against.
-                debug_assert!(false, "a path kept over a reference that holds no tree: {kept:?}");
-                return;
+        if kept.is_empty() {
+            *self = Self::Snapshot(view);
+            return;
+        }
+        // A path is kept where an Effect was handed it, and none is handed before a first view pins.
+        if matches!(self, Self::Unset) {
+            debug_assert!(false, "a path kept over a baseline never set: {kept:?}");
+            return;
+        }
+        let rebased = match view {
+            TreeSnapshot::File(_) if kept.contains(base) => return,
+            view @ TreeSnapshot::File(_) => view,
+            TreeSnapshot::Dir(listing) => {
+                let earlier = match &*self {
+                    Self::Snapshot(TreeSnapshot::Dir(earlier)) => Some(earlier),
+                    Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
+                };
+                match crate::snapshot::tree::keeping(&listing, earlier, kept, base) {
+                    Some(listing) => TreeSnapshot::Dir(listing),
+                    None => return,
+                }
             }
-        });
-    }
-
-    /// The settled anchor-rooted hash, or `None` when no settled reference exists yet
-    /// ([`Self::Unset`]). `Snapshot` digests its payload; `Witness` returns the retained pre-loss
-    /// hash directly. This is also the witness a clear captures: the value that must survive into
-    /// [`AnchorClassification::Unclassified`] so a later recovery can still detect drift.
-    fn to_hash(&self) -> Option<u128> {
-        match self {
-            Self::Unset => None,
-            Self::Snapshot(s) => Some(s.payload_hash()),
-            Self::Witness(h) => Some(*h),
-        }
-    }
-
-    /// The owned baseline snapshot — `Some` only in active mode ([`Self::Snapshot`]). `Unset` (no
-    /// baseline yet) and `Witness` (baseline dropped at loss) have no snapshot to lend.
-    fn snapshot(&self) -> Option<TreeSnapshot> {
-        match self {
-            Self::Snapshot(s) => Some(s.rewrap()),
-            Self::Unset | Self::Witness(_) => None,
-        }
-    }
-
-    /// The active baseline's anchor-rooted hash — `Some` only in the `Snapshot` arm. `Unset` and
-    /// `Witness` yield `None`. The hash-only sibling of [`Self::snapshot`] (no `TreeSnapshot`
-    /// re-wrap) and the Snapshot-only complement of [`Self::witness_hash`] within [`Self::to_hash`]'s
-    /// domain.
-    fn snapshot_hash(&self) -> Option<u128> {
-        match self {
-            Self::Snapshot(s) => Some(s.payload_hash()),
-            Self::Unset | Self::Witness(_) => None,
-        }
-    }
-
-    /// The retained pre-loss hash — `Some` only across the loss→recovery window (`Witness`). An
-    /// active `Snapshot` baseline and `Unset` both yield `None`: neither carries a survival witness.
-    ///
-    /// The Witness-only complement of [`Self::snapshot_hash`] (the Snapshot-only hash projection)
-    /// within [`Self::to_hash`]'s domain — the four accessors are one lattice over the sum: `to_hash`
-    /// is `Some` iff exactly one of `snapshot_hash` / `witness_hash` is, never both (the variants
-    /// are disjoint), so no arm is double-counted and the witness can never be silently folded into
-    /// the active-baseline projection. [`Self::snapshot`] is the owned-projection sibling of
-    /// `snapshot_hash`; the algebra holds no owned witness, so the owned lattice covers Snapshot
-    /// only.
-    const fn witness_hash(&self) -> Option<u128> {
-        match self {
-            Self::Witness(h) => Some(*h),
-            Self::Unset | Self::Snapshot(_) => None,
-        }
+        };
+        *self = Self::Snapshot(rebased);
     }
 }
 
-/// The anchor's on-disk classification and its settled reference, as one sum.
+/// The anchor's kind and its view, as one sum.
 ///
 /// The discriminant *is* the anchor kind: there is no separately stored `kind` to disagree with the
-/// snapshot variant. `current = Dir ⇒ kind = Dir`, `current = File ⇒ kind = File`, and `unclassified
-/// ⇒ no snapshot` are structural — an ill-shaped pair cannot be constructed, so the engine's typed
-/// probe-dispatch chain is the *only* place kind agreement is decided, and a clear / install sequence
-/// cannot leave the pair half-written.
+/// view's variant, and an unclassified anchor holds no view. So the engine's typed probe-dispatch
+/// chain is the *only* place kind agreement is decided, and a clear / install sequence cannot leave
+/// the pair half-written.
 ///
 /// **`Dir.current` is dual-purpose.** Besides the drift-comparison snapshot, its entries *are* the
 /// covered-descendant watch-claim membership set: [`Profile::take_current`] hands the live `Dir`
@@ -1073,17 +990,13 @@ impl<S: AnchorPayload> SettledState<S> {
 /// of that membership.
 #[derive(Debug)]
 enum AnchorClassification {
-    /// Kind not yet known, or cleared at anchor loss. No snapshot is representable here. `witness`
-    /// carries the pre-loss anchor-rooted hash across the loss window (set when the cleared anchor
-    /// had a settled reference; `None` for a fresh, never-classified Profile).
-    Unclassified { witness: Option<u128> },
+    /// Kind not yet known, or cleared at anchor loss.
+    Unclassified,
     File {
         current: Option<crate::snapshot::tree::LeafEntry>,
-        settled: SettledState<crate::snapshot::tree::LeafEntry>,
     },
     Dir {
         current: Option<Arc<crate::snapshot::tree::DirSnapshot>>,
-        settled: SettledState<Arc<crate::snapshot::tree::DirSnapshot>>,
     },
 }
 
@@ -1160,7 +1073,7 @@ struct TreeContributions {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum AbsorbMode {
     /// Retire on the first *folded fire*. The window clears the moment a would-have-fired burst
-    /// folds. A non-firing fold (a Cold-Seed `SilentPin`, which proves nothing) does **not** consume
+    /// folds. A burst whose view equals its baseline would have run nothing, and does **not** consume
     /// it — the window survives for the first burst that would genuinely have fired.
     ConsumeOnFirst,
     /// Persist until `expiry`, folding every fireable burst in between. Untouched by burst completion
@@ -1196,16 +1109,15 @@ pub struct AbsorbWindow {
 /// Every concern is module-private, exposing a typed accessor / transition API — the cross-crate
 /// write surface is `Profile`'s `pub fn`s, never a field assignment. The substructures that own a
 /// cross-field invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification`
-/// (snapshot-shape ⊕ baseline/witness exclusion), `TreeContributions` (deferred Tree releases —
-/// drift = refcount leak). The burst state machine needs no such wrapper: it is the plain
-/// module-private [`ProfileState`] field `state`, read via [`Self::state`] and transitioned via
-/// [`Self::transition_state`] / the typed-move accessors — its variants (`Idle | Pending | Active`)
-/// and their payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of
-/// every burst invariant. What releases a `Draining` burst is a *fresh query*
-/// ([`crate::ProfileState::in_active_standard_burst`] over the live tree), not a cached counter.
-/// (Effect fire history is per-Sub — [`crate::Sub::has_fired`] — not a Profile substructure; *fold*
-/// history is the mirror image — per-Profile, since folding is per-Profile — and lives here as
-/// `Self::absorb` / its count.)
+/// (the kind ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The
+/// burst state machine needs no such wrapper: it is the plain module-private [`ProfileState`] field
+/// `state`, read via [`Self::state`] and transitioned via [`Self::transition_state`] / the typed-move
+/// accessors — its variants (`Idle | Pending | Active`) and their payloads (`DescentState`, the
+/// `ActiveBurst` split) are themselves the single source of every burst invariant. What releases a
+/// `Draining` burst is a *fresh query* ([`crate::ProfileState::in_active_standard_burst`] over the
+/// live tree), not a cached counter. A Sub's runs are counted on the Sub ([`crate::FireHistory`]);
+/// what a burst decides for every Sub of the Profile — a fold, a conclusion that owed no run — is
+/// counted here.
 #[derive(Debug)]
 pub struct Profile {
     /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
@@ -1223,16 +1135,14 @@ pub struct Profile {
     /// / [`Self::has_per_file_fds`]; never independently writable (sole constructor
     /// [`ProfileConfig::new`]).
     cfg: ProfileConfig,
-    /// The anchor's classification and settled reference as one sum (kind ⊕ live snapshot ⊕ settled
-    /// baseline ⊕ survival witness). The discriminant *is* the kind; "no snapshot while unclassified"
-    /// and "no baseline while a survival witness is held" hold by construction. Reads: [`Self::kind`]
-    /// / [`Self::current`] / [`Self::baseline`] / [`Self::current_dir`] / [`Self::baseline_dir`] /
-    /// [`Self::settled_hash`] / [`Self::current_is_some`]. Writes: [`Self::install_dir_current`] /
-    /// [`Self::install_file_current`] / [`Self::rebase_baseline`] / [`Self::take_current`] /
-    /// [`Self::clear_anchor_classification`] / [`Self::materialize_anchor`]. `Resource.kind` is a
-    /// separate Tree-side parallel cache the engine never consults for the anchor's own kind in any
-    /// post-attach path.
+    /// The anchor's kind and its view as one sum; the discriminant *is* the kind, and "no view while
+    /// unclassified" holds by construction. `Resource.kind` is a separate Tree-side parallel cache
+    /// the engine never consults for the anchor's own kind in any post-attach path.
     anchor: AnchorClassification,
+    /// What the view is measured against; it outlives the anchor's loss, which takes the view.
+    /// Written by the installs (a first view pins it), [`Self::appeared`] and
+    /// [`Self::rebase_baseline`].
+    baseline: Baseline,
     /// Burst state machine. Module-private; the variant payloads carry every burst invariant by
     /// construction (the [`ActiveBurst`] split type-bans cross-phase field leaks), so no wrapper or
     /// sidecar counter is needed. Read via [`Self::state`], transitioned via
@@ -1259,6 +1169,10 @@ pub struct Profile {
     /// reset when a config-hash change rebuilds the Profile). Bumped by [`Self::note_absorb_fold`];
     /// read via [`Self::absorb_count`] and projected per-Sub at the `show` boundary.
     absorb_count: u64,
+    /// Count of bursts something asked for quiet that concluded on the baseline, owing no run —
+    /// `absorb_count`'s twin, the decision being the Profile's as a fold is. Bumped by
+    /// [`Self::note_suppressed`]; read via [`Self::suppressed_count`].
+    suppressed_count: u64,
     /// What owes a fresh read before the next fire — what a verdict terminal that read nothing
     /// (`Abandon`, a ceiling-forced transient probe failure) parked of its burst, surviving the burst
     /// that was told it. Without the park, the terminal's evidence dies with the burst and the region
@@ -1280,9 +1194,8 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Construct a fresh Profile: state `Idle` (no burst-finish directive yet), no baseline/current,
-    /// no watch-root parent. (Effect fire history is per-Sub — [`crate::Sub::has_fired`] — not a
-    /// Profile concern.)
+    /// Construct a fresh Profile: state `Idle` (no burst-finish directive yet), no view, a baseline
+    /// never set, no watch-root parent.
     ///
     /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events, hash}`) is the Profile
     /// partition key's config half, taken by value: it arrives already sealed over its canonical
@@ -1303,25 +1216,22 @@ impl Profile {
         resource: ResourceId, identity: ProfileIdentity, kind: Option<ResourceKind>,
     ) -> Self {
         let anchor = match kind {
-            None => AnchorClassification::Unclassified { witness: None },
-            Some(ResourceKind::Dir) => {
-                AnchorClassification::Dir { current: None, settled: SettledState::Unset }
-            }
-            Some(ResourceKind::File) => {
-                AnchorClassification::File { current: None, settled: SettledState::Unset }
-            }
+            None => AnchorClassification::Unclassified,
+            Some(ResourceKind::Dir) => AnchorClassification::Dir { current: None },
+            Some(ResourceKind::File) => AnchorClassification::File { current: None },
             Some(ResourceKind::Unknown) => {
                 debug_assert!(
                     false,
                     "Profile::new: Resource::kind() yields Unknown→None, never Some(Unknown)",
                 );
-                AnchorClassification::Unclassified { witness: None }
+                AnchorClassification::Unclassified
             }
         };
         Self {
             resource,
             cfg: ProfileConfig::new(identity),
             anchor,
+            baseline: Baseline::Unset,
             state: ProfileState::Idle,
             contributions: TreeContributions {
                 anchor_claim: AnchorClaim::None,
@@ -1329,83 +1239,53 @@ impl Profile {
             },
             absorb: None,
             absorb_count: 0,
+            suppressed_count: 0,
             standing_obligation: Owed::default(),
         }
     }
 
-    /// Graft a Dir-shaped `current` into the anchor classification. Sole legitimate writer of the
-    /// Dir `current` slot.
+    /// Install `snapshot` as the Dir view, classifying an unclassified anchor — the sole writer of
+    /// a Dir `current`. A first view, over a baseline never set, is the baseline too: what the watch
+    /// attached over is never run on.
     ///
-    /// - From `Unclassified`: classify as `Dir`, carrying any survival witness forward into `settled`
-    ///   (recovery: `Witness(h)`; fresh: `Unset`). The witness must survive classification so the
-    ///   post-recovery drift verdict still has a reference.
-    /// - From `Dir`: overwrite `current`, leaving `settled` untouched (a re-graft within the same
-    ///   materialised epoch — fresh or mid-recovery).
-    /// - From `File`: a `File`-kinded Profile receiving a `Dir` graft is a dispatcher routing breach.
-    ///   The certifier's inline kind guard catches this and routes through `finalize_anchor_lost`
-    ///   (which clears to `Unclassified`) *before* any graft, so this arm is defensively dead;
-    ///   `debug_assert!` flags a future boundary bypass and release builds re-classify rather than
-    ///   construct an illegal pair.
+    /// A `File`-kinded Profile receiving a Dir view is a dispatcher routing breach: the certifier's
+    /// kind guard routes it through `finalize_anchor_lost` (which clears to `Unclassified`) before
+    /// any commit, so the case is dead; `debug_assert!` flags a future bypass, and release builds
+    /// re-classify rather than construct an illegal pair.
     pub fn install_dir_current(&mut self, snapshot: Arc<crate::snapshot::tree::DirSnapshot>) {
-        match &mut self.anchor {
-            AnchorClassification::Dir { current, .. } => {
-                *current = Some(snapshot);
-            }
-            AnchorClassification::Unclassified { witness } => {
-                let settled = witness.map_or(SettledState::Unset, SettledState::Witness);
-                self.anchor = AnchorClassification::Dir { current: Some(snapshot), settled };
-            }
-            AnchorClassification::File { .. } => {
-                debug_assert!(
-                    false,
-                    "install_dir_current: kind mismatch (File-kinded Profile \
-                     received a Dir graft — dispatcher boundary bypassed)",
-                );
-                self.anchor = AnchorClassification::Dir {
-                    current: Some(snapshot),
-                    settled: SettledState::Unset,
-                };
-            }
+        debug_assert!(
+            !matches!(self.anchor, AnchorClassification::File { .. }),
+            "install_dir_current: kind mismatch (File-kinded Profile received a Dir view — \
+             dispatcher boundary bypassed)",
+        );
+        if matches!(self.baseline, Baseline::Unset) {
+            self.baseline = Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&snapshot)));
         }
+        self.anchor = AnchorClassification::Dir { current: Some(snapshot) };
     }
 
-    /// Graft a File-shaped `current` into the anchor classification. Symmetric with
-    /// [`Self::install_dir_current`]: carries the survival witness forward from `Unclassified`,
-    /// overwrites `current` from `File` leaving `settled` untouched, and treats a `Dir`-kinded
-    /// Profile as the defensively-dead dispatcher breach.
+    /// Install `leaf` as the File view — the file twin of [`Self::install_dir_current`], a first
+    /// view pinning as the baseline, a `Dir`-kinded Profile the dead dispatcher breach.
     pub fn install_file_current(&mut self, leaf: crate::snapshot::tree::LeafEntry) {
-        match &mut self.anchor {
-            AnchorClassification::File { current, .. } => {
-                *current = Some(leaf);
-            }
-            AnchorClassification::Unclassified { witness } => {
-                let settled = witness.map_or(SettledState::Unset, SettledState::Witness);
-                self.anchor = AnchorClassification::File { current: Some(leaf), settled };
-            }
-            AnchorClassification::Dir { .. } => {
-                debug_assert!(
-                    false,
-                    "install_file_current: kind mismatch (Dir-kinded Profile \
-                     received a File graft — dispatcher boundary bypassed)",
-                );
-                self.anchor = AnchorClassification::File {
-                    current: Some(leaf),
-                    settled: SettledState::Unset,
-                };
-            }
+        debug_assert!(
+            !matches!(self.anchor, AnchorClassification::Dir { .. }),
+            "install_file_current: kind mismatch (Dir-kinded Profile received a File view — \
+             dispatcher boundary bypassed)",
+        );
+        if matches!(self.baseline, Baseline::Unset) {
+            self.baseline = Baseline::Snapshot(TreeSnapshot::File(leaf.clone()));
         }
+        self.anchor = AnchorClassification::File { current: Some(leaf) };
     }
 
-    /// Move the baseline to the live `current` view, but for what the live burst keeps of it: a
-    /// post-fire burst keeps what its run failed ([`PostFireBurst::failed`]), each such path keeping
-    /// the state the baseline holds there, and a run that failed whole leaves the baseline as it
-    /// is; at any other moment — a pin — nothing is kept. `base` is the anchor's path, which those
-    /// paths are read under. Where nothing is kept a survival witness is *consumed*: the `Witness →
-    /// Snapshot` move is the structural end of the loss→recovery window.
+    /// Move the baseline to the view, but for what the live burst keeps of it: a post-fire burst
+    /// keeps what its run failed ([`PostFireBurst::failed`]), each such path keeping the state the
+    /// baseline holds there, and a run that failed whole leaves the baseline as it is; at any other
+    /// moment — a pin — nothing is kept. `base` is the anchor's path, which those paths are read
+    /// under.
     ///
-    /// The anchor holds a view wherever it is called, and it is never called on a looping arm: a
-    /// survival witness must outlive an unbounded re-batch or rebase loop and be consumed only where
-    /// a burst concludes.
+    /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
+    /// anchor's return keeps what it is measured against until a burst concludes.
     pub fn rebase_baseline(&mut self, base: &Path) {
         let nothing = Owed::default();
         let kept = match &self.state {
@@ -1415,45 +1295,35 @@ impl Profile {
             | ProfileState::Parked
             | ProfileState::Pending(_) => &nothing,
         };
-        match &mut self.anchor {
-            AnchorClassification::Dir { current: Some(view), settled } => {
-                settled.rebase(view, kept, base);
-            }
-            AnchorClassification::File { current: Some(view), settled } => {
-                settled.rebase(view, kept, base);
-            }
-            AnchorClassification::Dir { current: None, .. }
-            | AnchorClassification::File { current: None, .. }
-            | AnchorClassification::Unclassified { .. } => {
-                debug_assert!(false, "rebase_baseline: no current view to move the baseline to");
-            }
+        let Some(view) = self.current() else {
+            debug_assert!(false, "rebase_baseline: no view to move the baseline to");
+            return;
+        };
+        self.baseline.rebase(view, kept, base);
+    }
+
+    /// The anchor was seen to appear: a baseline never set is absence, so all the anchor holds is
+    /// new. Any other stands: an anchor that returns is measured against what it left.
+    pub fn appeared(&mut self) {
+        if matches!(self.baseline, Baseline::Unset) {
+            self.baseline = Baseline::Absent;
         }
     }
 
-    /// Clear the anchor classification at anchor loss, capturing the survival witness in one move:
-    /// `File`/`Dir` ⇒ `Unclassified { witness: settled.to_hash() }`. The witness is the settled
-    /// reference's hash (`Snapshot` digests; `Witness` passes through; `Unset` ⇒ `None`), so a
-    /// post-recovery Seed-Ok can still detect drift after the baseline snapshot is gone. Idempotent
-    /// against an already-`Unclassified` anchor: the prior witness is preserved, never overwritten
-    /// with `None`. Inverse of [`Self::materialize_anchor`].
+    /// Clear the anchor's classification at its loss: the kind and the view go, and the baseline
+    /// stands, for the return to be measured against. Idempotent. Inverse of
+    /// [`Self::materialize_anchor`].
     pub fn clear_anchor_classification(&mut self) {
-        let witness = match &self.anchor {
-            AnchorClassification::Unclassified { witness } => *witness,
-            AnchorClassification::File { settled, .. } => settled.to_hash(),
-            AnchorClassification::Dir { settled, .. } => settled.to_hash(),
-        };
-        self.anchor = AnchorClassification::Unclassified { witness };
+        self.anchor = AnchorClassification::Unclassified;
     }
 
     /// Atomically install a descent-materialised anchor: transition `Pending → Idle` and classify
-    /// the anchor with the discovered `kind`, **carrying the survival witness forward**
-    /// (`Unclassified { witness } ⇒ File/Dir { current: None, settled: Witness(h) | Unset }`).
-    /// Reached only through [`ProfileMap::materialize_anchor`] (which reconciles the carrier count
-    /// across the `Pending → Idle` edge). The anchor claim is not written here: the engine installs
-    /// it together with its Tree contribution, in the same step, before it launches the Seed burst
-    /// — the `Idle` written here is a structural intermediate, never observed. Both writes run under
-    /// one `&mut self` so no reader sees a partial one. Inverse of
-    /// [`Self::clear_anchor_classification`].
+    /// the anchor with the discovered `kind`, holding no view yet; the baseline stands. Reached only
+    /// through [`ProfileMap::materialize_anchor`] (which reconciles the carrier count across the
+    /// `Pending → Idle` edge). The anchor claim is not written here: the engine installs it together
+    /// with its Tree contribution, in the same step, before it launches the Seed burst — the `Idle`
+    /// written here is a structural intermediate, never observed. Both writes run under one `&mut
+    /// self` so no reader sees a partial one. Inverse of [`Self::clear_anchor_classification`].
     ///
     /// Debug-asserts the fresh-materialisation preconditions (`state == Pending`, no claim, anchor
     /// `Unclassified`); release builds compile the asserts out and still classify atomically.
@@ -1468,29 +1338,19 @@ impl Profile {
             "materialize_anchor: anchor_claim must be None",
         );
         debug_assert!(
-            matches!(self.anchor, AnchorClassification::Unclassified { .. }),
+            matches!(self.anchor, AnchorClassification::Unclassified),
             "materialize_anchor: anchor must be Unclassified (already classified)",
         );
-        let witness = match &self.anchor {
-            AnchorClassification::Unclassified { witness } => *witness,
-            AnchorClassification::File { .. } | AnchorClassification::Dir { .. } => None,
-        };
         self.state = ProfileState::Idle;
         self.anchor = match kind {
-            ResourceKind::Dir => AnchorClassification::Dir {
-                current: None,
-                settled: witness.map_or(SettledState::Unset, SettledState::Witness),
-            },
-            ResourceKind::File => AnchorClassification::File {
-                current: None,
-                settled: witness.map_or(SettledState::Unset, SettledState::Witness),
-            },
+            ResourceKind::Dir => AnchorClassification::Dir { current: None },
+            ResourceKind::File => AnchorClassification::File { current: None },
             ResourceKind::Unknown => {
                 debug_assert!(
                     false,
                     "materialize_anchor: kind Unknown (descent feeds a real dirent kind)",
                 );
-                AnchorClassification::Unclassified { witness }
+                AnchorClassification::Unclassified
             }
         };
         self.debug_assert_anchor_coherent();
@@ -1499,12 +1359,11 @@ impl Profile {
     /// Debug-time coherence tripwire for the multi-field classification coordinators (this
     /// `materialize_anchor` and the engine's `discard_anchor_state`).
     ///
-    /// The snapshot-shape (`kind ⇔ current` variant) and baseline/witness-exclusion invariants are
-    /// *structural* — no representable `AnchorClassification` violates them, so there is nothing to
-    /// check there. What remains is the cross-axis invariants the type system does not cover,
-    /// asserted here so a future coordinator that leaves a `Pending` / `Parked` Profile classified
-    /// (or holding the anchor claim) trips at the write site rather than latently at the next
-    /// dispatch / reap:
+    /// The snapshot-shape invariant (`kind ⇔ current` variant) is *structural* — no representable
+    /// `AnchorClassification` violates it, so there is nothing to check there. What remains is the
+    /// cross-axis invariants the type system does not cover, asserted here so a future coordinator
+    /// that leaves a `Pending` / `Parked` Profile classified (or holding the anchor claim) trips at
+    /// the write site rather than latently at the next dispatch / reap:
     /// - `Pending ⇒ Unclassified` — during descent the anchor is not probed; the descent prefix,
     ///   not the anchor, carries the watch.
     /// - `Pending ⇒ ¬AnchorClaim::Held` — the descent prefix carries the STRUCTURE watch; the anchor
@@ -1515,7 +1374,7 @@ impl Profile {
     pub fn debug_assert_anchor_coherent(&self) {
         if matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked) {
             debug_assert!(
-                matches!(self.anchor, AnchorClassification::Unclassified { .. }),
+                matches!(self.anchor, AnchorClassification::Unclassified),
                 "anchor coherence: a {:?} Profile must be Unclassified",
                 self.state.discriminant(),
             );
@@ -1605,7 +1464,7 @@ impl Profile {
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — the `&self` mirror
     /// of [`Self::pre_fire_burst_mut`]. A read of the state's structural shape, never a transition;
     /// the engine's pre-fire dispatch reads (the [`PreFirePhase::Verifying`] target, the window a
-    /// Seed's first fire reads) route through this instead of re-matching `state()` inline.
+    /// conclusion counts by) route through this instead of re-matching `state()` inline.
     #[must_use]
     pub const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.state {
@@ -1662,7 +1521,7 @@ impl Profile {
     #[must_use]
     pub const fn kind(&self) -> Option<ResourceKind> {
         match &self.anchor {
-            AnchorClassification::Unclassified { .. } => None,
+            AnchorClassification::Unclassified => None,
             AnchorClassification::File { .. } => Some(ResourceKind::File),
             AnchorClassification::Dir { .. } => Some(ResourceKind::Dir),
         }
@@ -1741,147 +1600,107 @@ impl Profile {
         &self.cfg.exclude_strings
     }
 
-    /// The settled baseline as an owned [`TreeSnapshot`] — `Some` only in active mode (a settled
-    /// `Snapshot`). The sum stores the inner payload, not a `TreeSnapshot`, so this mints the wrapper
-    /// (Arc bump for Dir, copy for File). `Unclassified`, a not-yet-settled anchor, and the
-    /// loss-window witness all yield `None`. Hash-only readers should prefer [`Self::baseline_hash`]
-    /// (no re-wrap).
+    /// The baseline ([`Baseline`]).
     #[must_use]
-    pub fn baseline(&self) -> Option<TreeSnapshot> {
-        match &self.anchor {
-            AnchorClassification::Unclassified { .. } => None,
-            AnchorClassification::File { settled, .. } => settled.snapshot(),
-            AnchorClassification::Dir { settled, .. } => settled.snapshot(),
+    pub const fn baseline(&self) -> &Baseline {
+        &self.baseline
+    }
+
+    /// Borrow the baseline's listing where it is a directory's — discovery's prior, symmetric with
+    /// [`Self::current_dir`].
+    #[must_use]
+    pub const fn baseline_dir(&self) -> Option<&Arc<crate::snapshot::tree::DirSnapshot>> {
+        match &self.baseline {
+            Baseline::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
+            Baseline::Snapshot(TreeSnapshot::File(_)) | Baseline::Absent | Baseline::Unset => None,
         }
     }
 
-    /// The live `current` snapshot as an owned [`TreeSnapshot`]. Minted on demand (Arc bump for Dir,
-    /// copy for File) — the sum cannot lend a `&TreeSnapshot` it does not store in that shape. Hot
-    /// Dir readers that only need the inner `Arc` should prefer [`Self::current_dir`] (no re-wrap);
-    /// presence-only readers [`Self::current_is_some`]; hash-only readers [`Self::current_hash`].
+    /// Whether the view differs from the baseline: from absence always, from a tree by hash. A view
+    /// implies a baseline, a first view pinning it; with no view nothing differs.
+    #[must_use]
+    pub fn differs(&self) -> bool {
+        match &self.baseline {
+            Baseline::Absent => self.current_is_some(),
+            Baseline::Snapshot(tree) => self.current_hash().is_some_and(|view| view != tree.hash()),
+            Baseline::Unset => false,
+        }
+    }
+
+    /// The view's diff against the baseline: against a tree, [`crate::diff_tree`]'s; against absence,
+    /// every entry the view holds, created. A Profile with no view has nothing to diff.
+    #[must_use]
+    pub fn net_diff(&self) -> Diff {
+        let Some(view) = self.current() else {
+            return Diff::default();
+        };
+        match (&self.baseline, &view) {
+            (Baseline::Snapshot(tree), view) => crate::snapshot::tree::diff_tree(tree, view),
+            (Baseline::Absent | Baseline::Unset, TreeSnapshot::Dir(listing)) => {
+                Diff::all_created(listing)
+            }
+            (Baseline::Absent | Baseline::Unset, TreeSnapshot::File(leaf)) => {
+                crate::snapshot::tree::diff_leaf(None, leaf)
+            }
+        }
+    }
+
+    /// The live view as an owned [`TreeSnapshot`]. Minted on demand (Arc bump for Dir, copy for File)
+    /// — the sum cannot lend a `&TreeSnapshot` it does not store in that shape. Hot Dir readers that
+    /// only need the inner `Arc` should prefer [`Self::current_dir`] (no re-wrap); presence-only
+    /// readers [`Self::current_is_some`]; hash-only readers [`Self::current_hash`].
     #[must_use]
     pub fn current(&self) -> Option<TreeSnapshot> {
         match &self.anchor {
-            AnchorClassification::Unclassified { .. } => None,
-            AnchorClassification::File { current, .. } => {
-                current.as_ref().map(AnchorPayload::rewrap)
-            }
-            AnchorClassification::Dir { current, .. } => {
-                current.as_ref().map(AnchorPayload::rewrap)
-            }
+            AnchorClassification::Unclassified => None,
+            AnchorClassification::File { current } => current.clone().map(TreeSnapshot::File),
+            AnchorClassification::Dir { current } => current.clone().map(TreeSnapshot::Dir),
         }
     }
 
-    /// Borrow the live Dir `current` snapshot's `Arc` directly — the reconcile / probe hot path that
-    /// wants `Arc::clone`, not an owned `TreeSnapshot` re-wrap. `None` for File-kinded, Unclassified,
-    /// or current-absent anchors.
+    /// Borrow the live Dir view's `Arc` directly — the reconcile / probe hot path that wants
+    /// `Arc::clone`, not an owned `TreeSnapshot` re-wrap. `None` for File-kinded, Unclassified, or
+    /// view-less anchors.
     #[must_use]
     pub const fn current_dir(&self) -> Option<&Arc<crate::snapshot::tree::DirSnapshot>> {
         match &self.anchor {
-            AnchorClassification::Dir { current: Some(arc), .. } => Some(arc),
+            AnchorClassification::Dir { current: Some(arc) } => Some(arc),
             _ => None,
         }
     }
 
-    /// Borrow the live File `current` leaf — the [`Self::current_dir`] of a file anchor. `None` for
-    /// Dir-kinded, Unclassified, or current-absent anchors.
+    /// Borrow the live File view — the [`Self::current_dir`] of a file anchor. `None` for Dir-kinded,
+    /// Unclassified, or view-less anchors.
     #[must_use]
     pub const fn current_file(&self) -> Option<&crate::snapshot::tree::LeafEntry> {
         match &self.anchor {
-            AnchorClassification::File { current: Some(leaf), .. } => Some(leaf),
+            AnchorClassification::File { current: Some(leaf) } => Some(leaf),
             _ => None,
         }
     }
 
-    /// Borrow the settled Dir baseline's `Arc` directly — symmetric with [`Self::current_dir`] for
-    /// the settled `Snapshot`. `None` unless the anchor is `Dir` in active mode.
-    #[must_use]
-    pub const fn baseline_dir(&self) -> Option<&Arc<crate::snapshot::tree::DirSnapshot>> {
-        match &self.anchor {
-            AnchorClassification::Dir { settled: SettledState::Snapshot(arc), .. } => Some(arc),
-            _ => None,
-        }
-    }
-
-    /// The settled baseline's anchor-rooted hash — `Some` only in active mode (a settled `Snapshot`).
-    /// The hash-only complement of [`Self::baseline`] (no `TreeSnapshot` re-wrap). The Snapshot-only
-    /// narrower complement of [`Self::settled_hash`], which also folds the loss-window `Witness`
-    /// and the `Unclassified { witness }` arms. `Unclassified`, a not-yet-settled anchor, and the
-    /// loss-window witness all yield `None`.
-    #[must_use]
-    pub fn baseline_hash(&self) -> Option<u128> {
-        match &self.anchor {
-            AnchorClassification::Unclassified { .. } => None,
-            AnchorClassification::File { settled, .. } => settled.snapshot_hash(),
-            AnchorClassification::Dir { settled, .. } => settled.snapshot_hash(),
-        }
-    }
-
-    /// The live `current` snapshot's anchor-rooted hash. The hash-only complement of
-    /// [`Self::current`] (no `TreeSnapshot` re-wrap; the presence-only sibling is
-    /// [`Self::current_is_some`]). `Unclassified` and a current-absent anchor both yield `None`.
+    /// The live view's anchor-rooted hash — the hash-only complement of [`Self::current`] (no
+    /// `TreeSnapshot` re-wrap). `Unclassified` and a view-less anchor both yield `None`.
     #[must_use]
     pub fn current_hash(&self) -> Option<u128> {
         match &self.anchor {
-            AnchorClassification::Unclassified { .. } => None,
-            AnchorClassification::File { current, .. } => {
-                current.as_ref().map(AnchorPayload::payload_hash)
+            AnchorClassification::Unclassified => None,
+            AnchorClassification::File { current } => {
+                current.as_ref().map(crate::snapshot::tree::LeafEntry::leaf_hash)
             }
-            AnchorClassification::Dir { current, .. } => {
-                current.as_ref().map(AnchorPayload::payload_hash)
-            }
+            AnchorClassification::Dir { current } => current.as_ref().map(|dir| dir.dir_hash()),
         }
     }
 
-    /// The settled anchor-rooted hash the post-recovery drift verdict compares `current` against —
-    /// one total function over the sum: active-mode `Snapshot` digests its payload, the loss-window
-    /// `Witness` passes its retained hash through, the `Unclassified` arm yields its carried witness,
-    /// and a not-yet-settled anchor yields `None`. The disjoint union of [`Self::baseline_hash`]
-    /// (Snapshot arm), [`Self::survival_witness`] (Witness arm), and the `Unclassified { witness }`
-    /// carried hash — each input arm contributes to exactly one summand.
-    #[must_use]
-    pub fn settled_hash(&self) -> Option<u128> {
-        match &self.anchor {
-            AnchorClassification::Unclassified { witness } => *witness,
-            AnchorClassification::File { settled, .. } => settled.to_hash(),
-            AnchorClassification::Dir { settled, .. } => settled.to_hash(),
-        }
-    }
-
-    /// The loss-window survival witness: `Some(h)` iff the settled reference is *currently* a
-    /// not-yet-consumed `Witness` (the pre-loss anchor-rooted hash retained across an anchor-loss
-    /// window), not an active baseline `Snapshot` and not `Unset`.
-    ///
-    /// **Deliberately narrower than [`Self::settled_hash`]; the two must not be unified.**
-    /// `settled_hash` is the *total* drift oracle — "what hash does the post-recovery verdict diff
-    /// `current` against" — and so folds `Snapshot`, `Witness`, and the pre-classification
-    /// `Unclassified { witness }` into one value. This accessor answers the strictly narrower
-    /// question "is the anchor *right now* sitting on a live loss→recovery witness", true solely
-    /// between the witness lift ([`Self::materialize_anchor`] / the `install_*_current` `Unclassified
-    /// { witness } ⇒ classified { Witness }` arms) and its consumption ([`Self::rebase_baseline`],
-    /// `Witness ⇒ Snapshot`). `settled_hash`'s `Snapshot` arm (an active baseline is not a survival
-    /// witness) and its `Unclassified` arm (recovery has not completed) would each mis-answer it.
-    ///
-    /// `Unclassified ⇒ None` is correct on both counts above and, at the sole consumer — a Seed-Ok
-    /// past its commit, which has classified the anchor — unreachable.
-    #[must_use]
-    pub const fn survival_witness(&self) -> Option<u128> {
-        match &self.anchor {
-            AnchorClassification::Unclassified { .. } => None,
-            AnchorClassification::File { settled, .. } => settled.witness_hash(),
-            AnchorClassification::Dir { settled, .. } => settled.witness_hash(),
-        }
-    }
-
-    /// Whether a live `current` snapshot is present, without minting (or `Arc`-bumping) one. The
-    /// zero-cost presence check for readers that branch on "has the anchor been grafted yet?" rather
-    /// than consuming the snapshot.
+    /// Whether a live view is present, without minting (or `Arc`-bumping) one. The zero-cost presence
+    /// check for readers that branch on "has the anchor been read yet?" rather than consuming the
+    /// snapshot.
     #[must_use]
     pub const fn current_is_some(&self) -> bool {
         matches!(
             &self.anchor,
-            AnchorClassification::File { current: Some(_), .. }
-                | AnchorClassification::Dir { current: Some(_), .. }
+            AnchorClassification::File { current: Some(_) }
+                | AnchorClassification::Dir { current: Some(_) }
         )
     }
 
@@ -1906,26 +1725,6 @@ impl Profile {
     #[must_use]
     pub const fn is_nonsteady(&self) -> bool {
         matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked)
-    }
-
-    /// Whether a settled baseline `Snapshot` is present, without minting (or `Arc`-bumping) one —
-    /// the zero-cost presence complement of [`Self::baseline`], exactly as [`Self::current_is_some`]
-    /// is of [`Self::current`]. [`Self::baseline`] yields `Some` only for a settled `Snapshot`, so
-    /// this matches that arm directly.
-    ///
-    /// A loss-window `Witness` and a not-yet-settled anchor both yield `false`: neither is a
-    /// *trustworthy settled baseline*. This is the load-bearing distinction for the burst-fork
-    /// question "do I have a settled baseline to debounce against, or must I re-Seed?" —
-    /// `current_is_some` answered it only because a settled baseline and a live `current` were once
-    /// installed atomically; once they decouple (a Seed grafting `current` while deferring the pin)
-    /// the fork must read presence of the *baseline*, not of `current`.
-    #[must_use]
-    pub const fn baseline_is_some(&self) -> bool {
-        matches!(
-            &self.anchor,
-            AnchorClassification::File { settled: SettledState::Snapshot(_), .. }
-                | AnchorClassification::Dir { settled: SettledState::Snapshot(_), .. }
-        )
     }
 
     /// Mutable descent payload — thin delegator to [`ProfileState::descent_state_mut`].
@@ -1978,9 +1777,8 @@ impl Profile {
     /// (`start_standard_burst`, `start_seed_burst`, the fire-tail residual restart), whose burst
     /// owes it. Draining into a Seed is a semantic feature, not defensive padding: what was parked
     /// is the witnessed-activity testimony that opens a post-loss recovery Seed's window at its
-    /// birth, so it owes a proof and, never fired, a first fire (`owes_proof_from`,
-    /// `seed_owes_first_fire`) — a genuinely cold attach has nothing parked by construction (fresh
-    /// Profile), so restart-safe silence is preserved.
+    /// birth, so it proves quiet before it concludes — a genuinely cold attach has nothing parked
+    /// by construction (fresh Profile).
     #[must_use]
     pub fn take_standing_obligation(&mut self) -> Owed {
         std::mem::take(&mut self.standing_obligation)
@@ -2053,18 +1851,34 @@ impl Profile {
         self.absorb_count
     }
 
-    /// Take the live `current` snapshot, leaving the arm's `current` `None` and `settled` untouched
-    /// — the covered-descendant claim-release primitive. The returned `Dir` snapshot's entries *are*
-    /// the descendant membership set the caller (`Engine::release_descendant_claim`) walks via
-    /// wholesale deletion. Idempotent (a second call finds `None`); `File` has no descendants and
-    /// `Unclassified` has no snapshot, both short-circuit to `None`. Not subsumed by
-    /// [`Self::clear_anchor_classification`]: it runs first and is also called standalone from the
-    /// `dispatch_*_vanished/failed` + `reap_profile` sites.
+    /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
+    /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin,
+    /// a reseed over an unchanged tree and a join asked nothing, and count nothing.
+    pub fn note_suppressed(&mut self) {
+        if self.pre_fire_burst().is_some_and(|pre| pre.opened.is_some()) {
+            self.suppressed_count = self.suppressed_count.saturating_add(1);
+        }
+    }
+
+    /// Count of bursts that something asked for quiet and that owed no run — projected per-Sub at
+    /// the `list` and `show` boundaries, as [`Self::absorb_count`] is.
+    #[must_use]
+    pub const fn suppressed_count(&self) -> u64 {
+        self.suppressed_count
+    }
+
+    /// Take the live `current` snapshot, leaving the arm's `current` `None` and the baseline
+    /// untouched — the covered-descendant claim-release primitive. The returned `Dir` snapshot's
+    /// entries *are* the descendant membership set the caller (`Engine::release_descendant_claim`)
+    /// walks via wholesale deletion. Idempotent (a second call finds `None`); `File` has no
+    /// descendants and `Unclassified` has no snapshot, both short-circuit to `None`. Not subsumed
+    /// by [`Self::clear_anchor_classification`]: it runs first and is also called standalone from
+    /// the `dispatch_*_vanished/failed` + `reap_profile` sites.
     pub fn take_current(&mut self) -> Option<TreeSnapshot> {
         match &mut self.anchor {
-            AnchorClassification::Dir { current, .. } => current.take().map(TreeSnapshot::Dir),
-            AnchorClassification::File { current, .. } => current.take().map(TreeSnapshot::File),
-            AnchorClassification::Unclassified { .. } => None,
+            AnchorClassification::Dir { current } => current.take().map(TreeSnapshot::Dir),
+            AnchorClassification::File { current } => current.take().map(TreeSnapshot::File),
+            AnchorClassification::Unclassified => None,
         }
     }
 }
@@ -2290,8 +2104,8 @@ impl ProfileMap {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnchorClassification, ClassSet, DescentRemaining, DescentState, DescentWitness, Profile,
-        ProfileIdentity, ProfileMap, ProfileState, ScanConfig, SettledState,
+        AnchorClassification, Baseline, ClassSet, DescentRemaining, DescentState, DescentWitness,
+        Profile, ProfileIdentity, ProfileMap, ProfileState, ScanConfig,
     };
     use crate::fs_id::FsIdentity;
     use crate::ids::{ProfileId, ResourceId};
@@ -2334,7 +2148,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(p.state(), ProfileState::Idle));
-        assert!(p.baseline().is_none());
+        assert_eq!(p.baseline(), &Baseline::Unset);
         assert!(!p.current_is_some());
         assert_eq!(p.max_settle(), MAX_SETTLE);
         // Absorb state initialises empty: no window armed, zero folds.
@@ -2570,7 +2384,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // rebase_baseline / capture_witness_at_loss
+    // the baseline: its first view, its moves, absence
     // -----------------------------------------------------------------------
 
     fn empty_dir_snapshot() -> Arc<DirSnapshot> {
@@ -2585,46 +2399,45 @@ mod tests {
         LeafEntry::synthetic(EntryKind::File, 0, UNIX_EPOCH, FsIdentity::synthetic(0, 0))
     }
 
-    #[test]
-    fn rebase_baseline_settles_current_as_baseline() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.install_dir_current(empty_dir_snapshot());
-        assert!(p.baseline().is_none(), "no baseline pre-rebase");
-        let current_hash = p.current().expect("current set").hash();
-
-        p.rebase_baseline(Path::new("/anchor"));
-
-        assert_eq!(
-            p.baseline().expect("baseline settled").hash(),
-            current_hash,
-            "baseline matches the rebased current",
-        );
+    /// A file of `size` bytes whose identity is `inode`.
+    fn file(size: u64, inode: u64) -> ChildEntry {
+        ChildEntry::Leaf(LeafEntry::synthetic(
+            EntryKind::File,
+            size,
+            UNIX_EPOCH,
+            FsIdentity::synthetic(inode, 0),
+        ))
     }
 
+    /// A listing of the directory whose identity is 1.
+    fn listing<'a>(entries: impl IntoIterator<Item = (&'a str, ChildEntry)>) -> Arc<DirSnapshot> {
+        Arc::new(DirSnapshot::new(
+            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
+            0,
+            entries.into_iter().map(|(name, entry)| (CompactString::new(name), entry)).collect(),
+        ))
+    }
+
+    /// A first view over a baseline never set is the baseline; a later one moves it only through a
+    /// rebase.
     #[test]
-    fn rebase_baseline_consumes_survival_witness() {
+    fn a_first_view_is_the_baseline() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        // Recovery shape: a classified Dir carrying a live current and a survival witness (baseline
-        // cleared at the prior loss).
-        let snap = empty_dir_snapshot();
-        p.anchor = AnchorClassification::Dir {
-            current: Some(Arc::clone(&snap)),
-            settled: SettledState::Witness(0xdead_beef),
-        };
-        assert_eq!(p.settled_hash(), Some(0xdead_beef), "witness pre-rebase");
+        let first = listing([("a", file(1, 10))]);
+        p.install_dir_current(Arc::clone(&first));
+        assert_eq!(p.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&first))));
+        assert!(!p.differs());
+
+        let second = listing([("a", file(2, 10))]);
+        p.install_dir_current(Arc::clone(&second));
+        assert_eq!(p.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(first)), "a view stands");
+        assert!(p.differs());
 
         p.rebase_baseline(Path::new("/anchor"));
-
-        assert_eq!(
-            p.settled_hash(),
-            Some(TreeSnapshot::Dir(snap).hash()),
-            "rebase replaces the witness with the settled current hash",
-        );
-        assert!(p.baseline().is_some(), "active mode after rebase");
+        assert_eq!(p.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(second)));
+        assert!(!p.differs());
     }
 
     /// `profile` holding a post-fire burst whose run failed `failed`.
@@ -2661,7 +2474,6 @@ mod tests {
         let base = Path::new("/anchor");
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(listing(leaf(1, 10), leaf(1, 11)));
-        p.rebase_baseline(base);
         p.install_dir_current(listing(leaf(2, 10), leaf(2, 11)));
 
         run_failed(&mut p, Owed::Whole);
@@ -2692,20 +2504,45 @@ mod tests {
         let base = Path::new("/anchor");
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
         p.install_file_current(leaf(1));
-        p.rebase_baseline(base);
         p.install_file_current(leaf(2));
 
         run_failed(&mut p, Owed::Paths(path_set(&["/anchor"])));
         p.rebase_baseline(base);
-        assert_eq!(p.baseline(), Some(TreeSnapshot::File(leaf(1))), "its own path, kept");
+        let kept = Baseline::Snapshot(TreeSnapshot::File(leaf(1)));
+        assert_eq!(p.baseline(), &kept, "its own path, kept");
 
         run_failed(&mut p, Owed::Paths(path_set(&["/elsewhere"])));
         p.rebase_baseline(base);
-        assert_eq!(
-            p.baseline(),
-            Some(TreeSnapshot::File(leaf(2))),
-            "a path elsewhere keys nothing"
-        );
+        let moved = Baseline::Snapshot(TreeSnapshot::File(leaf(2)));
+        assert_eq!(p.baseline(), &moved, "a path elsewhere keys nothing");
+    }
+
+    /// An anchor seen to appear is measured against absence: every entry its view holds is created,
+    /// and a run that failed for a file keeps that file out; the anchor itself kept leaves absence.
+    /// A baseline that is a tree stands through an appearance.
+    #[test]
+    fn an_appearance_is_measured_against_absence() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let base = Path::new("/anchor");
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.appeared();
+        assert_eq!(p.baseline(), &Baseline::Absent);
+        p.install_dir_current(listing([("a", file(1, 10)), ("b", file(1, 11))]));
+        assert_eq!(p.baseline(), &Baseline::Absent, "a view over absence is no first read");
+        assert!(p.differs());
+        let created: Vec<_> = p.net_diff().created.iter().map(|e| e.segment.clone()).collect();
+        assert_eq!(created, ["a", "b"]);
+
+        run_failed(&mut p, Owed::Paths(path_set(&["/anchor"])));
+        p.rebase_baseline(base);
+        assert_eq!(p.baseline(), &Baseline::Absent, "the anchor kept over absence");
+        run_failed(&mut p, Owed::Paths(path_set(&["/anchor/a"])));
+        p.rebase_baseline(base);
+        assert_eq!(p.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
+
+        p.appeared();
+        assert!(matches!(p.baseline(), Baseline::Snapshot(_)), "a tree stands");
     }
 
     // -----------------------------------------------------------------------
@@ -2742,46 +2579,6 @@ mod tests {
         assert_eq!(p.kind(), Some(crate::resource::ResourceKind::File));
         assert!(matches!(p.current(), Some(TreeSnapshot::File(_))));
         assert!(p.current_dir().is_none(), "File has no Dir borrow");
-    }
-
-    /// Re-grafting a Dir current on a Dir-classified Profile keeps the discriminant and leaves
-    /// `settled` untouched (a within-epoch re-graft, fresh or mid-recovery).
-    #[test]
-    fn install_dir_current_reinstall_preserves_settled() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.install_dir_current(empty_dir_snapshot());
-        p.rebase_baseline(Path::new("/anchor"));
-        let settled = p.settled_hash();
-
-        // Second graft with a fresh (equal-content) snapshot.
-        p.install_dir_current(empty_dir_snapshot());
-
-        assert_eq!(p.kind(), Some(crate::resource::ResourceKind::Dir));
-        assert_eq!(p.settled_hash(), settled, "re-graft leaves the settled baseline untouched");
-    }
-
-    /// Grafting onto an `Unclassified` anchor that carries a survival witness (the post-loss recovery
-    /// shape) classifies it *and* carries the witness forward into `settled`, so the post-recovery
-    /// drift verdict still has a reference.
-    #[test]
-    fn install_dir_current_carries_witness_from_unclassified() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.anchor = AnchorClassification::Unclassified { witness: Some(0x00c0_ffee) };
-
-        p.install_dir_current(empty_dir_snapshot());
-
-        assert_eq!(p.kind(), Some(crate::resource::ResourceKind::Dir));
-        assert!(p.current_is_some());
-        assert_eq!(
-            p.settled_hash(),
-            Some(0x00c0_ffee),
-            "witness carried forward as Witness(settled)",
-        );
-        assert!(p.baseline().is_none(), "a carried witness is not an active baseline");
     }
 
     /// Cross-arm misuse: grafting a `Dir` onto a `File`-classified Profile panics in debug builds.
@@ -3424,6 +3221,23 @@ mod tests {
         assert!(unarmed.absorb_window().is_none());
     }
 
+    /// A conclusion that owed no run counts where something asked its burst for quiet, and nowhere
+    /// else: a cold read's pin asked nothing.
+    #[test]
+    fn note_suppressed_counts_only_a_burst_asked_for_quiet() {
+        let mut tree = Tree::new();
+        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.transition_state(active_prefire());
+        p.note_suppressed();
+        assert_eq!(p.suppressed_count(), 0, "nothing asked a cold read for quiet");
+
+        let asked = crate::burst::Opened { at: Instant::now(), by: crate::burst::Unsettled::Event };
+        p.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
+        p.note_suppressed();
+        assert_eq!(p.suppressed_count(), 1, "an event asked");
+    }
+
     /// `absorb_window_live` live-gates on `now < expiry`: `None` is never live; an armed window is
     /// live strictly before its expiry and inert at-or-after it (lazy expiry — the read never clears
     /// the window).
@@ -3485,28 +3299,23 @@ mod tests {
         assert!(matches!(p.state(), ProfileState::Idle));
         assert_eq!(p.anchor_claim(), AnchorClaim::None);
         assert_eq!(p.kind(), None);
-        assert!(p.baseline().is_none());
+        assert_eq!(p.baseline(), &Baseline::Unset);
         assert!(p.current().is_none());
         assert!(!p.current_is_some());
         assert!(p.current_dir().is_none());
         assert!(p.baseline_dir().is_none());
-        assert_eq!(p.settled_hash(), None);
 
-        // Graft + rebase: Dir in active mode (state E).
-        let snap = empty_dir_snapshot();
-        let h = TreeSnapshot::Dir(Arc::clone(&snap)).hash();
-        p.install_dir_current(snap);
-        p.rebase_baseline(Path::new("/anchor"));
+        // A first view: Dir, the baseline pinned to it.
+        p.install_dir_current(empty_dir_snapshot());
         p.install_anchor_claim_held();
 
         assert_eq!(p.anchor_claim(), AnchorClaim::Held);
         assert_eq!(p.kind(), Some(ResourceKind::Dir));
-        assert!(matches!(p.baseline(), Some(TreeSnapshot::Dir(_))));
+        assert!(matches!(p.baseline(), Baseline::Snapshot(TreeSnapshot::Dir(_))));
         assert!(matches!(p.current(), Some(TreeSnapshot::Dir(_))));
         assert!(p.current_is_some());
         assert!(p.current_dir().is_some(), "Dir current borrowable");
         assert!(p.baseline_dir().is_some(), "Dir baseline borrowable");
-        assert_eq!(p.settled_hash(), Some(h), "settled hash = baseline hash");
     }
 
     #[test]
@@ -3570,67 +3379,34 @@ mod tests {
         assert_eq!(profiles.nonsteady(), 0, "a stale-id no-op leaves the carrier count untouched");
     }
 
+    /// An anchor's loss takes its kind and view and leaves the baseline, whatever kind of object
+    /// takes the name again: the return is measured against it, and a view over it is no first read.
     #[test]
-    fn clear_anchor_classification_unclassifies_and_captures_witness() {
+    fn the_baseline_outlives_the_anchors_loss() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        let snap = empty_dir_snapshot();
-        let expected = TreeSnapshot::Dir(Arc::clone(&snap)).hash();
-        // Active-mode Dir (state E): graft then settle the baseline.
-        p.install_dir_current(snap);
-        p.rebase_baseline(Path::new("/anchor"));
+        let held = listing([("a", file(1, 10))]);
+        p.install_dir_current(Arc::clone(&held));
+        let kept = Baseline::Snapshot(TreeSnapshot::Dir(held));
 
         p.clear_anchor_classification();
-
-        assert_eq!(p.kind(), None, "unclassified after loss");
-        assert!(p.baseline().is_none());
-        assert!(!p.current_is_some());
-        assert_eq!(
-            p.settled_hash(),
-            Some(expected),
-            "witness captured from the settled baseline in one move",
-        );
-    }
-
-    #[test]
-    fn clear_anchor_classification_from_file_baseline_captures_leaf_hash() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("file", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        let leaf = empty_leaf_entry();
-        let expected = TreeSnapshot::File(leaf.clone()).hash();
-        p.install_file_current(leaf);
-        p.rebase_baseline(Path::new("/anchor"));
-
         p.clear_anchor_classification();
+        assert_eq!((p.kind(), p.current_is_some()), (None, false));
+        assert_eq!(p.baseline(), &kept, "the loss leaves the baseline");
 
-        assert_eq!(p.kind(), None);
-        assert_eq!(p.settled_hash(), Some(expected), "File baseline hash captured as the witness");
-    }
-
-    #[test]
-    fn clear_anchor_classification_is_idempotent_preserving_witness() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        // Already-lost shape: classified but baseline cleared at the prior loss, only the survival
-        // witness remains.
-        p.anchor = AnchorClassification::Dir {
-            current: None,
-            settled: SettledState::Witness(0x00c0_ffee),
+        p.transition_state(pending(r));
+        p.materialize_anchor(ResourceKind::File);
+        p.install_file_current(empty_leaf_entry());
+        assert_eq!(p.baseline(), &kept, "the return is no first read");
+        assert!(p.differs());
+        let diff = p.net_diff();
+        let segments = |entries: &[crate::diff::EntryRef]| -> Vec<CompactString> {
+            entries.iter().map(|e| e.segment.clone()).collect()
         };
-
-        p.clear_anchor_classification();
-        assert_eq!(p.kind(), None);
-        assert_eq!(p.settled_hash(), Some(0x00c0_ffee), "witness carried");
-
-        // Second clear (already Unclassified) must preserve, not null.
-        p.clear_anchor_classification();
         assert_eq!(
-            p.settled_hash(),
-            Some(0x00c0_ffee),
-            "idempotent clear preserves the prior witness",
+            (segments(&diff.deleted), segments(&diff.created)),
+            (vec!["a".into()], vec!["".into()])
         );
     }
 
@@ -3651,30 +3427,7 @@ mod tests {
         );
         assert_eq!(p.kind(), Some(ResourceKind::Dir));
         assert!(!p.current_is_some(), "materialised, not yet grafted");
-        assert_eq!(p.settled_hash(), None, "fresh: no witness, no baseline");
-    }
-
-    /// Recovery path: descent re-materialises an anchor that lost its baseline. The survival witness
-    /// held on the `Unclassified` anchor must survive classification so the post-recovery Seed-Ok
-    /// drift verdict still has a reference (states B → C).
-    #[test]
-    fn materialize_anchor_carries_survival_witness() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.transition_state(pending(r));
-        p.anchor = AnchorClassification::Unclassified { witness: Some(0xfeed_face) };
-
-        p.materialize_anchor(ResourceKind::Dir);
-
-        assert_eq!(p.kind(), Some(ResourceKind::Dir));
-        assert!(!p.current_is_some());
-        assert_eq!(
-            p.settled_hash(),
-            Some(0xfeed_face),
-            "witness carried forward through materialisation",
-        );
-        assert!(p.baseline().is_none(), "witness is not an active baseline");
+        assert_eq!(p.baseline(), &Baseline::Unset);
     }
 
     #[test]
@@ -3708,7 +3461,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
-        p.anchor = AnchorClassification::Dir { current: None, settled: SettledState::Unset };
+        p.anchor = AnchorClassification::Dir { current: None };
         p.materialize_anchor(ResourceKind::Dir);
     }
 
@@ -3823,18 +3576,17 @@ mod tests {
     }
 
     #[test]
-    fn take_current_takes_leaves_settled_and_is_idempotent() {
+    fn take_current_takes_leaves_the_baseline_and_is_idempotent() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_dir_current(empty_dir_snapshot());
-        p.rebase_baseline(Path::new("/anchor"));
-        let settled = p.settled_hash();
+        let baseline = p.baseline().clone();
 
         let taken = p.take_current();
         assert!(matches!(taken, Some(TreeSnapshot::Dir(_))));
         assert!(!p.current_is_some(), "take leaves current None");
-        assert_eq!(p.settled_hash(), settled, "take_current does not disturb the settled baseline");
+        assert_eq!(p.baseline(), &baseline, "take_current does not disturb the baseline");
         assert!(p.take_current().is_none(), "second take is idempotent");
 
         // Unclassified short-circuits to None.
@@ -3843,13 +3595,13 @@ mod tests {
     }
 
     /// Guarded random walk over the public anchor mutators, asserting after every op that the
-    /// projection surface stays consistent with the underlying sum and that every reachable shape
-    /// is one of the documented states. The snapshot-shape and baseline/witness-exclusion invariants
-    /// are *structural* (no representable `AnchorClassification` violates them) — these assertions
-    /// are the defense-in-depth tripwire that would catch a future flat-field regression or a
-    /// projection bug. Guards respect each mutator's documented precondition so a step trips the
-    /// consistency check, never a precondition `debug_assert!`. Deterministic xorshift64 PRNG, seed
-    /// pinned in the fn name; 16 fresh Profiles so the one-shot `materialize_anchor` is exercised.
+    /// projection surface stays consistent with the underlying sum and that a view implies a
+    /// baseline. The snapshot-shape invariant is *structural* (no representable
+    /// `AnchorClassification` violates it) — these assertions are the defense-in-depth tripwire that
+    /// would catch a future flat-field regression or a projection bug. Guards respect each mutator's
+    /// documented precondition so a step trips the consistency check, never a precondition
+    /// `debug_assert!`. Deterministic xorshift64 PRNG, seed pinned in the fn name; 16 fresh Profiles
+    /// so the one-shot `materialize_anchor` is exercised.
     #[test]
     fn anchor_projection_consistent_under_random_api_walk_seed_0x5eed_f00d() {
         struct XorShift64(u64);
@@ -3871,17 +3623,9 @@ mod tests {
             matches!(s, TreeSnapshot::Dir(_))
         }
 
-        // Every public projection must agree with the underlying sum, and the shape must be one of
-        // the eight reachable rows.
+        // Every public projection must agree with the underlying sum, and a view implies a baseline.
         fn assert_invariants(p: &Profile, op: &str) {
             let current = p.current();
-            let baseline = p.baseline();
-
-            // Snapshot-shape: when both present they share a variant; kind tracks the current
-            // variant.
-            if let (Some(b), Some(c)) = (&baseline, &current) {
-                assert_eq!(is_dir(b), is_dir(c), "baseline/current variant after {op}");
-            }
             if let (Some(k), Some(c)) = (p.kind(), &current) {
                 assert_eq!(
                     matches!(k, ResourceKind::Dir),
@@ -3889,15 +3633,11 @@ mod tests {
                     "kind/current variant after {op}",
                 );
             }
-
-            // Cheap predicate ⇔ owned accessor.
             assert_eq!(
                 p.current_is_some(),
                 current.is_some(),
                 "current_is_some disagrees with current() after {op}",
             );
-
-            // Typed-borrow projections agree with the owned views.
             assert_eq!(
                 p.current_dir().is_some(),
                 matches!(&current, Some(TreeSnapshot::Dir(_))),
@@ -3905,69 +3645,16 @@ mod tests {
             );
             assert_eq!(
                 p.baseline_dir().is_some(),
-                matches!(&baseline, Some(TreeSnapshot::Dir(_))),
+                matches!(p.baseline(), Baseline::Snapshot(TreeSnapshot::Dir(_))),
                 "baseline_dir disagrees with baseline() after {op}",
             );
-            if let Some(d) = p.current_dir() {
-                assert_eq!(
-                    TreeSnapshot::Dir(Arc::clone(d)).hash(),
-                    current.as_ref().unwrap().hash(),
-                    "current_dir hash disagrees with current() after {op}",
-                );
-            }
-
-            // Reachable-state membership + projection ⇔ sum coherence.
-            match &p.anchor {
-                AnchorClassification::Unclassified { witness } => {
-                    assert_eq!(p.kind(), None, "Unclassified ⇒ kind None after {op}");
-                    assert!(
-                        baseline.is_none() && current.is_none(),
-                        "Unclassified ⇒ no snapshot after {op}",
-                    );
-                    assert_eq!(
-                        p.settled_hash(),
-                        *witness,
-                        "Unclassified settled_hash is the carried witness after {op}",
-                    );
-                }
-                // `baseline` is exposed iff `settled` is an active `Snapshot`; a `Witness` is a
-                // survival hash, not a live baseline. `Snapshot` xor `Witness` is structural, so
-                // this can never observe both. The File / Dir arms differ only in the `settled`
-                // payload type, so each computes its own expectation.
-                AnchorClassification::File { settled, .. } => {
-                    assert_eq!(
-                        baseline.is_some(),
-                        matches!(settled, SettledState::Snapshot(_)),
-                        "baseline() ⇔ settled Snapshot (File) after {op}",
-                    );
-                    let expected = match settled {
-                        SettledState::Unset => None,
-                        SettledState::Snapshot(_) => baseline.as_ref().map(TreeSnapshot::hash),
-                        SettledState::Witness(h) => Some(*h),
-                    };
-                    assert_eq!(
-                        p.settled_hash(),
-                        expected,
-                        "settled_hash disagrees with settled (File) after {op}",
-                    );
-                }
-                AnchorClassification::Dir { settled, .. } => {
-                    assert_eq!(
-                        baseline.is_some(),
-                        matches!(settled, SettledState::Snapshot(_)),
-                        "baseline() ⇔ settled Snapshot (Dir) after {op}",
-                    );
-                    let expected = match settled {
-                        SettledState::Unset => None,
-                        SettledState::Snapshot(_) => baseline.as_ref().map(TreeSnapshot::hash),
-                        SettledState::Witness(h) => Some(*h),
-                    };
-                    assert_eq!(
-                        p.settled_hash(),
-                        expected,
-                        "settled_hash disagrees with settled (Dir) after {op}",
-                    );
-                }
+            assert!(
+                !(p.current_is_some() && matches!(p.baseline(), Baseline::Unset)),
+                "a view with no baseline after {op}",
+            );
+            if matches!(p.anchor, AnchorClassification::Unclassified) {
+                assert_eq!(p.kind(), None, "Unclassified ⇒ kind None after {op}");
+                assert!(current.is_none(), "Unclassified ⇒ no view after {op}");
             }
         }
 
@@ -4026,10 +3713,7 @@ mod tests {
                     }
                     5 => {
                         // Total across the sum, no precondition: Unclassified ⇒ no-op `None`;
-                        // File/Dir ⇒ takes `current`, leaving `settled` untouched (states E→F / D→C).
-                        // The only route to state F (`current` None ∧ `settled` Snapshot) in the
-                        // interleaved walk — the standalone unit test can't catch a *sequenced*
-                        // coherence regression.
+                        // File/Dir ⇒ takes `current`, leaving the baseline untouched.
                         p.take_current();
                         assert_invariants(&p, "take_current");
                     }
@@ -4054,32 +3738,24 @@ mod tests {
         }
     }
 
-    /// `Profile::new`'s `kind` → sum projection is total: `None` ⇒ `Unclassified` (state A),
-    /// `Some(Dir)` / `Some(File)` ⇒ a classified anchor with no snapshot or baseline (state C′).
+    /// `Profile::new`'s `kind` → sum projection is total: `None` ⇒ `Unclassified`, `Some(Dir)` /
+    /// `Some(File)` ⇒ a classified anchor with no view.
     #[test]
     fn profile_new_projects_kind_to_initial_state() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
 
         let a = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        assert!(matches!(a.anchor, AnchorClassification::Unclassified { witness: None }));
+        assert!(matches!(a.anchor, AnchorClassification::Unclassified));
         assert_eq!(a.kind(), None);
-        assert_eq!(a.settled_hash(), None);
 
         let c_dir = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
-        assert!(matches!(
-            c_dir.anchor,
-            AnchorClassification::Dir { current: None, settled: SettledState::Unset }
-        ));
+        assert!(matches!(c_dir.anchor, AnchorClassification::Dir { current: None }));
         assert_eq!(c_dir.kind(), Some(ResourceKind::Dir));
         assert!(!c_dir.current_is_some());
-        assert_eq!(c_dir.settled_hash(), None);
 
         let c_file = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
-        assert!(matches!(
-            c_file.anchor,
-            AnchorClassification::File { current: None, settled: SettledState::Unset }
-        ));
+        assert!(matches!(c_file.anchor, AnchorClassification::File { current: None }));
         assert_eq!(c_file.kind(), Some(ResourceKind::File));
     }
 
@@ -4094,28 +3770,6 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let _ = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
-    }
-
-    /// `settled_hash` is the one total drift reference across the sum: not-yet-settled ⇒ `None`;
-    /// active baseline ⇒ its digest; loss-window witness ⇒ the retained hash; carried after a clear.
-    #[test]
-    fn settled_hash_is_total_across_the_sum() {
-        let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        assert_eq!(p.settled_hash(), None, "Unclassified, no witness");
-
-        let snap = empty_dir_snapshot();
-        let h = TreeSnapshot::Dir(Arc::clone(&snap)).hash();
-        p.install_dir_current(snap);
-        assert_eq!(p.settled_hash(), None, "grafted but not settled (Unset)");
-
-        p.rebase_baseline(Path::new("/anchor"));
-        assert_eq!(p.settled_hash(), Some(h), "active baseline digest");
-
-        p.clear_anchor_classification();
-        assert_eq!(p.settled_hash(), Some(h), "witness carried across loss");
-        assert_eq!(p.kind(), None);
     }
 
     /// `debug_assert_anchor_coherent` enforces the residual cross-axis invariant `Pending | Parked
@@ -4146,7 +3800,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
-        p.anchor = AnchorClassification::Dir { current: None, settled: SettledState::Unset };
+        p.anchor = AnchorClassification::Dir { current: None };
         p.debug_assert_anchor_coherent();
     }
 }

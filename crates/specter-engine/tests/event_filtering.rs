@@ -8,16 +8,19 @@
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
 //! than dispatch handlers in isolation.
 
-use specter_core::testkit::{anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, proven};
+use specter_core::testkit::{
+    anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, leaf, proven,
+};
 use specter_core::{
-    AnchorClaim, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta, DirSnapshot,
-    EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, WatchOp,
+    AnchorClaim, Baseline, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta,
+    DirSnapshot, EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse,
+    ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan,
+    TreeSnapshot, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     anchor_dir, assert_seed_verifying, attach, attach_returning, complete_effect_to_rebasing,
-    drain_due, pre_place_dir, seed_to_idle, seed_to_idle_with, verify,
+    conclude_with, drain_due, pre_place_dir, seed_to_idle, seed_to_idle_with,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -391,7 +394,11 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
         AnchorClaim::None,
         "anchor_claim cleared by on_anchor_terminal_event",
     );
-    assert!(p.baseline().is_none());
+    assert_eq!(
+        p.baseline(),
+        &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
+        "baseline kept across the loss",
+    );
     assert!(p.current().is_none());
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 0, "anchor's watch_demand released");
     // watch_root_parent is intact, and the loss step re-entered descent against it.
@@ -741,9 +748,7 @@ fn it_ef_5_second_profile_widens_mask_emits_fresh_watch() {
 
 // ───────────────────────────────────────────────────────────────────────
 // IT-EF-2 dedup — the actuator's `DedupKey::Subtree` carries the Profile id, so two Profiles with
-// different masks get distinct coalescing keys. (The fire-history does not need to: it is now per-Sub
-// `Sub.has_fired`, with the owning Profile implicit, so two Profiles' Subs are inherently distinct
-// slots.)
+// different masks get distinct coalescing keys.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -1372,11 +1377,12 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // populated by the commit of the pre-fire answer that fired, and contains the covered
     // descendants. The rebase-failure path must release them too.
     //
-    // Lifecycle: Idle → content change at root → Active(Verifying) → ProbeResponse::Ok (stable, same
-    // snapshot) → emit_effects (one Effect for the SubtreeRoot Sub) → Active(Awaiting) →
-    // EffectComplete::Ok → Active(Rebasing) directly (probe-first; the WholeSubtree rebase probe is
-    // minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
-    // release_descendant_claim wire-up walks Profile.current and reaps subdir.
+    // Lifecycle: Idle → content change at root → Active(Verifying) → ProbeResponse::Ok showing
+    // `a.rs`, which the baseline lacks (the window reopens; the read a settle on is stable) → one
+    // Effect for the SubtreeRoot Sub → Active(Awaiting) → EffectComplete::Ok → Active(Rebasing)
+    // directly (probe-first; the WholeSubtree rebase probe is minted in that step) →
+    // ProbeResponse::Vanished → dispatch_rebase_vanished. The release_descendant_claim wire-up walks
+    // Profile.current and reaps subdir.
     let mut e = Engine::new();
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 
@@ -1386,11 +1392,12 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    // The single Authoritative verify response folds to `Stable`. No covered descendant is in an
-    // Active Standard burst, so emit_effects fires one Effect for the SubtreeRoot Sub →
-    // transition_to_awaiting.
-    let subdir_snap = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let v = verify(&mut e, pid, &subdir_snap, t2);
+    // The first read shows `a.rs` for the first time, which reopens the window; the read a settle
+    // on folds to `Stable`. No covered descendant is in an Active Standard burst, so the burst fires
+    // one Effect for the SubtreeRoot Sub → transition_to_awaiting.
+    let changed =
+        dir_snap_nested(&[("subdir", covered_at(99, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+    let v = conclude_with(&mut e, pid, || proven(Arc::clone(&changed)), t2);
     let effect =
         v.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
     assert!(matches!(
@@ -1402,7 +1409,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the WholeSubtree rebase
     // probe is minted in this very step, with no first Settling window. Read its correlation straight
     // off the in-flight probe for the Vanished response below.
-    let _ = complete_effect_to_rebasing(&mut e, &effect, t2);
+    let _ = complete_effect_to_rebasing(&mut e, &effect, v.at);
     let rebase_corr = e
         .pending_probe_for(pid)
         .expect("EffectComplete drove Awaiting → Rebasing with the rebase probe in flight");
@@ -1420,7 +1427,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
             correlation: rebase_corr,
             outcome: ProbeOutcome::Vanished,
         }),
-        t2 + SETTLE,
+        v.at + SETTLE,
     );
 
     // Root anchor — the rebase-Vanished loss has no recovery parent, so the wrapper's fallback parks.

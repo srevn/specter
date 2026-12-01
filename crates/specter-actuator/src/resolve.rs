@@ -268,13 +268,13 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// a future cwd-relevant Effect field (e.g. an explicit `working_dir` override) would otherwise force
 /// a signature churn.
 ///
-/// **`ResourceKind::Unknown` is unreachable.** The engine's `emit_effects` reads `Profile.kind` via
-/// `unwrap_or(ResourceKind::Dir)` (see `transitions.rs::emit_effects`); Pending Profiles whose anchor
-/// has not classified are additionally filtered at `covering_profiles` before any Effect is
-/// constructed. Together these guarantee that every Effect reaching the actuator carries `anchor_kind
-/// ∈ { File, Dir }`. The `Unknown` arm of this match exists as a typed tripwire — a future emit path
-/// that forgets the `unwrap_or` will panic here in dev rather than surface as an opaque `ENOTDIR`
-/// at spawn time.
+/// **`ResourceKind::Unknown` is unreachable.** The engine's emission reads `Profile.kind` via
+/// `unwrap_or(ResourceKind::Dir)` (see `fire.rs::Engine::emit`); Pending Profiles whose anchor has
+/// not classified are additionally filtered at `covering_profiles` before any Effect is constructed.
+/// Together these guarantee that every Effect reaching the actuator carries `anchor_kind ∈ { File,
+/// Dir }`. The `Unknown` arm of this match exists as a typed tripwire — a future emit path that
+/// forgets the `unwrap_or` will panic here in dev rather than surface as an opaque `ENOTDIR` at spawn
+/// time.
 #[must_use]
 pub(crate) fn compute_cwd(effect: &Effect) -> &Path {
     let anchor_path: &Path = &effect.anchor_path;
@@ -285,7 +285,7 @@ pub(crate) fn compute_cwd(effect: &Effect) -> &Path {
         ResourceKind::Dir => anchor_path,
         ResourceKind::Unknown => unreachable!(
             "Effect.anchor_kind is structurally constrained to File or Dir: \
-             emit_effects defaults the Profile's kind via unwrap_or(Dir), and \
+             the engine's emission defaults the Profile's kind via unwrap_or(Dir), and \
              Pending Profiles are filtered at covering_profiles before any \
              Effect is constructed",
         ),

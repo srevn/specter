@@ -464,15 +464,6 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?scope,
             "sensor reported overflow (kernel queue dropped events); reseeding in-scope Profiles",
         ),
-        Diagnostic::PerFileDriftDroppedOnRecovery { profile } => tracing::warn!(
-            ?profile,
-            "per-file Sub's loss-window reactions dropped on recovery (no per-leaf survival witness)",
-        ),
-        Diagnostic::PerFileFireSkippedOnFreshSeed { profile } => tracing::info!(
-            ?profile,
-            "per-file Sub skipped on first-ever fire (fresh Profile has no baseline diff); \
-             per-file reactions begin from the post-command baseline",
-        ),
         Diagnostic::SubAttached { sub, name, minted_by } => match minted_by {
             // Operator-declared attach: high signal, low rate (one per `[[watch]]` block per reload).
             // INFO is the operator-facing default per the catalog severity table.
@@ -486,7 +477,7 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?profile,
             count,
             ?minted_by,
-            "sub fired (aggregated per emit_effects pass; SubtreeRoot count=1, \
+            "sub fired (aggregated per emission pass; SubtreeRoot count=1, \
              PerStableFile count=per-leaf matches)",
         ),
         Diagnostic::QuiescenceAbsorbed { profile } => tracing::info!(
@@ -629,8 +620,6 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::RebaseCeilingUnreadable { .. }
         | D::ChangeOutsideEventMask { .. }
         | D::SensorOverflow { .. }
-        | D::PerFileDriftDroppedOnRecovery { .. }
-        | D::PerFileFireSkippedOnFreshSeed { .. }
         | D::QuiescenceAbsorbed { .. }
         | D::AbsorbArmed { .. }
         | D::InvalidBurstTransition { .. }

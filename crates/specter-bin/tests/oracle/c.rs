@@ -369,9 +369,9 @@ fn c11_a_failed_run_on_an_anchor_lost_and_restored() {
             2004 #1 held {prime.txt=1} diff c:[prime.txt]
             2306 idle
             4000 pending
-            5006 #2 held {n=1} diff -
+            5006 #2 held {n=1} diff c:[n] d:[prime.txt]
             5308 idle
-            10004 #3 held {later=1 n=1} diff c:[later]
+            10004 #3 held {later=1 n=1} diff c:[later,n] d:[prime.txt]
             10306 idle
             end: idle; view = disk; reference = disk
             ",

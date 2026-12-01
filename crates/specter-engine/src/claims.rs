@@ -92,16 +92,8 @@ impl Engine {
     /// `User` (a real role is never demoted). The tag is metadata — retention runs through the
     /// contribution.
     ///
-    /// **Per-file recovery limitation.** This parent-edge channel is what makes `rm -rf anchor`
-    /// survivable: the anchor re-materialises via descent and a post-recovery Seed-Ok rebases
-    /// `baseline := observed`. The Subtree side re-fires its drifted Subs across the loss window,
-    /// but a `PerStableFile` Sub's reactions to changes that occurred during the loss are dropped —
-    /// v1 keeps no per-leaf survival witness on the per-file path. This (witness-bearing) drop is
-    /// surfaced to operators via [`specter_core::Diagnostic::PerFileDriftDroppedOnRecovery`], which
-    /// is witness-gated: a plain `Input::SensorOverflow` reseed of a healthy `Snapshot`-baseline
-    /// Profile drops per-file overflow-window reactions the same way but carries no witness, so that
-    /// subclass is a further v1 limitation the diagnostic does not cover (deferred with the
-    /// per-leaf-witness work).
+    /// This parent-edge channel is what makes `rm -rf anchor` survivable: the anchor re-materialises
+    /// via descent, and its return is measured against the baseline the loss left.
     pub(crate) fn install_watch_root_parent_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get_mut(pid) else {
             return;
@@ -190,9 +182,7 @@ impl Engine {
         };
 
         // File-anchored Profiles hold no descendant claims (a Leaf has no descendants); the Dir arm
-        // is the only contributor. A File anchor's loss→recovery survival witness is captured by
-        // `discard_anchor_state` (via `clear_anchor_classification`), not here — this helper only
-        // releases the 1-to-N Dir claims.
+        // is the only contributor.
         let TreeSnapshot::Dir(arc) = snapshot else {
             return;
         };
@@ -213,42 +203,27 @@ impl Engine {
     /// `Engine::start_pending_recovery`.
     ///
     /// **Cleared.**
-    /// - The anchor classification (kind ⊕ live snapshot ⊕ settled baseline) collapses to
-    ///   `Unclassified` via [`specter_core::Profile::clear_anchor_classification`], which captures
-    ///   the survival witness in the same move (see below). [`Engine::release_descendant_claim`]
+    /// - The anchor classification (the kind ⊕ the view) collapses to `Unclassified` via
+    ///   [`specter_core::Profile::clear_anchor_classification`]. [`Engine::release_descendant_claim`]
     ///   has already `take()`d the live `current` before this helper runs, so the collapse only has
-    ///   the kind discriminant and settled reference left to reset. The kind must reset because the
-    ///   anchor's on-disk shape may have changed across the lost→recovered cycle and a stale
-    ///   discriminant would misroute the next Seed burst's probe-shape dispatch: `Unclassified` makes
-    ///   `start_seed_burst` fall through to its `Subtree` arm, and a kind-mismatched `Vanished` then
-    ///   routes through the normal descent-recovery path in either direction (`Some(File)` against
-    ///   a now-Dir slot is the case that would otherwise misroute as `AnchorFile` and waste a
-    ///   round-trip).
+    ///   the kind discriminant left to reset. The kind must reset because the anchor's on-disk shape
+    ///   may have changed across the lost→recovered cycle and a stale discriminant would misroute
+    ///   the next Seed burst's probe-shape dispatch: `Unclassified` makes `start_seed_burst` fall
+    ///   through to its `Subtree` arm, and a kind-mismatched `Vanished` then routes through the
+    ///   normal descent-recovery path in either direction (`Some(File)` against a now-Dir slot is
+    ///   the case that would otherwise misroute as `AnchorFile` and waste a round-trip).
     /// - `Profile.anchor_claim = AnchorClaim::None` — via [`Engine::release_anchor_claim`].
     ///
     /// **Preserved — by design.**
     /// - `Profile.watch_root_parent` — the recovery channel. Releasing it here would close
     ///   auto-recovery on anchor reappearance; only `reap_profile` and `refused`'s parent purge clear
     ///   it.
-    /// - The per-Sub fire history ([`specter_core::Sub::has_fired`]) — not a Profile field at all,
-    ///   so it is outside this helper's reach by construction: it lives on the Subs in the registry,
-    ///   which anchor loss does not touch, so it survives the loss→recovery window for free. The
-    ///   post-recovery Seed-Ok consults [`Engine::seed_drift_observed`] (which reads that per-Sub
-    ///   state) to decide whether to re-fire; were it cleared, emitted-once Effects would silently
-    ///   fail to re-fire on every recovery.
+    /// - The baseline ([`specter_core::Profile::baseline`]): the anchor's return is measured against
+    ///   it.
     /// - All other fields (`events`, `has_per_file_fds`, `config*`, `resource`, `settle*`). The
     ///   deferred-reap directive rides on `ProfileState::Active`'s payload via
     ///   [`specter_core::BurstFinish`], so its preservation across recovery is part of `state`'s
     ///   preservation (the helper does not write `state`).
-    ///
-    /// **Captured here, consumed on recovery.**
-    /// - The survival witness — `clear_anchor_classification` derives it from the settled reference's
-    ///   hash and stores it in the collapsed `Unclassified` arm, substituting for the dropped
-    ///   baseline in the next Seed-Ok's drift verdict ([`Engine::seed_drift_observed`] reads it via
-    ///   [`specter_core::Profile::settled_hash`]). [`specter_core::Profile::rebase_baseline`]
-    ///   consumes it at the eventual terminal pin (its `Witness → Snapshot` move), so it outlives
-    ///   an unbounded re-batch loop. A live baseline and a survival witness are mutually exclusive
-    ///   *by construction* in the anchor sum: a type property, not a step-boundary invariant.
     ///
     /// **Pre-condition.** The owner's probe slot must already be disarmed. The sole caller,
     /// `finalize_anchor_lost`, invokes [`Engine::cancel_owner_probe`] first (a no-op on the
@@ -257,12 +232,12 @@ impl Engine {
     ///
     /// **Idempotence.** Each step short-circuits on already-cleared state: `release_descendant_claim`
     /// finds `current.is_none()` and returns; `clear_anchor_classification` on an
-    /// already-`Unclassified` anchor preserves the carried witness rather than overwriting it;
-    /// `release_anchor_claim` sees `AnchorClaim::None` and short-circuits.
+    /// already-`Unclassified` anchor rewrites it; `release_anchor_claim` sees `AnchorClaim::None`
+    /// and short-circuits.
     ///
     /// **Snapshot-shape coherence is structural.** The anchor sum's discriminant *is* the kind, so
     /// `current = Some(K) ⇒ kind == Some(K)` cannot be violated by any representable value — there
-    /// is no separate kind/baseline/current triple to keep in agreement.
+    /// is no separate kind/current pair to keep in agreement.
     /// [`specter_core::Profile::clear_anchor_classification`] (step 2) collapses the classification
     /// to `Unclassified` in one move; it runs synchronously inside one `Engine::step` under `&mut
     /// self`, so no reader observes an intermediate.
@@ -284,9 +259,7 @@ impl Engine {
         //   1. release_descendant_claim runs first: it `take()`s `current`, whose snapshot names
         //      every descendant contribution to release — step 2's collapse drops `current`, so the
         //      reverse order would leak them.
-        //   2. clear_anchor_classification collapses File/Dir → Unclassified, atomically capturing
-        //      the survival witness from the settled reference. Step 1's take_current left `current`
-        //      None but `settled` intact, so the witness is still available.
+        //   2. clear_anchor_classification collapses File/Dir → Unclassified; the baseline stands.
         //   3. release_anchor_claim's place is free — its contribution is released by key — and it
         //      runs last.
         self.release_descendant_claim(pid, out);
@@ -327,10 +300,10 @@ mod tests {
     use crate::Engine;
     use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, single_exec_program};
     use specter_core::{
-        ActionProgram, AnchorClaim, ArgPart, ArgTemplate, ClassSet, DirSnapshot, EffectScope,
-        FsEvent, Input, ProbeOutcome, ProbeResponse, ProfileId, ProofAuthority, ResourceId,
-        ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubId,
-        SubtreeScan, WatchOp,
+        ActionProgram, AnchorClaim, ArgPart, ArgTemplate, Baseline, ClassSet, DirSnapshot,
+        EffectScope, FsEvent, Input, ProbeOutcome, ProbeResponse, ProfileId, ProofAuthority,
+        ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest,
+        SubId, SubtreeScan, TreeSnapshot, WatchOp,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -345,11 +318,11 @@ mod tests {
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
     /// verdict to pinned `Idle`, committing `snap` as `current` + `baseline`.
     ///
-    /// The cold Seed burst pins on the first `Authoritative` sample: a cold-Seed `SilentPin`
-    /// consequence owes no quiescence proof, so its answer is not sorted, its window is closed, and
-    /// the fold folds to `Stable(StableReason::Natural)`; dispatch reaches `SilentPin` (no fired
-    /// Subs, no drift) and finishes to Idle. A Seed reads at its birth, so this helper answers that
-    /// read directly — no settle expiry step.
+    /// The cold Seed burst pins on the first `Authoritative` sample: a first read is the baseline,
+    /// so its answer is not sorted, its window is closed, and the fold reaches
+    /// `Stable(StableReason::Natural)` over a view equal to its baseline, which pins and finishes
+    /// to Idle. A Seed reads at its birth, so this helper answers that read directly — no settle
+    /// expiry step.
     fn drive_fresh_seed_to_idle(
         e: &mut Engine, pid: ProfileId, snap: Arc<DirSnapshot>, t0: Instant,
     ) {
@@ -367,7 +340,7 @@ mod tests {
         );
         assert!(
             matches!(e.profiles().get(pid).unwrap().state(), specter_core::ProfileState::Idle),
-            "two settle-spaced equal Seed samples pin the baseline → Idle",
+            "a first read pins the baseline → Idle",
         );
     }
 
@@ -408,25 +381,26 @@ mod tests {
     }
 
     #[test]
-    fn discard_anchor_state_clears_kind_baseline_current_anchor_claim() {
+    fn discard_anchor_state_clears_kind_current_anchor_claim() {
         let (mut e, _sid, pid, _anchor, _parent) =
             engine_with_materialised_profile(ClassSet::EMPTY);
 
         // Pre-condition.
-        {
+        let baseline = {
             let p = e.profiles().get(pid).expect("Profile lives");
             assert_eq!(p.kind(), Some(ResourceKind::Dir));
-            assert!(p.baseline().is_some());
+            assert!(matches!(p.baseline(), Baseline::Snapshot(_)));
             assert!(p.current().is_some());
             assert_eq!(p.anchor_claim(), AnchorClaim::Held);
-        }
+            p.baseline().clone()
+        };
 
         let mut out = StepOutput::default();
         e.discard_anchor_state(pid, &mut out);
 
         let p = e.profiles().get(pid).expect("Profile lives");
         assert!(p.kind().is_none(), "kind cleared");
-        assert!(p.baseline().is_none(), "baseline cleared");
+        assert_eq!(p.baseline(), &baseline, "baseline kept across the loss");
         assert!(p.current().is_none(), "current taken by descendant release");
         assert_eq!(p.anchor_claim(), AnchorClaim::None, "anchor claim released");
     }
@@ -453,80 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn discard_anchor_state_carries_settled_hash_through_loss() {
-        let (mut e, _sid, pid, _anchor, _parent) =
-            engine_with_materialised_profile(ClassSet::EMPTY);
-
-        let pre_loss_hash = e
-            .profiles()
-            .get(pid)
-            .and_then(|p| p.baseline().map(|s| s.hash()))
-            .expect("fixture must produce baseline");
-        // Active mode: the settled reference *is* the live baseline — a separate survival witness
-        // alongside a held baseline is not representable in the anchor sum.
-        assert_eq!(
-            e.profiles().get(pid).unwrap().settled_hash(),
-            Some(pre_loss_hash),
-            "active mode: settled reference is the live baseline hash",
-        );
-
-        let mut out = StepOutput::default();
-        e.discard_anchor_state(pid, &mut out);
-
-        let p = e.profiles().get(pid).unwrap();
-        assert!(p.baseline().is_none(), "discard cleared the baseline");
-        assert_eq!(
-            p.settled_hash(),
-            Some(pre_loss_hash),
-            "the survival witness carries the pre-loss baseline hash through \
-             the loss window so post-recovery drift still has a reference",
-        );
-    }
-
-    #[test]
-    fn discard_anchor_state_preserves_fired_subs() {
-        // Negative-space contract: anchor loss does not clear fire history. The history is now
-        // per-Sub (`Sub.has_fired`) and `discard_anchor_state` operates on the Profile only, so
-        // survival across the loss window is structural — but the property still matters:
-        // post-recovery drift must re-fire emitted-once Effects.
-        let (mut e, sid, pid, _anchor, _parent) = engine_with_materialised_profile(ClassSet::EMPTY);
-        e.subs.mark_fired(sid);
-        assert!(
-            e.subs.get(sid).is_some_and(specter_core::Sub::has_fired),
-            "precondition: fire recorded",
-        );
-
-        let mut out = StepOutput::default();
-        e.discard_anchor_state(pid, &mut out);
-
-        assert!(
-            e.subs.get(sid).is_some_and(specter_core::Sub::has_fired),
-            "fire history survives anchor loss",
-        );
-    }
-
-    #[test]
-    fn discard_anchor_state_idempotent_preserves_witness() {
-        let (mut e, _sid, pid, _anchor, _parent) =
-            engine_with_materialised_profile(ClassSet::EMPTY);
-
-        let mut out = StepOutput::default();
-        e.discard_anchor_state(pid, &mut out);
-        let witness_after_first = e.profiles().get(pid).unwrap().settled_hash();
-        assert!(witness_after_first.is_some(), "first discard captures the survival witness");
-
-        let mut out2 = StepOutput::default();
-        e.discard_anchor_state(pid, &mut out2);
-
-        assert_eq!(
-            e.profiles().get(pid).unwrap().settled_hash(),
-            witness_after_first,
-            "second discard against an already-Unclassified anchor preserves \
-             the prior witness rather than overwriting it with None",
-        );
-    }
-
-    #[test]
     fn discard_anchor_state_idempotent() {
         let (mut e, _sid, pid, _anchor, _parent) =
             engine_with_materialised_profile(ClassSet::EMPTY);
@@ -535,7 +435,12 @@ mod tests {
 
         let snap_after_first = {
             let p = e.profiles().get(pid).expect("Profile lives");
-            (p.kind(), p.baseline().is_some(), p.current().is_some(), p.anchor_claim())
+            (
+                p.kind(),
+                matches!(p.baseline(), Baseline::Snapshot(_)),
+                p.current().is_some(),
+                p.anchor_claim(),
+            )
         };
 
         let mut out2 = StepOutput::default();
@@ -543,7 +448,12 @@ mod tests {
 
         let snap_after_second = {
             let p = e.profiles().get(pid).expect("Profile lives");
-            (p.kind(), p.baseline().is_some(), p.current().is_some(), p.anchor_claim())
+            (
+                p.kind(),
+                matches!(p.baseline(), Baseline::Snapshot(_)),
+                p.current().is_some(),
+                p.anchor_claim(),
+            )
         };
 
         assert_eq!(
@@ -681,7 +591,8 @@ mod tests {
         let pid = e.subs().get(sid).unwrap().profile();
 
         // Seed-Ok response materialises descendant /a/b as a Dir.
-        drive_fresh_seed_to_idle(&mut e, pid, dir_snap_nested(&[("b", covered_at(7, &[]))]), t0);
+        let seeded = dir_snap_nested(&[("b", covered_at(7, &[]))]);
+        drive_fresh_seed_to_idle(&mut e, pid, Arc::clone(&seeded), t0);
         let b_id = e.tree().lookup(Some(anchor), "b").expect("b materialised");
         assert_eq!(
             e.tree().get(b_id).unwrap().watch_demand(),
@@ -744,13 +655,17 @@ mod tests {
             purge_out.watch_ops,
         );
 
-        // Profile reverts to anchor-loss state: anchor_claim cleared, baseline / kind cleared,
+        // Profile reverts to anchor-loss state: anchor_claim and kind cleared, the baseline kept,
         // watch_root_parent preserved (the recovery channel — but the anchor is a root in this
         // fixture, so `watch_root_parent` is None throughout).
         let p = e.profiles().get(pid).expect("Profile lives");
         assert_eq!(p.anchor_claim(), AnchorClaim::None);
         assert!(p.kind().is_none());
-        assert!(p.baseline().is_none());
+        assert_eq!(
+            p.baseline(),
+            &Baseline::Snapshot(TreeSnapshot::Dir(seeded)),
+            "baseline kept across the loss",
+        );
         assert!(p.current().is_none());
 
         // The purge's loss wrapper finished the burst and parked the anchorless Profile.

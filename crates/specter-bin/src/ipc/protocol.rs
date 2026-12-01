@@ -452,7 +452,8 @@ pub(crate) struct ListRow {
     pub(crate) last_fired_at: Option<WireTime>,
     /// Cumulative Effect emissions. `None` for `mint` rows and non-attached rows.
     pub(crate) fire_count: Option<u64>,
-    /// Cumulative B1-dedup suppressions. `None` for `mint` rows and non-attached rows.
+    /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the Profile's,
+    /// shared by each Sub on it. `None` for `mint` rows and non-attached rows.
     pub(crate) dedup_suppressed_count: Option<u64>,
     /// `Sub::settle().as_millis()` — the per-Sub debounce: the one the operator declared, or on a
     /// `mint` row the discovery walk's. A Profile's windows open for the least over its Subs. `None`
@@ -571,7 +572,8 @@ pub(crate) enum WireReaction {
         last_fired_at: Option<WireTime>,
         /// Cumulative fires — per-leaf for `PerStableFile`, per-burst for `SubtreeRoot`.
         fire_count: u64,
-        /// Cumulative B1-dedup suppressions.
+        /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the
+        /// Profile's, shared by each Sub on it.
         dedup_suppressed_count: u64,
         /// The Profile's armed `absorb` window, live-gated: `None` once its expiry has passed, though
         /// the engine's lazy expiry leaves it resident. Per Profile — every Sub on the Profile shares

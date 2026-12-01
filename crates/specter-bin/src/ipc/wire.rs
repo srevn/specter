@@ -459,14 +459,6 @@ pub(crate) enum WireDiagnostic {
         at: WireTime,
         scope: WireOverflowScope,
     },
-    PerFileDriftDroppedOnRecovery {
-        at: WireTime,
-        profile: WireId,
-    },
-    PerFileFireSkippedOnFreshSeed {
-        at: WireTime,
-        profile: WireId,
-    },
     SubAttached {
         at: WireTime,
         sub: WireId,
@@ -801,18 +793,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             Diagnostic::SensorOverflow { scope } => {
                 Self::SensorOverflow { at: at.clone(), scope: WireOverflowScope::from(*scope) }
             }
-            Diagnostic::PerFileDriftDroppedOnRecovery { profile } => {
-                Self::PerFileDriftDroppedOnRecovery {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                }
-            }
-            Diagnostic::PerFileFireSkippedOnFreshSeed { profile } => {
-                Self::PerFileFireSkippedOnFreshSeed {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                }
-            }
             Diagnostic::SubAttached { sub, name, minted_by } => Self::SubAttached {
                 at: at.clone(),
                 sub: WireId::from(*sub),
@@ -952,8 +932,6 @@ impl WireDiagnostic {
             Self::RebaseCeilingUnreadable { .. } => "rebase_ceiling_unreadable",
             Self::ChangeOutsideEventMask { .. } => "change_outside_event_mask",
             Self::SensorOverflow { .. } => "sensor_overflow",
-            Self::PerFileDriftDroppedOnRecovery { .. } => "per_file_drift_dropped_on_recovery",
-            Self::PerFileFireSkippedOnFreshSeed { .. } => "per_file_fire_skipped_on_fresh_seed",
             Self::SubAttached { .. } => "sub_attached",
             Self::SubFired { .. } => "sub_fired",
             Self::QuiescenceAbsorbed { .. } => "quiescence_absorbed",
@@ -1030,8 +1008,6 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "rebase_ceiling_unreadable",
     "change_outside_event_mask",
     "sensor_overflow",
-    "per_file_drift_dropped_on_recovery",
-    "per_file_fire_skipped_on_fresh_seed",
     "sub_attached",
     "sub_fired",
     "quiescence_absorbed",
@@ -2495,8 +2471,6 @@ mod tests {
                 retries: 4,
             },
             WireDiagnostic::SensorOverflow { at: at(), scope: WireOverflowScope::Global },
-            WireDiagnostic::PerFileDriftDroppedOnRecovery { at: at(), profile: WireId(140) },
-            WireDiagnostic::PerFileFireSkippedOnFreshSeed { at: at(), profile: WireId(141) },
             WireDiagnostic::SubAttached {
                 at: at(),
                 sub: WireId(150),

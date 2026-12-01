@@ -136,13 +136,13 @@ fn b02_a_command_making_its_anchor_again_on_each_run() {
         4 idle
         2004 #1 held {trig=1} diff c:[trig]
         2504 pending
-        3510 #2 held {out=1} diff -
+        3510 #2 held {out=1} diff c:[out]
         4010 pending
-        5016 #3 held {out=1} diff -
+        5016 #3 held {out=1} diff c:[out]
         5516 pending
-        6522 #4 held {out=1} diff -
+        6522 #4 held {out=1} diff c:[out]
         7022 pending
-        8028 #5 held {out=1} diff -
+        8028 #5 held {out=1} diff c:[out]
         8330 idle
         end: idle; view = disk; reference = disk
         ",

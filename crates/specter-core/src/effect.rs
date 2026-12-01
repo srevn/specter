@@ -116,9 +116,8 @@ impl Effect {
         }
     }
 
-    /// Coalescing identity — the actuator's `BTreeMap<DedupKey, Slot>`. The engine's fire-history
-    /// is per-Sub ([`crate::Sub::has_fired`]), not a projection of this key. Slotmap keys are `Copy`,
-    /// so this is cheap; callers need it owned anyway.
+    /// Coalescing identity — the actuator's `BTreeMap<DedupKey, Slot>`. Slotmap keys are `Copy`, so
+    /// this is cheap; callers need it owned anyway.
     #[must_use]
     pub const fn key(&self) -> DedupKey {
         match &self.target {
@@ -185,11 +184,10 @@ impl Effect {
 /// constant-time symmetrically across both arms — the engine credits the per-Profile
 /// `PostFirePhase::Awaiting` counter on every `EffectComplete`, so this lookup is hot.
 ///
-/// `Ord` drives the actuator's `BTreeMap<DedupKey, Slot>`. The engine's fire-history is per-Sub
-/// ([`crate::Sub::has_fired`]) — not this type nor any projection of it. `Hash` is intentionally
-/// not derived — the total order above is the load-bearing key shape (sorted iteration is the
-/// contract for replay), so a `HashMap`-shaped lookup would be a strictly weaker substitute that
-/// nothing in the engine asks for.
+/// `Ord` drives the actuator's `BTreeMap<DedupKey, Slot>`. `Hash` is intentionally not derived —
+/// the total order above is the load-bearing key shape (sorted iteration is the contract for replay),
+/// so a `HashMap`-shaped lookup would be a strictly weaker substitute that nothing in the engine
+/// asks for.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum DedupKey {
     PerFile { sub: SubId, profile: ProfileId, resource: ResourceId },

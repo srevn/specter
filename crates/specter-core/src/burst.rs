@@ -1150,8 +1150,8 @@ impl PreFireBurst {
     ///   own `last_event_time = None`; the absorb tail reckons from its own first absorbed event,
     ///   not the fire instant.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
-    ///   reach this move; the entry `debug_assert` is the structural dual of the verdict-time
-    ///   `AbsorbFold` override, fail-stopping a classify-routing bug. Post-fire has no latch.
+    ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
+    ///   fail-stopping a routing bug. Post-fire has no latch.
     ///
     /// `intent` is preserved (read by `dispatch_rebase_*` for the diagnostic).
     ///
@@ -1163,8 +1163,8 @@ impl PreFireBurst {
         debug_assert!(
             !self.fold_latched.is_latched(),
             "into_post_fire: fold-latched burst must not fire — a latched \
-             verdict folds to AbsorbFold (silent baseline advance), never \
-             crosses the fire boundary",
+             conclusion folds (silent baseline advance), never crosses the fire \
+             boundary",
         );
         PostFireBurst::new(
             self.intent,
@@ -1938,9 +1938,9 @@ mod tests {
     }
 
     /// A fold *replaces* the fire, so a latched pre-fire burst must never reach the fire move.
-    /// `into_post_fire`'s entry `debug_assert` is the structural dual of the verdict-time
-    /// `AbsorbFold` override — reaching it means a classify-routing bug let a latched burst cross
-    /// the fire boundary. Debug-only: the assert is compiled out in release.
+    /// `into_post_fire`'s entry `debug_assert` is the structural dual of the conclusion's fold —
+    /// reaching it means a routing bug let a latched burst cross the fire boundary. Debug-only: the
+    /// assert is compiled out in release.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "fold-latched burst must not fire")]

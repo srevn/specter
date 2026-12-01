@@ -18,7 +18,7 @@ use specter_core::{
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
     FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse,
     Profile, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
-    SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TimerKind,
+    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TimerKind,
     WatchOp,
 };
 use specter_engine::Engine;
@@ -241,8 +241,8 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 /// atomically under a live watch mints a Sub that owes — and fires — its first reaction. The
 /// discovery Profile witnessed the STRUCTURE event *and* certified the set delta against an
 /// enumeration this template already completed, so the mint's Seed is told the appearance, which
-/// carries it into `FreshSeedFire`; no further event ever reaches the minted anchor — the appearance
-/// witness alone carries the fire.
+/// makes its baseline absence; no further event ever reaches the minted anchor — the appearance alone
+/// carries the fire.
 #[test]
 fn witnessed_appearance_mints_sub_that_fires() {
     let mut e = Engine::new();
@@ -271,7 +271,10 @@ fn witnessed_appearance_mints_sub_that_fires() {
     // Converge the minted Profile with no further input: the witness alone owes the fire.
     let _ = settle_minted(&mut e, mid, None, t2);
     let s = e.subs().get(mid).expect("minted Sub live");
-    assert!(s.has_fired(), "a witnessed appearance owes its first fire — mv-then-quiet must react");
+    assert!(
+        s.fire_history().is_some_and(|h| h.fire_count > 0),
+        "a witnessed appearance owes its first fire — mv-then-quiet must react"
+    );
     assert_eq!(s.fire_history().map(|h| h.fire_count), Some(1), "exactly one first fire");
 }
 
@@ -557,17 +560,16 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
 
     let t = at + Duration::from_secs(1);
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t);
-    let out = respond(
-        &mut e,
-        pid,
-        &dir_snap_nested(&[
-            a(),
-            ("b", covered_at(40, &[("log", uncovered(41))])),
-            ("x", covered_at(20, &[("log", uncovered(21))])),
-            ("y", denied(30)),
-        ]),
-        t,
-    );
+    // The reseed's read is sorted against the view it kept: the matches no event announced reopen
+    // the window, and the pass runs on the closing read a discovery settle on.
+    let reseeded = dir_snap_nested(&[
+        a(),
+        ("b", covered_at(40, &[("log", uncovered(41))])),
+        ("x", covered_at(20, &[("log", uncovered(21))])),
+        ("y", denied(30)),
+    ]);
+    let first = respond(&mut e, pid, &reseeded, t);
+    let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&reseeded)), t);
     assert_eq!(
         minted_entries(&out),
         [
@@ -577,7 +579,11 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
         "the opened branch is an enumeration; the new one an appearance",
     );
     assert!(
-        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoveryDenied { .. })),
+        !first
+            .diagnostics
+            .iter()
+            .chain(&out.diagnostics)
+            .any(|d| matches!(d, Diagnostic::DiscoveryDenied { .. })),
         "a pass over a committed denial is silent",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -865,7 +871,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     let replaced = e.subs().find_by_name("disc@/srv/a/current").expect("replacement minted");
     let _ = settle_minted(&mut e, replaced, None, t3);
     assert!(
-        e.subs().get(replaced).unwrap().has_fired(),
+        e.subs().get(replaced).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "symlink → real-file replacement fires: a latched miss is a witnessed change",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -1002,7 +1008,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     // Sub converges through a triggered Seed and fires its own first reaction.
     let _ = settle_minted(&mut e, new_mid, None, t3);
     assert!(
-        e.subs().get(new_mid).unwrap().has_fired(),
+        e.subs().get(new_mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "vanish → reap → reappear fires: a new drop owes a reaction",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -1080,11 +1086,11 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
 
 /// An atomic replace of a matched terminus is identical to static: the terminal re-enters descent
 /// in the loss step (Sub and Profile survive with identity intact), the descent finds the
-/// replacement, the triggered Seed re-fires (`RecoveryFire` — fire history preserved), and the
-/// same-step reconcile neither reaps nor double-mints the still-live terminus (anchor-slot membership
-/// keeps it in `M ∩ T` while the minted Profile is mid-recovery). The template carries a content
-/// mask (the user's file-watch shape) — single-sample verdicts, unlike the EMPTY-mask fixture
-/// template.
+/// replacement, the triggered Seed runs again (the replacement differs from the baseline the loss
+/// kept), and the same-step reconcile neither reaps nor double-mints the still-live terminus
+/// (anchor-slot membership keeps it in `M ∩ T` while the minted Profile is mid-recovery). The
+/// template carries a content mask (the user's file-watch shape) — single-sample verdicts, unlike
+/// the EMPTY-mask fixture template.
 #[test]
 fn terminus_replace_keeps_minted_sub_and_re_fires() {
     let mut e = Engine::new();
@@ -1111,7 +1117,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
 
     // The minted Sub fires once (in-place content change).
     let t1 = fire_standard_once(&mut e, mid, terminus, 6, t0 + SETTLE);
-    assert!(e.subs().get(mid).unwrap().has_fired());
+    assert!(e.subs().get(mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
 
     // Atomic replace: the terminal re-enters descent in the loss step — Sub and Profile survive.
     let t2 = t1 + Duration::from_millis(10);
@@ -1157,15 +1163,18 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     );
 
     // The minted Seed's first read is over no view, which reopens its window; the read a `settle`
-    // on folds the recovery verdict: fired before + witness drift ⇒ RecoveryFire. Full parity with
-    // the static replace.
+    // on runs: the replacement differs from the baseline the loss kept. Full parity with the static
+    // replace.
     let out = respond_anchor_file(&mut e, minted_pid, 7, t4);
     assert!(out.effects().is_empty(), "a read over no view reopens the window");
     let t4 = t4 + SETTLE * 2;
     drain_due(&mut e, t4);
     let out = respond_anchor_file(&mut e, minted_pid, 7, t4);
     assert_eq!(out.effects().len(), 1, "the replace re-fires through the surviving Sub");
-    assert!(e.subs().get(mid).unwrap().has_fired(), "fire history preserved across the replace");
+    assert!(
+        e.subs().get(mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+        "the surviving Sub ran"
+    );
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let effect = &out.effects()[0];
     let _ = complete_effect_to_rebasing(&mut e, effect, t4);
@@ -1381,7 +1390,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
     let mid2 = *minted_subs_of(&e, sid2).values().next().expect("minted");
     let t2 = settle_minted(&mut e, mid2, None, t1);
     assert!(
-        !e.subs().get(mid2).unwrap().has_fired(),
+        e.subs().get(mid2).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
         "attach-over-existing pins silently — restart parity",
     );
     let _ = t2;
@@ -1391,10 +1400,9 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
 /// Prefix `rm -rf` recovery: every Profile re-enters its own recovery descent (anchor loss is uniform
 /// — the minted Sub *survives*, parked `Pending`), the discovery Profile recovers through
 /// `watch_root_parent` descent, and the recovery Seed's reconcile finds the reappeared terminus live
-/// (slot identity) — no reap, no re-mint — with **no** `PerFileDriftDroppedOnRecovery` even though
-/// the template stores a per-file scope (the template's reaction is minting, not a per-file Effect).
+/// (slot identity) — no reap, no re-mint.
 #[test]
-fn prefix_rm_rf_recovery_preserves_minted_sub_without_per_file_warning() {
+fn prefix_rm_rf_recovery_preserves_minted_sub() {
     let mut e = Engine::new();
     let data = pre_place_dir(&mut e, &["data"]);
     let root = e.tree().parent(data).expect("FS root");
@@ -1411,11 +1419,8 @@ fn prefix_rm_rf_recovery_preserves_minted_sub_without_per_file_warning() {
     // watch_root_parent), then the anchor (same uniform loss path for the discovery Profile;
     // watch_root_parent is preserved either way).
     let t1 = now + Duration::from_millis(10);
-    let mut outs: Vec<StepOutput> = Vec::new();
-    outs.push(e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1));
-    outs.push(
-        e.step(Input::FsEvent { resource: data, event: FsEvent::Gone(Departure::Removed) }, t1),
-    );
+    let _ = e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
         e.subs().get(old_mid).is_some(),
         "minted Sub survives the loss window — reconcile is the removal authority",
@@ -1425,10 +1430,9 @@ fn prefix_rm_rf_recovery_preserves_minted_sub_without_per_file_warning() {
     // Reappearance: the parent's structure change re-enters descent; one hop materialises the anchor
     // and opens the recovery Seed.
     let t2 = t1 + Duration::from_millis(10);
-    outs.push(
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2),
-    );
-    outs.push(descent_advance(&mut e, pid, Some(EntryKind::Dir), t2));
+    let _ =
+        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
+    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t2);
     // The witnessed loss re-entry materializes into a Seed told the appearance, its read in flight
     // from its birth.
     let t3 = t2 + SETTLE * 2;
@@ -1443,24 +1447,15 @@ fn prefix_rm_rf_recovery_preserves_minted_sub_without_per_file_warning() {
     );
     let survivor = *minted_subs_of(&e, sid).values().next().expect("minted");
     assert_eq!(survivor, old_mid, "same Sub across the rm -rf window — identity preserved");
-    outs.push(recovered);
-    for out in &outs {
-        assert!(
-            !out.diagnostics
-                .iter()
-                .any(|d| matches!(d, Diagnostic::PerFileDriftDroppedOnRecovery { .. })),
-            "a per-file template scope never trips the recovery-drop warn; got {:?}",
-            out.diagnostics,
-        );
-    }
     let _ = e.cancel_all_in_flight_probes();
 }
 
 /// Overflow force-reseeds the discovery Profile (Idle and mid-burst arms); the reseed's reconcile
 /// recovers mints missed inside the unreliable window — and those mints **fire**: the reseed burst
 /// is cold, but mints enter by the template's miss, never by the reconciling burst's intent, so the
-/// certified-set delta is the appearance witness (mirroring the Standard Profile's overflow
-/// drift-fire).
+/// certified-set delta is the appearance witness. The reseed's read is sorted against the view it
+/// kept, so a match no event announced reopens the window, and the pass runs on the closing read a
+/// discovery settle on.
 #[test]
 fn overflow_reseed_recovers_missed_mints() {
     let mut e = Engine::new();
@@ -1477,8 +1472,9 @@ fn overflow_reseed_recovers_missed_mints() {
         e.pending_probe_for(pid).is_some(),
         "Idle overflow arm reseeds with a fresh cold probe",
     );
-    let out =
-        respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]), t1);
+    let reseeded = dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]);
+    let _ = respond(&mut e, pid, &reseeded, t1);
+    let Verify { out, at: t1 } = conclude_with(&mut e, pid, || proven(Arc::clone(&reseeded)), t1);
     assert_eq!(
         minted_paths(&out),
         vec![(sid, "/data/y".to_string())],
@@ -1498,23 +1494,22 @@ fn overflow_reseed_recovers_missed_mints() {
     assert!(e.pending_probe_for(pid).is_none());
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     assert!(e.pending_probe_for(pid).is_some(), "mid-burst overflow arm reseeds immediately");
-    let out2 = respond(
-        &mut e,
-        pid,
-        &dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2), ("z", EntryKind::Dir, 3)]),
-        t2,
-    );
+    let reseeded =
+        dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2), ("z", EntryKind::Dir, 3)]);
+    let _ = respond(&mut e, pid, &reseeded, t2);
+    let Verify { out: out2, at: t2 } =
+        conclude_with(&mut e, pid, || proven(Arc::clone(&reseeded)), t2);
     assert_eq!(minted_paths(&out2), vec![(sid, "/data/z".to_string())]);
     assert_eq!(minted_subs_of(&e, sid).len(), 3);
 
     // The blind-window appearance owes — and fires — its first reaction through the ordinary
     // triggered-Seed convergence. `z` (no later overflow disrupts its Seed) is the witness; `y`'s
-    // identical classification is pinned above, but its in-flight triggered Seed was legitimately
-    // flushed by the second Global overflow (cold reseed ⇒ silent pin).
+    // identical classification is pinned above, but its in-flight triggered Seed was reseeded by
+    // the second Global overflow.
     let z_mid = e.subs().find_by_name("disc@/data/z").expect("minted for z");
     let _ = settle_minted(&mut e, z_mid, None, t2);
     assert!(
-        e.subs().get(z_mid).unwrap().has_fired(),
+        e.subs().get(z_mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "a terminus that appeared inside the blind window fires on the reseed",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -1810,47 +1805,6 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A match that appears where a Profile of the minted identity already stands — an operator's Sub
-/// of the same identity, Idle at the slot — is minted onto it, and the appearance is noted into it:
-/// the minted Sub owes its first fire as it would on a Profile of its own.
-#[test]
-fn an_appearance_minted_onto_a_standing_profile_owes_its_fire() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
-    let now = Instant::now();
-    let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
-
-    let o = pre_place_dir(&mut e, &["data", "o"]);
-    let (_, co_pid) = attach(
-        &mut e,
-        "operator",
-        SubAttachAnchor::Resource(o),
-        SubtreeScan::builder().build(),
-        ClassSet::EMPTY,
-        MAX_SETTLE,
-        now,
-    );
-    let _ = seed_to_idle(&mut e, co_pid, &dir_snap(&[]), now);
-
-    let (out, at) = burst_and_respond(
-        &mut e,
-        pid,
-        data,
-        &dir_snap(&[("o", EntryKind::Dir, 1)]),
-        now + Duration::from_secs(1),
-    );
-    assert_eq!(minted_entries(&out), [("/data/o".to_string(), MintEntry::Appeared)]);
-    let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
-    assert_eq!(pid_of(&e, mid), co_pid, "minted onto the operator's Profile");
-    let _ = settle_minted(&mut e, mid, None, at);
-    assert!(
-        e.subs().get(mid).unwrap().has_fired(),
-        "the appearance owes the minted Sub its first fire",
-    );
-    let _ = e.cancel_all_in_flight_probes();
-}
-
 /// A file that appears where a file Profile of the minted identity is running its command is noted
 /// into the run's tail as the file changed, not as a listing: the line says `content`.
 #[test]
@@ -2080,7 +2034,10 @@ fn a_prefix_found_at_once_enumerates_cold() {
     );
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let _ = settle_minted(&mut e, mid, None, t2);
-    assert!(!e.subs().get(mid).unwrap().has_fired(), "a first enumeration pins silently");
+    assert!(
+        e.subs().get(mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
+        "a first enumeration pins silently"
+    );
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -2131,7 +2088,10 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
     for template in [alpha, beta] {
         let mid = minted_under(&e, template, anchor, &["a"]);
         let _ = settle_minted(&mut e, mid, None, t2);
-        assert!(e.subs().get(mid).unwrap().has_fired(), "the delivered match runs");
+        assert!(
+            e.subs().get(mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+            "the delivered match runs"
+        );
     }
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -2380,9 +2340,8 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
 
 /// Three loss → recovery cycles leave every shared refcount where one cycle leaves it: the parent
 /// edge's demand, the anchor's demand, and the minted set are invariant across cycles — the minted
-/// Sub survives each cycle through its own recovery descent (cycle 0's witnessed recovery owes and
-/// fires the first fire; later cycles pin silently on the unchanged witness), and repeated recovery
-/// neither leaks nor double-releases parent-edge contributions.
+/// Sub survives each cycle through its own recovery descent, and repeated recovery neither leaks
+/// nor double-releases parent-edge contributions.
 #[test]
 fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
     let mut e = Engine::new();

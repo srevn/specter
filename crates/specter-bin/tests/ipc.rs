@@ -1407,7 +1407,7 @@ fn disable_suppresses_fires_enable_restores_them() {
     }
 
     // Enable. The re-attach drives a fresh `Input::AttachSub` through the engine; the new Sub starts
-    // with `has_fired = false` and a fresh seed baseline.
+    // with no runs, over a Profile whose first read is its baseline.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"cycler"}"#).expect("enable");
     assert!(matches!(
         serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
