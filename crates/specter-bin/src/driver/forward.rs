@@ -264,11 +264,11 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             "config reload rebind found no live Sub (prior attach likely \
              failed); degrading to fresh attach",
         ),
-        Diagnostic::ProbeVanished { profile, intent } => {
-            tracing::warn!(?profile, ?intent, "probe returned Vanished");
+        Diagnostic::ProbeVanished { profile } => {
+            tracing::warn!(?profile, "probe returned Vanished");
         }
-        Diagnostic::ProbeFailed { profile, intent, failure } => {
-            tracing::warn!(?profile, ?intent, ?failure, errno = failure.errno(), "probe failed");
+        Diagnostic::ProbeFailed { profile, failure } => {
+            tracing::warn!(?profile, ?failure, errno = failure.errno(), "probe failed");
         }
         Diagnostic::EventClassDropped { resource, event, profile } => tracing::trace!(
             ?resource,
@@ -410,34 +410,30 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             "await-gate deadline elapsed on zombie burst; \
              skipping rebase and reaping profile (actuator likely hung, sole sub detached)",
         ),
-        Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread, intent } => {
+        Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
             tracing::warn!(
                 ?profile,
-                ?intent,
                 ?first_unread,
                 "quiescence ceiling unreadable (the walk could not read first_unread, a directory \
                  it had cause to read); refused to fire/pin, burst finished to Idle (self-recovers \
                  once readable, or excluded)",
             );
         }
-        Diagnostic::QuiescenceUnreadable { profile, unread, intent } => tracing::warn!(
+        Diagnostic::QuiescenceUnreadable { profile, unread } => tracing::warn!(
             ?profile,
-            ?intent,
             ?unread,
             "quiescence unreadable (the walk could not read unread, a directory it had cause to \
              read); before a run, reading again each settle until it can, or until max_settle sets \
              the burst's evidence aside; after a run, left for the next burst to read whole (named \
              once a burst)",
         ),
-        Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent } => tracing::warn!(
+        Diagnostic::QuiescenceCeilingForcedDespiteChange { profile } => tracing::warn!(
             ?profile,
-            ?intent,
             "pre-fire burst deadline reached while a read that found a change no event announced \
              held the window open; fired against the freshest read anyway",
         ),
-        Diagnostic::ChangeOutsideEventMask { profile, intent, retries } => tracing::warn!(
+        Diagnostic::ChangeOutsideEventMask { profile, retries } => tracing::warn!(
             ?profile,
-            ?intent,
             retries,
             "forced ceiling reached after reads that each found the tree moved with no event \
              between them: the proof object is moving via change classes outside the \
@@ -618,8 +614,8 @@ mod tests {
     use compact_str::CompactString;
     use slotmap::KeyData;
     use specter_core::{
-        BurstIntent, CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId,
-        StateLabel, SubAttachAnchor, SubId, SubtreeScan, WatchOutcome,
+        CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId, StateLabel,
+        SubAttachAnchor, SubId, SubtreeScan, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
@@ -743,10 +739,7 @@ mod tests {
             None
         );
         assert_eq!(diag_sub(&Diagnostic::ReapPendingCancelled { profile: p }), None);
-        assert_eq!(
-            diag_sub(&Diagnostic::ProbeVanished { profile: p, intent: BurstIntent::Standard }),
-            None
-        );
+        assert_eq!(diag_sub(&Diagnostic::ProbeVanished { profile: p }), None);
         assert_eq!(
             diag_sub(&Diagnostic::StaleProbeResponse {
                 owner: p,

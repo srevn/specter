@@ -319,7 +319,6 @@ pub struct PreFireBurst {
     /// The burst's bound. Reached, the next answer of a closing read that read is the burst's last.
     pub deadline: Deadline,
     pub phase: PreFirePhase,
-    pub intent: BurstIntent,
     /// What events and findings said that no walk has taken ([`Named::take`]): its trigger, each
     /// later note, and what a walk that could not read gave back. Paths, not slots, so a reaped
     /// trigger leaves its chain.
@@ -347,10 +346,10 @@ pub struct PreFireBurst {
     /// contract. When set, a would-be-firing verdict is overridden to a silent baseline advance
     /// ([`crate::Diagnostic::QuiescenceAbsorbed`]).
     ///
-    /// **Orthogonal to [`Self::intent`]**: a fold-latched burst still reads in full and changes only
-    /// the *terminal consequence*. **Dropped by omission** at [`Self::into_post_fire`] — a fold
-    /// replaces the fire, so a latched burst must never cross the boundary; the move debug-asserts
-    /// `!latched` as the structural dual of the verdict-time override.
+    /// A fold-latched burst still reads in full and changes only the *terminal consequence*.
+    /// **Dropped by omission** at [`Self::into_post_fire`] — a fold replaces the fire, so a latched
+    /// burst must never cross the boundary; the move debug-asserts `!latched` as the structural dual
+    /// of the verdict-time override.
     pub(crate) fold_latched: FoldLatch,
 }
 
@@ -430,21 +429,16 @@ pub enum Reach {
 /// Post-fire lifecycle — the run, then the rebase over the *post-command* tree.
 ///
 /// The rebase is one read of the whole subtree at the anchor: its answer is a cut, not a proof, and
-/// it is not read again. Of the pre-fire burst, its `intent` crosses the boundary, and what it left
-/// unproven, as the [`Residual`] — no window: a read taken before the command ran proves nothing of
-/// the tree after it. The stale pre-fire deadline timer lazy-drops via
-/// [`PostFireBurst::timer_token`]'s `Settle | BurstDeadline` arm. No probe target on the post-fire
-/// side: `Rebasing` always targets the Profile's anchor (the variant carries the `ProbeSlot` only).
-///
-/// `intent: BurstIntent` survives post-fire so `dispatch_rebase_{unread,vanished,failed}` can tag
-/// their diagnostics with it (Seed-driven drift rebases and Standard-driven post-fire rebases both
-/// reach PostFire, and the diagnostic distinguishes them).
+/// it is not read again. What the pre-fire burst left unproven crosses the boundary as the
+/// [`Residual`] — no window: a read taken before the command ran proves nothing of the tree after
+/// it. The stale pre-fire deadline timer lazy-drops via [`PostFireBurst::timer_token`]'s `Settle |
+/// BurstDeadline` arm. No probe target on the post-fire side: `Rebasing` always targets the Profile's
+/// anchor (the variant carries the `ProbeSlot` only).
 ///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
 #[derive(Debug)]
 pub struct PostFireBurst {
-    pub intent: BurstIntent,
     pub phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed or the gate gave the run up. The
@@ -970,18 +964,16 @@ impl PreFireBurst {
     ///
     /// `fold_latched` *is* a parameter — the operator's birth consult
     /// ([`crate::Profile::absorb_window_live`] at the burst's birth instant), a computed construction
-    /// value like `intent`; its only in-life writer is the reverse-race retro-latch
-    /// [`Self::latch_fold`].
+    /// value; its only in-life writer is the reverse-race retro-latch [`Self::latch_fold`].
     #[must_use]
     pub fn new(
-        deadline: TimerId, intent: BurstIntent, named: Named, owed: Owed, opened: Option<Opened>,
-        born: Instant, fold_latched: bool, settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
+        deadline: TimerId, named: Named, owed: Owed, opened: Option<Opened>, born: Instant,
+        fold_latched: bool, settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
     ) -> Self {
         let (reach, at) = rest(&named, opened, born, settle);
         Self {
             deadline: Deadline::Armed(deadline),
             phase: PreFirePhase::Batching { reach, timer: arm(at) },
-            intent,
             named,
             owed,
             unread: PathSet::new(),
@@ -1080,8 +1072,6 @@ impl PreFireBurst {
     ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
     ///   fail-stopping a routing bug. Post-fire has no latch.
     ///
-    /// `intent` is preserved (read by `dispatch_rebase_*` for the diagnostic).
-    ///
     /// `run` holds at least one Effect, so a post-fire burst is born awaiting a completion.
     ///
     /// Sole production caller: `transition_to_awaiting` in `burst.rs`.
@@ -1094,7 +1084,6 @@ impl PreFireBurst {
              boundary",
         );
         PostFireBurst::new(
-            self.intent,
             PostFirePhase::Awaiting { run, gate_deadline },
             Residual { opened: None, ..self.take_residual() },
         )
@@ -1142,8 +1131,8 @@ impl PostFireBurst {
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
-    pub const fn new(intent: BurstIntent, phase: PostFirePhase, residual: Residual) -> Self {
-        Self { intent, phase, failed: Owed::Paths(PathSet::new()), residual }
+    pub const fn new(phase: PostFirePhase, residual: Residual) -> Self {
+        Self { phase, failed: Owed::Paths(PathSet::new()), residual }
     }
 
     /// What the baseline keeps where it moves now ([`crate::Profile::rebase_baseline`]): at the run's
@@ -1203,8 +1192,7 @@ impl Residual {
     /// ([`PreFireBurst::new`]): its deadline armed on `deadline`, resting for its first read on the
     /// timer `arm` schedules, and the `absorb` window consulted afresh (`fold_latched`). It is told
     /// what was said, and owes what is owed and `parked` — the caller's drained standing obligation,
-    /// which an unread rebase has just filled with the whole subtree. It is Standard, whatever burst
-    /// left the residual.
+    /// which an unread rebase has just filled with the whole subtree.
     ///
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
@@ -1222,17 +1210,7 @@ impl Residual {
         } else {
             Opened { at: now, by: Unsettled::Surprise }
         };
-        PreFireBurst::new(
-            deadline,
-            BurstIntent::Standard,
-            named,
-            owed,
-            Some(opened),
-            now,
-            fold_latched,
-            settle,
-            arm,
-        )
+        PreFireBurst::new(deadline, named, owed, Some(opened), now, fold_latched, settle, arm)
     }
 }
 
@@ -1313,15 +1291,6 @@ impl ActiveBurst {
     }
 }
 
-/// `Standard` — event-driven burst; preserves baseline; fires Effect on stable. `Seed` — fresh
-/// Profile or post-Effect rebase; sets baseline; no Effect.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum BurstIntent {
-    #[default]
-    Standard,
-    Seed,
-}
-
 /// Discriminator for a scheduled timer's role within a Burst's lifecycle.
 ///
 /// `Settle` — the timer a pre-fire burst rests on in [`PreFirePhase::Batching`], armed at its next
@@ -1349,9 +1318,9 @@ pub enum TimerKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AwaitVerdict, BurstIntent, Deadline, Named, Noted, Opened, Owed, PathSet,
-        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach,
-        Residual, Run, StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
+        ActiveBurst, AwaitVerdict, Deadline, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
+        PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run,
+        StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
     };
     use crate::ids::{CorrelationId, TimerId};
     use crate::op::{ProofAuthority, ProofObligation};
@@ -1426,7 +1395,6 @@ mod tests {
     fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
         PreFireBurst::new(
             deadline,
-            BurstIntent::Standard,
             Named::default(),
             Owed::default(),
             None,
@@ -1506,7 +1474,6 @@ mod tests {
     #[test]
     fn timer_token_await_gate_on_awaiting_returns_gate_deadline() {
         let post = PostFireBurst::new(
-            BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(55) },
             Residual::default(),
         );
@@ -1516,11 +1483,8 @@ mod tests {
     /// AwaitGateDeadline on Rebasing returns None — the field doesn't exist on that variant.
     #[test]
     fn timer_token_await_gate_is_none_on_rebasing() {
-        let post = PostFireBurst::new(
-            BurstIntent::Standard,
-            PostFirePhase::Rebasing(ProbeSlot::empty()),
-            Residual::default(),
-        );
+        let post =
+            PostFireBurst::new(PostFirePhase::Rebasing(ProbeSlot::empty()), Residual::default());
         assert!(post.timer_token(TimerKind::AwaitGateDeadline).is_none());
     }
 
@@ -1531,7 +1495,7 @@ mod tests {
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(99) },
             PostFirePhase::Rebasing(ProbeSlot::empty()),
         ] {
-            let post = PostFireBurst::new(BurstIntent::Standard, phase, Residual::default());
+            let post = PostFireBurst::new(phase, Residual::default());
             assert!(post.timer_token(TimerKind::Settle).is_none());
             assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
         }
@@ -1578,7 +1542,6 @@ mod tests {
         assert!(pre.timer_token(TimerKind::AwaitGateDeadline).is_none());
 
         let post = ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-            BurstIntent::Standard,
             PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(9) },
             Residual::default(),
         )));
@@ -1589,7 +1552,6 @@ mod tests {
 
     fn awaiting_post(run: Run) -> PostFireBurst {
         PostFireBurst::new(
-            BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
             Residual::default(),
         )
@@ -1629,11 +1591,8 @@ mod tests {
     /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
     fn note_effect_completion_on_rebasing_is_unawaited() {
-        let mut post = PostFireBurst::new(
-            BurstIntent::Standard,
-            PostFirePhase::Rebasing(ProbeSlot::empty()),
-            Residual::default(),
-        );
+        let mut post =
+            PostFireBurst::new(PostFirePhase::Rebasing(ProbeSlot::empty()), Residual::default());
         assert_eq!(
             post.note_effect_completion(CorrelationId::from(1), Owed::default()),
             AwaitVerdict::Unawaited
@@ -1702,7 +1661,6 @@ mod tests {
 
         let pre = PreFireBurst::new(
             tid(1),
-            BurstIntent::Standard,
             named,
             Owed::default(),
             Some(Opened { at: born, by: Unsettled::Event }),
@@ -1738,7 +1696,6 @@ mod tests {
             matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Close, timer } if timer == tid(8))
         );
         assert_eq!(armed, Some(now + SETTLE), "the close, a settle after its birth");
-        assert_eq!(pre.intent, BurstIntent::Standard);
         assert_eq!(held(&pre.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
         assert!(pre.owed.is_empty());
         assert_eq!(pre.opened, Some(Opened { at: now, by: Unsettled::Event }));

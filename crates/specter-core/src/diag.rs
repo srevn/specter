@@ -4,7 +4,6 @@
 //! new drop paths land. Each variant is light-weight (a few small fields) and carries enough context
 //! to log meaningfully.
 
-use crate::burst::BurstIntent;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
@@ -39,9 +38,10 @@ pub enum ClaimKind {
 /// depending on the engine's helper module.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BurstHelper {
-    /// `Engine::start_seed_burst` — Idle → `Active(PreFire(Seed))`.
+    /// `Engine::start_seed_burst` — Idle → a pre-fire burst that reads the whole subtree at its
+    /// birth.
     StartSeedBurst,
-    /// `Engine::start_standard_burst` — Idle → `Active(PreFire(Standard))`.
+    /// `Engine::start_standard_burst` — Idle → a pre-fire burst resting for its first read.
     StartStandardBurst,
     /// `Engine::note` — what an event or a finding said, in a burst.
     Note,
@@ -174,11 +174,10 @@ pub enum Diagnostic {
     /// lifecycle diagnostics ([`Self::SubAttached`] on success, [`Self::AttachPathInvalid`] /
     /// [`Self::AttachResourceStale`] on failure) independently.
     ConfigDiffRebindFallbackAttach { name: CompactString },
-    /// A `Seed` or `Standard` burst's walk found nothing at the Profile's anchor, which is lost:
-    /// the Profile descends to find it again. A walk rooted below the anchor that finds its root
-    /// gone narrates nothing: the burst reads the listing that held it. The variant preserves the
-    /// intent for log readability.
-    ProbeVanished { profile: ProfileId, intent: BurstIntent },
+    /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
+    /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
+    /// burst reads the listing that held it.
+    ProbeVanished { profile: ProfileId },
     /// Probe returned [`crate::op::ProbeOutcome::Failed`] where it says something of the Profile:
     /// at its anchor, or for want of a resource. The engine forks on the typed [`ProbeFailure`]:
     /// `Denied` at the anchor tears the anchor watch down (like `Vanished`); `Transient` (FD
@@ -186,9 +185,9 @@ pub enum Diagnostic {
     /// and finishes only once the deadline is reached, so the diagnostic can recur across a burst's
     /// retries, each one an honest signal bounded by the deadline; a rebase is not read again, and
     /// parks the whole subtree. A pre-fire walk denied its root below the anchor is an unread
-    /// directory ([`Self::QuiescenceUnreadable`]). The variant preserves the routing target + intent;
-    /// operator-visible errno reads off `failure.errno()` at the IPC seam.
-    ProbeFailed { profile: ProfileId, intent: BurstIntent, failure: ProbeFailure },
+    /// directory ([`Self::QuiescenceUnreadable`]). The operator-visible errno reads off
+    /// `failure.errno()` at the IPC seam.
+    ProbeFailed { profile: ProfileId, failure: ProbeFailure },
     /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in no class of
     /// its `events_union` (a departure's class by the slot's kind): the user opted out of the class
     /// via `Sub.events`, so the engine drops the event before it can drive a burst. The anchor's
@@ -375,15 +374,14 @@ pub enum Diagnostic {
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
     /// region must never become the dedup / Seed baseline — and the next burst re-proves what it
-    /// held. `intent` tells a Seed that could not establish a baseline from a Standard that could
-    /// not reconfirm; the consequence is one.
-    QuiescenceCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path>, intent: BurstIntent },
+    /// held.
+    QuiescenceCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path> },
     /// A walk could not read `unread`, a directory it had cause to read, named once a burst. Before
     /// a fire it is named at the first answer that meets it, and again where it joins anew after a
     /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
     /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
     /// not read again: it commits nothing, and parks the whole subtree for the next burst to read.
-    QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path>, intent: BurstIntent },
+    QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path> },
     /// The pre-fire deadline cut short a window a read had reopened — it found a change no event
     /// announced — and the burst concluded on its freshest answer anyway (a bounded terminal, not a
     /// wedge). The distinction is operator-visible only: a run the deadline forced on a window an
@@ -398,7 +396,7 @@ pub enum Diagnostic {
     /// Where at least `CHANGE_OUTSIDE_MASK_RETRY_FLOOR` reads since the last event found such a
     /// change, the dispatch upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak
     /// witnesses a mask blindspot, not a slow writer caught by the deadline.
-    QuiescenceCeilingForcedDespiteChange { profile: ProfileId, intent: BurstIntent },
+    QuiescenceCeilingForcedDespiteChange { profile: ProfileId },
     /// The pre-fire forced terminal's mask-blindspot refinement of
     /// [`Self::QuiescenceCeilingForcedDespiteChange`], where `retries` consecutive reads found the
     /// tree moved with **not one mask-admitted event** between them: the commits that reopened the
@@ -412,7 +410,7 @@ pub enum Diagnostic {
     /// remedy is config-side: widen `events` to the classes that actually move the tree.
     ///
     /// Emitted **instead of** the generic despite-change diagnostic, at the `BurstDeadline`.
-    ChangeOutsideEventMask { profile: ProfileId, intent: BurstIntent, retries: u32 },
+    ChangeOutsideEventMask { profile: ProfileId, retries: u32 },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
     /// and the watcher surfaced the loss-of-trust signal. Every in-scope Profile reads its subtree
     /// whole again: a burst in flight is kept and owes it — read at once where the burst is still

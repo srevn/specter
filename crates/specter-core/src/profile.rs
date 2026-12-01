@@ -2709,7 +2709,7 @@ mod tests {
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
-        ActiveBurst, AwaitVerdict, BurstIntent, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
+        ActiveBurst, AwaitVerdict, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
         PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, TimerKind, Unsettled,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
@@ -2749,7 +2749,6 @@ mod tests {
     fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
         PreFireBurst::new(
             deadline,
-            BurstIntent::Standard,
             Named::default(),
             Owed::default(),
             None,
@@ -2849,7 +2848,6 @@ mod tests {
             ),
             ProfileState::Active(
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    BurstIntent::Standard,
                     PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) },
                     Residual::default(),
                 ))),
@@ -2857,7 +2855,6 @@ mod tests {
             ),
             ProfileState::Active(
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    BurstIntent::Standard,
                     PostFirePhase::Rebasing(ProbeSlot::empty()),
                     Residual::default(),
                 ))),
@@ -2892,7 +2889,7 @@ mod tests {
         };
         let post = |finish| {
             let awaiting = PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) };
-            let post = PostFireBurst::new(BurstIntent::Standard, awaiting, Residual::default());
+            let post = PostFireBurst::new(awaiting, Residual::default());
             ProfileState::Active(ActiveBurst::PostFire(Box::new(post)), finish)
         };
         let (live, zombie) = (BurstFinish::ReturnToIdle, BurstFinish::Reap { settle: SETTLE });
@@ -3039,7 +3036,6 @@ mod tests {
     fn active_postfire() -> ProfileState {
         ProfileState::Active(
             ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                BurstIntent::Standard,
                 PostFirePhase::Rebasing(ProbeSlot::empty()),
                 Residual::default(),
             ))),
@@ -3049,7 +3045,6 @@ mod tests {
 
     fn awaiting_post(run: Run) -> PostFireBurst {
         PostFireBurst::new(
-            BurstIntent::Standard,
             PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
             Residual::default(),
         )
@@ -3078,9 +3073,9 @@ mod tests {
         assert_eq!(p.note_effect_completion(c(2), Owed::default()), AwaitVerdict::LastReached);
     }
 
-    fn rebasing_post(intent: BurstIntent, named: Named) -> PostFireBurst {
+    fn rebasing_post(named: Named) -> PostFireBurst {
         let residual = Residual { named, ..Residual::default() };
-        PostFireBurst::new(intent, PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
+        PostFireBurst::new(PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
     }
 
     /// The standing-obligation park edge parks what the live burst owes a read, unioned onto what
@@ -3151,7 +3146,7 @@ mod tests {
         let mut residual = Named::default();
         residual.note(Noted::File(at("/w/c2")));
         let _ = p.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(rebasing_post(BurstIntent::Standard, residual))),
+            ActiveBurst::PostFire(Box::new(rebasing_post(residual))),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
@@ -3198,7 +3193,7 @@ mod tests {
 
         // Active(PostFire): no latch field — latch is a no-op.
         let mut postfire = ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(rebasing_post(BurstIntent::Standard, Named::default()))),
+            ActiveBurst::PostFire(Box::new(rebasing_post(Named::default()))),
             BurstFinish::ReturnToIdle,
         );
         postfire.latch_fold();

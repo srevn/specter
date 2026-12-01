@@ -783,10 +783,10 @@ fn it_ef_2_dedup_keys_disambiguated_by_profile_id() {
 // ───────────────────────────────────────────────────────────────────────
 // Seed-Vanished releases the anchor claim before descent re-entry
 //
-// `dispatch_pre_fire_vanished` releases the anchor's contribution (for both intents) inside
-// `finalize_anchor_lost_and_descend`, *before* the same step re-enters `Pending` — a still-Held claim
-// would violate `reap_profile`'s `!(Pending && Held)` trichotomy invariant at the descent flip. The
-// watch is re-acquired via descent's anchor materialization on recovery.
+// `dispatch_pre_fire_vanished` releases the anchor's contribution (a Seed's walk or a Standard one's)
+// inside `finalize_anchor_lost_and_descend`, *before* the same step re-enters `Pending` — a
+// still-Held claim would violate `reap_profile`'s `!(Pending && Held)` trichotomy invariant at the
+// descent flip. The watch is re-acquired via descent's anchor materialization on recovery.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -905,7 +905,7 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
 
 #[test]
 fn seed_failed_releases_anchor_claim() {
-    // Symmetric regression for dispatch_pre_fire_failed (Seed intent).
+    // Symmetric regression for dispatch_pre_fire_failed (a Seed's walk).
     let mut e = Engine::new();
     let parent = anchor_dir(&mut e, "p");
     let anchor =
@@ -943,7 +943,7 @@ fn seed_failed_releases_anchor_claim() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// Regression: dispatch_pre_fire_vanished/failed (Standard intent) + reap_pending must not
+// Regression: dispatch_pre_fire_vanished/failed (a Standard burst's walk) + reap_pending must not
 // double-release the anchor contribution. The release-before-finish ordering keeps the debug_assert
 // unreachable.
 // ───────────────────────────────────────────────────────────────────────
@@ -1028,7 +1028,7 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
 
 #[test]
 fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
-    // Symmetric regression for dispatch_pre_fire_failed (Standard intent).
+    // Symmetric regression for dispatch_pre_fire_failed (a Standard burst's walk).
     let mut e = Engine::new();
     let (root, _child, sid, pid) = setup_with_surviving_child(&mut e);
 

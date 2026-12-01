@@ -4,10 +4,10 @@ use crate::Engine;
 use crate::transitions::{Driven, Said};
 use smallvec::SmallVec;
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstHelper, BurstIntent, ContribKey, Deadline, Diagnostic,
-    DirSnapshot, Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger,
-    Reopened, ResourceId, Run, StableReason, StepOutput, TimerKind, Tree, Unsettled,
+    ActiveBurst, BurstFinish, BurstHelper, ContribKey, Deadline, Diagnostic, DirSnapshot, Named,
+    NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger, Reopened,
+    ResourceId, Run, StableReason, StepOutput, TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -201,7 +201,6 @@ impl Engine {
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     deadline,
-                    BurstIntent::Seed,
                     named,
                     Owed::Whole,
                     opened,
@@ -260,7 +259,6 @@ impl Engine {
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     deadline,
-                    BurstIntent::Standard,
                     named,
                     owed,
                     Some(Opened { at: now, by: Unsettled::Event }),
@@ -427,7 +425,6 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
                     profile: profile_id,
                     unread: Arc::clone(directory),
-                    intent: pre.intent,
                 });
             }
         }
@@ -1026,11 +1023,11 @@ mod tests {
         covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
     };
     use specter_core::{
-        ActiveBurst, BurstIntent, ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope,
-        EntryKind, FsIdentity, Input, LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure,
-        ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileIdentity, ProfileState,
-        ProofAuthority, ProofObligation, Reach, Reopened, ResourceKind, ResourceRole, SpawnSpec,
-        StepOutput, Sub, SubParams, SubtreeScan, TimerKind, Unsettled,
+        ActiveBurst, ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind,
+        FsIdentity, Input, LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure, ProbeOp,
+        ProbeOutcome, ProbeRequest, Profile, ProfileIdentity, ProfileState, ProofAuthority,
+        ProofObligation, Reach, Reopened, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
+        SubParams, SubtreeScan, TimerKind, Unsettled,
     };
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -1105,7 +1102,6 @@ mod tests {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
             _ => panic!("expected Active"),
         };
-        assert_eq!(burst.intent, BurstIntent::Seed);
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(burst.named.is_empty(), "nothing was said to a cold Seed");
         assert!(matches!(burst.owed, Owed::Whole), "a Seed owes the whole subtree");
@@ -1132,7 +1128,6 @@ mod tests {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
             _ => panic!("expected Active"),
         };
-        assert_eq!(burst.intent, BurstIntent::Standard);
         assert!(matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }));
 
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
@@ -1597,7 +1592,7 @@ mod tests {
             _ => panic!(),
         };
         assert!(matches!(burst.phase, PreFirePhase::Draining));
-        assert_eq!(burst.intent, BurstIntent::Seed, "intent preserved");
+        assert!(matches!(burst.owed, Owed::Whole), "the rest of the burst stands");
     }
 
     // ---------------------------------------------------------------------------

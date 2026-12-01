@@ -44,10 +44,9 @@ use crate::Engine;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
-    ActiveBurst, BurstIntent, DirSnapshot, EntryKind, LeafEntry, PostFirePhase, PreFirePhase,
-    ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileId,
-    ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind, StepOutput,
-    subtree_at_dir,
+    ActiveBurst, DirSnapshot, EntryKind, LeafEntry, PostFirePhase, PreFirePhase, ProbeCorrelation,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileId, ProfileState,
+    ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind, StepOutput, subtree_at_dir,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -64,17 +63,17 @@ use std::time::Instant;
 /// so a route captured first stays valid through dispatch.
 ///
 /// A proof route carries `target`, the walk's root and where its answer is committed: the `Verifying`
-/// phase's, or the anchor a rebase always walks. `Verifying` also carries the burst's `intent`, for
-/// the per-intent fan-out, `reach`, which read the walk is — a look's answer is never folded — and
-/// `sent`, the window a closing read's answer is judged against. `Descent` needs no payload — the
-/// owner the handler already holds is the whole routing decision.
+/// phase's, or the anchor a rebase always walks. `Verifying` also carries `reach`, which read the
+/// walk is — a look's answer is never folded — and `sent`, the window a closing read's answer is
+/// judged against. `Descent` needs no payload — the owner the handler already holds is the whole
+/// routing decision.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProfileProbeRoute {
     /// Pending-path descent (Profile `Pending`). The handler routes on the owner it already holds;
     /// the outcome variant selects advance / rewind / fail.
     Descent,
     /// Profile pre-fire stability probe.
-    Verifying { intent: BurstIntent, reach: Reach, target: ResourceId, sent: Instant },
+    Verifying { reach: Reach, target: ResourceId, sent: Instant },
     /// Profile post-fire rebase probe.
     Rebasing { target: ResourceId },
 }
@@ -262,7 +261,6 @@ impl Engine {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
                 PreFirePhase::Verifying { reach, target, sent, .. } => {
                     Some(ProfileProbeRoute::Verifying {
-                        intent: pre.intent,
                         reach: *reach,
                         target: *target,
                         sent: *sent,

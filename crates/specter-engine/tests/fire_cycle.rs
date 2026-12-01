@@ -18,12 +18,12 @@
 use compact_str::CompactString;
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven};
 use specter_core::{
-    ActiveBurst, Baseline, BurstFinish, BurstIntent, ChildEntry, ClassSet, Deadline, DedupKey,
-    Departure, Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope,
-    EntryKind, FsEvent, FsIdentity, Input, LeafEntry, Opened, PostFirePhase, PreFirePhase,
-    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
-    SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled,
+    ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
+    Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
+    FsEvent, FsIdentity, Input, LeafEntry, Opened, PostFirePhase, PreFirePhase, ProbeCorrelation,
+    ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
+    ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId,
+    SubtreeScan, Termination, TreeSnapshot, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -357,7 +357,6 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
             if matches!(pre.phase, PreFirePhase::Batching { .. })
-                && pre.intent == BurstIntent::Standard
                 && matches!(pre.deadline, Deadline::Armed(_)) =>
         {
             assert_eq!(

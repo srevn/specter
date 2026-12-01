@@ -18,7 +18,7 @@
 //!
 //! A miss enters as its template's miss ([`specter_core::MintState::miss`]) in a [`Branch`] that
 //! stood, and as an enumeration in one that opened. The rule reads the template and the baseline,
-//! never the burst's intent, so a reseed after an overflow or a recovery still fires for a match
+//! never how the burst was born, so a reseed after an overflow or a recovery still fires for a match
 //! that appeared in the blind window: `M` outlives anchor loss, overflow and baseline clears. The
 //! baseline outlives an anchor loss, and is the pass's prior where the anchor returns as the same
 //! directory: a branch that opened across a loss enters by the template's miss where the anchor was

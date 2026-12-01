@@ -66,9 +66,9 @@ use compact_str::CompactString;
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
-    AbsorbMode, BurstHelper, BurstIntent, ClaimKind, ClassSet, Departure, DetachReason, Diagnostic,
-    EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction,
-    ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
+    AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DetachReason, Diagnostic, EffectScope,
+    EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger,
+    ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -283,12 +283,10 @@ pub(crate) enum WireDiagnostic {
     ProbeVanished {
         at: WireTime,
         profile: WireId,
-        intent: WireBurstIntent,
     },
     ProbeFailed {
         at: WireTime,
         profile: WireId,
-        intent: WireBurstIntent,
         errno: i32,
     },
     EventClassDropped {
@@ -424,23 +422,19 @@ pub(crate) enum WireDiagnostic {
         at: WireTime,
         profile: WireId,
         first_unread: WirePath,
-        intent: WireBurstIntent,
     },
     QuiescenceUnreadable {
         at: WireTime,
         profile: WireId,
         unread: WirePath,
-        intent: WireBurstIntent,
     },
     QuiescenceCeilingForcedDespiteChange {
         at: WireTime,
         profile: WireId,
-        intent: WireBurstIntent,
     },
     ChangeOutsideEventMask {
         at: WireTime,
         profile: WireId,
-        intent: WireBurstIntent,
         retries: u32,
     },
     SensorOverflow {
@@ -572,15 +566,12 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             Diagnostic::ConfigDiffRebindFallbackAttach { name } => {
                 Self::ConfigDiffRebindFallbackAttach { at: at.clone(), name: name.clone() }
             }
-            Diagnostic::ProbeVanished { profile, intent } => Self::ProbeVanished {
+            Diagnostic::ProbeVanished { profile } => {
+                Self::ProbeVanished { at: at.clone(), profile: WireId::from(*profile) }
+            }
+            Diagnostic::ProbeFailed { profile, failure } => Self::ProbeFailed {
                 at: at.clone(),
                 profile: WireId::from(*profile),
-                intent: WireBurstIntent::from(*intent),
-            },
-            Diagnostic::ProbeFailed { profile, intent, failure } => Self::ProbeFailed {
-                at: at.clone(),
-                profile: WireId::from(*profile),
-                intent: WireBurstIntent::from(*intent),
                 // Wire carries the operator-visible integer; the typed routing-target variant is
                 // engine-internal.
                 errno: failure.errno(),
@@ -731,34 +722,28 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                     outstanding: *outstanding,
                 }
             }
-            Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread, intent } => {
+            Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
                 Self::QuiescenceCeilingUnreadable {
                     at: at.clone(),
                     profile: WireId::from(*profile),
                     first_unread: WirePath::from(first_unread),
-                    intent: WireBurstIntent::from(*intent),
                 }
             }
-            Diagnostic::QuiescenceUnreadable { profile, unread, intent } => {
-                Self::QuiescenceUnreadable {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                    unread: WirePath::from(unread),
-                    intent: WireBurstIntent::from(*intent),
-                }
-            }
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent } => {
+            Diagnostic::QuiescenceUnreadable { profile, unread } => Self::QuiescenceUnreadable {
+                at: at.clone(),
+                profile: WireId::from(*profile),
+                unread: WirePath::from(unread),
+            },
+            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile } => {
                 Self::QuiescenceCeilingForcedDespiteChange {
                     at: at.clone(),
                     profile: WireId::from(*profile),
-                    intent: WireBurstIntent::from(*intent),
                 }
             }
-            Diagnostic::ChangeOutsideEventMask { profile, intent, retries } => {
+            Diagnostic::ChangeOutsideEventMask { profile, retries } => {
                 Self::ChangeOutsideEventMask {
                     at: at.clone(),
                     profile: WireId::from(*profile),
-                    intent: WireBurstIntent::from(*intent),
                     retries: *retries,
                 }
             }
@@ -992,58 +977,6 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "walker_contract_violated",
     "_missed",
 ];
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WireBurstIntent {
-    Standard,
-    Seed,
-}
-
-impl From<BurstIntent> for WireBurstIntent {
-    fn from(i: BurstIntent) -> Self {
-        match i {
-            BurstIntent::Standard => Self::Standard,
-            BurstIntent::Seed => Self::Seed,
-        }
-    }
-}
-
-impl WireBurstIntent {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 2] = [Self::Standard, Self::Seed];
-
-    /// Wire-form token — mirrors the snake_case serde rename. Exhaustive `match` so a new variant
-    /// without a paired arm fails to compile, keeping the textual vocabulary single-source against
-    /// the per-enum drift test. Mirrors [`super::protocol::WireErrorCode::as_str`]'s convention;
-    /// every snake-only wire enum below carries the same pair (`as_str` +
-    /// [`Display`](std::fmt::Display)) so renderers reach the wire form through the `{}` formatter
-    /// with no intermediate helper.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Seed => "seed",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(v: WireBurstIntent) -> WireBurstIntent {
-        match v {
-            WireBurstIntent::Standard => WireBurstIntent::ALL[0],
-            WireBurstIntent::Seed => WireBurstIntent::ALL[1],
-        }
-    }
-    const _: fn(WireBurstIntent) -> WireBurstIntent = all_complete;
-};
-
-impl std::fmt::Display for WireBurstIntent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// A fs event on the wire: the word of each class its object changed in, joined by `+` in the order
 /// structure, content, metadata (`content_changed+metadata_changed`), or the word of its departure.
@@ -2117,11 +2050,11 @@ impl std::fmt::Display for WireReloadTrigger {
 #[cfg(test)]
 mod tests {
     use super::{
-        KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireBurstIntent, WireClaimKind,
-        WireDeparture, WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind,
-        WireFsEvent, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
-        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind,
-        WireSpliceFailureCause, WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
+        KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireDeparture,
+        WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent,
+        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
+        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSpliceFailureCause,
+        WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use specter_core::{ClassSet, Departure, FsEvent};
@@ -2269,17 +2202,8 @@ mod tests {
             WireDiagnostic::DetachUnknownSub { at: at(), sub: WireId(17) },
             WireDiagnostic::ConfigDiffUnknownSub { at: at(), name: "foo".into() },
             WireDiagnostic::ConfigDiffRebindFallbackAttach { at: at(), name: "baz".into() },
-            WireDiagnostic::ProbeVanished {
-                at: at(),
-                profile: WireId(31),
-                intent: WireBurstIntent::Standard,
-            },
-            WireDiagnostic::ProbeFailed {
-                at: at(),
-                profile: WireId(32),
-                intent: WireBurstIntent::Seed,
-                errno: 5,
-            },
+            WireDiagnostic::ProbeVanished { at: at(), profile: WireId(31) },
+            WireDiagnostic::ProbeFailed { at: at(), profile: WireId(32), errno: 5 },
             WireDiagnostic::EventClassDropped {
                 at: at(),
                 resource: WireId(40),
@@ -2392,25 +2316,14 @@ mod tests {
                 at: at(),
                 profile: WireId(120),
                 first_unread: WirePath::from(Path::new("/tmp/x/y")),
-                intent: WireBurstIntent::Standard,
             },
             WireDiagnostic::QuiescenceUnreadable {
                 at: at(),
                 profile: WireId(121),
                 unread: WirePath::from(Path::new("/tmp/x/z")),
-                intent: WireBurstIntent::Seed,
             },
-            WireDiagnostic::QuiescenceCeilingForcedDespiteChange {
-                at: at(),
-                profile: WireId(123),
-                intent: WireBurstIntent::Standard,
-            },
-            WireDiagnostic::ChangeOutsideEventMask {
-                at: at(),
-                profile: WireId(125),
-                intent: WireBurstIntent::Standard,
-                retries: 4,
-            },
+            WireDiagnostic::QuiescenceCeilingForcedDespiteChange { at: at(), profile: WireId(123) },
+            WireDiagnostic::ChangeOutsideEventMask { at: at(), profile: WireId(125), retries: 4 },
             WireDiagnostic::SensorOverflow { at: at(), scope: WireOverflowScope::Global },
             WireDiagnostic::SubAttached {
                 at: at(),
@@ -2528,11 +2441,6 @@ mod tests {
             let back: E = serde_json::from_str(&json).expect("deserialize wire form");
             assert_eq!(back, v);
         }
-    }
-
-    #[test]
-    fn wire_burst_intent_round_trips_every_variant() {
-        assert_snake_round_trip(&WireBurstIntent::ALL, WireBurstIntent::as_str);
     }
 
     #[test]

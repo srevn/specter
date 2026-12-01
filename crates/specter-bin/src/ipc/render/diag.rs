@@ -257,13 +257,11 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
         | WireDiagnostic::ConfigDiffRebindFallbackAttach { name, .. } => {
             field(out, sty, "name", name);
         }
-        WireDiagnostic::ProbeVanished { profile, intent, .. } => {
+        WireDiagnostic::ProbeVanished { profile, .. } => {
             field(out, sty, "profile", profile.0);
-            field(out, sty, "intent", intent);
         }
-        WireDiagnostic::ProbeFailed { profile, intent, errno, .. } => {
+        WireDiagnostic::ProbeFailed { profile, errno, .. } => {
             field(out, sty, "profile", profile.0);
-            field(out, sty, "intent", intent);
             field(out, sty, "errno", errno);
         }
         WireDiagnostic::EventClassDropped { resource, event, profile, .. }
@@ -361,23 +359,19 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
             field(out, sty, "profile", profile.0);
             field(out, sty, "outstanding", outstanding);
         }
-        WireDiagnostic::QuiescenceCeilingUnreadable { profile, first_unread, intent, .. } => {
+        WireDiagnostic::QuiescenceCeilingUnreadable { profile, first_unread, .. } => {
             field(out, sty, "profile", profile.0);
             field(out, sty, "first_unread", first_unread);
-            field(out, sty, "intent", intent);
         }
-        WireDiagnostic::QuiescenceUnreadable { profile, unread, intent, .. } => {
+        WireDiagnostic::QuiescenceUnreadable { profile, unread, .. } => {
             field(out, sty, "profile", profile.0);
             field(out, sty, "unread", unread);
-            field(out, sty, "intent", intent);
         }
-        WireDiagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent, .. } => {
+        WireDiagnostic::QuiescenceCeilingForcedDespiteChange { profile, .. } => {
             field(out, sty, "profile", profile.0);
-            field(out, sty, "intent", intent);
         }
-        WireDiagnostic::ChangeOutsideEventMask { profile, intent, retries, .. } => {
+        WireDiagnostic::ChangeOutsideEventMask { profile, retries, .. } => {
             field(out, sty, "profile", profile.0);
-            field(out, sty, "intent", intent);
             field(out, sty, "retries", retries);
         }
         WireDiagnostic::SensorOverflow { scope, .. } => {
@@ -451,8 +445,8 @@ mod tests {
     use crate::ipc::protocol::WireId;
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireBurstIntent, WireDetachReason, WireDiagnostic, WireFsEvent, WireOverflowScope,
-        WireTime, WireWatchFailure,
+        WireDetachReason, WireDiagnostic, WireFsEvent, WireOverflowScope, WireTime,
+        WireWatchFailure,
     };
     use std::time::UNIX_EPOCH;
 
@@ -671,10 +665,10 @@ mod tests {
                 json!({"diag": tag, "at": at, "name": "x"})
             }
             "probe_vanished" => {
-                json!({"diag": tag, "at": at, "profile": id, "intent": "standard"})
+                json!({"diag": tag, "at": at, "profile": id})
             }
             "probe_failed" => {
-                json!({"diag": tag, "at": at, "profile": id, "intent": "standard", "errno": 0})
+                json!({"diag": tag, "at": at, "profile": id, "errno": 0})
             }
             "event_class_dropped" | "event_outside_proof_object" => {
                 json!({"diag": tag, "at": at, "resource": id, "event": "content_changed", "profile": id})
@@ -736,18 +730,18 @@ mod tests {
             }
             "quiescence_ceiling_unreadable" => json!({
                 "diag": tag, "at": at, "profile": id,
-                "first_unread": "/x", "intent": "standard",
+                "first_unread": "/x",
             }),
             "quiescence_unreadable" => json!({
                 "diag": tag, "at": at, "profile": id,
-                "unread": "/x", "intent": "standard",
+                "unread": "/x",
             }),
             "quiescence_ceiling_forced_despite_change" => {
-                json!({"diag": tag, "at": at, "profile": id, "intent": "standard"})
+                json!({"diag": tag, "at": at, "profile": id})
             }
             "change_outside_event_mask" => json!({
                 "diag": tag, "at": at, "profile": id,
-                "intent": "standard", "retries": 3,
+                "retries": 3,
             }),
             "sensor_overflow" => json!({"diag": tag, "at": at, "scope": global_scope}),
             "sub_attached" => json!({
@@ -794,27 +788,6 @@ mod tests {
         }
     }
 
-    /// `WireBurstIntent` labels mirror the snake_case wire form.
-    #[test]
-    fn render_probe_failed_burst_intent_label() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::ProbeFailed {
-                at: WireTime::from(UNIX_EPOCH),
-                profile: WireId(1),
-                intent: WireBurstIntent::Seed,
-                errno: 13,
-            },
-            Styler::Plain,
-        );
-        assert!(s.contains("  intent=seed"), "got: {s:?}");
-        assert!(s.contains("  errno=13"), "got: {s:?}");
-    }
-
-    /// `severity` classifies one representative per tier. Exhaustiveness is the compiler's (the
-    /// or-pattern match owns every variant); this pins the four anchors so a mis-tiered
-    /// representative is caught.
     #[test]
     fn severity_classifies_one_representative_per_tier() {
         use super::severity;
@@ -846,7 +819,6 @@ mod tests {
             severity(&WireDiagnostic::ProbeFailed {
                 at: WireTime::from(UNIX_EPOCH),
                 profile: WireId(1),
-                intent: WireBurstIntent::Seed,
                 errno: 13,
             }),
             Severity::Warn,
@@ -911,7 +883,6 @@ mod tests {
         let failed = WireDiagnostic::ProbeFailed {
             at: WireTime::from(UNIX_EPOCH),
             profile: WireId(1),
-            intent: WireBurstIntent::Seed,
             errno: 13,
         };
         let mut active = String::new();

@@ -1452,10 +1452,10 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
 
 /// Overflow force-reseeds the discovery Profile (Idle and mid-burst arms); the reseed's reconcile
 /// recovers mints missed inside the unreliable window — and those mints **fire**: the reseed burst
-/// is cold, but mints enter by the template's miss, never by the reconciling burst's intent, so the
-/// certified-set delta is the appearance witness. The reseed's read is sorted against the view it
-/// kept, so a match no event announced reopens the window, and the pass runs on the closing read a
-/// discovery settle on.
+/// is cold, but mints enter by the template's miss, never by how the reconciling burst was born, so
+/// the certified-set delta is the appearance witness. The reseed's read is sorted against the view
+/// it kept, so a match no event announced reopens the window, and the pass runs on the closing read
+/// a discovery settle on.
 #[test]
 fn overflow_reseed_recovers_missed_mints() {
     let mut e = Engine::new();
@@ -2023,7 +2023,7 @@ fn a_prefix_found_at_once_enumerates_cold() {
     let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), t2);
     assert!(
         out.effects().is_empty(),
-        "a chain Profile reconciles — never fires, whatever the Seed's intent",
+        "a chain Profile reconciles — never fires, a Seed though its burst is",
     );
     assert_eq!(minted_paths(&out), vec![(sid, "/data/x".to_string())]);
     assert!(

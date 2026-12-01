@@ -22,10 +22,10 @@ use specter_core::program::SpawnBody;
 use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, proven, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
-    BurstIntent, ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure,
-    DescentWitness, Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry,
-    Named, NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
+    ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure, DescentWitness,
+    Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
+    EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry, Named,
+    NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
     PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
     ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened, ResourceId,
     ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
@@ -152,8 +152,8 @@ fn complete_seed_burst(e: &mut Engine, pid: specter_core::ProfileId) -> StepOutp
     complete_seed_burst_with(e, pid, dir_tree_snap(vec![]))
 }
 
-/// Assert every Seed Profile is in `Active(PreFire(Verifying))` with a probe in flight from its
-/// birth.
+/// Assert every Seed — a pre-fire burst owing the whole subtree — is in `Active(PreFire(Verifying))`
+/// with a probe in flight from its birth.
 ///
 /// Pure state projection over the whole `ProfileMap`: `start_seed_burst` puts every Seed in
 /// `Verifying` at its birth with its probe in flight, so this helper does not advance time. For the
@@ -167,7 +167,7 @@ fn assert_seed_verifying(e: &Engine) {
         let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
             continue;
         };
-        if pre.intent == BurstIntent::Seed {
+        if matches!(pre.owed, Owed::Whole) {
             assert!(
                 matches!(pre.phase, PreFirePhase::Verifying { .. }),
                 "a Seed reads at its birth: expected Verifying, got {:?}",
@@ -258,7 +258,7 @@ fn attach_sub_unprobed_anchor_seeds_kind_on_first_response() {
     );
 }
 
-/// `dispatch_burst_outcome` is the unified fan-out for both Seed and Standard intents, so the
+/// `dispatch_burst_outcome` is the one fan-out for every burst, a Seed's and a Standard one, so the
 /// kind-classification fallback fires from every burst arm — not just Seed. Companion to
 /// `attach_sub_unprobed_anchor_seeds_kind_on_first_response`: that test pins the Seed-Ok /
 /// SubtreeProven path; this one pins it explicitly through the same outcome shape and asserts the
@@ -606,10 +606,7 @@ fn probe_response_seed_vanished_parks_and_diagnoses() {
     assert!(matches!(p.state(), ProfileState::Parked));
     assert_eq!(p.baseline(), &Baseline::Unset, "no read set one");
     assert!(p.current().is_none());
-    let has_diag = out
-        .diagnostics
-        .iter()
-        .any(|d| matches!(d, Diagnostic::ProbeVanished { intent: BurstIntent::Seed, .. }));
+    let has_diag = out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. }));
     assert!(has_diag);
 }
 
@@ -628,14 +625,7 @@ fn probe_response_seed_failed_diagnoses() {
         now + SETTLE,
     );
     let has_diag = out.diagnostics.iter().any(|d| {
-        matches!(
-            d,
-            Diagnostic::ProbeFailed {
-                intent: BurstIntent::Seed,
-                failure: ProbeFailure::Denied { errno: 13 },
-                ..
-            },
-        )
+        matches!(d, Diagnostic::ProbeFailed { failure: ProbeFailure::Denied { errno: 13 }, .. },)
     });
     assert!(has_diag);
 }
@@ -724,7 +714,6 @@ fn standard_burst_stable_emits_effect_and_awaits() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
         _ => panic!("expected Active(Awaiting) after firing"),
     };
-    assert_eq!(burst.intent, BurstIntent::Standard);
     assert!(
         matches!(&burst.phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
         "stable verdict transitions to Awaiting with one outstanding Effect; got {:?}",
@@ -1002,7 +991,7 @@ fn standard_burst_force_fires_on_max_settle() {
 }
 
 /// No event cancels a walk: a change during the Seed's walk is noted — the window opens at it — and
-/// the walk stays in flight, its correlation, its phase and the burst's intent as they were.
+/// the walk stays in flight, its correlation and its phase as they were.
 #[test]
 fn an_event_during_a_walk_keeps_the_walk() {
     let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
@@ -1017,7 +1006,6 @@ fn an_event_during_a_walk_keeps_the_walk() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
         other => panic!("expected Active(PreFire), got {other:?}"),
     };
-    assert_eq!(burst.intent, BurstIntent::Seed);
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert_eq!(burst.opened, Some(Opened { at, by: Unsettled::Event }));
     let _ = e.cancel_all_in_flight_probes();
@@ -2099,7 +2087,6 @@ fn sensor_overflow_global_idle_reseeds_to_active_seed() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
         s => panic!("expected Active(Seed) after overflow; got {s:?}"),
     };
-    assert_eq!(burst.intent, BurstIntent::Seed);
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert!(
         burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
@@ -2214,13 +2201,13 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
     assert_eq!(probes, 1, "the reseed emits its read at its birth");
     assert_eq!(cancels, 0, "reseed disarms the engine slot only — no wire Cancel");
 
-    // (c) Profile back in Active(PreFire(Verifying)) with Seed intent — a fresh quiescence sequence.
-    // Reaching here without tripping ProbeSlot's Drop tripwire is the armed-slot-drop guard.
+    // (c) Profile back in Active(PreFire(Verifying)), reading the whole subtree — a fresh quiescence
+    // sequence. Reaching here without tripping ProbeSlot's Drop tripwire is the armed-slot-drop
+    // guard.
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
         s => panic!("expected Active(Seed) after overflow; got {s:?}"),
     };
-    assert_eq!(burst.intent, BurstIntent::Seed);
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
     assert!(
         burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
@@ -2478,7 +2465,7 @@ fn sensor_overflow_resource_scope_filters_profiles() {
     assert!(
         matches!(
             e.profiles.get(pid_a).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) if pre.intent == BurstIntent::Seed
+            ProfileState::Active(ActiveBurst::PreFire(pre), _) if matches!(pre.owed, Owed::Whole)
         ),
         "Profile A (anchor at a) reseeded",
     );
@@ -2844,7 +2831,7 @@ fn config_diff_added_only_attaches_subs() {
             p.state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), _)
                 if matches!(pre.phase, PreFirePhase::Verifying { .. })
-                    && pre.intent == BurstIntent::Seed
+                    && matches!(pre.owed, Owed::Whole)
         ),
         "ConfigDiff.added attaches the Sub and starts its Seed burst, reading at its birth",
     );
@@ -3415,10 +3402,10 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
 //
 // Per-origin assertions that every anchor-loss dispatch path through `Engine::discard_anchor_state`
 // clears the cached `Profile.kind`. The helper unit tests in `claims.rs` pin the contract in
-// isolation; these tests pin the integration at every dispatch origin — both intents through each
-// merged pre-fire helper (`dispatch_pre_fire_{vanished,failed}`, now intent-parametric), both rebase
-// routes (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the kind-clear
-// cannot regress at any one of them without a test failure.
+// isolation; these tests pin the integration at every dispatch origin — a Seed's walk and a Standard
+// one through each pre-fire helper (`dispatch_pre_fire_{vanished,failed}`), both rebase routes
+// (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the kind-clear cannot
+// regress at any one of them without a test failure.
 
 /// Drive a Profile from fresh-attach into `Active(Standard, Verifying)` with
 /// `pending_probe.is_some()`. Returns the live correlation.
@@ -3653,9 +3640,9 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     assert!(
         retry_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::ProbeFailed { profile, intent, failure }
+            Diagnostic::ProbeFailed { profile, failure }
                 if *profile == pid
-                    && *intent == BurstIntent::Standard
+
                     && matches!(failure, ProbeFailure::Transient { errno: 24 }),
         )),
         "the pressure signal is surfaced on the retry window; got {:?}",
@@ -3724,11 +3711,6 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
     );
     match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
-            assert_eq!(
-                pre.intent,
-                BurstIntent::Seed,
-                "the Seed intent is preserved across the retry",
-            );
             assert!(
                 matches!(pre.phase, PreFirePhase::Batching { .. }),
                 "Seed Transient before the deadline re-batches; got {:?}",
@@ -3741,8 +3723,8 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
     assert!(
         retry_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::ProbeFailed { profile, intent, .. }
-                if *profile == pid && *intent == BurstIntent::Seed,
+            Diagnostic::ProbeFailed { profile, .. }
+                if *profile == pid,
         )),
         "the Seed retry surfaces the pressure signal; got {:?}",
         retry_out.diagnostics,
@@ -4346,8 +4328,8 @@ fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
     assert!(
         s2_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent }
-                if *profile == pid && *intent == BurstIntent::Standard,
+            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile }
+                if *profile == pid,
         )),
         "a surprise at the reached deadline ⇒ strong-signal pre-fire ceiling diagnostic; got {:?}",
         s2_out.diagnostics,
@@ -4449,8 +4431,8 @@ fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
         let hint = s_out.diagnostics.iter().any(|d| {
             matches!(
                 d,
-                Diagnostic::ChangeOutsideEventMask { profile, intent, retries }
-                    if *profile == pid && *intent == BurstIntent::Standard && *retries == floor,
+                Diagnostic::ChangeOutsideEventMask { profile, retries }
+                    if *profile == pid && *retries == floor,
             )
         });
         let generic = s_out.diagnostics.iter().any(|d| {
@@ -4561,8 +4543,8 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
     assert!(
         s_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, intent }
-                if *profile == pid && *intent == BurstIntent::Standard,
+            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile }
+                if *profile == pid,
         )),
         "a disagreement tailing a pressure streak keeps the generic diagnostic; got {:?}",
         s_out.diagnostics,
@@ -4577,16 +4559,14 @@ fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
 // ---------- dispatch_pre_fire_verdict on a pre-staged burst ----------
 
 /// Construct an `Active(PreFire)` state populated with default empty per-burst sets and the supplied
-/// phase / intent / probe target. Used by tests that drive `dispatch_pre_fire_verdict` directly with
-/// a pre-staged Profile.
+/// phase / probe target. Used by tests that drive `dispatch_pre_fire_verdict` directly with a
+/// pre-staged Profile.
 fn active_pre_fire_burst(
-    e: &mut Engine, pid: specter_core::ProfileId, phase: PreFirePhase, intent: BurstIntent,
-    now: Instant,
+    e: &mut Engine, pid: specter_core::ProfileId, phase: PreFirePhase, now: Instant,
 ) -> ProfileState {
     let deadline = e.timers.schedule(now + MAX_SETTLE, pid, TimerKind::BurstDeadline);
     let mut rested = PreFireBurst::new(
         deadline,
-        intent,
         Named::default(),
         Owed::default(),
         None,
@@ -4620,7 +4600,6 @@ fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
                 obligation: ProofObligation::WholeSubtree,
                 sent: now,
             },
-            BurstIntent::Standard,
             now,
         );
         if let Some(p) = e.profiles.get_mut(pid) {
@@ -4633,14 +4612,7 @@ fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
         e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
             .expect("the view takes the answer");
         e.walked(pid, Some(Reopened { by, owed: PathSet::new() }), now);
-        e.dispatch_pre_fire_verdict(
-            pid,
-            &ProofAuthority::Authoritative,
-            now,
-            BurstIntent::Standard,
-            now,
-            &mut out,
-        );
+        e.dispatch_pre_fire_verdict(pid, &ProofAuthority::Authoritative, now, now, &mut out);
 
         assert!(
             out.effects().iter().all(|effect| effect.forced),
@@ -4687,7 +4659,6 @@ fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
             obligation: ProofObligation::WholeSubtree,
             sent: now,
         },
-        BurstIntent::Standard,
         now,
     );
     if let Some(p) = e.profiles.get_mut(pid) {
@@ -4698,15 +4669,7 @@ fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
     let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/sealed"));
     let mut out = StepOutput::default();
     let denied = NonEmptyPathSet::new(BTreeSet::from([Arc::clone(&unread)])).expect("one path");
-    e.dispatch_pre_fire_unread(
-        pid,
-        denied,
-        Reach::Close,
-        now,
-        BurstIntent::Standard,
-        now,
-        &mut out,
-    );
+    e.dispatch_pre_fire_unread(pid, denied, Reach::Close, now, now, &mut out);
 
     let unreadable: Vec<_> = out
         .diagnostics
@@ -5075,13 +5038,10 @@ fn residual_restart_under_window_folds() {
         "the restarted burst froze the live window at its birth",
     );
     let settle_timer = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
-            assert_eq!(pre.intent, BurstIntent::Standard, "residual restart is Standard");
-            match &pre.phase {
-                PreFirePhase::Batching { timer: settle_timer, .. } => *settle_timer,
-                other => panic!("residual restart re-enters Batching; got {other:?}"),
-            }
-        }
+        ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
+            PreFirePhase::Batching { timer: settle_timer, .. } => *settle_timer,
+            other => panic!("residual restart re-enters Batching; got {other:?}"),
+        },
         other => panic!("expected a restarted Active(PreFire) burst; got {other:?}"),
     };
     let absorb_count_before = e.profiles.get(pid).unwrap().absorb_count();
@@ -5590,7 +5550,4 @@ mod props {
             let _ = e.cancel_all_in_flight_probes();
         }
     }
-
-    /// Reference-only: avoid an "unused field" warning for `BurstIntent`.
-    const _: BurstIntent = BurstIntent::Standard;
 }

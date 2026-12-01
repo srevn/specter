@@ -11,10 +11,10 @@
 
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
-    BurstIntent, ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input,
-    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity,
-    ProfileMap, ProfileState, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor,
-    SubtreeScan, Tree, WatchOp,
+    ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input, ProbeCorrelation,
+    ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity, ProfileMap,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubtreeScan,
+    Tree, WatchOp,
 };
 use specter_engine::testkit::{
     anchor_dir, assert_seed_verifying, attach_returning, complete_effect_to_rebasing,
@@ -300,12 +300,7 @@ fn vanished_during_seed_diagnoses() {
         }),
         t0 + SETTLE + Duration::from_millis(1),
     );
-    assert!(
-        resp_out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::ProbeVanished { intent: BurstIntent::Seed, .. }))
-    );
+    assert!(resp_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })));
 }
 
 #[test]

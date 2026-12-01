@@ -13,13 +13,13 @@ use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, BurstIntent, ClassSet, CorrelationId,
-    Deadline, DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic,
-    EffectCompletion, EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet,
-    PostFirePhase, PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState,
-    ProofAuthority, QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason,
-    StepOutput, SubId, SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf,
-    quiescence_verdict, reopens,
+    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, CorrelationId, Deadline,
+    DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, EffectCompletion,
+    EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase,
+    PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
+    QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason, StepOutput, SubId,
+    SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf, quiescence_verdict,
+    reopens,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -299,11 +299,11 @@ impl Engine {
         // accept; an illegal pairing (the `Err` arm) is a walker-contract violation routed to the
         // route-appropriate recovery, unrepresentable past the parse.
         match route {
-            ProfileProbeRoute::Verifying { intent, reach, target, sent } => {
+            ProfileProbeRoute::Verifying { reach, target, sent } => {
                 match ProofOutcome::try_from(response.outcome) {
                     Ok(proof) => {
                         self.dispatch_burst_outcome(
-                            profile_id, intent, reach, target, sent, proof, now, out,
+                            profile_id, reach, target, sent, proof, now, out,
                         );
                     }
                     Err(WalkerContractViolation) => {
@@ -519,30 +519,27 @@ impl Engine {
     /// it was rooted and `sent` when, all read off its `Verifying` phase by the gate. Only a closing
     /// read's answer is ever the burst's last, so only its answer is lowered at the bound.
     ///
-    /// `Read` ⇒ [`Self::dispatch_pre_fire_read`], `Unread` ⇒ [`Self::dispatch_pre_fire_unread`],
-    /// one router each for both intents (`intent` only selects the consequence split and labels the
-    /// diagnostics). `Vanished` / `Failed` ⇒ their pre-fire cleanups, which part a root below the
-    /// anchor from the anchor itself (the Rebase arm maps the same variants to its own). `Degraded`
-    /// ⇒ nothing: the certifier already resolved the terminal.
+    /// `Read` ⇒ [`Self::dispatch_pre_fire_read`], `Unread` ⇒ [`Self::dispatch_pre_fire_unread`].
+    /// `Vanished` / `Failed` ⇒ their pre-fire cleanups, which part a root below the anchor from the
+    /// anchor itself (the Rebase arm maps the same variants to its own). `Degraded` ⇒ nothing: the
+    /// certifier already resolved the terminal.
     fn dispatch_burst_outcome(
-        &mut self, profile_id: ProfileId, intent: BurstIntent, reach: Reach, target: ResourceId,
-        sent: Instant, proof: ProofOutcome, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
+        proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
         let last = reach == Reach::Close && self.deadline_reached(profile_id);
         match self.certify_probe_response(profile_id, target, proof, last, now, out) {
             CertifiedResponse::Read(reopened) => {
-                self.dispatch_pre_fire_read(profile_id, reopened, reach, sent, intent, now, out);
+                self.dispatch_pre_fire_read(profile_id, reopened, reach, sent, now, out);
             }
             CertifiedResponse::Unread(denied) => {
-                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, intent, now, out);
+                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, now, out);
             }
             CertifiedResponse::Vanished => {
-                self.dispatch_pre_fire_vanished(profile_id, target, intent, now, out);
+                self.dispatch_pre_fire_vanished(profile_id, target, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_pre_fire_failed(
-                    profile_id, target, reach, sent, intent, failure, now, out,
-                );
+                self.dispatch_pre_fire_failed(profile_id, target, reach, sent, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
@@ -1180,7 +1177,7 @@ impl Engine {
     /// follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
         &mut self, profile_id: ProfileId, reopened: Option<Reopened>, reach: Reach, sent: Instant,
-        intent: BurstIntent, now: Instant, out: &mut StepOutput,
+        now: Instant, out: &mut StepOutput,
     ) {
         self.walked(profile_id, reopened, now);
         match reach {
@@ -1189,7 +1186,6 @@ impl Engine {
                 profile_id,
                 &ProofAuthority::Authoritative,
                 sent,
-                intent,
                 now,
                 out,
             ),
@@ -1201,7 +1197,7 @@ impl Engine {
     /// ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_unread(
         &mut self, profile_id: ProfileId, denied: NonEmptyPathSet, reach: Reach, sent: Instant,
-        intent: BurstIntent, now: Instant, out: &mut StepOutput,
+        now: Instant, out: &mut StepOutput,
     ) {
         self.unwalked(profile_id, denied.iter(), now, out);
         match reach {
@@ -1210,7 +1206,6 @@ impl Engine {
                 profile_id,
                 &ProofAuthority::Undischarged { denied },
                 sent,
-                intent,
                 now,
                 out,
             ),
@@ -1230,8 +1225,7 @@ impl Engine {
     }
 
     /// Fold a closing read's certificate `authority` over the burst's deadline and the window the
-    /// read, `sent` then, met ([`quiescence_verdict`]), and act on the verdict — one router for both
-    /// intents, `intent` labelling the diagnostics:
+    /// read, `sent` then, met ([`quiescence_verdict`]), and act on the verdict:
     ///
     /// - [`QuiescenceVerdict::Stable`] — [`Engine::conclude`] runs or pins over the view the answer
     ///   was committed to. A run the deadline forced rides `forced` on its Effect, so only a window
@@ -1245,8 +1239,8 @@ impl Engine {
     ///   rather than re-batching against a region that stays unreadable, and the next burst re-proves
     ///   it.
     fn dispatch_pre_fire_verdict(
-        &mut self, profile_id: ProfileId, authority: &ProofAuthority, sent: Instant,
-        intent: BurstIntent, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, authority: &ProofAuthority, sent: Instant, now: Instant,
+        out: &mut StepOutput,
     ) {
         let (Some(pre), Some(settle)) = (
             self.profiles.get(profile_id).and_then(Profile::pre_fire_burst),
@@ -1265,14 +1259,10 @@ impl Engine {
                     out.diagnostics.push(if surprised >= CHANGE_OUTSIDE_MASK_RETRY_FLOOR {
                         Diagnostic::ChangeOutsideEventMask {
                             profile: profile_id,
-                            intent,
                             retries: surprised,
                         }
                     } else {
-                        Diagnostic::QuiescenceCeilingForcedDespiteChange {
-                            profile: profile_id,
-                            intent,
-                        }
+                        Diagnostic::QuiescenceCeilingForcedDespiteChange { profile: profile_id }
                     });
                 }
                 self.conclude(profile_id, reason, now, out);
@@ -1282,7 +1272,6 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {
                     profile: profile_id,
                     first_unread,
-                    intent,
                 });
                 if let Some(p) = self.profiles.get_mut(profile_id) {
                     p.park_burst_evidence();
@@ -1295,13 +1284,13 @@ impl Engine {
     /// (pre-fire, Vanished) — the walk found nothing at `target`, its root.
     ///
     /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there — the anchor
-    /// is gone, for either [`BurstIntent`]: [`Diagnostic::ProbeVanished`], then
-    /// [`Self::finalize_anchor_lost_and_descend`], whose discard releases the anchor's `watch_demand`
-    /// contribution so the trichotomy invariant in `reap_profile` — `!(Pending && AnchorClaim::Held)`
-    /// — holds when the wrapper re-enters descent within this same step. Recovery does not depend
-    /// on the anchor's FD: the kqueue registration auto-detached on the inode disappearing, and the
-    /// wrapper's witnessed descent re-acquires it at materialization (`dispatch_descent_ok`'s anchor
-    /// arm re-bumps `anchor.watch_demand` with the Profile's mask).
+    /// is gone: [`Diagnostic::ProbeVanished`], then [`Self::finalize_anchor_lost_and_descend`], whose
+    /// discard releases the anchor's `watch_demand` contribution so the trichotomy invariant in
+    /// `reap_profile` — `!(Pending && AnchorClaim::Held)` — holds when the wrapper re-enters descent
+    /// within this same step. Recovery does not depend on the anchor's FD: the kqueue registration
+    /// auto-detached on the inode disappearing, and the wrapper's witnessed descent re-acquires it
+    /// at materialization (`dispatch_descent_ok`'s anchor arm re-bumps `anchor.watch_demand` with
+    /// the Profile's mask).
     ///
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
@@ -1312,8 +1301,7 @@ impl Engine {
     /// claim on the root holds its slot, so its path resolves; where it does not, the walk degrades
     /// to the anchor's loss, whose descent ends.
     fn dispatch_pre_fire_vanished(
-        &mut self, profile_id: ProfileId, target: ResourceId, intent: BurstIntent, now: Instant,
-        out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
         let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
@@ -1326,14 +1314,14 @@ impl Engine {
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id, intent });
+                out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
                 self.finalize_anchor_lost_and_descend(profile_id, out);
             }
         }
     }
 
     /// (pre-fire, Failed) — the two [`ProbeFailure`] classes say different things and take different
-    /// consequences, for either intent:
+    /// consequences:
     ///
     /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
     ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
@@ -1354,7 +1342,7 @@ impl Engine {
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
         &mut self, profile_id: ProfileId, target: ResourceId, reach: Reach, sent: Instant,
-        intent: BurstIntent, failure: ProbeFailure, now: Instant, out: &mut StepOutput,
+        failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
         let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
@@ -1363,23 +1351,15 @@ impl Engine {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
                 let denied = NonEmptyPathSet::new(BTreeSet::from([root]))
                     .expect("a set of one path is not empty");
-                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, intent, now, out);
+                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeFailed {
-                    profile: profile_id,
-                    intent,
-                    failure,
-                });
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.finalize_anchor_lost_and_park(profile_id, out);
             }
             (ProbeFailure::Transient { .. }, _) => {
-                out.diagnostics.push(Diagnostic::ProbeFailed {
-                    profile: profile_id,
-                    intent,
-                    failure,
-                });
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.unwalked(profile_id, [], now, out);
                 match reach {
                     Reach::Close if self.deadline_reached(profile_id) => {
@@ -1415,13 +1395,8 @@ impl Engine {
         &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
     ) {
-        let intent = self.rebase_burst_intent(profile_id);
         out.diagnostics.extend(unread.into_iter().map(|directory| {
-            Diagnostic::QuiescenceUnreadable {
-                profile: profile_id,
-                unread: Arc::clone(directory),
-                intent,
-            }
+            Diagnostic::QuiescenceUnreadable { profile: profile_id, unread: Arc::clone(directory) }
         }));
         if let Some(p) = self.profiles.get_mut(profile_id) {
             p.park_burst_evidence();
@@ -1432,20 +1407,12 @@ impl Engine {
     /// (Rebase, Vanished). The anchor's name holds nothing when the rebase reads it — its departure
     /// while the command ran was the run's ([`Self::depart_anchor`]) — so the anchor is lost now,
     /// through [`Self::finalize_anchor_lost_and_descend`] as `dispatch_pre_fire_vanished`'s, and
-    /// its return is measured against the baseline the run's end left. Diagnostic carries the burst's
-    /// actual intent so logs can distinguish Seed-driven (drift) vs Standard-driven Rebasing; the
-    /// lookup falls back to `Standard` only on a stale-Profile or non-Active defensive path (the
-    /// routing in `on_probe_response` guarantees `Active(Rebasing)` at entry).
+    /// its return is measured against the baseline the run's end left.
     fn dispatch_rebase_vanished(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         if self.profiles.get(profile_id).is_none() {
             return;
         }
-        // Read intent BEFORE the loss wrapper. The coordinator does not mutate Burst.intent (its
-        // finish_burst_to_idle flips Active → Idle but never rewrites the burst payload), so the
-        // read is order-insensitive in v1; pinning it before the call guards against future
-        // coordinator changes that might touch state.
-        let intent = self.rebase_burst_intent(profile_id);
-        out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id, intent });
+        out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
         self.finalize_anchor_lost_and_descend(profile_id, out);
     }
 
@@ -1454,17 +1421,14 @@ impl Engine {
     /// [`Self::finalize_anchor_lost_and_park`] (no descent — the tight-loop rationale on
     /// `dispatch_pre_fire_failed`). `Transient` is a rebase that read nothing for want of a resource:
     /// it takes the unread arm with no directory ([`Self::dispatch_rebase_unread`]), as a pre-fire
-    /// walk's takes [`Engine::unwalked`]. Diagnostic carries the burst's actual intent (Standard
-    /// fallback on the same defensive path noted on the `Vanished` sibling; read before the
-    /// consequence for the same reason).
+    /// walk's takes [`Engine::unwalked`].
     fn dispatch_rebase_failed(
         &mut self, profile_id: ProfileId, failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
         if self.profiles.get(profile_id).is_none() {
             return;
         }
-        let intent = self.rebase_burst_intent(profile_id);
-        out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, intent, failure });
+        out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
         match failure {
             ProbeFailure::Denied { .. } => self.finalize_anchor_lost_and_park(profile_id, out),
             ProbeFailure::Transient { .. } => self.dispatch_rebase_unread(profile_id, [], now, out),
@@ -1478,47 +1442,6 @@ impl Engine {
             .get(profile_id)
             .and_then(Profile::pre_fire_burst)
             .is_some_and(|pre| pre.deadline == Deadline::Reached)
-    }
-
-    /// Resolve the intent of the burst owning the in-flight Rebase probe. Returns
-    /// `PostFireBurst.intent` on the production path — the only path `profile_probe_gate` ⇒
-    /// `take_owner_probe` reaches the `dispatch_rebase_*` callers from
-    /// (`Active(PostFire(Rebasing))`).
-    ///
-    /// Every other arm `debug_assert!(false)`s a dispatch-contract violation and degrades to a safe
-    /// default in release: PreFire keeps `pre.intent` (most accurate residual), and
-    /// absent/Idle/Pending fall back to [`BurstIntent::Standard`] (Rebasing is overwhelmingly a
-    /// Standard-burst tail; Seed-driven Rebasing requires a recovery + drift, the rare path).
-    fn rebase_burst_intent(&self, profile_id: ProfileId) -> BurstIntent {
-        let Some(profile) = self.profiles.get(profile_id) else {
-            debug_assert!(
-                false,
-                "rebase_burst_intent: absent Profile {profile_id:?} — \
-                 certify_probe_response's entry guard proves presence at this depth",
-            );
-            return BurstIntent::Standard;
-        };
-        match profile.state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => post.intent,
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
-                debug_assert!(
-                    false,
-                    "rebase_burst_intent: PreFire Profile {profile_id:?} reached \
-                     dispatch_rebase_* (profile_probe_gate dispatches Rebasing only on \
-                     Active(PostFire(Rebasing)))",
-                );
-                pre.intent
-            }
-            ProfileState::Idle | ProfileState::Parked | ProfileState::Pending(_) => {
-                debug_assert!(
-                    false,
-                    "rebase_burst_intent: non-Active Profile {profile_id:?} \
-                     reached dispatch_rebase_* (profile_probe_gate dispatches Rebasing only \
-                     on Active(PostFire(Rebasing)))",
-                );
-                BurstIntent::Standard
-            }
-        }
     }
 
     /// `BurstDeadline` row — the deadline is reached ([`Engine::reach_deadline`]), so the burst's

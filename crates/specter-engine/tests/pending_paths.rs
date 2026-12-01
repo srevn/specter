@@ -90,7 +90,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // `Verifying(ProbeSlot::armed(corr))` and emits its Probe directly.
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
-            assert_eq!(pre.intent, specter_core::BurstIntent::Seed);
+            assert!(matches!(pre.owed, specter_core::Owed::Whole), "a Seed owes the whole subtree");
             assert!(
                 matches!(pre.phase, specter_core::PreFirePhase::Verifying { .. }),
                 "a Seed reads at its birth; got {:?}",

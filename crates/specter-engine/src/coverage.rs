@@ -1118,8 +1118,8 @@ mod tests {
     // excluded), a cold burst never holds, and chain determinism.
 
     use specter_core::{
-        ActiveBurst, BurstFinish, BurstIntent, Named, Opened, Owed, PreFireBurst, ProfileState,
-        TimerId, Unsettled,
+        ActiveBurst, BurstFinish, Named, Opened, Owed, PreFireBurst, ProfileState, TimerId,
+        Unsettled,
     };
 
     /// A Profile at `r` with `builder`'s config, left `Idle`.
@@ -1146,7 +1146,6 @@ mod tests {
         p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                 TimerId::from(1),
-                BurstIntent::Standard,
                 Named::default(),
                 Owed::default(),
                 opened,
