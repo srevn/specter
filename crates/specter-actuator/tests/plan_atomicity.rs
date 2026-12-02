@@ -1,17 +1,14 @@
-//! Integration regression: plan-atomicity across hot-reload-shaped coalesce.
+//! Integration regression: plan-atomicity across a hot-reload-shaped submit.
 //!
-//! The reshape introduced `Effect.program: Arc<ActionProgram>` and a per-instruction actuator advance
-//! loop. Operators can change a watch's `actions` list via SIGHUP while a plan is in flight; the
-//! engine emits a new Effect with the new program, which lands in the actuator's per-slot `pending`.
-//! The invariant under test: **once started, a plan runs all its ops before `pending` fires**,
-//! regardless of new submits. Equivalently: `Effect.program` is a frozen snapshot — the in-flight
-//! step's `effect.program.ops()[N+1]` is sourced from the same `Arc` installed at plan start, never
-//! from a later submit's program.
+//! Operators can change a watch's `actions` list via SIGHUP while a plan is in flight; the engine
+//! emits a new Effect with the new program, which waits in its Sub's slot behind the plan in flight.
+//! The invariant under test: **once started, a plan runs all its ops before the next Effect of its
+//! Sub starts**, regardless of new submits. Equivalently: `Effect.program` is a frozen snapshot —
+//! the in-flight step's `effect.program.ops()[N+1]` is sourced from the same `Arc` installed at plan
+//! start, never from a later submit's program.
 //!
 //! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same `DedupKey`
-//! carrying the new plan. The slot's live plan, running a step or parked between two, is never
-//! replaced by coalesce — only `pending` is. This test drives that distinction end-to-end through
-//! real subprocesses.
+//! carrying the new plan. This test drives it end-to-end through real subprocesses.
 
 #![cfg(unix)]
 #![allow(clippy::redundant_clone, clippy::similar_names, clippy::useless_conversion)]
@@ -30,9 +27,8 @@ use std::time::Duration;
 ///
 /// 1. Submit Effect 1 (plan_a, 2 steps: write `a0`, then write `a1`). `a0` uses a long-ish `sleep`
 ///    so we have a deterministic window to fire submit-2 before step 1 spawns.
-/// 2. Mid-flight, submit Effect 2 (plan_b, 1 step: write `b0`). It coalesces into the slot's
-///    `pending` — the running plan_a is untouched, and once its step 0 reaps it advances to its
-///    step 1.
+/// 2. Mid-flight, submit Effect 2 (plan_b, 1 step: write `b0`). It waits in the slot's `pending` —
+///    the running plan_a is untouched, and once its step 0 reaps it advances to its step 1.
 /// 3. The on-disk order must be `a0 < a1 < b0`. Any reordering (`a0 < b0 < a1`, or `a1` missing
 ///    entirely) would mean plan_a's snapshot was replaced mid-flight or pending was dispatched ahead
 ///    of plan_a's next step — both are bugs the structural `Arc<ActionProgram>` is meant to prevent.

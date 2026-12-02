@@ -1,22 +1,21 @@
-//! `specter-actuator` — subprocess pool, coalescing, env vars.
+//! `specter-actuator` — subprocess pool, a queue a Sub, env vars.
 //!
 //! The actuator's surface is intentionally narrow: a single [`SubprocessActuator`] consumes
-//! [`specter_core::Effect`]s over a channel, coalesces by [`specter_core::DedupKey`] (`Latest`-only
-//! in v1), gates spawns on a global semaphore (default `2 × num_cpus`) and a per-Sub semaphore
-//! (hardcoded `1`), spawns children via `std::process::Command`, materializes the diff tmp file when
-//! the [`specter_core::Effect`] carries a [`specter_core::Diff`], reaps children in per-process wait
-//! threads, and ships effect completions back to the engine through an [`EffectCompleteSender`] wired
-//! in at constructor time.
+//! [`specter_core::Effect`]s over a channel, runs each Sub's one at a time in the order they arrive,
+//! the Subs taking turns for a global count of permits (default `2 × num_cpus`), spawns children
+//! via `std::process::Command`, materializes the diff tmp file when the [`specter_core::Effect`]
+//! carries a [`specter_core::Diff`], reaps children in per-process wait threads, and ships effect
+//! completions back to the engine through an [`EffectCompleteSender`] wired in at constructor time.
 //!
 //! Failure policy is `Ignore`-only in v1: non-zero exit, signal, or spawn failure all surface as
 //! [`specter_core::EffectOutcome::Failed`]; the engine refuses to re-baseline on Failed. Shutdown
 //! sequences SIGTERM → 5s grace → SIGKILL.
 //!
 //! Process I/O sits behind a seam of the crate's own — a spawner, and each process it hands back as
-//! one handle — so the coalescing, concurrency and shutdown logic is tested without forking real
-//! children, against the `testkit` Cargo feature's `testkit::MockSpawner`. The engine-facing
-//! completion sink is a trait ([`EffectCompleteSender`]), so the actuator never names the engine's
-//! `Input` vocabulary; the bin's `WakingEffectCompleteSender` implements it.
+//! one handle — so the queue, concurrency and shutdown logic is tested without forking real children,
+//! against the `testkit` Cargo feature's `testkit::MockSpawner`. The engine-facing completion sink
+//! is a trait ([`EffectCompleteSender`]), so the actuator never names the engine's `Input`
+//! vocabulary; the bin's `WakingEffectCompleteSender` implements it.
 
 // Actuator needs `unsafe` for process control on Unix; `warn` is the looser-than-workspace setting,
 // with per-call-site allows at FFI sites.

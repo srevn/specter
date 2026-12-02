@@ -2,10 +2,9 @@
 //! [`ExecAction`] into the [`StageSpec`] its spawner runs: the program, its arguments and the
 //! standard `SPECTER_*` env-var set.
 //!
-//! Lives next to the actuator because resolution runs immediately before `spawner.spawn` —
-//! Latest-coalesce drops `pending` Effects before they reach the syscall, so resolving at submit
-//! time wastes the bytes; resolving at spawn time preserves "render late" as the architectural
-//! invariant.
+//! Lives next to the actuator because resolution runs immediately before `spawner.spawn` — an Effect
+//! waits in its Sub's slot until its turn, so resolving at submit time would hold its bytes the whole
+//! wait; resolving at spawn time preserves "render late" as the architectural invariant.
 //!
 //! Pure data work — no `std::env`, no `std::process`, no I/O.
 //!
@@ -22,7 +21,7 @@
 //! derives `target_path` (`${specter.path}` / `SPECTER_PATH`) by joining the two when
 //! `target_relative` is non-empty, or by borrowing `anchor_path` when it is. Subtree fires (always
 //! empty relative) avoid the `PathBuf` allocation entirely; PerFile fires allocate exactly once per
-//! resolve, at the spawn boundary where Latest-coalesce has already filtered Effects that won't run.
+//! resolve, at the spawn boundary.
 //!
 //! # `SPECTER_DIFF_PATH` slots in alphabetically
 //!

@@ -94,10 +94,10 @@ impl ProgramOp {
 
 /// A pipe's stage list — **≥2 stages, guaranteed by construction**.
 ///
-/// The payload of [`SpawnBody::Pipe`]. Wraps the shared `Arc<[ExecAction]>` so coalesced Effects
-/// share one stages allocation (the newtype is zero-cost over the `Arc`; [`Self::shared`] proves
-/// it). The sole constructor [`Self::new`] enforces the arity the actuator's pipe path assumes —
-/// stdout→stdin wiring and pipefail aggregation are meaningless below two stages. This is the
+/// The payload of [`SpawnBody::Pipe`]. Wraps the shared `Arc<[ExecAction]>` so the Effects a Sub
+/// emits share one stages allocation (the newtype is zero-cost over the `Arc`; [`Self::shared`]
+/// proves it). The sole constructor [`Self::new`] enforces the arity the actuator's pipe path assumes
+/// — stdout→stdin wiring and pipefail aggregation are meaningless below two stages. This is the
 /// spawn-body-shape analogue of the control-flow seal [`BranchIndex`] and [`ProgramOp`] already
 /// apply: the type admits no bad value because its constructor, not the caller, does.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,7 +129,7 @@ impl MultiStage {
         &self.0
     }
 
-    /// The shared backing `Arc`. Exposed so a consumer can prove two coalesced Effects share one
+    /// The shared backing `Arc`. Exposed so a consumer can prove two Effects of a Sub share one
     /// stages allocation (no per-Effect re-clone) — the optimization this newtype exists to preserve.
     #[must_use]
     pub const fn shared(&self) -> &Arc<[ExecAction]> {
@@ -143,8 +143,8 @@ impl MultiStage {
 /// does. A `Pipe` always has ≥2 stages: [`MultiStage`] is its sole producer and rejects fewer, so a
 /// single-stage "pipe" is unrepresentable — one command lowers to a top-level `Exec`, not a `Pipe`.
 ///
-/// `Pipe`'s [`MultiStage`] is a zero-cost wrapper over the shared `Arc<[ExecAction]>`, so coalesced
-/// Effects still share one stages allocation; the Arc travels from `lower_to_program` into every
+/// `Pipe`'s [`MultiStage`] is a zero-cost wrapper over the shared `Arc<[ExecAction]>`, so the Effects
+/// a Sub emits still share one stages allocation; the Arc travels from `lower_to_program` into every
 /// emitted `Effect` without rewrapping.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SpawnBody {
@@ -263,8 +263,8 @@ mod tests {
     }
 
     /// `shared()` exposes the *same* backing allocation — the zero-cost wrapping that is the entire
-    /// reason `MultiStage` wraps the `Arc` rather than reshaping the body. Coalesced Effects depend
-    /// on this: the stage vector is never re-cloned per Effect.
+    /// reason `MultiStage` wraps the `Arc` rather than reshaping the body. The Effects a Sub emits
+    /// depend on this: the stage vector is never re-cloned per Effect.
     #[test]
     fn multi_stage_shared_preserves_the_backing_arc() {
         let stages = exec_arc(&["/bin/a", "/bin/b"]);

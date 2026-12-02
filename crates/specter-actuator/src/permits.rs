@@ -5,8 +5,8 @@
 //! reliably released even on panic.
 //!
 //! Non-blocking acquire is load-bearing for the controller: it must never block on a permit,
-//! otherwise shutdown signals couldn't be processed mid-block. The pump defers slots whose acquire
-//! failed back to a transient buffer, restoring FIFO at end-of-pump.
+//! otherwise shutdown signals couldn't be processed mid-block. A Sub the pump finds no permit for
+//! keeps its place at the queue's front.
 
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};
 use std::num::NonZeroUsize;

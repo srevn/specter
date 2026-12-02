@@ -49,8 +49,8 @@ impl<T: From<u64>> MonotonicCounter<T> {
     /// **Panics** when the counter is already at [`u64::MAX`]. The assertion is unconditional (not
     /// `debug_assert!`) so the check survives release builds — silent saturation (via
     /// `saturating_add`) produces duplicate ids and corrupts every consumer that relies on
-    /// per-counter uniqueness: stale-response detection (probe), lazy invalidation (timer), and
-    /// actuator-side coalescing (effect).
+    /// per-counter uniqueness: stale-response detection (probe), lazy invalidation (timer), and a
+    /// run's count of its completions (effect).
     #[must_use]
     pub(crate) fn next(&mut self) -> T {
         assert!(

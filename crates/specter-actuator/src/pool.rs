@@ -84,9 +84,9 @@ fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
 
 /// The actuator's controller, one per process, blocking in [`Self::run`] for the bin's lifetime.
 ///
-/// It holds what every step of every plan reads; what a run changes — slots, queue, gates, permits
-/// — is the run's own `pool::state::ActuatorState`. Its fields are settings with no invariant across
-/// them, `pub(crate)` so the testkit builds one by name.
+/// It holds what every step of every plan reads; what a run changes — slots, queue, permits — is
+/// the run's own `pool::state::ActuatorState`. Its fields are settings with no invariant across them,
+/// `pub(crate)` so the testkit builds one by name.
 #[derive(Debug)]
 pub struct SubprocessActuator {
     pub(crate) concurrency: NonZeroUsize,
@@ -510,7 +510,7 @@ mod tests {
         }
     }
 
-    // ---------- coalescing ----------
+    // ---------- submits ----------
 
     #[test]
     fn submit_to_empty_slot_spawns_immediately() {
@@ -520,28 +520,6 @@ mod tests {
         assert_eq!(s.len(), 1);
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).expect("complete");
         h.wait_for_effect_completes(1, Duration::from_secs(1));
-        h.shutdown();
-    }
-
-    #[test]
-    fn submit_to_running_slot_replaces_pending() {
-        let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile(1, 1, 1, 1));
-        let s = h.wait_for_spawns(1, Duration::from_secs(1));
-        // While the first is "running", submit two more on the same key.
-        h.submit(make_effect_perfile(1, 1, 1, 2));
-        h.submit(make_effect_perfile(1, 1, 1, 3));
-        // No second spawn yet (first still "running").
-        thread::sleep(Duration::from_millis(50));
-        assert_eq!(h.spawner.spawns().len(), 1, "running blocks new spawn");
-        // Complete the first; pump should pick up the *latest* (corr=3, corr=2 was dropped by Latest
-        // coalesce).
-        h.spawner.complete(s[0].pid, EffectOutcome::Ok).unwrap();
-        let s2 = h.wait_for_spawns(2, Duration::from_secs(1));
-        assert_eq!(s2.len(), 2, "second spawn fires after reap");
-        // Complete the second.
-        h.spawner.complete(s2[1].pid, EffectOutcome::Ok).unwrap();
-        h.wait_for_effect_completes(2, Duration::from_secs(1));
         h.shutdown();
     }
 
@@ -590,7 +568,7 @@ mod tests {
         h.submit(make_effect_perfile(7, 7, 2, 2));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
-        assert_eq!(h.spawner.spawns().len(), 1, "per-Sub gate forces serialization");
+        assert_eq!(h.spawner.spawns().len(), 1, "a Sub's Effects run one at a time");
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).unwrap();
         let s2 = h.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(s2.len(), 2, "second spawn after first reap");
@@ -602,7 +580,7 @@ mod tests {
     #[test]
     fn per_sub_does_not_serialize_distinct_subs() {
         let mut h = Harness::new(nz(4));
-        // Different Subs → no per-Sub gating.
+        // Distinct Subs run beside each other.
         h.submit(make_effect_perfile(1, 1, 1, 1));
         h.submit(make_effect_perfile(2, 2, 2, 2));
         let s = h.wait_for_spawns(2, Duration::from_secs(1));
@@ -844,8 +822,8 @@ mod tests {
     #[test]
     fn spawn_failure_does_not_block_same_sub_on_different_key() {
         // After a spawn failure on (Sub=7, Profile=1, Resource=1), a follow-up Effect for the *same*
-        // Sub on (Profile=2, Resource=2) must spawn promptly: the failed plan gives its Sub's place
-        // at the gate back, or the gate would defer the second submit indefinitely.
+        // Sub on (Profile=2, Resource=2) must spawn promptly: the failed plan's end frees its Sub's
+        // slot for the next Effect.
         let mut h = Harness::new(nz(4));
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
         h.submit(make_effect_perfile(7, 1, 1, 1));
@@ -1080,45 +1058,6 @@ mod tests {
             assert!(Instant::now() < deadline, "tmp file not cleaned up: {path0}");
             thread::sleep(Duration::from_millis(5));
         }
-        h.shutdown();
-    }
-
-    /// Mid-plan submit-coalesce: a fresh same-key submit during a running plan replaces `pending`
-    /// only. The current plan runs to terminus before pending fires (plan-atomicity invariant).
-    #[test]
-    fn submit_during_running_plan_replaces_pending_runs_after_terminal() {
-        let mut h = Harness::new(nz(4));
-        let plan_a = n_step_program(2);
-        let effect_a = make_effect_perfile_with_program(4, 4, 4, 100, plan_a);
-        h.submit(effect_a);
-
-        let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
-        // While step 0 is running, submit a fresh effect for the same key. Latest-coalesce stores
-        // it as pending; plan_a continues.
-        let plan_b = n_step_program(1);
-        let effect_b = make_effect_perfile_with_program(4, 4, 4, 200, plan_b);
-        h.submit(effect_b);
-        // Also submit a third same-key effect — should replace pending.
-        let plan_c = n_step_program(1);
-        let effect_c = make_effect_perfile_with_program(4, 4, 4, 300, plan_c);
-        h.submit(effect_c);
-
-        thread::sleep(Duration::from_millis(50));
-        assert_eq!(h.spawner.spawns().len(), 1, "no second spawn while plan_a's step 0 is running");
-
-        // Reap step 0. plan_a advances to step 1.
-        h.spawner.complete(s0[0].pid, EffectOutcome::Ok).unwrap();
-        let s1 = h.wait_for_spawns(2, Duration::from_secs(1));
-        h.spawner.complete(s1[1].pid, EffectOutcome::Ok).unwrap();
-
-        // plan_a's terminal EffectComplete arrives, then pending (effect_c, latest) spawns — its
-        // single step runs.
-        let s2 = h.wait_for_spawns(3, Duration::from_secs(1));
-        h.spawner.complete(s2[2].pid, EffectOutcome::Ok).unwrap();
-
-        // Two EffectCompletes total: one for plan_a, one for plan_c. plan_b was dropped by
-        // Latest-coalesce (replaced by plan_c).
-        h.wait_for_effect_completes(2, Duration::from_secs(1));
         h.shutdown();
     }
 

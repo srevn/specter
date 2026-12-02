@@ -1,4 +1,5 @@
-//! Integration: global concurrency cap + per-Sub serialization with real subprocesses.
+//! Integration: the global concurrency cap, and a Sub's Effects one at a time, with real
+//! subprocesses.
 
 #![cfg(unix)]
 #![allow(clippy::redundant_clone, clippy::useless_conversion)]
@@ -44,8 +45,8 @@ fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
 
 #[test]
 fn per_sub_serializes_per_file_burst() {
-    // Same Sub, four distinct resources → 4 PerFile keys; cap=4 so the global gate isn't binding.
-    // Per-Sub semaphore (1) serializes all 4 anyway. Expect wall-time ~4x a single child's runtime.
+    // Same Sub, four distinct resources → 4 PerFile keys; cap=4 so the permits aren't binding. A
+    // Sub's Effects run one at a time all the same. Expect wall-time ~4x a single child's runtime.
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
     let cwd = dir.path().to_path_buf();
@@ -67,7 +68,7 @@ fn per_sub_serializes_per_file_burst() {
     // Serial: 4 × 150ms = 600ms minimum.
     assert!(
         elapsed >= Duration::from_millis(550),
-        "elapsed {elapsed:?} < ~600ms — per-Sub gate not enforced"
+        "elapsed {elapsed:?} < ~600ms — a Sub's Effects ran beside each other"
     );
 }
 
@@ -102,8 +103,7 @@ fn distinct_subs_run_concurrently_under_cap() {
 
 #[test]
 fn engine_receives_one_effect_complete_per_spawn() {
-    // Sanity: the actuator emits exactly one EffectComplete per Effect (regardless of coalescing
-    // victims); the wait_for helper counts.
+    // Sanity: the actuator emits exactly one EffectComplete per Effect; the wait_for helper counts.
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
     let cwd = dir.path().to_path_buf();

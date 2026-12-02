@@ -103,9 +103,9 @@ impl ProbeOps {
 
 /// The `cancel_effects` stream as a sealed per-profile dedup set.
 ///
-/// Engine→actuator cancel emissions are profile-scoped — the actuator fans the cancel across every
-/// slot whose [`crate::DedupKey::profile`] matches — so the wire identity is the [`ProfileId`] alone.
-/// Set semantics are structurally sufficient: the only emission site is `handle_gate_deadline`, a
+/// Engine→actuator cancel emissions are profile-scoped — the actuator fans the cancel across the
+/// slot of each of the Profile's Subs — so the wire identity is the [`ProfileId`] alone. Set
+/// semantics are structurally sufficient: the only emission site is `handle_gate_deadline`, a
 /// once-per-burst edge, so two cancels for one profile in one step would mean two gate-deadline
 /// timers fired in one tick — impossible by construction.
 ///

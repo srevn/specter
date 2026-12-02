@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Effect — a command-to-be plus the bookkeeping needed to spawn and coalesce it.
+/// Effect — a command-to-be plus the bookkeeping needed to spawn it and to route its completion.
 ///
 /// The flat fields are irreducible identity scalars (frozen at emit time; `(sub, profile, anchor)`
 /// survives any post-emit state churn) plus the substitution payload the actuator-side resolver reads
@@ -28,8 +28,8 @@ use std::sync::Arc;
 /// [`relative`](Effect::relative)) is a derived method, never a stored field, so a stored projection
 /// cannot drift from the shape.
 ///
-/// `program` / `anchor_path` / `exclude` are `Arc`-shared so coalesced Effects from one emit call
-/// reuse one allocation each.
+/// `program` / `anchor_path` / `exclude` are `Arc`-shared so the Effects of one emit call reuse one
+/// allocation each.
 #[derive(Clone, Debug)]
 pub struct Effect {
     pub sub: SubId,
@@ -38,9 +38,8 @@ pub struct Effect {
     /// — `DedupKey::Subtree` does not carry it — so it is an irreducible identity scalar.
     pub anchor: ResourceId,
     /// The Effect's name, which its completion echoes ([`EffectCompletion::of`]) for the
-    /// [`crate::Run`] that emitted it to count. The actuator coalesces by [`DedupKey`] alone and
-    /// reads this id only for the `SPECTER_CORRELATION` env, the diff tmp file's name and its tracing
-    /// keys.
+    /// [`crate::Run`] that emitted it to count. The actuator reads it only for the
+    /// `SPECTER_CORRELATION` env, the diff tmp file's name and its tracing keys.
     pub correlation: CorrelationId,
     pub forced: bool,
     pub sub_name: CompactString,
@@ -116,7 +115,7 @@ impl Effect {
         }
     }
 
-    /// Coalescing identity — the actuator's `BTreeMap<DedupKey, Slot>`. Slotmap keys are `Copy`, so
+    /// The key its completion is routed by ([`EffectCompletion::key`]). Slotmap keys are `Copy`, so
     /// this is cheap; callers need it owned anyway.
     #[must_use]
     pub const fn key(&self) -> DedupKey {
@@ -135,7 +134,7 @@ impl Effect {
     ///
     /// No `ProfileId` in the tuple. `SubId` already determines the Profile (`Sub.profile` is
     /// functional), so adding it cannot refine the partition. [`DedupKey::PerFile`] carries it for
-    /// an unrelated reason — that key doubles as the actuator's per-Profile completion-credit lookup.
+    /// an unrelated reason — that key routes a completion to its Profile.
     #[must_use]
     pub const fn sort_key(&self) -> (SubId, ResourceId) {
         let resource = match &self.target {
@@ -146,7 +145,7 @@ impl Effect {
     }
 
     /// Spawn `target_path`. Subtree borrows `anchor_path` (no alloc); PerFile joins the segment at
-    /// call time, keeping the `PathBuf` allocation at the resolve boundary (post-coalesce).
+    /// call time, keeping the `PathBuf` allocation at the resolve boundary.
     #[must_use]
     pub fn target_path(&self) -> Cow<'_, Path> {
         match &self.target {
@@ -177,17 +176,12 @@ impl Effect {
     }
 }
 
-/// Coalescing identity.
+/// The key a completion is routed by: the Sub, its Profile, and a per-file Effect's file.
 ///
 /// Both variants carry the owning Profile. The `profile` field on `PerFile` adds no partitioning
 /// power (the `sub` already determines the Profile), but it makes the `key → profile` lookup
 /// constant-time symmetrically across both arms — the engine credits the per-Profile
 /// `PostFirePhase::Awaiting` counter on every `EffectComplete`, so this lookup is hot.
-///
-/// `Ord` drives the actuator's `BTreeMap<DedupKey, Slot>`. `Hash` is intentionally not derived —
-/// the total order above is the load-bearing key shape (sorted iteration is the contract for replay),
-/// so a `HashMap`-shaped lookup would be a strictly weaker substitute that nothing in the engine
-/// asks for.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum DedupKey {
     PerFile { sub: SubId, profile: ProfileId, resource: ResourceId },

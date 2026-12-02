@@ -103,7 +103,7 @@ crates/
   specter-core      # types, snapshot, diff, traits — pure
   specter-engine    # Engine::step — pure, depends only on core
   specter-sensor    # kqueue/inotify watcher + worker prober pool
-  specter-actuator  # subprocess pool, coalescing, env vars
+  specter-actuator  # subprocess pool, a queue a watch, env vars
   specter-config    # TOML + CLI parse / validate / diff
   specter-bin       # wiring, signals, hot reload, IPC surface
 etc/                # systemd / launchd / FreeBSD rc.d templates
