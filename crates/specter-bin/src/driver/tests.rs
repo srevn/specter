@@ -26,15 +26,15 @@ use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
-    ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
-    StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
+    ClassSet, Departure, Diagnostic, Effect, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity,
+    Input, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp,
+    StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp,
+    WatchOutcome,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_walk, attach, attach_returning,
-    attach_seeded, drain_due, pid_of, pre_place_dir, rebase_post_fire_to_idle, seed_to_idle,
-    verify,
+    attach_seeded, drain_due, pid_of, pre_place_dir, seed_to_idle, verify,
 };
 use specter_sensor::FsWatcher;
 use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
@@ -1760,15 +1760,32 @@ actions   = [{{ exec = ["true"] }}]
 // forward: effects + cancel ordering
 // ============================================================
 
+/// A subtree Effect of a watch the engine does not hold, for a test of the forward alone.
+fn subtree_effect() -> Effect {
+    use slotmap::KeyData;
+    use specter_core::testkit::single_exec_program;
+    use specter_core::{ArgPart, ArgTemplate, CorrelationId, EffectCommon};
+
+    let common = EffectCommon {
+        sub: SubId::default(),
+        profile: ProfileId::from(KeyData::from_ffi(0x30)),
+        anchor: ResourceId::default(),
+        correlation: CorrelationId::default(),
+        forced: false,
+        sub_name: CompactString::new(""),
+        program: single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])]),
+        anchor_path: Arc::from(PathBuf::new()),
+        anchor_kind: specter_core::ResourceKind::Dir,
+        exclude: Arc::from(Vec::<CompactString>::new()),
+    };
+    Effect::subtree(common, None)
+}
+
 /// `forward` dispatches `cancel_effects` ahead of `effects` over the same `effects_tx` channel. The
 /// same-step collision is unconstructable in production but the ordering pins the contract.
 #[test]
 fn forward_dispatches_cancel_before_submit_on_effects_tx() {
     use slotmap::KeyData;
-    use specter_core::testkit::single_exec_program;
-    use specter_core::{
-        ArgPart, ArgTemplate, CorrelationId, Effect, EffectCommon, EffectOp, ProfileId,
-    };
 
     let tmp = tempfile::TempDir::new().unwrap();
     let cfg_path = tmp.path().join("specter.toml");
@@ -1778,26 +1795,10 @@ fn forward_dispatches_cancel_before_submit_on_effects_tx() {
     let pid_a = ProfileId::from(KeyData::from_ffi(0x10));
     let pid_b = ProfileId::from(KeyData::from_ffi(0x20));
 
-    let submit_effect = {
-        let common = EffectCommon {
-            sub: specter_core::SubId::default(),
-            profile: ProfileId::from(KeyData::from_ffi(0x30)),
-            anchor: specter_core::ResourceId::default(),
-            correlation: CorrelationId::default(),
-            forced: false,
-            sub_name: compact_str::CompactString::new(""),
-            program: single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])]),
-            anchor_path: Arc::from(PathBuf::new()),
-            anchor_kind: specter_core::ResourceKind::Dir,
-            exclude: Arc::from(Vec::<compact_str::CompactString>::new()),
-        };
-        Effect::subtree(common, None)
-    };
-
     let mut out = StepOutput::default();
     out.push_cancel_effect(pid_a);
     out.push_cancel_effect(pid_b);
-    out.push_effect(submit_effect);
+    out.push_effect(subtree_effect());
     out.sort_for_emission();
 
     let outcome = rig.driver.forward(out, Instant::now());
@@ -1826,7 +1827,7 @@ fn forward_dispatches_cancel_before_submit_on_effects_tx() {
 }
 
 // ============================================================
-// forward: a full effects channel
+// forward: the effects channel
 // ============================================================
 
 /// What a bind stats of a file the fixtures read as `inode`: no bytes, stamped at the epoch.
@@ -1872,78 +1873,40 @@ fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
     (pid, out, at)
 }
 
-/// Fill the effects channel to its cap with cancels of a Profile no watch is on; returns how many.
-fn fill_effects(rig: &TestRig) -> usize {
-    let filler = || EffectOp::Cancel { profile: ProfileId::default() };
-    std::iter::from_fn(|| rig.driver.actuator_io.effects_tx.try_send(filler()).ok()).count()
-}
-
 /// Every op on the wire, taken off it.
 fn take_effects(rig: &TestRig) -> Vec<EffectOp> {
     rig.actuator_side.effects_rx.try_iter().collect()
-}
-
-/// Step every timer of the rig's engine due at `at`, and forward each step's output.
-fn step_due(rig: &mut TestRig, at: Instant) {
-    while let Some(due) = rig.driver.engine.pop_expired(at) {
-        let timer = Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id };
-        assert_eq!(rig.driver.step(timer, at), ControlFlow::Continue(()));
-    }
 }
 
 fn label(rig: &TestRig, pid: ProfileId) -> StateLabel {
     rig.driver.engine.profiles().get(pid).expect("the watch's Profile").state().label()
 }
 
-/// An Effect the forward finds the effects channel full for is dropped, and nothing answers it: the
-/// watch fired waits on the run, which the gate's deadline alone ends.
+/// Every Effect of a step reaches the wire, in the step's order, however many: a per-file fire over
+/// a checkout of three thousand files hands the actuator three thousand Effects.
 #[test]
-fn an_effect_dropped_at_a_full_channel_is_never_answered() {
+fn every_effect_of_a_step_reaches_the_wire() {
     let tmp = tempfile::TempDir::new().unwrap();
     let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
-    let (pid, out, fired_at) = fired(&mut rig);
-    let filled = fill_effects(&rig);
+    // A bounded channel would block the forward below rather than fail it.
+    assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
+    let effect = subtree_effect();
+    let mut out = StepOutput::default();
+    for correlation in 0..3000 {
+        out.push_effect(Effect { correlation: correlation.into(), ..effect.clone() });
+    }
+    out.sort_for_emission();
 
-    assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
-    arm_zero_timeout(&mut rig);
-    let _ = rig.driver.tick();
+    assert_eq!(rig.driver.forward(out, Instant::now()), ControlFlow::Continue(()));
 
-    let wire = take_effects(&rig);
-    assert_eq!(wire.len(), filled, "the Submit never reaches the wire");
-    assert!(
-        wire.iter().all(
-            |op| matches!(op, EffectOp::Cancel { profile } if *profile == ProfileId::default())
-        )
-    );
-    assert_eq!(label(&rig, pid), StateLabel::Awaiting, "nothing answers the dropped Effect");
-}
-
-/// A cancel the forward finds the effects channel full for is dropped, and is not sent again: the
-/// gate's deadline passes once, its forced read rests the watch, and nothing reaches the wire through
-/// the deadline's second expiry.
-#[test]
-fn a_cancel_dropped_at_a_full_channel_is_never_sent_again() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
-    let (pid, out, fired_at) = fired(&mut rig);
-    assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
-    assert!(matches!(take_effects(&rig).as_slice(), [EffectOp::Submit(_)]), "the run is sent");
-    let filled = fill_effects(&rig);
-
-    let deadline = fired_at + MAX_SETTLE * 4;
-    step_due(&mut rig, deadline);
-    assert_eq!(take_effects(&rig).len(), filled, "the gate's cancel never reaches the wire");
-    let rebased = rebase_post_fire_to_idle(
-        &mut rig.driver.engine,
-        pid,
-        &dir_snap(&[("a", EntryKind::File, 2)]),
-        deadline,
-    );
-    assert_eq!(rig.driver.forward(rebased.finish, rebased.finish_at), ControlFlow::Continue(()));
-    assert_eq!(label(&rig, pid), StateLabel::Idle, "the forced read rests the watch");
-
-    step_due(&mut rig, deadline + MAX_SETTLE * 4);
-    assert!(take_effects(&rig).is_empty(), "nothing is sent again");
+    let sent: Vec<u64> = take_effects(&rig)
+        .iter()
+        .map(|op| match op {
+            EffectOp::Submit(effect) => effect.correlation.as_u64(),
+            EffectOp::Cancel { .. } => panic!("a cancel no step emitted: {op:?}"),
+        })
+        .collect();
+    assert_eq!(sent, (0..3000).collect::<Vec<_>>());
 }
 
 // ============================================================
@@ -3419,8 +3382,9 @@ fn a_watcher_that_owes_an_event_bounds_the_drivers_poll_at_once() {
 
 mod dispatch_signal_inner_tests {
     use super::super::*;
-    use crossbeam::channel::{Receiver, Sender, bounded};
+    use crossbeam::channel::{Receiver, Sender};
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1};
+    use specter_actuator::RunWiring;
     use specter_core::EffectOp;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -3441,20 +3405,13 @@ mod dispatch_signal_inner_tests {
     }
 
     fn fixture() -> ActuatorFixture {
-        let (effects_tx, effects_rx) = bounded::<EffectOp>(1024);
-        let (shutdown_actuator_tx, shutdown_actuator_rx) = bounded::<()>(1);
-        let (hard_shutdown_actuator_tx, hard_shutdown_actuator_rx) = bounded::<()>(1);
-        let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
+        let (io, RunWiring { effects_rx, shutdown_rx, hard_shutdown_rx, hard_shutdown_done_tx }) =
+            ActuatorIO::pair();
         ActuatorFixture {
-            io: ActuatorIO {
-                effects_tx,
-                shutdown_actuator_tx,
-                hard_shutdown_actuator_tx,
-                hard_shutdown_done_rx,
-            },
+            io,
             _effects_rx: effects_rx,
-            shutdown_actuator_rx,
-            hard_shutdown_actuator_rx,
+            shutdown_actuator_rx: shutdown_rx,
+            hard_shutdown_actuator_rx: hard_shutdown_rx,
             hard_shutdown_done_tx,
         }
     }

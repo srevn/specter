@@ -28,7 +28,7 @@ inverts that contract:
   `tail`, `wait`) for live inspection and runtime overrides.
 
 Under the hood, a pure engine drives a kqueue/inotify sensor (BSD,
-macOS, Linux) and a subprocess actuator over bounded channels.
+macOS, Linux) and a subprocess actuator over channels.
 
 ## Quick start
 

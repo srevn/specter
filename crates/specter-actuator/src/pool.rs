@@ -3,7 +3,7 @@
 //! Channel topology (`N` = resolved concurrency, [`default_concurrency`]):
 //!
 //! ```text
-//! bin --(effects, bounded(1024))--> Controller
+//! bin --(effects, unbounded)--> Controller
 //! Controller --(EffectCompleteSender)--> Engine
 //! Controller <--(reap_rx, bounded(N))-- WaitThread × N
 //! bin --(shutdown, bounded(1) broadcast)--> Controller
@@ -76,8 +76,7 @@ pub struct RunWiring {
 /// One slot per running step: every wait thread sends exactly one [`Reaped`] in its lifetime
 /// (`state::wait_step`), and the step's plan holds one of the cap's permits until the controller
 /// takes that report: no more reports wait than the channel holds, so a wait thread's send never
-/// waits on the controller. The bin's bounded(1024) `effects_rx` upstream sets the operator-visible
-/// backpressure ceiling.
+/// waits on the controller.
 fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
     crossbeam::channel::bounded::<Reaped>(resolved.get())
 }
@@ -414,7 +413,7 @@ mod tests {
 
         /// Spawn the controller thread around `actuator` and wire the channels.
         fn over(actuator: SubprocessActuator) -> Self {
-            let (effects_tx, effects_rx) = bounded::<EffectOp>(1024);
+            let (effects_tx, effects_rx) = unbounded::<EffectOp>();
             let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);

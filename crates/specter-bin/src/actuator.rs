@@ -30,14 +30,14 @@
 //!
 //! # Capacities
 //!
-//! - `effects_tx` is **`bounded(1024)`** — headroom for one large initial-attach burst (hundreds of
-//!   effects per Sub on a fresh daemon). The driver's [`crate::driver::EngineDriver::forward`] uses
-//!   `try_send` with advisory drop on `Full` (the engine's `gate_deadline` recovery covers the missed
-//!   Submit); `Disconnected` is terminal.
+//! - `effects_tx` has **no bound**: every Effect a step emits reaches the actuator, a per-file fire
+//!   over thousands of files whole. The step that emitted them already holds them all, so a bound
+//!   would buy no memory, only an Effect dropped; the driver's
+//!   [`crate::driver::EngineDriver::forward`] sends, and `Disconnected` is terminal.
 //! - **Shutdown legs** are `bounded(1)` — coalesces redundant pulses at the kernel queue layer; the
 //!   consumer drains via `try_recv` before the next pulse can land.
 
-use crossbeam::channel::{Receiver, Sender, bounded};
+use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
 use specter_actuator::RunWiring;
 use specter_core::EffectOp;
 
@@ -54,8 +54,7 @@ use specter_core::EffectOp;
 #[must_use]
 pub struct ActuatorIO {
     /// Effects pipe. The driver dispatches every emitted [`EffectOp`] here; the actuator's controller
-    /// drains it via `select!` against its shutdown legs. `bounded(1024)` — see the module rustdoc
-    /// for the cap rationale.
+    /// drains it via `select!` against its shutdown legs. Unbounded — see the module rustdoc.
     pub effects_tx: Sender<EffectOp>,
     /// Soft-shutdown pulse. The driver pulses once on the first SIGINT / SIGTERM observation; the
     /// actuator's controller drains this to enter its graceful-stop arm (SIGTERM-then-wait fanout
@@ -76,7 +75,7 @@ impl ActuatorIO {
     /// Allocate the four channel pairs and distribute halves into the driver-side ([`ActuatorIO`])
     /// and the actuator's owned [`RunWiring`] in one move.
     pub fn pair() -> (Self, RunWiring) {
-        let (effects_tx, effects_rx) = bounded::<EffectOp>(1024);
+        let (effects_tx, effects_rx) = unbounded::<EffectOp>();
         let (shutdown_actuator_tx, shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_actuator_tx, hard_shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
@@ -96,26 +95,6 @@ impl ActuatorIO {
 mod tests {
     use super::*;
     use crossbeam::channel::TrySendError;
-
-    /// [`ActuatorIO::pair`] yields a `bounded(1024)` effects channel. Pins the cap against accidental
-    /// relaxation; the driver's `try_send` policy and the actuator's drain cadence are calibrated
-    /// around this width.
-    #[test]
-    fn pair_creates_bounded_effects_at_1024() {
-        let (io, wiring) = ActuatorIO::pair();
-        // Saturate via `try_send`s and assert the 1025th rejects.
-        for _ in 0..1024 {
-            io.effects_tx
-                .try_send(EffectOp::Cancel { profile: specter_core::ProfileId::default() })
-                .expect("first 1024 fit");
-        }
-        let next = io
-            .effects_tx
-            .try_send(EffectOp::Cancel { profile: specter_core::ProfileId::default() });
-        assert!(matches!(next, Err(TrySendError::Full(_))));
-        // Sender → Receiver carries the EffectOp verbatim across the bundle seam.
-        assert!(matches!(wiring.effects_rx.try_recv(), Ok(EffectOp::Cancel { .. })));
-    }
 
     /// All three shutdown legs are `bounded(1)` — redundant pulses coalesce at the channel layer. A
     /// second `try_send` on a pending slot returns `Full` rather than queueing.

@@ -66,11 +66,10 @@
 //! - **`prober_response_rx` Disconnected** is benign — the prober pool's workers disconnect only at
 //!   pool shutdown, which happens during App teardown *after* the driver is gone. The drain absorbs
 //!   the variant silently.
-//! - **`effects_tx` `try_send(Disconnected)`** in [`super::EngineDriver::forward`] is the
-//!   producer-side mirror: the actuator's `effects_rx` is gone, so the driver can't ship work.
-//!   Propagates `ControlFlow::Break` upward and the tick routes through
-//!   [`super::EngineDriver::begin_shutdown`] — the redundant-but-idempotent path that converges with
-//!   the actuator_gone arm above.
+//! - **`effects_tx`'s `Disconnected`** in [`super::EngineDriver::forward`] is the producer-side
+//!   mirror: the actuator's `effects_rx` is gone, so the driver can't ship work. Propagates
+//!   `ControlFlow::Break` upward and the tick routes through [`super::EngineDriver::begin_shutdown`]
+//!   — the redundant-but-idempotent path that converges with the actuator_gone arm above.
 
 use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};

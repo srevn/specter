@@ -81,7 +81,7 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(concurrency: NonZeroUsize) -> Self {
-        let (effects_tx, effects_rx) = bounded::<EffectOp>(1024);
+        let (effects_tx, effects_rx) = unbounded::<EffectOp>();
         let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);

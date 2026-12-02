@@ -11,9 +11,9 @@
 //! byte-identical `at` for the same emission).
 //!
 //! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
-//! [`super::EngineDriver::dispatch_signal`], and a wedged effects channel surfaces through `try_send`
-//! rather than blocking the reactor mid-tick. Per-channel disconnect policy is explicit at the call
-//! site; the rationale lives on the method.
+//! [`super::EngineDriver::dispatch_signal`], and a send on the effects channel, which has no bound,
+//! never blocks the reactor mid-tick. Per-channel disconnect policy is explicit at the call site;
+//! the rationale lives on the method.
 //!
 //! `log_diagnostic` is the per-variant hand-mapping of a [`Diagnostic`] to a tracing event; its
 //! severities are the operator-facing catalogue.
@@ -21,7 +21,6 @@
 use super::EngineDriver;
 use super::ipc::conns::DiagSub;
 use crate::ipc::wire::WireTime;
-use crossbeam::channel::TrySendError;
 use specter_core::{
     Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchFailure, WatchOp, WatchOutcome,
     WatchResponse,
@@ -46,12 +45,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// holds a watch the sensor refused, and what leaves below carries the refusals' outputs: a walk
     /// emitted beside a refused watch never leaves, its refusal's cancel in its place.
     ///
-    /// **`effects_tx` is `try_send` with advisory drop on `Full`.** The engine's `gate_deadline`
-    /// recovery contract covers a missed Submit identically to "actuator wedged" — both produce a
-    /// `EffectComplete` that never arrives, so the burst force-transitions `Awaiting → Rebasing` on
-    /// the same timer. Advisory drop on `Full` is therefore safe; the cost is a single missed effect,
-    /// recovered through the same path operators already observe under actuator pressure.
-    /// `Disconnected` remains terminal (actuator thread is gone — no recovery possible).
+    /// **Every op reaches `effects_tx`, in the step's order.** The channel has no bound
+    /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops; its one
+    /// error, `Disconnected`, is terminal (the actuator thread is gone — no recovery possible).
     ///
     /// **Probe ops dispatch directly.** [`StepOutput::into_parts`] yields an owner-keyed map (at
     /// most one op per owner by construction), the producer-side image of the prober's own `expected`
@@ -84,36 +80,11 @@ impl<W: FsWatcher> EngineDriver<W> {
         // convention. The single `effects_tx` channel keeps the engine→actuator FIFO single, so
         // causal order between same-profile cancel and a later submit (in a later step) is preserved
         // automatically.
-        for profile in cancel_effects {
-            match self.actuator_io.effects_tx.try_send(EffectOp::Cancel { profile }) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    tracing::warn!(
-                        ?profile,
-                        "effects channel saturated; dropping cancel \
-                         (engine gate_deadline recovers on the same path)",
-                    );
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    tracing::error!("actuator disconnected; shutting down");
-                    return ControlFlow::Break(());
-                }
-            }
-        }
-
-        for eff in effects {
-            match self.actuator_io.effects_tx.try_send(EffectOp::Submit(eff)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    tracing::warn!(
-                        "effects channel saturated; dropping submit \
-                         (engine gate_deadline recovers on the same path)",
-                    );
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    tracing::error!("actuator disconnected; shutting down");
-                    return ControlFlow::Break(());
-                }
+        let cancels = cancel_effects.into_iter().map(|profile| EffectOp::Cancel { profile });
+        for op in cancels.chain(effects.into_iter().map(EffectOp::Submit)) {
+            if self.actuator_io.effects_tx.send(op).is_err() {
+                tracing::error!("actuator disconnected; shutting down");
+                return ControlFlow::Break(());
             }
         }
 
