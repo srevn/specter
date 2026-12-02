@@ -632,85 +632,59 @@ impl Engine {
     /// where its Effect exited Ok, the whole subtree where a subtree Effect failed, and a failed
     /// per-file Effect's file, the path of the slot its key names.
     ///
-    /// Two passes for borrow shapes (single-threaded `step` ⇒ no change between them): pass 1
-    /// resolves the route (read borrow), pass 2 applies the completion (`&mut`). The awaited run
-    /// owns its count and its zero-edge ([`specter_core::Profile::note_effect_completion`]); this
-    /// only routes the verdict:
-    /// - `LastReached` ⇒ route on [`BurstFinish`]: `ReturnToIdle` → move the baseline over the run's
-    ///   input, but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read
-    ///   leaves that input consumed; then [`Engine::transition_to_rebasing`] reads the post-command
-    ///   tree at once — probe-first, no driving FS event to debounce (the Cold-Seed invariant);
-    ///   `Reap` → `finish_burst_to_idle`.
+    /// The awaited run owns its count and its zero-edge
+    /// ([`specter_core::Profile::note_effect_completion`]); this routes the verdict:
+    /// - `LastReached` ⇒ a zombie's ([`BurstFinish::Reap`]) finishes its burst; any other moves the
+    ///   baseline over the run's input, but for what failed ([`Engine::rebase_baseline`]), so a
+    ///   rebase that cannot read leaves that input consumed, then [`Engine::transition_to_rebasing`]
+    ///   reads the post-command tree at once — probe-first, no driving FS event to debounce (the
+    ///   Cold-Seed invariant).
     /// - `Decremented` ⇒ stay Awaiting.
-    /// - else (no Awaiting, or a run that did not emit this Effect) ⇒ a completion no run awaits:
-    ///   `EffectCompleteForUnknownSub` / `EffectCompleteOutsideAwaiting`.
+    /// - `Unawaited`, or no Profile ⇒ a completion no run awaits: `EffectCompleteForUnknownSub` /
+    ///   `EffectCompleteOutsideAwaiting`.
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, out: &mut StepOutput,
     ) {
         let EffectCompletion { key, correlation, outcome } = completion;
-        // The Sub registry is consulted only for the unknown-Sub diagnostic: a Sub detached
-        // mid-Awaiting (the reap-pending case) is gone from the registry by the time its Effects'
-        // completions arrive, but the Profile is still alive and waiting for its run to drain — we
-        // must NOT short-circuit here, or the run would never end.
+        // The key resolves the Profile, never the Sub registry: a Sub detached mid-Awaiting (the
+        // reap-pending case) is gone from the registry by the time its Effects' completions arrive,
+        // but the Profile is still alive and waiting for its run to drain — the run would never end
+        // were the completion dropped here.
         let profile_id = key.profile();
-
-        // Pass 1 (read borrow): route only. Capture the `Copy` `BurstFinish` here — a Sub detaching
-        // mid-Awaiting flips it via `mark_active_for_reap`, so the captured value is post-flip;
-        // capturing keeps pass 2 a single `&mut` borrow.
-        let route = match self.profiles.get(profile_id).map(specter_core::Profile::state) {
-            Some(ProfileState::Active(ActiveBurst::PostFire(post), finish)) => match &post.phase {
-                PostFirePhase::Awaiting(_) => CompletionRoute::CountDown(*finish),
-                // The run ended at the `Awaiting → Rebasing` edge; a completion arriving while its
-                // rebase reads is one no run awaits.
-                PostFirePhase::Rebasing(_) => CompletionRoute::Diagnose,
-            },
-            // PreFire phases (Batching / Verifying / Draining), Idle, Pending, stale Profile (None):
-            // no run awaits it.
-            _ => CompletionRoute::Diagnose,
+        let failed = match (outcome, key) {
+            (EffectOutcome::Ok, _) => Owed::default(),
+            (EffectOutcome::Failed(_), DedupKey::Subtree { .. }) => Owed::Whole,
+            // A slot another watch's release reaped while the run was in flight resolves no path:
+            // the whole subtree, so the baseline moves less, never more.
+            (EffectOutcome::Failed(_), DedupKey::PerFile { resource, .. }) => self
+                .tree
+                .path_of(resource)
+                .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
         };
-
-        // Pass 2 (`&mut` borrow): the run owns the count and the zero-edge; this dispatcher only
-        // routes the verdict.
-        match route {
-            CompletionRoute::CountDown(finish) => {
-                let failed = match (outcome, key) {
-                    (EffectOutcome::Ok, _) => Owed::default(),
-                    (EffectOutcome::Failed(_), DedupKey::Subtree { .. }) => Owed::Whole,
-                    // A slot another watch's release reaped while the run was in flight resolves no
-                    // path: the whole subtree, so the baseline moves less, never more.
-                    (EffectOutcome::Failed(_), DedupKey::PerFile { resource, .. }) => self
-                        .tree
-                        .path_of(resource)
-                        .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
-                };
-                match self
-                    .profiles
-                    .get_mut(profile_id)
-                    .map(|profile| profile.note_effect_completion(correlation, failed))
-                {
-                    Some(AwaitVerdict::Decremented) => {}
-                    Some(AwaitVerdict::LastReached) => match finish {
-                        BurstFinish::ReturnToIdle => {
-                            // `Awaiting` commits nothing, so the view is still the tree the fire
-                            // was decided on. No driving FS event — the command's own writes were
-                            // absorbed during Awaiting and the WholeSubtree rebase re-observes them
-                            // regardless, so go probe-first (the Cold-Seed invariant).
-                            self.rebase_baseline(profile_id);
-                            self.transition_to_rebasing(profile_id, out);
-                        }
-                        // No Subs left to rebase for; finish_burst_to_idle runs the burst-end
-                        // Draining-sweep reconfirm then the deferred reap (a direct reap_profile
-                        // would skip the sweep).
-                        BurstFinish::Reap { .. } => self.finish_burst_to_idle(profile_id, out),
-                    },
-                    // An Effect the awaited run did not emit: an earlier run's, the Profile having
-                    // fired again since.
-                    Some(AwaitVerdict::Unawaited) | None => {
-                        self.diagnose_late_completion(key, correlation, out);
-                    }
-                }
+        let Some(profile) = self.profiles.get_mut(profile_id) else {
+            self.diagnose_late_completion(key, correlation, out);
+            return;
+        };
+        match profile.note_effect_completion(correlation, failed) {
+            AwaitVerdict::Decremented => {}
+            // No Subs left to rebase for; finish_burst_to_idle runs the burst-end Draining-sweep
+            // reconfirm then the deferred reap (a direct reap_profile would skip the sweep).
+            AwaitVerdict::LastReached
+                if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
+            {
+                self.finish_burst_to_idle(profile_id, out);
             }
-            CompletionRoute::Diagnose => self.diagnose_late_completion(key, correlation, out),
+            // `Awaiting` commits nothing, so the view is still the tree the fire was decided on. No
+            // driving FS event — the command's own writes were absorbed during Awaiting and the
+            // WholeSubtree rebase re-observes them regardless, so go probe-first (the Cold-Seed
+            // invariant).
+            AwaitVerdict::LastReached => {
+                self.rebase_baseline(profile_id);
+                self.transition_to_rebasing(profile_id, out);
+            }
+            // An Effect no run awaits: an earlier run's, its burst parked mid-run, the Profile
+            // perhaps having fired again since.
+            AwaitVerdict::Unawaited => self.diagnose_late_completion(key, correlation, out),
         }
     }
 
@@ -1545,19 +1519,6 @@ enum CertifiedResponse {
     Vanished,
     Failed(ProbeFailure),
     Degraded,
-}
-
-/// Pass-1 routing class for [`Engine::on_effect_complete`]: which way to route once
-/// [`specter_core::Profile::note_effect_completion`]'s verdict is known.
-///
-/// - `CountDown(finish)`: `Active(PostFire(Awaiting))`. Pass 2 applies the completion to the run:
-///   the last routes by the captured [`BurstFinish`] (`ReturnToIdle` → Rebasing, `Reap` → finish),
-///   and one the run did not emit is diagnosed.
-/// - `Diagnose`: any non-Awaiting state — no run awaits the completion.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum CompletionRoute {
-    CountDown(BurstFinish),
-    Diagnose,
 }
 
 /// The class a departure from a slot of `kind` is filtered by, as [`ClassSet`] defines it: a
