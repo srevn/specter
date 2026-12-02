@@ -29,10 +29,11 @@
 
 use super::SubprocessActuator;
 use crate::EffectCompleteSender;
+use crate::lifecycle::Stage;
 use crate::permits::{Permit, Permits};
 use crate::pipe;
 use crate::resolve;
-use crate::spawner::{ChildSignaler, ChildWaiter, SpawnHandles, Spawner};
+use crate::spawner::Spawner;
 use crate::timer::{self, TimerContext};
 use crate::tmp::DiffTmpFile;
 use crossbeam::channel::Sender;
@@ -62,9 +63,8 @@ enum SpawnFailureCause {
     /// OS-level process spawn failed — [`crate::spawner::Spawner::spawn`] returned an error (ENOENT
     /// on the binary, EAGAIN, EMFILE, …), having rolled back every stage it had spawned.
     OsSpawn,
-    /// `thread::Builder::spawn` for the wait thread failed. The step's processes are alive but their
-    /// [`crate::spawner::ChildWaiter`] went with the thread's closure; [`reap_orphan`] SIGKILLs and
-    /// reaps them before this discriminant surfaces.
+    /// `thread::Builder::spawn` for the wait thread failed. The step's processes were alive; the
+    /// controller killed them and waited on them before this discriminant surfaces.
     WaitThread,
 }
 
@@ -149,17 +149,9 @@ impl Drop for GateHold {
     }
 }
 
-/// A step's processes as one job: the pid it goes by ([`crate::pipe::join`]: an exec's child, a
-/// pipe's last stage) and the signaler a cancel and shutdown address — an exec's child's own, a
-/// pipe's [`crate::pipe::CombinedSignaler`] over every stage.
-pub(super) struct Job {
-    pub(super) pid: u32,
-    pub(super) signaler: Arc<dyn ChildSignaler>,
-}
-
-/// A plan whose step is running, and the step's job.
+/// A plan whose step is running, and the step's stages.
 struct Running {
-    job: Job,
+    stages: Arc<[Stage]>,
     plan: Plan,
 }
 
@@ -242,16 +234,16 @@ impl<'a> ActuatorState<'a> {
         }
     }
 
-    /// The job of every slot whose plan is running a step.
-    pub(super) fn running_jobs(&self) -> impl Iterator<Item = &Job> {
-        self.slots.values().filter_map(|slot| match &slot.live {
-            Live::Running(running) => Some(&running.job),
-            Live::Idle | Live::Parked(_) => None,
+    /// Every stage of every step that runs.
+    pub(super) fn running_stages(&self) -> impl Iterator<Item = &Stage> {
+        self.slots.values().flat_map(|slot| match &slot.live {
+            Live::Running(running) => &running.stages[..],
+            Live::Idle | Live::Parked(_) => &[],
         })
     }
 
     pub(super) fn has_running(&self) -> bool {
-        self.running_jobs().next().is_some()
+        self.running_stages().next().is_some()
     }
 
     /// Submit handler — enqueue or coalesce, then pump. The newest Effect is its slot's next; a plan
@@ -294,9 +286,10 @@ impl<'a> ActuatorState<'a> {
     ///
     /// **Per matching slot** (slots whose [`DedupKey::profile`] equals `profile`):
     ///
-    /// - A running job is sent SIGTERM and left in place, for its reap to end its plan through
-    ///   [`Self::finish`]; the slot's `pending`, work the engine has given up on and would not track,
-    ///   goes. The signaler short-circuits on `is_dead`, so a race with a natural reap is benign.
+    /// - A running step's stages are told to stop and left in place, for its reap to end its plan
+    ///   through [`Self::finish`]; the slot's `pending`, work the engine has given up on and would
+    ///   not track, goes. A stage that has ended is sent nothing, so a race with a natural reap is
+    ///   benign.
     /// - A plan parked between its steps ends at once through [`Self::finish`], `Failed`, giving
     ///   its Sub's place at the gate back.
     /// - Every slot but a running one goes, its `pending` with it.
@@ -328,11 +321,12 @@ impl<'a> ActuatorState<'a> {
             let Entry::Occupied(mut entry) = self.slots.entry(*key) else {
                 continue;
             };
-            if let Live::Running(Running { job, .. }) = &entry.get().live {
-                if let Err(e) = job.signaler.signal_term() {
-                    // Best-effort: a closed signaler (already-reaped job) is benign; the natural
-                    // reap still ends the plan.
-                    tracing::debug!(?key, pid = job.pid, ?e, "cancel SIGTERM failed");
+            if let Live::Running(Running { stages, .. }) = &entry.get().live {
+                for stage in stages.iter() {
+                    if let Err(e) = stage.stop() {
+                        // Best-effort: the step's natural reap still ends the plan.
+                        tracing::debug!(?key, pid = stage.pid(), ?e, "cancel SIGTERM failed");
+                    }
                 }
                 entry.get_mut().pending = None;
             } else if let Live::Parked(plan) = entry.remove().live {
@@ -376,10 +370,10 @@ impl<'a> ActuatorState<'a> {
     fn spawn(&mut self, mut plan: Plan, mut permit: Permit) {
         loop {
             match self.spawn_step(&plan, permit) {
-                Ok(job) => {
+                Ok(stages) => {
                     let slot =
                         self.slots.get_mut(&plan.key()).expect("a plan's slot outlives the plan");
-                    slot.live = Live::Running(Running { job, plan });
+                    slot.live = Live::Running(Running { stages, plan });
                     return;
                 }
                 Err(cause) => tracing::warn!(
@@ -537,20 +531,20 @@ impl<'a> ActuatorState<'a> {
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
     /// spawns no stage of its step.
-    fn spawn_step(&self, plan: &Plan, permit: Permit) -> Result<Job, SpawnFailureCause> {
+    fn spawn_step(&self, plan: &Plan, permit: Permit) -> Result<Arc<[Stage]>, SpawnFailureCause> {
         let key = plan.key();
         let cursor = plan.cursor;
         let now = SystemTime::now();
         let cwd = resolve::compute_cwd(&plan.effect);
         let diff_path = plan.diff.as_ref().map(DiffTmpFile::path);
-        let stages = plan.op().body().stages();
+        let execs = plan.op().body().stages();
 
-        let specs = stages
+        let specs = execs
             .iter()
-            .map(|stage| {
+            .map(|exec| {
                 resolve::resolve_stage(
                     &plan.effect,
-                    stage,
+                    exec,
                     now,
                     diff_path,
                     &self.actuator.env_snapshot,
@@ -561,59 +555,74 @@ impl<'a> ActuatorState<'a> {
                 tracing::error!(?key, cursor, %e, "resolver error; aborting step");
                 SpawnFailureCause::Resolver
             })?;
-        let children = self.spawner.spawn(&specs, cwd).map_err(|e| {
-            tracing::error!(?key, cursor, ?cwd, ?e, "spawn failed");
-            SpawnFailureCause::OsSpawn
-        })?;
+        let stages: Arc<[Stage]> = self
+            .spawner
+            .spawn(&specs, cwd)
+            .map_err(|e| {
+                tracing::error!(?key, cursor, ?cwd, ?e, "spawn failed");
+                SpawnFailureCause::OsSpawn
+            })?
+            .into_iter()
+            .map(Stage::new)
+            .collect();
 
-        // Each timer reads its stage's pid and signaler off one handle, so it names the process it
-        // stops. Arming ahead of the wait thread is safe: a timer whose step then fails to start
-        // finds its stage reaped at the deadline.
-        for (stage, (exec, child)) in stages.iter().zip(&children).enumerate() {
+        // Arming ahead of the wait thread is safe: a timer whose step then fails to start sees its
+        // stage end as the controller waits on it below.
+        for (stage, exec) in execs.iter().enumerate() {
             if let Some(deadline) = exec.timeout() {
-                let ctx = TimerContext { key, cursor, stage, pid: child.pid };
-                timer::arm_timer(
-                    deadline,
-                    self.actuator.shutdown_grace,
-                    Arc::clone(&child.signaler),
-                    ctx,
-                );
+                let ctx = TimerContext { key, cursor, stage };
+                timer::arm_timer(deadline, self.actuator.shutdown_grace, Arc::clone(&stages), ctx);
             }
         }
 
-        let SpawnHandles { pid, waiter, signaler } = pipe::join(key, children);
+        // A pipe goes by its last stage's pid, the one a shell's `$!` names.
+        let pid = stages.last().expect("a spawn hands back a process a stage").pid();
         let wait_thread = thread::Builder::new()
             // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid whole.
             .name(format!("act-job-{pid}"))
             .spawn({
-                let (signaler, reap_tx) = (Arc::clone(&signaler), self.reap_tx.clone());
-                move || wait_loop(waiter, &*signaler, key, permit, &reap_tx)
+                let (stages, reap_tx) = (Arc::clone(&stages), self.reap_tx.clone());
+                move || wait_step(&stages, key, permit, &reap_tx)
             });
         if let Err(e) = wait_thread {
             tracing::error!(?key, cursor, pid, ?e, "wait thread spawn failed; killing the step");
-            reap_orphan(&*signaler, pid);
+            for stage in stages.iter() {
+                if let Err(e) = stage.kill() {
+                    tracing::warn!(
+                        ?key,
+                        pid = stage.pid(),
+                        ?e,
+                        "SIGKILL of an unwaited step failed"
+                    );
+                }
+            }
+            for stage in stages.iter() {
+                stage.wait();
+            }
             return Err(SpawnFailureCause::WaitThread);
         }
         tracing::debug!(?key, cursor, pid, stages = stages.len(), "spawned step");
-        Ok(Job { pid, signaler })
+        Ok(stages)
     }
 }
 
 impl Drop for ActuatorState<'_> {
-    /// The panic net. A `run` unwinding past its shutdown drops its state here with every job still
-    /// running, and a shutdown whose last drain timed out leaves the jobs it could not reap. Each
-    /// is sent SIGTERM then SIGKILL at once, so its wait thread's `waitpid` returns and the kernel
+    /// The panic net. A `run` unwinding past its shutdown drops its state here with every step still
+    /// running, and a shutdown whose last drain timed out leaves the steps it could not reap. Each
+    /// stage is told to stop and killed at once, so its wait thread's wait returns and the kernel
     /// reaps what is left; the grace and the drain are the shutdown's. Every plan still live, running
     /// or parked, is abandoned: its gate and its engine sink end with the state.
     fn drop(&mut self) {
         for slot in self.slots.values_mut() {
             match std::mem::take(&mut slot.live) {
-                Live::Running(Running { job, plan }) => {
-                    if let Err(e) = job.signaler.signal_term() {
-                        tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGTERM failed");
-                    }
-                    if let Err(e) = job.signaler.signal_kill() {
-                        tracing::debug!(pid = job.pid, ?e, "drop-fallback SIGKILL failed");
+                Live::Running(Running { stages, plan }) => {
+                    for stage in stages.iter() {
+                        if let Err(e) = stage.stop() {
+                            tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGTERM failed");
+                        }
+                        if let Err(e) = stage.kill() {
+                            tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGKILL failed");
+                        }
                     }
                     plan.abandon();
                 }
@@ -624,64 +633,20 @@ impl Drop for ActuatorState<'_> {
     }
 }
 
-/// Kill and reap a step whose wait thread failed to start: its processes are alive, but their waiter
-/// went with the thread's closure, so without the reap each would stay a zombie until the daemon
-/// exits. Both syscalls are best-effort — errors are logged and swallowed; the caller's synthesised
-/// `EffectOutcome::Failed` is what the engine observes. A free function so it is tested without the
-/// spawn flow, whose `thread::Builder::spawn` failure is not injectable.
-fn reap_orphan(signaler: &dyn ChildSignaler, pid: u32) {
-    if let Err(e) = signaler.signal_kill() {
-        tracing::warn!(pid, ?e, "orphan SIGKILL failed");
-    }
-    if let Err(e) = signaler.reap_blocking() {
-        tracing::warn!(pid, ?e, "orphan reap_blocking failed");
-    }
-}
-
-/// Wait-thread body. Block on `waiter.wait()`; on return, publish the dead-ratchet backstop, release
-/// the permit, and send a [`Reaped`] to the controller.
+/// The wait thread's body: waits on its step's stages, releases the step's permit, then reports how
+/// the step ended. The permit goes first, so a spawn for another Sub can take it at once; one for
+/// the same Sub still waits for the controller to end the plan as it takes the report.
 ///
-/// Three orderings are load-bearing:
-///
-/// 1. The waiter sets `dead = true` (production impl) before returning, so a controller signal racing
-///    this thread observes `dead = true` and short-circuits — preventing a stale signal against a
-///    reaped (and possibly pid-reused) child. This is the canonical *early* publish.
-///
-/// 2. [`ChildSignaler::mark_dead`] runs after the `catch_unwind` *unconditionally*, regardless of
-///    the wait outcome. This is the additive wrapper-layer backstop: a panicking `wait` impl never
-///    reaches its own publish, and even a clean `Err` return can leave a custom impl that publishes
-///    only on the happy path racing PID-reuse. Calling `mark_dead` here closes the window at the
-///    protocol layer; idempotent against the waiter's own early publish on the happy path. A joined
-///    pipe's signaler is its [`crate::pipe::CombinedSignaler`], so the call reaches every stage's
-///    flag; each stage's own thread inside [`crate::pipe::PipeWaiter`] backstops its stage as well.
-///
-/// 3. Permit release precedes the report. Spawns for *other* Subs can dispatch immediately on the
-///    freed permit even if the reap channel is briefly saturated. Spawns for the *same* Sub still
-///    wait for the controller to end the plan and give back its place at the gate when it handles
-///    the `Reaped` — by design (per-Sub serialization). The brief window between `drop(permit)` and
-///    `handle_reap` is benign: same-Sub items defer one extra pump cycle, no over-spawning.
-///
-/// The thread holds nothing of the plan: the plan, its diff file with it, stays on the controller,
-/// which ends it, so a wait-thread panic caught here cannot unlink the file early.
-fn wait_loop(
-    waiter: Box<dyn ChildWaiter>, signaler: &dyn ChildSignaler, key: DedupKey, permit: Permit,
-    reap_tx: &Sender<Reaped>,
-) {
-    let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| waiter.wait())) {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => {
-            tracing::warn!(?key, ?e, "wait failed");
-            EffectOutcome::Failed(Termination::Internal)
-        }
-        Err(_) => {
+/// The report is owed whatever the wait does: each stage's own wait ends it on a wait that fails or
+/// panics, and the catch here holds what is left outside those, a pipe's fold, whose stops call into
+/// the child. The thread holds nothing of the plan: the plan, its diff file with it, stays on the
+/// controller, which ends it, so a panic caught here cannot unlink the file early.
+fn wait_step(stages: &[Stage], key: DedupKey, permit: Permit, reap_tx: &Sender<Reaped>) {
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(key, stages)))
+        .unwrap_or_else(|_| {
             tracing::error!(?key, "wait panicked");
             EffectOutcome::Failed(Termination::Internal)
-        }
-    };
-    // Backstop publish: idempotent against the waiter's own happy-path mark. Closes the PID-reuse
-    // window even when the impl panicked before reaching its own write site. See comment 2 above
-    // for the full ordering contract.
-    signaler.mark_dead();
+        });
     drop(permit);
     if let Err(e) = reap_tx.send(Reaped { key, outcome }) {
         // The controller has shut down ahead of us (post-shutdown orphan: the run's reap receiver
@@ -700,7 +665,6 @@ mod tests {
     use super::super::{SHUTDOWN_GRACE, SubprocessActuator};
     use super::{ActuatorState, Live, Plan, Reaped, Slot};
     use crate::env::EnvSnapshot;
-    use crate::spawner::{ChildWaiter, Spawner, StageSpec};
     use crate::testkit::{MockSpawner, SignalRecord};
     use crate::{EffectCompleteSender, SendError};
     use compact_str::CompactString;
@@ -711,7 +675,6 @@ mod tests {
         EffectCompletion, EffectOutcome, ExecAction, Input, ProfileId, ResourceId, ResourceKind,
         SubId, Termination,
     };
-    use std::io;
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -838,13 +801,6 @@ mod tests {
         Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
     }
 
-    /// One process, spawned by `spawner`, for the tests that drive its handles by hand.
-    fn spawn_one(spawner: &MockSpawner) -> crate::spawner::SpawnHandles {
-        let stage =
-            StageSpec { program: "/bin/true".to_owned(), args: Vec::new(), env: Vec::new() };
-        spawner.spawn(&[stage], Path::new("/")).expect("spawn").remove(0)
-    }
-
     /// Starts a two-step plan under `key` and leaves it parked: its first step is reaped Ok after
     /// the permit that step freed went to another plan. Returns that permit, which the caller holds.
     fn park_two_step_plan(
@@ -857,56 +813,6 @@ mod tests {
         state.handle_reap(report);
         assert!(matches!(state.slots[&key].live, Live::Parked(_)), "the plan parks");
         taken
-    }
-
-    // ---------- wait-thread-spawn-failure recovery ----------
-
-    /// [`super::reap_orphan`] kills a step whose wait thread never started, then reaps it: its waiter
-    /// went with the thread's closure, so the reap is the only one it gets.
-    #[test]
-    fn reap_orphan_kills_then_reaps() {
-        let spawner = MockSpawner::new();
-        let child = spawn_one(&spawner);
-
-        super::reap_orphan(&*child.signaler, child.pid);
-
-        assert_eq!(
-            spawner.signals(),
-            [SignalRecord::Kill(child.pid), SignalRecord::Reap(child.pid)],
-            "one SIGKILL, then a synchronous reap; never a SIGTERM",
-        );
-    }
-
-    /// `wait_loop` wraps the waiter in `catch_unwind` and publishes `signaler.mark_dead()` after
-    /// the catch. The trait-level backstop is the only writer that can flip the dead-ratchet when
-    /// the waiter panics before reaching its own self-mark — without it a racing controller signal
-    /// could land on a recycled PID.
-    #[test]
-    fn wait_loop_marks_dead_on_panicking_waiter() {
-        struct PanickingWaiter;
-        impl ChildWaiter for PanickingWaiter {
-            fn wait(self: Box<Self>) -> io::Result<EffectOutcome> {
-                panic!("PanickingWaiter: intentional panic to exercise wait_loop backstop");
-            }
-        }
-
-        let child = spawn_one(&MockSpawner::new());
-        let permits = crate::permits::Permits::new(nz(1));
-        let permit = permits.try_acquire().expect("permit available");
-        let (reap_tx, _reap_rx) = bounded(1);
-
-        super::wait_loop(
-            Box::new(PanickingWaiter),
-            &*child.signaler,
-            perfile_key(60, 60, 60),
-            permit,
-            &reap_tx,
-        );
-
-        assert!(
-            child.signaler.is_dead(),
-            "wait_loop's backstop must publish `mark_dead` even when `wait` panicked",
-        );
     }
 
     // ---------- reaps ----------

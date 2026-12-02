@@ -1,13 +1,12 @@
 //! Test fixtures behind the `testkit` Cargo feature.
 //!
-//! [`MockSpawner`] is a pure-Rust stand-in for the crate's spawner that records every stage it spawns
-//! into a `Mutex<Vec<SpawnRecord>>` and returns handles whose `wait` blocks on a per-stage channel
-//! until the test signals [`MockSpawner::complete`]. The signaler records `signal_term` /
-//! `signal_kill` calls. This lets coalescing, concurrency, and shutdown logic be tested
-//! deterministically without forking real children.
+//! [`MockSpawner`] stands in for the crate's spawner without forking: it records every stage it
+//! spawns and every signal each process it hands back is sent, and each process ends when the test
+//! says, with what the test says — at once ([`MockSpawner::complete`]), or at the next signal it is
+//! sent ([`MockSpawner::complete_on_signal`]). The pool's queue, its concurrency and its shutdown
+//! are tested against it without forking real children.
 
-use crate::lifecycle::DeadFlag;
-use crate::spawner::{ChildSignaler, ChildWaiter, SpawnHandles, Spawner, StageSpec};
+use crate::spawner::{Child, Spawner, StageSpec};
 use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::EffectOutcome;
 use std::collections::BTreeMap;
@@ -25,13 +24,11 @@ pub struct SpawnRecord {
     pub cwd: PathBuf,
 }
 
-/// Recorded signal call. `Reap` records the synchronous reap path taken on wait-thread-spawn-failure
-/// recovery.
+/// A signal a spawned process was sent, by its pid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalRecord {
     Term(u32),
     Kill(u32),
-    Reap(u32),
 }
 
 /// Pure-Rust `Spawner` test fixture.
@@ -40,9 +37,12 @@ pub struct MockSpawner {
     next_pid: AtomicU32,
     spawns: Mutex<Vec<SpawnRecord>>,
     signals: Arc<Mutex<Vec<SignalRecord>>>,
-    /// Per-pid completion sender; the waiter reads from the corresponding receiver. Tests inject
-    /// outcomes via `complete`.
+    /// Per-pid completion sender; the child's wait reads from the corresponding receiver. Tests
+    /// inject outcomes via `complete`.
     completions: Mutex<BTreeMap<u32, Sender<EffectOutcome>>>,
+    /// Per pid, the outcome its process ends with at the next signal it is sent, where the test armed
+    /// one ([`Self::complete_on_signal`]).
+    on_signal: Arc<Mutex<BTreeMap<u32, EffectOutcome>>>,
     /// If set, every `spawn` returns this error instead of recording the call. Used to test the
     /// spawn-fail synthesis path.
     inject_spawn_error: Mutex<Option<io::ErrorKind>>,
@@ -55,6 +55,7 @@ impl Default for MockSpawner {
             spawns: Mutex::new(Vec::new()),
             signals: Arc::new(Mutex::new(Vec::new())),
             completions: Mutex::new(BTreeMap::new()),
+            on_signal: Arc::new(Mutex::new(BTreeMap::new())),
             inject_spawn_error: Mutex::new(None),
         }
     }
@@ -82,12 +83,18 @@ impl MockSpawner {
     }
 
     /// Cause the spawned child with `pid` to return `outcome` from its `wait`. Returns `Err` if `pid`
-    /// was never spawned or if the waiter is no longer listening.
+    /// was never spawned or its child has been dropped.
     pub fn complete(&self, pid: u32, outcome: EffectOutcome) -> Result<(), &'static str> {
         // Clone the Sender so the lock is released before send (avoids holding the Mutex across the
         // channel operation).
         let tx = self.completions.lock().unwrap().get(&pid).cloned().ok_or("unknown pid")?;
-        tx.send(outcome).map_err(|_| "waiter dropped channel")
+        tx.send(outcome).map_err(|_| "the child was dropped")
+    }
+
+    /// Cause the spawned child with `pid` to return `outcome` from its `wait` at the next signal it
+    /// is sent, as a process ends that the signal kills, or that traps it and exits.
+    pub fn complete_on_signal(&self, pid: u32, outcome: EffectOutcome) {
+        self.on_signal.lock().unwrap().insert(pid, outcome);
     }
 
     /// Configure subsequent `spawn` calls to return the given error kind.
@@ -102,18 +109,18 @@ impl MockSpawner {
 }
 
 impl Spawner for MockSpawner {
-    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<SpawnHandles>> {
+    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>> {
         // Copy out of the lock before checking — Mutex guard's significant Drop should not span the
         // if-let body.
         let injected = *self.inject_spawn_error.lock().unwrap();
         if let Some(kind) = injected {
             return Err(io::Error::from(kind));
         }
-        let mut children = Vec::with_capacity(stages.len());
+        let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
         for stage in stages {
             let pid = self.next_pid.fetch_add(1, Ordering::SeqCst);
-            let (tx, rx) = bounded::<EffectOutcome>(1);
-            self.completions.lock().unwrap().insert(pid, tx);
+            let (end, ending) = bounded::<EffectOutcome>(1);
+            self.completions.lock().unwrap().insert(pid, end.clone());
             self.spawns.lock().unwrap().push(SpawnRecord {
                 pid,
                 argv: std::iter::once(&stage.program).chain(&stage.args).cloned().collect(),
@@ -124,74 +131,90 @@ impl Spawner for MockSpawner {
                     .collect(),
                 cwd: cwd.to_owned(),
             });
-            let dead = DeadFlag::new();
-            children.push(SpawnHandles {
+            children.push(Box::new(MockChild {
                 pid,
-                waiter: Box::new(MockChildWaiter { rx, dead: dead.clone() }),
-                signaler: Arc::new(MockChildSignaler {
-                    pid,
-                    dead,
-                    signals: Arc::clone(&self.signals),
-                }),
-            });
+                end,
+                ending,
+                signals: Arc::clone(&self.signals),
+                on_signal: Arc::clone(&self.on_signal),
+            }));
         }
         Ok(children)
     }
 }
 
-struct MockChildWaiter {
-    rx: Receiver<EffectOutcome>,
-    dead: DeadFlag,
-}
-
-impl ChildWaiter for MockChildWaiter {
-    fn wait(self: Box<Self>) -> io::Result<EffectOutcome> {
-        let result = self.rx.recv();
-        // Mirror OsChildWaiter — mark dead unconditionally before returning so the protocol contract
-        // holds even on error.
-        self.dead.mark_dead();
-        match result {
-            Ok(o) => Ok(o),
-            Err(_) => Err(io::Error::new(io::ErrorKind::BrokenPipe, "completion channel dropped")),
-        }
-    }
-}
-
-struct MockChildSignaler {
+/// A process the mock spawned: its wait answers what is sent on its own end, by the test or by the
+/// signal the test armed.
+struct MockChild {
     pid: u32,
-    dead: DeadFlag,
+    end: Sender<EffectOutcome>,
+    ending: Receiver<EffectOutcome>,
     signals: Arc<Mutex<Vec<SignalRecord>>>,
+    on_signal: Arc<Mutex<BTreeMap<u32, EffectOutcome>>>,
 }
 
-impl ChildSignaler for MockChildSignaler {
+impl MockChild {
+    /// Records `signal` and, where the test armed one, ends the process with its outcome.
+    fn receive(&self, signal: SignalRecord) {
+        self.signals.lock().unwrap().push(signal);
+        let armed = self.on_signal.lock().unwrap().remove(&self.pid);
+        if let Some(outcome) = armed {
+            // A full end already holds what the wait will answer.
+            let _ = self.end.try_send(outcome);
+        }
+    }
+}
+
+impl Child for MockChild {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn wait(&self) -> io::Result<EffectOutcome> {
+        // The child holds a sender of its own end, so the channel never closes under its wait.
+        Ok(self.ending.recv().expect("a child's own end never closes"))
+    }
+
     fn signal_term(&self) -> io::Result<()> {
-        if self.dead.is_dead() {
-            return Ok(());
-        }
-        self.signals.lock().unwrap().push(SignalRecord::Term(self.pid));
+        self.receive(SignalRecord::Term(self.pid));
         Ok(())
     }
+
     fn signal_kill(&self) -> io::Result<()> {
-        if self.dead.is_dead() {
-            return Ok(());
-        }
-        self.signals.lock().unwrap().push(SignalRecord::Kill(self.pid));
+        self.receive(SignalRecord::Kill(self.pid));
         Ok(())
     }
-    fn reap_blocking(&self) -> io::Result<()> {
-        if self.dead.is_dead() {
-            return Ok(());
-        }
-        self.signals.lock().unwrap().push(SignalRecord::Reap(self.pid));
-        self.dead.mark_dead();
-        Ok(())
+}
+
+#[cfg(test)]
+impl MockSpawner {
+    /// `n` stages over processes the mock spawned, each running `/bin/true` in `/`, as the pool holds
+    /// a step's.
+    pub(crate) fn stages(&self, n: usize) -> Vec<crate::lifecycle::Stage> {
+        let specs: Vec<_> = (0..n).map(|_| stage(&["/bin/true"])).collect();
+        let children = self.spawn(&specs, Path::new("/")).expect("the mock spawns");
+        children.into_iter().map(crate::lifecycle::Stage::new).collect()
     }
-    fn is_dead(&self) -> bool {
-        self.dead.is_dead()
+}
+
+/// A stage running `command` — its program, then its arguments — with no env of its own.
+#[cfg(test)]
+pub(crate) fn stage(command: &[&str]) -> StageSpec<'static> {
+    let (program, args) = command.split_first().expect("a stage names its program");
+    StageSpec {
+        program: (*program).to_owned(),
+        args: args.iter().map(|&arg| arg.to_owned()).collect(),
+        env: Vec::new(),
     }
-    fn mark_dead(&self) {
-        // Trait-level publish — delegates to the shared DeadFlag the MockChildWaiter writes after
-        // its rx.recv() returns. Idempotent against the waiter's own mark and against reap_blocking.
-        self.dead.mark_dead();
-    }
+}
+
+/// What `body` returns, run on a thread of its own; the test fails where five seconds pass first,
+/// so a rule broken by a wait that never ends fails the run rather than hangs it.
+#[cfg(test)]
+pub(crate) fn in_time<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (returned, answer) = bounded(1);
+    std::thread::spawn(move || {
+        let _ = returned.send(body());
+    });
+    answer.recv_timeout(std::time::Duration::from_secs(5)).expect("it returns within five seconds")
 }

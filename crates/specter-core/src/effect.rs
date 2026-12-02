@@ -248,8 +248,8 @@ pub enum EffectOutcome {
 /// no caller keys a map by a termination payload, so a `Hash` impl would be dead surface.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Termination {
-    /// Resolver/spawn failure, waiter panic, or a synthesised plan outcome — no exit code and no
-    /// signal.
+    /// A resolver or spawn failure, a wait that failed or panicked, or a synthesised plan outcome —
+    /// no exit code and no signal.
     Internal,
     /// Exited with this non-zero status.
     Exit(i32),

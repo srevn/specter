@@ -12,8 +12,8 @@
 //! [`specter_core::EffectOutcome::Failed`]; the engine refuses to re-baseline on Failed. Shutdown
 //! sequences SIGTERM → 5s grace → SIGKILL.
 //!
-//! Process I/O sits behind a seam of the crate's own — a spawner, and each child's waiter and
-//! signaler — so the coalescing, concurrency and shutdown logic is tested without forking real
+//! Process I/O sits behind a seam of the crate's own — a spawner, and each process it hands back as
+//! one handle — so the coalescing, concurrency and shutdown logic is tested without forking real
 //! children, against the `testkit` Cargo feature's `testkit::MockSpawner`. The engine-facing
 //! completion sink is a trait ([`EffectCompleteSender`]), so the actuator never names the engine's
 //! `Input` vocabulary; the bin's `WakingEffectCompleteSender` implements it.

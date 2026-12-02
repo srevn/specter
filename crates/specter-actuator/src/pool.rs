@@ -77,14 +77,11 @@ pub struct RunWiring {
 /// Build the reap back-channel sized to the resolved concurrency.
 ///
 /// One slot per running step: every wait thread sends exactly one [`Reaped`] in its lifetime
-/// (`state::wait_loop` after `drop(permit)`), and the live wait-thread count is bounded by the permit
+/// (`state::wait_step` after `drop(permit)`), and the live wait-thread count is bounded by the permit
 /// cap. So a fully-saturated pool draining in lock-step never blocks a permit-released wait thread
 /// on `reap_tx.send` waiting for the controller to consume — backpressure becomes a single-slot blip
 /// only when the controller has fallen behind the spawn rate, and the bin's bounded(1024)
 /// `effects_rx` upstream sets the operator-visible backpressure ceiling anyway.
-///
-/// Shared between [`SubprocessActuator::new`] and the test constructors so the cap stays
-/// single-source — the upper bound is a property of the wait-thread protocol, not the entry point.
 fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
     crossbeam::channel::bounded::<Reaped>(resolved.get())
 }
@@ -245,9 +242,9 @@ impl SubprocessActuator {
     ) {
         // Phase 1: SIGTERM all running.
         tracing::info!("shutdown phase 1: SIGTERM running children");
-        for job in state.running_jobs() {
-            if let Err(e) = job.signaler.signal_term() {
-                tracing::debug!(pid = job.pid, ?e, "SIGTERM failed");
+        for stage in state.running_stages() {
+            if let Err(e) = stage.stop() {
+                tracing::debug!(pid = stage.pid(), ?e, "SIGTERM failed");
             }
         }
         // Phase 2: drain reaps for shutdown_grace. No pump — pending effects are dropped, not
@@ -281,9 +278,9 @@ impl SubprocessActuator {
         // within microseconds of the last `signal_kill`.
         if state.has_running() {
             tracing::info!("shutdown phase 3: SIGKILL stragglers");
-            for job in state.running_jobs() {
-                if let Err(e) = job.signaler.signal_kill() {
-                    tracing::debug!(pid = job.pid, ?e, "SIGKILL failed");
+            for stage in state.running_stages() {
+                if let Err(e) = stage.kill() {
+                    tracing::debug!(pid = stage.pid(), ?e, "SIGKILL failed");
                 }
             }
             let _ = hard_shutdown_done_tx.try_send(());
@@ -1405,16 +1402,14 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
 
-        // Complete the child so the wait thread can shut down and reap. The signaler's
-        // MockChildSignaler::signal_term path recorded `Term`; completing here drains the engine
-        // channel so the harness's shutdown drop is clean.
+        // Complete the child so the wait thread can shut down and reap; completing here drains the
+        // engine channel so the harness's shutdown drop is clean.
         h.spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(15))).unwrap();
         h.wait_for_effect_completes(1, Duration::from_secs(1));
         h.shutdown();
     }
 
-    /// Natural completion before the deadline short-circuits the timer's signal path via
-    /// `ChildSignaler::is_dead`. No SIGTERM observed.
+    /// A stage that ends before its deadline is sent nothing: its timer returns as it ends.
     #[test]
     fn step_timeout_short_circuits_when_child_completes_before_deadline() {
         // Long deadline; complete the child immediately.
@@ -1430,9 +1425,8 @@ mod tests {
         h.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         h.wait_for_effect_completes(1, Duration::from_secs(1));
 
-        // Allow the controller a moment in case the timer thread is still in flight (sleep racing
-        // the dead flag). Even with a generous 100ms window we expect zero signals: 60s deadline
-        // dominates.
+        // Allow the controller a moment in case the timer thread is still in flight. Even so we
+        // expect zero signals: the 60s deadline dominates.
         thread::sleep(Duration::from_millis(50));
         assert!(
             !h.spawner
@@ -1781,9 +1775,9 @@ mod tests {
 
     // ---------- pipe dispatch (Pipe body) ----------
     //
-    // A single op with `SpawnBody::Pipe` spawns its N stages in one call, joined into an aggregating
-    // waiter and a combined signaler for shutdown, with optional per-stage timers. These tests
-    // exercise the dispatcher wiring against the testkit `MockSpawner`.
+    // A single op with `SpawnBody::Pipe` spawns its N stages in one call, waited on as one job, each
+    // stage with its own optional timer. These tests exercise the dispatcher wiring against the
+    // testkit `MockSpawner`.
 
     /// Build a single-op program wrapping a pipe body. `on_ok = Escape`, `on_failed = Terminate`.
     fn pipe_program(stages: Arc<[ExecAction]>) -> Arc<ActionProgram> {

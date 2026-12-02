@@ -1,25 +1,14 @@
-//! Production [`Spawner`] impl using `std::process::Command` + `nix::sys::signal`.
-//!
-//! The PID-reuse race during shutdown signaling is *narrowed* — not eliminated — by two layers.
-//! [`OsChildWaiter::wait`] marks a shared [`crate::lifecycle::DeadFlag`] immediately after
-//! `child.wait()` returns; a controller signal observing `is_dead == true` short-circuits and never
-//! issues a `kill(2)`. The kernel reaps the zombie inside `child.wait()`, so the pid is eligible
-//! for reuse the moment `wait()` returns; a small window remains before the flag store is visible
-//! to the controller. In that window ESRCH-collapse does *not* save us: the (reused) pid points at
-//! a real, unrelated process and `kill(2)` returns success against it. On busy systems with high
-//! pid pressure (CI runners, build servers) the race is small but live; v2 may switch to process
-//! descriptors (Linux pidfd, FreeBSD pdfork) to eliminate it entirely.
+//! Production [`Spawner`] and [`Child`]: `std::process::Command` starts each process, which is then
+//! waited on and signalled by its pid alone.
 
-use crate::lifecycle::DeadFlag;
-use crate::spawner::{ChildSignaler, ChildWaiter, SpawnHandles, Spawner, StageSpec};
+use crate::spawner::{Child, Spawner, StageSpec};
 use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
 use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::process::{Command, ExitStatus, Stdio};
 
 /// The most descriptors the actuator holds at once: one spawn's, a pipe's stage at its widest. The
 /// controller spawns one step at a time, and a step holds none in the daemon once spawned.
@@ -38,7 +27,7 @@ pub(crate) struct OsSpawner {
 }
 
 impl Spawner for OsSpawner {
-    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<SpawnHandles>> {
+    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>> {
         // A link is made just before the stage that writes into it, so the parent holds at most one
         // link's two ends at a time, however deep the pipe — the kqueue watcher already holds a
         // descriptor per watched directory. Each end moves into the `Command` that takes it and
@@ -46,7 +35,7 @@ impl Spawner for OsSpawner {
         // return: the parent keeps no copy of a write end, so it never holds a reader's input open.
         // A child's dup2 onto its fd 0 or 1 clears close-on-exec there only; the parent's end keeps
         // the flag.
-        let mut children = Vec::with_capacity(stages.len());
+        let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
         let mut link: Option<OwnedFd> = None;
         for (idx, stage) in stages.iter().enumerate() {
             let mut cmd = build_command(stage, cwd, self.open_file_limit);
@@ -58,7 +47,8 @@ impl Spawner for OsSpawner {
                 cmd.stdout(write);
                 link = Some(read);
             }
-            children.push(build_pair(cmd.spawn().inspect_err(|_| rollback(&children))?));
+            let child = cmd.spawn().inspect_err(|_| rollback(&children))?;
+            children.push(Box::new(OsChild { pid: child.id() }));
         }
         Ok(children)
     }
@@ -126,19 +116,6 @@ fn set_open_file_limit(soft: rlim_t) -> io::Result<()> {
     setrlimit(Resource::RLIMIT_NOFILE, soft, hard).map_err(io::Error::from)
 }
 
-/// The handles of a freshly-spawned [`Child`]: an `OsChildWaiter` and an `OsChildSignaler` sharing
-/// one [`DeadFlag`], so a controller-side signal observing `is_dead == true` short-circuits the
-/// syscall (closes the PID-reuse race at the protocol layer; ESRCH-collapse is the syscall fallback).
-fn build_pair(child: Child) -> SpawnHandles {
-    let pid = child.id();
-    let dead = DeadFlag::new();
-    SpawnHandles {
-        pid,
-        waiter: Box::new(OsChildWaiter { child, dead: dead.clone() }),
-        signaler: Arc::new(OsChildSignaler { pid, dead }),
-    }
-}
-
 /// Create one pipe with both ends CLOEXEC.
 ///
 /// Linux gets a single `pipe2(O_CLOEXEC)` syscall — the kernel sets the flag atomically with fd
@@ -163,34 +140,51 @@ fn create_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     }
 }
 
-/// Best-effort rollback of a spawn that failed at a later stage: SIGKILL + `reap_blocking` each stage
-/// already spawned, so none is left a zombie. Errors are logged and swallowed — the caller is already
-/// returning an `io::Error`, and a second-order failure here doesn't change the outcome.
-fn rollback(children: &[SpawnHandles]) {
+/// Kills and reaps every process a spawn that failed at a later stage had started, so none is left
+/// a zombie: none became a stage, and nothing else holds them. Errors are logged and swallowed —
+/// the caller is already returning an `io::Error`, and a second-order failure here doesn't change
+/// the outcome.
+fn rollback(children: &[Box<dyn Child>]) {
     for child in children {
-        if let Err(e) = child.signaler.signal_kill() {
-            tracing::warn!(pid = child.pid, ?e, "spawn rollback: SIGKILL failed");
+        if let Err(e) = child.signal_kill() {
+            tracing::warn!(pid = child.pid(), ?e, "spawn rollback: SIGKILL failed");
         }
-        if let Err(e) = child.signaler.reap_blocking() {
-            tracing::warn!(pid = child.pid, ?e, "spawn rollback: reap_blocking failed");
+        if let Err(e) = child.wait() {
+            tracing::warn!(pid = child.pid(), ?e, "spawn rollback: wait failed");
         }
     }
 }
 
-struct OsChildWaiter {
-    child: Child,
-    dead: DeadFlag,
+/// A process the daemon spawned, by its pid alone. `std::process::Child` waits through `&mut self`,
+/// which would split the handle that waits from those that signal: it is let go at the spawn, where
+/// it has no `Drop` to kill or reap.
+struct OsChild {
+    pid: u32,
 }
 
-impl ChildWaiter for OsChildWaiter {
-    fn wait(self: Box<Self>) -> io::Result<EffectOutcome> {
-        let mut child = self.child;
-        let result = child.wait();
-        // Mark dead unconditionally before returning, so the controller sees a coherent "child
-        // reaped, signals are no-ops" state regardless of wait success or failure (closes PID-reuse
-        // race at the protocol layer; ESRCH-collapse is the syscall fallback).
-        self.dead.mark_dead();
-        let status = result?;
+impl Child for OsChild {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn wait(&self) -> io::Result<EffectOutcome> {
+        // The status is read as std reads it: nix's `waitpid` decodes it into its own `Signal`, which
+        // names no real-time signal, so a process one killed would be reaped and answered `EINVAL`.
+        let pid = pid_from_u32(self.pid).as_raw();
+        let mut status: libc::c_int = 0;
+        loop {
+            // SAFETY: the call writes `status`, a local, and waits on this daemon's own child.
+            #[allow(unsafe_code)]
+            let reaped = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+            if reaped != -1 {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        let status = ExitStatus::from_raw(status);
         Ok(if status.success() {
             EffectOutcome::Ok
         } else if let Some(sig) = status.signal() {
@@ -204,49 +198,13 @@ impl ChildWaiter for OsChildWaiter {
             }
         })
     }
-}
 
-struct OsChildSignaler {
-    pid: u32,
-    dead: DeadFlag,
-}
-
-impl ChildSignaler for OsChildSignaler {
     fn signal_term(&self) -> io::Result<()> {
-        if self.dead.is_dead() {
-            return Ok(());
-        }
         signal_pid(self.pid, nix::sys::signal::Signal::SIGTERM)
     }
+
     fn signal_kill(&self) -> io::Result<()> {
-        if self.dead.is_dead() {
-            return Ok(());
-        }
         signal_pid(self.pid, nix::sys::signal::Signal::SIGKILL)
-    }
-    fn reap_blocking(&self) -> io::Result<()> {
-        // Fast path: the paired waiter already drained this child. The recovery branch shouldn't
-        // see this in production (the waiter was dropped without running), but it keeps the method
-        // idempotent under any caller misuse.
-        if self.dead.is_dead() {
-            return Ok(());
-        }
-        // Mirror OsChildWaiter::wait: mark dead unconditionally after waitpid returns (success OR
-        // failure) so any subsequent signaler call short-circuits at the protocol layer. The previous
-        // shape only stored on the Ok branch, leaving the Err branch racing PID-reuse against the
-        // underlying syscall.
-        let result = reap_pid(self.pid);
-        self.dead.mark_dead();
-        result
-    }
-    fn is_dead(&self) -> bool {
-        self.dead.is_dead()
-    }
-    fn mark_dead(&self) {
-        // Trait-level publish — delegates to the shared DeadFlag that OsChildWaiter::wait and
-        // Self::reap_blocking also write. All three writers are idempotent against the same one-shot
-        // ratchet.
-        self.dead.mark_dead();
     }
 }
 
@@ -270,146 +228,55 @@ fn signal_pid(pid: u32, sig: nix::sys::signal::Signal) -> io::Result<()> {
     }
 }
 
-/// Block until `pid` is reaped via `waitpid(2)`. `EINTR` is retried; `ECHILD` is collapsed to
-/// `Ok(())` so the recovery path is idempotent against any earlier external reap.
-fn reap_pid(pid: u32) -> io::Result<()> {
-    use nix::errno::Errno;
-    use nix::sys::wait::waitpid;
-    let pid = pid_from_u32(pid);
-    loop {
-        match waitpid(Some(pid), None) {
-            Ok(_) => return Ok(()),
-            Err(Errno::EINTR) => {}              // retry
-            Err(Errno::ECHILD) => return Ok(()), // already reaped
-            Err(e) => return Err(io::Error::from(e)),
-        }
-    }
-}
-
-/// A stage running `command` — its program, then its arguments — with no env of its own.
 #[cfg(test)]
-fn stage(command: &[&str]) -> StageSpec<'static> {
-    let (program, args) = command.split_first().expect("a stage names its program");
-    StageSpec {
-        program: (*program).to_owned(),
-        args: args.iter().map(|&arg| arg.to_owned()).collect(),
-        env: Vec::new(),
-    }
-}
+mod child_tests {
+    //! A real child, waited on and signalled by its pid alone.
 
-#[cfg(test)]
-mod recovery_tests {
-    //! Real fork+exec exercise for the wait-thread-spawn-failure recovery path.
-    //! `OsChildSignaler::reap_blocking` is the load-bearing syscall: without it, a child spawned
-    //! via [`OsSpawner::spawn`] whose paired [`OsChildWaiter`] was dropped before `wait()` ran would
-    //! linger as a zombie until Specter itself exits.
-    //!
-    //! The test drops the waiter explicitly to simulate the `thread::Builder::spawn` failure path
-    //! (where the closure that owned the waiter was dropped on `Err`), then drives `signal_kill +
-    //! reap_blocking` through the signaler exactly as the controller's `reap_orphan` does.
     use super::*;
-    use crate::pipe;
-    use crate::spawner::Spawner;
-    use specter_core::DedupKey;
-    use std::path::Path;
+    use crate::testkit::stage;
+    use nix::sys::wait::{WaitPidFlag, waitpid};
 
-    /// Spawn a long-running child, drop the waiter without ever calling `wait`, then verify the
-    /// signaler can SIGKILL + reap it cleanly. The `reap_blocking` call must return `Ok(())`; once
-    /// it does, the kernel has released the zombie and a follow-up `kill(pid, 0)` observes `ESRCH`
-    /// (the pid is gone or has been recycled — either way, the zombie has been drained).
+    /// A child killed and waited on is reaped: the wait answers the kill, and no child of that number
+    /// is left to wait on.
     #[test]
-    fn signaler_reap_blocking_drains_orphan_after_dropped_waiter() {
-        let spawner = OsSpawner { open_file_limit: None };
-        // `/bin/sleep 30` keeps the child alive long enough that the SIGKILL + reap exercises the
-        // actual zombie-cleanup path (not a child that exited before we got around to reaping).
-        let sleeper = stage(&["/bin/sleep", "30"]);
-        let cwd = Path::new("/tmp");
-
-        let handles = pipe::join(
-            DedupKey::default(),
-            spawner.spawn(&[sleeper], cwd).expect("spawn /bin/sleep"),
+    fn a_child_killed_and_waited_on_is_reaped() {
+        let children = OsSpawner { open_file_limit: None }
+            .spawn(&[stage(&["/bin/sleep", "30"])], Path::new("/tmp"))
+            .expect("spawn /bin/sleep");
+        let child = &children[0];
+        child.signal_kill().expect("SIGKILL");
+        assert_eq!(child.wait().expect("wait"), EffectOutcome::Failed(Termination::Signal(9)));
+        assert_eq!(
+            waitpid(pid_from_u32(child.pid()), Some(WaitPidFlag::WNOHANG)),
+            Err(nix::errno::Errno::ECHILD),
+            "the wait reaped it",
         );
-        let pid = handles.pid;
-        let signaler = handles.signaler;
-
-        // Drop the waiter explicitly. This mirrors the production failure mode where
-        // `thread::Builder::spawn`'s `Err` path drops the closure (and the waiter it captured)
-        // without ever calling `wait`. Pre-fix, no further reap would happen — the SIGKILL'd child
-        // would linger as a zombie.
-        drop(handles.waiter);
-
-        signaler.signal_kill().expect("SIGKILL the orphan");
-        signaler.reap_blocking().expect("synchronously reap the orphan");
-
-        // After successful reap, a follow-up `kill(pid, 0)` must observe `ESRCH` (collapsed to
-        // `Ok(())` by our signaler at the protocol layer because `reap_blocking` set the `dead` flag
-        // — so we check the underlying `signal_pid` directly to observe the kernel-level state).
-        let kernel_state = signal_pid(pid, nix::sys::signal::Signal::SIGCONT);
-        // ESRCH-collapse means `signal_pid` returns Ok on a vanished pid; what we're really asserting
-        // is that no zombie remains bound to the pid — once `waitpid` returns, the kernel releases
-        // the slot. The successful return of `reap_blocking` above is the load-bearing assertion;
-        // this is the defense-in-depth follow-up.
-        assert!(
-            kernel_state.is_ok(),
-            "post-reap signal must collapse cleanly (got {kernel_state:?})",
-        );
-    }
-
-    /// `reap_blocking` is idempotent: a second call after the child has been reaped returns `Ok(())`
-    /// without blocking. The `dead`-flag short-circuit drives this. `/bin/sleep 0` is the portable
-    /// "exit immediately" child — `/bin/true` is at `/usr/bin/true` on macOS, so we stick with
-    /// `/bin/sleep`.
-    #[test]
-    fn signaler_reap_blocking_is_idempotent_after_first_reap() {
-        let spawner = OsSpawner { open_file_limit: None };
-        let cwd = Path::new("/tmp");
-
-        let handles = pipe::join(
-            DedupKey::default(),
-            spawner.spawn(&[stage(&["/bin/sleep", "0"])], cwd).expect("spawn"),
-        );
-        let signaler = handles.signaler;
-        drop(handles.waiter);
-
-        signaler.reap_blocking().expect("first reap");
-        // Second call must short-circuit at the `dead`-flag check — the kernel slot is already gone,
-        // so a real waitpid would ECHILD; our fast-path returns Ok without syscall.
-        signaler.reap_blocking().expect("second reap must be a no-op (idempotent)");
     }
 }
 
 #[cfg(test)]
 mod pipe_tests {
-    //! Real fork+exec exercise for [`OsSpawner::spawn`] over a pipe's stages. The aggregating waiter
-    //! and combined signaler are unit-tested in `crate::pipe::tests` against synthetic per-stage
-    //! stubs; this module pins the load-bearing pieces only `OsSpawner` can exercise: the `pipe(2)` +
-    //! CLOEXEC fd plumbing, the descriptors a spawn holds, the SIGPIPE chain across real children,
-    //! and the partial-spawn rollback that reaps stages 0..K when stage K's exec fails.
+    //! Real fork+exec exercise for [`OsSpawner::spawn`] over a pipe's stages: the `pipe(2)` + CLOEXEC
+    //! fd plumbing, the descriptors a spawn holds, the SIGPIPE chain across real children, and the
+    //! partial-spawn rollback that reaps stages 0..K when stage K's exec fails. Each stage is waited
+    //! on in turn; a pipe's fold is `crate::pipe`'s, tested there over the mock.
 
     use super::*;
-    use crate::pipe;
-    use crate::spawner::{Spawner, StageSpec};
-    use specter_core::DedupKey;
-    use std::path::Path;
+    use crate::testkit::stage;
     use std::time::{Duration, Instant};
 
-    /// Two real stages wired stdout→stdin: `echo hello | cat`. Both stages run to natural completion;
-    /// the aggregated outcome is `Ok`. Asserts that:
-    /// - Both `pipe(2)` ends route correctly (stage 0 writes; stage 1 reads + EOFs when stage 0 exits
-    ///   and the parent drops its copy of the write end).
-    /// - The spawner hands back each stage's handles, and the joined pipe goes by its last stage's
-    ///   pid (operator-facing).
+    /// Two real stages wired stdout→stdin: `echo hello | cat`. Both run to their end, `cat` reading
+    /// to the end of its input, which comes once `echo` exits and the parent holds no copy of the
+    /// link's write end.
     #[test]
     fn pipe_echo_then_cat_completes_ok() {
         let stages = [stage(&["/bin/echo", "hello"]), stage(&["/bin/cat"])];
         let children =
             OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
         assert_eq!(children.len(), 2);
-        let cat = children[1].pid;
-
-        let pipe = pipe::join(DedupKey::default(), children);
-        assert_eq!(pipe.pid, cat, "a pipe goes by its last stage's pid");
-        assert_eq!(pipe.waiter.wait().expect("pipe waiter drains cleanly"), EffectOutcome::Ok);
+        for child in &children {
+            assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
+        }
     }
 
     /// A spawn holds no more than [`SPAWN_DESCRIPTORS`] at once: a pipe of three stages spawns with
@@ -425,12 +292,11 @@ mod pipe_tests {
             let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| stage(&["/bin/cat"]));
             let spawned = OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp"));
             drop(held);
-            spawned.map(|children| pipe::join(DedupKey::default(), children).waiter.wait())
+            spawned.map(|children| {
+                children.iter().all(|child| matches!(child.wait(), Ok(EffectOutcome::Ok)))
+            })
         };
-        assert!(
-            matches!(spawn_with_free(SPAWN_DESCRIPTORS), Ok(Ok(EffectOutcome::Ok))),
-            "the pipe spawns and ends",
-        );
+        assert!(matches!(spawn_with_free(SPAWN_DESCRIPTORS), Ok(true)), "the pipe spawns and ends");
         assert!(spawn_with_free(0).is_err(), "no descriptor free");
     }
 
@@ -446,23 +312,21 @@ mod pipe_tests {
                 "for fd in 3 4 5 6 7 8 9; do [ -e /dev/fd/$fd ] && exit 1; done; cat >/dev/null",
             ])
         });
-        let handles = pipe::join(
-            DedupKey::default(),
-            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn"),
-        );
-        assert_eq!(handles.waiter.wait().expect("wait"), EffectOutcome::Ok);
+        let children =
+            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
+        for child in &children {
+            assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
+        }
     }
 
     /// Partial-spawn rollback: stage 0 spawns a long-running `/bin/sleep 30`; stage 1's argv points
-    /// at a nonexistent binary so `Command::spawn` returns ENOENT. The pipe must roll back: SIGKILL +
-    /// `reap_blocking` against stage 0 so no zombie remains.
+    /// at a nonexistent binary so `Command::spawn` returns ENOENT. The pipe must roll back: SIGKILL
+    /// and reap stage 0 so no zombie remains.
     ///
     /// **Timing assertion.** The test verifies the call returns in well under the 30-second sleep
     /// window — the only way is if the rollback's SIGKILL took effect before returning. We don't
     /// pin the exact duration (kernel scheduling slop) but a 5-second upper bound is a generous
-    /// proxy: a real bug would return after 30s (waiting for sleep to exit naturally) or never (if
-    /// `reap_blocking` were skipped, the zombie lingers but the call still returns; we additionally
-    /// verify the kernel-level disposition).
+    /// proxy: a real bug would return after 30s (waiting for sleep to exit naturally).
     #[test]
     fn pipe_partial_spawn_failure_rolls_back_prior_stages() {
         let spawner = OsSpawner { open_file_limit: None };
@@ -498,10 +362,7 @@ mod stdio_tests {
     //! process-wide, and no other test in this binary reads stdin.
 
     use super::*;
-    use crate::pipe;
-    use crate::spawner::{Spawner, StageSpec};
-    use specter_core::DedupKey;
-    use std::path::Path;
+    use crate::testkit::stage;
 
     fn sh(script: &str) -> StageSpec<'static> {
         stage(&["/bin/sh", "-c", script])
@@ -517,11 +378,9 @@ mod stdio_tests {
         stdin_from_pipe();
         let check = sh("[ /dev/stdin -ef /dev/null ] && [ /dev/stdout -ef /dev/null ] \
              && [ /dev/stderr -ef /dev/null ]");
-        let handles = pipe::join(
-            DedupKey::default(),
-            OsSpawner { open_file_limit: None }.spawn(&[check], Path::new("/tmp")).expect("spawn"),
-        );
-        assert_eq!(handles.waiter.wait().expect("wait"), EffectOutcome::Ok);
+        let children =
+            OsSpawner { open_file_limit: None }.spawn(&[check], Path::new("/tmp")).expect("spawn");
+        assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
     }
 
     /// Three stages: a token crosses both links, so the middle stage reads one and writes the other.
@@ -538,11 +397,11 @@ mod stdio_tests {
             sh("read l && [ \"$l\" = specter-link ] && [ /dev/stdout -ef /dev/null ] \
                 && [ /dev/stderr -ef /dev/null ]"),
         ];
-        let handles = pipe::join(
-            DedupKey::default(),
-            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn"),
-        );
-        assert_eq!(handles.waiter.wait().expect("wait"), EffectOutcome::Ok);
+        let children =
+            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
+        for child in &children {
+            assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
+        }
     }
 }
 
@@ -551,20 +410,17 @@ mod limit_tests {
     //! The open-file limit a child starts with: the one its spawner sets back, else the daemon's.
 
     use super::*;
-    use crate::pipe;
-    use crate::spawner::Spawner;
+    use crate::testkit::stage;
     use nix::sys::resource::RLIM_INFINITY;
-    use specter_core::DedupKey;
-    use std::path::Path;
 
     /// How a command run under `open_file_limit` ends, its script exiting 0 where its own soft limit
     /// reads `shown`, as `ulimit -n` shows it.
     fn starts_with(open_file_limit: Option<rlim_t>, shown: &str) -> EffectOutcome {
         let check = format!(r#"[ "$(ulimit -n)" = {shown} ]"#);
-        let spawned = OsSpawner { open_file_limit }
+        let children = OsSpawner { open_file_limit }
             .spawn(&[stage(&["/bin/sh", "-c", &check])], Path::new("/tmp"))
             .expect("spawn");
-        pipe::join(DedupKey::default(), spawned).waiter.wait().expect("wait")
+        children[0].wait().expect("wait")
     }
 
     #[test]
@@ -581,11 +437,8 @@ mod tests {
     #![allow(unsafe_code)] // opens descriptors as the kqueue watcher does, and reads the limit.
 
     use super::*;
-    use crate::pipe;
-    use crate::spawner::Spawner;
-    use specter_core::DedupKey;
+    use crate::testkit::stage;
     use std::os::fd::OwnedFd;
-    use std::path::Path;
 
     /// macOS `posix_spawn` returns `EBADF` once the parent process holds more than ~10,200 open file
     /// descriptors (the kernel's `OPEN_MAX = 10240`). Specter's kqueue watcher opens one `O_EVTONLY`
@@ -651,13 +504,10 @@ mod tests {
         // used and succeeds.
         let spawner = OsSpawner { open_file_limit: None };
         let cwd = Path::new("/tmp");
-        let handles = pipe::join(
-            DedupKey::default(),
-            spawner
-                .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], cwd)
-                .expect("spawn must succeed under high fd pressure (fork+exec route)"),
-        );
-        let outcome = handles.waiter.wait().expect("wait must succeed for a spawned child");
+        let children = spawner
+            .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], cwd)
+            .expect("spawn must succeed under high fd pressure (fork+exec route)");
+        let outcome = children[0].wait().expect("wait must succeed for a spawned child");
         assert_eq!(outcome, EffectOutcome::Ok, "child exited cleanly; outcome should be Ok");
 
         // Drop the OwnedFds explicitly; closing 10k+ fds at end-of-test adds visible time to the

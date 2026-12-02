@@ -1,97 +1,202 @@
-//! One-shot lifecycle ratchet shared between a paired ([`crate::spawner::ChildWaiter`],
-//! [`crate::spawner::ChildSignaler`]).
-//!
-//! The flag transitions `false → true` exactly once, when the child has been reaped. Producer is
-//! either:
-//!
-//! - the wait thread — [`crate::spawner::ChildWaiter::wait`] after `child.wait()` returns (the normal
-//!   path), or
-//! - the recovery path — [`crate::spawner::ChildSignaler::reap_blocking`] on
-//!   wait-thread-spawn-failure recovery.
-//!
-//! Consumers are [`crate::spawner::ChildSignaler::signal_term`] / `signal_kill` / `is_dead`, the
-//! post-reap fast-path inside `reap_blocking`, and the per-step timer thread (`run_timer`).
-//!
-//! `Release`-on-store / `Acquire`-on-load matches the publish-subscribe shape exactly: the writer
-//! publishes "child reaped; do not syscall against this pid"; every reader synchronises-with that
-//! publish. The prior code used `SeqCst` across every site — overkill for a flag whose only contract
-//! is "reader sees `true` ⇒ producer has finished the reap-side work".
-//!
-//! Production pairs are minted by [`crate::os::OsSpawner`]; the test mock by `MockSpawner`; the
-//! in-crate test fixtures that exercise [`crate::pipe`] and `pool::state` aggregation mirror the
-//! same shape.
+//! A spawned stage as the pool holds it: its process's life, kept once for all that stop, kill or
+//! wait on it.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::spawner::Child;
+use specter_core::{EffectOutcome, Termination};
+use std::io;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-/// Paired-lifecycle dead-state ratchet. See module docs for the producer/consumer contract.
+/// One process of a step, shared by all that stop, kill or wait on it.
 ///
-/// Cloning shares the underlying cell — that is the *only* way to hand a flag to the paired half of
-/// a [`crate::spawner::ChildWaiter`] / [`crate::spawner::ChildSignaler`] pair. The newtype hides
-/// the `Arc<AtomicBool>` and the memory ordering from callers so no site can pick a weaker / stronger
-/// ordering by accident.
-#[derive(Debug, Clone)]
-pub(crate) struct DeadFlag(Arc<AtomicBool>);
+/// Its life is kept here, once: nothing is sent to a stage that has ended, a stage is told to stop
+/// once however many ask, and its end wakes whoever waits for it. The kernel reaps the process inside
+/// the child's wait, before the life says it has ended: a signal sent in that window reaches whatever
+/// took the number, and nothing short of a process descriptor closes it.
+///
+/// The lock guards the life and no call: every signal is decided under it and sent outside, so
+/// nothing panics while it is held, and a poisoned lock still holds a valid life, read through.
+pub(crate) struct Stage {
+    /// Read once from the child, so no line the stage writes calls into the child outside its wait's
+    /// catch.
+    pid: u32,
+    child: Box<dyn Child>,
+    life: Mutex<Life>,
+    ended: Condvar,
+}
 
-impl DeadFlag {
-    /// Mint a fresh, not-yet-dead flag.
-    ///
-    /// Deliberately no `Default` impl: every pair *must* share a single flag, and
-    /// `DeadFlag::default()` would silently mint a fresh independent cell where a `.clone()` was
-    /// meant — a protocol bug manifesting as "signals never short-circuit after reap". Forcing the
-    /// explicit mint here, and sharing via [`Clone`], makes pairing visible at every construction
-    /// site (`build_pair` in production; `MockSpawner::spawn` in the mock).
-    pub(crate) fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+/// Where a stage's life stands. It moves forward only: from `Running` to `Ended`, or through
+/// `Stopping`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Running,
+    /// Told to stop, and sent its one SIGTERM.
+    Stopping,
+    /// Its process was reaped, or its wait failed: nothing is sent to its number again.
+    Ended,
+}
+
+impl Stage {
+    pub(crate) fn new(child: Box<dyn Child>) -> Self {
+        Self { pid: child.pid(), child, life: Mutex::new(Life::Running), ended: Condvar::new() }
     }
 
-    /// Mark the paired child as reaped. Idempotent.
-    ///
-    /// Call *after* the kernel has returned from `waitpid` (success or failure) on the normal path,
-    /// or after a recovery `waitpid` on the [`crate::spawner::ChildSignaler::reap_blocking`] path.
-    /// Once this returns, the pid is eligible for reuse and signal syscalls against it would race a
-    /// recycled process — every consumer that observes `is_dead == true` must short-circuit instead
-    /// of issuing `kill(2)`.
-    pub(crate) fn mark_dead(&self) {
-        self.0.store(true, Ordering::Release);
+    pub(crate) const fn pid(&self) -> u32 {
+        self.pid
     }
 
-    /// `true` once the paired half has called [`Self::mark_dead`]. `Acquire` synchronises-with the
-    /// producer's `Release`-store.
-    pub(crate) fn is_dead(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+    /// Tells the stage to stop: SIGTERM, once, and never once it has ended.
+    pub(crate) fn stop(&self) -> io::Result<()> {
+        let mut life = self.life();
+        if *life != Life::Running {
+            return Ok(());
+        }
+        *life = Life::Stopping;
+        drop(life);
+        self.child.signal_term()
+    }
+
+    /// SIGKILL, unless the stage has ended.
+    pub(crate) fn kill(&self) -> io::Result<()> {
+        if *self.life() == Life::Ended {
+            return Ok(());
+        }
+        self.child.signal_kill()
+    }
+
+    /// Waits for the stage's process and reaps it — the one reap a stage gets — then ends its life,
+    /// waking whoever waits for the end. A wait that fails or panics ends the stage `Internal`: its
+    /// process may be gone, so nothing is sent to its number after.
+    ///
+    /// One caller a stage: its step's wait thread, or whoever could not start the thread that would
+    /// have waited on it. A second call breaches that: it asserts in a debug build, and answers
+    /// `Internal` without waiting on the number again.
+    pub(crate) fn wait(&self) -> EffectOutcome {
+        if *self.life() == Life::Ended {
+            tracing::error!(pid = self.pid, "a stage was waited on after its end");
+            debug_assert!(false, "stage {} was waited on after its end", self.pid);
+            return EffectOutcome::Failed(Termination::Internal);
+        }
+        let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| self.child.wait())) {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(e)) => {
+                tracing::warn!(pid = self.pid, ?e, "a stage's wait failed; it ends Internal");
+                EffectOutcome::Failed(Termination::Internal)
+            }
+            Err(_) => {
+                tracing::error!(pid = self.pid, "a stage's wait panicked; it ends Internal");
+                EffectOutcome::Failed(Termination::Internal)
+            }
+        };
+        *self.life() = Life::Ended;
+        self.ended.notify_all();
+        outcome
+    }
+
+    /// Waits for the stage's end, at most `timeout`: whether it came. A `timeout` too far for an
+    /// instant to hold waits for the end alone.
+    pub(crate) fn ends_within(&self, timeout: Duration) -> bool {
+        let (life, _) = self
+            .ended
+            .wait_timeout_while(self.life(), timeout, |life| *life != Life::Ended)
+            .unwrap_or_else(PoisonError::into_inner);
+        *life == Life::Ended
+    }
+
+    fn life(&self) -> MutexGuard<'_, Life> {
+        self.life.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DeadFlag;
+    //! A stage's life over the testkit's mock, which records every signal a process is sent, so a
+    //! test pins the stage's rule and not a copy of it in the child; and over a stub child where a
+    //! wait must answer at once.
 
-    /// A fresh flag is not dead.
-    #[test]
-    fn new_is_not_dead() {
-        assert!(!DeadFlag::new().is_dead());
+    use super::Stage;
+    use crate::spawner::Child;
+    use crate::testkit::{MockSpawner, SignalRecord};
+    use specter_core::{EffectOutcome, Termination};
+    use std::io;
+    use std::panic::AssertUnwindSafe;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A child whose every wait answers at once with what `answer` makes, counting the waits, and
+    /// that nothing may signal.
+    struct Stub {
+        waits: Arc<AtomicU32>,
+        answer: fn() -> io::Result<EffectOutcome>,
     }
 
-    /// `mark_dead` flips the flag exactly once and is idempotent.
-    #[test]
-    fn mark_dead_is_observable_and_idempotent() {
-        let f = DeadFlag::new();
-        f.mark_dead();
-        assert!(f.is_dead());
-        f.mark_dead();
-        assert!(f.is_dead());
+    impl Child for Stub {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn wait(&self) -> io::Result<EffectOutcome> {
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            (self.answer)()
+        }
+        fn signal_term(&self) -> io::Result<()> {
+            unreachable!("a stage that ended is sent nothing")
+        }
+        fn signal_kill(&self) -> io::Result<()> {
+            unreachable!("a stage that ended is sent nothing")
+        }
     }
 
-    /// `clone` shares the underlying cell — marking through one handle is visible through the other.
-    /// This is the load-bearing pairing invariant: a `(waiter, signaler)` pair built from a fresh
-    /// flag and its clone observes the *same* dead state.
+    /// A stage over a stub whose waits answer `answer`, and the count of its waits.
+    fn stub(answer: fn() -> io::Result<EffectOutcome>) -> (Stage, Arc<AtomicU32>) {
+        let waits = Arc::new(AtomicU32::new(0));
+        (Stage::new(Box::new(Stub { waits: Arc::clone(&waits), answer })), waits)
+    }
+
+    /// Two asks to stop send one SIGTERM, a kill is sent while the stage lives, and nothing is sent
+    /// once it has ended.
     #[test]
-    fn clone_shares_state() {
-        let producer = DeadFlag::new();
-        let consumer = producer.clone();
-        assert!(!consumer.is_dead());
-        producer.mark_dead();
-        assert!(consumer.is_dead());
+    fn a_stage_is_told_to_stop_once_and_sent_nothing_once_it_has_ended() {
+        let spawner = MockSpawner::new();
+        let stages = spawner.stages(1);
+        let (stage, pid) = (&stages[0], stages[0].pid());
+        stage.stop().unwrap();
+        stage.stop().unwrap();
+        stage.kill().unwrap();
+        let sent = [SignalRecord::Term(pid), SignalRecord::Kill(pid)];
+        assert_eq!(spawner.signals(), sent);
+
+        spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(9))).unwrap();
+        stage.wait();
+        stage.stop().unwrap();
+        stage.kill().unwrap();
+        assert_eq!(spawner.signals(), sent, "nothing is sent once it has ended");
+    }
+
+    /// A stage waited on twice waits on its number once.
+    #[test]
+    fn a_second_wait_waits_on_nothing() {
+        let (stage, waits) = stub(|| Ok(EffectOutcome::Ok));
+        assert_eq!(stage.wait(), EffectOutcome::Ok);
+        let second = std::panic::catch_unwind(AssertUnwindSafe(|| stage.wait()));
+        assert_eq!(waits.load(Ordering::SeqCst), 1, "the second wait waits on nothing");
+        // A debug build asserts the breach; a release one answers it `Internal`.
+        assert!(
+            matches!(second, Err(_) | Ok(EffectOutcome::Failed(Termination::Internal))),
+            "{second:?}"
+        );
+    }
+
+    /// A stage whose wait fails, as an `ECHILD` would, or panics ends `Internal` all the same, and
+    /// its life with it: nothing is sent to its number after.
+    #[test]
+    fn a_stage_whose_wait_fails_or_panics_ends_internal() {
+        let (failing, _) = stub(|| Err(io::Error::from(io::ErrorKind::Other)));
+        let (panicking, _) = stub(|| panic!("a child whose wait panics"));
+        for stage in [failing, panicking] {
+            assert_eq!(stage.wait(), EffectOutcome::Failed(Termination::Internal));
+            stage.stop().unwrap();
+            stage.kill().unwrap();
+        }
     }
 }
