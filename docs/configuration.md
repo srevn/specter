@@ -182,7 +182,8 @@ wrap with `sh -c`.
 An `exec` may set a `timeout`, a duration such as `"5m"`. If its process
 is still running when the timeout elapses, the daemon sends it SIGTERM,
 then SIGKILL if it is still running 5s later, and logs a warning at
-each.
+each. A command the daemon stopped has failed, whatever status it exits
+with.
 
 ### Pipes
 

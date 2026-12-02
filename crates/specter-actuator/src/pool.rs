@@ -1238,7 +1238,8 @@ mod tests {
     }
 
     /// Multi-step plan under shutdown drop policy: step 0 reaps under `Drop` policy, no advance,
-    /// terminal arm emits the reaped outcome. Subsequent steps are abandoned.
+    /// terminal arm emits the reaped outcome — `Stopped`, for shutdown told it to stop before it
+    /// exited 0. Subsequent steps are abandoned.
     #[test]
     fn shutdown_mid_plan_abandons_remaining_steps() {
         let mut h = Harness::new(nz(4));
@@ -1258,8 +1259,8 @@ mod tests {
         h.join.take().unwrap().join().expect("controller join");
         waiter.join().unwrap();
 
-        // The shutdown reap path uses Drop policy: step 0's reap emits EffectComplete with Ok, no
-        // step 1 spawn.
+        // The shutdown reap path uses Drop policy: step 0's reap emits its EffectComplete, and the
+        // later steps never spawn.
         let mut received = Vec::new();
         while let Ok(i) = h.engine_in.try_recv() {
             received.push(i);
@@ -1267,9 +1268,9 @@ mod tests {
         assert_eq!(received.len(), 1, "exactly one EffectComplete from drained step 0");
         match &received[0] {
             Input::EffectComplete(c) => {
-                assert!(matches!(c.outcome, EffectOutcome::Ok));
+                assert_eq!(c.outcome, EffectOutcome::Failed(Termination::Stopped));
             }
-            other => panic!("expected EffectComplete::Ok; got {other:?}"),
+            other => panic!("expected EffectComplete; got {other:?}"),
         }
         // Total spawns: 1 (only step 0 — no step 1 under Drop).
         assert_eq!(h.spawner.spawns().len(), 1);
@@ -1564,6 +1565,34 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.spawner.spawns().len(), 1, "then-exec must not run when predicate Failed");
+        h.shutdown();
+    }
+
+    /// A predicate its `timeout` stopped has failed though it exits 0, as one that traps its SIGTERM
+    /// and finishes does: its plan takes the predicate's failed edge, past the conditional, and its
+    /// `then` never runs.
+    #[test]
+    fn a_predicate_its_timeout_stopped_takes_its_failed_edge() {
+        let mut h = Harness::new(nz(4));
+        let program = predicate_then_program(
+            ExecAction::new(
+                [ArgTemplate::new([ArgPart::literal("/bin/check")])],
+                Some(Duration::from_millis(200)),
+            ),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/then")])], None),
+        );
+        h.submit(make_effect_perfile_with_program(12, 12, 12, 1, program));
+        let pid = h.wait_for_spawns(1, Duration::from_secs(1))[0].pid;
+        h.spawner.complete_on_signal(pid, EffectOutcome::Ok);
+
+        let completions = h.wait_for_effect_completes(1, Duration::from_secs(10));
+        assert!(
+            matches!(&completions[0], Input::EffectComplete(c) if c.outcome == EffectOutcome::Ok),
+            "a predicate's failure does not propagate; got {:?}",
+            completions[0],
+        );
+        assert_eq!(h.spawner.signals().first(), Some(&SignalRecord::Term(pid)), "stopped");
+        assert_eq!(h.spawner.spawns().len(), 1, "then must not run when its predicate failed");
         h.shutdown();
     }
 

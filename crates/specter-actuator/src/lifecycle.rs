@@ -71,7 +71,8 @@ impl Stage {
 
     /// Waits for the stage's process and reaps it — the one reap a stage gets — then ends its life,
     /// waking whoever waits for the end. A wait that fails or panics ends the stage `Internal`: its
-    /// process may be gone, so nothing is sent to its number after.
+    /// process may be gone, so nothing is sent to its number after. A stage told to stop has failed
+    /// whatever its process exits with, and one that exits 0 ends `Stopped`.
     ///
     /// One caller a stage: its step's wait thread, or whoever could not start the thread that would
     /// have waited on it. A second call breaches that: it asserts in a debug build, and answers
@@ -93,9 +94,12 @@ impl Stage {
                 EffectOutcome::Failed(Termination::Internal)
             }
         };
-        *self.life() = Life::Ended;
+        let life = std::mem::replace(&mut *self.life(), Life::Ended);
         self.ended.notify_all();
-        outcome
+        match (life, outcome) {
+            (Life::Stopping, EffectOutcome::Ok) => EffectOutcome::Failed(Termination::Stopped),
+            (_, outcome) => outcome,
+        }
     }
 
     /// Waits for the stage's end, at most `timeout`: whether it came. A `timeout` too far for an
@@ -175,6 +179,21 @@ mod tests {
         stage.stop().unwrap();
         stage.kill().unwrap();
         assert_eq!(spawner.signals(), sent, "nothing is sent once it has ended");
+    }
+
+    /// A stage told to stop that exits 0 has failed, as one that traps the signal and finishes does;
+    /// one never told to stop that exits 0 has not.
+    #[test]
+    fn a_stage_told_to_stop_that_exits_0_has_failed() {
+        let spawner = MockSpawner::new();
+        let stages = spawner.stages(2);
+        let (stopped, untold) = (&stages[0], &stages[1]);
+        stopped.stop().unwrap();
+        for stage in [stopped, untold] {
+            spawner.complete(stage.pid(), EffectOutcome::Ok).unwrap();
+        }
+        assert_eq!(stopped.wait(), EffectOutcome::Failed(Termination::Stopped));
+        assert_eq!(untold.wait(), EffectOutcome::Ok);
     }
 
     /// A stage waited on twice waits on its number once.

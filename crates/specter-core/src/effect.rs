@@ -241,8 +241,8 @@ pub enum EffectOutcome {
     Failed(Termination),
 }
 
-/// How a failed step ended: its process's non-zero exit or killing signal, or `Internal` where the
-/// actuator could not run or wait on it. A pipe ends as its rightmost failed stage ended.
+/// How a failed step ended: by its process's own exit or signal, by the daemon's stop, or by the
+/// actuator's failure to run or wait on it. A pipe ends as its rightmost failed stage ended.
 ///
 /// `Hash` is intentionally not derived — variants are consumed by name for diagnostic formatting;
 /// no caller keys a map by a termination payload, so a `Hash` impl would be dead surface.
@@ -255,6 +255,9 @@ pub enum Termination {
     Exit(i32),
     /// Killed by this signal.
     Signal(i32),
+    /// Told to stop by the daemon, and exited 0: it may have trapped the signal with its work
+    /// unfinished.
+    Stopped,
 }
 
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
