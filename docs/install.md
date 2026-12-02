@@ -66,6 +66,9 @@ they share a common reload contract:
   `specter reload` verb is equivalent.
 - **Restart on failure** — systemd: `Restart=on-failure` with 5s backoff.
   launchd: `KeepAlive=true`. FreeBSD: managed by `daemon(8)`.
+- **A daemon killed outright** — a crash or `kill -9` skips the daemon's
+  own stop of its commands: systemd stops them with the service; under
+  launchd each runs on to its own end.
 - **Logs** — go to the supervisor's journal (systemd), the configured
   `StandardErrorPath` (launchd), or the file in `command_args -o ...`
   (FreeBSD). Specter's own log destination is set in `[log]`. A

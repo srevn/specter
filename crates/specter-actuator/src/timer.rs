@@ -58,8 +58,9 @@ pub(crate) fn arm_timer(
 /// The timer thread's body, apart from its spawn so the tests run it on their own thread.
 ///
 /// Every line is a `warn`: the deadline and the grace are bounds the operator set, and a signal that
-/// fails is a kernel error past the child's own collapse of a vanished process (an `EPERM` on a
-/// recycled pid), which an operator triaging a stage that outlived its SIGKILL needs.
+/// fails is a kernel error past the child's own collapse of a group already gone (an `EPERM` from a
+/// group the daemon may not signal), which an operator triaging a stage that outlived its SIGKILL
+/// needs.
 fn run_timer(deadline: Duration, grace: Duration, stage: &Stage, ctx: TimerContext) {
     let TimerContext { key, cursor, stage: index } = ctx;
     let pid = stage.pid();

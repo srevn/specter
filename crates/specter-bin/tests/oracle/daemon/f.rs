@@ -1,12 +1,14 @@
 //! F: the command's own writes against its completion, and what a stop reaches: the gate's cancel,
 //! a stage's `timeout`.
 
-use super::{Daemon, Sandbox, Shown, Watch, stamped_after};
-use nix::sys::signal::{Signal, kill};
+use super::{Daemon, POLL, Sandbox, Shown, Watch, stamped_after};
+use nix::errno::Errno;
+use nix::sys::signal::kill;
 use nix::unistd::Pid;
 use specter_bin::testkit::world::Op;
 use std::fs;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// `w` holding `trig.log` and `out.log`, empty, watched by `watch`; `settle` 50 ms.
 fn triggered(watch: Watch) -> Daemon {
@@ -132,7 +134,7 @@ fn f16_a_command_that_leaves_a_writer_behind() {
 }
 
 /// F16, by a signal: a wrapper that starts a child and waits for it, stopped at its `timeout`. The
-/// stop reaches the wrapper alone, and the child runs on.
+/// stop reaches the wrapper's group, and the child dies with it.
 #[test]
 fn f16_a_wrapper_stopped_at_its_timeout() {
     let d = Sandbox::new()
@@ -149,8 +151,13 @@ wait"#,
 
     let child = fs::read_to_string(d.kept("w", "child")).expect("the child's pid");
     let child = Pid::from_raw(child.trim().parse().expect("a pid"));
-    assert_eq!(kill(child, None), Ok(()), "the child outlives its wrapper's stop");
-    kill(child, Signal::SIGKILL).expect("the child is killed");
+    // A child the stop killed still answers `kill` until its new parent reaps it. The wait is far
+    // shorter than the child's own 30 s, so one the stop missed fails the row instead of ending.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while kill(child, None) != Err(Errno::ESRCH) {
+        assert!(Instant::now() < deadline, "the child dies with its wrapper's stop");
+        thread::sleep(POLL);
+    }
     d.stop().pins(
         "
         #1 held {trig=1}

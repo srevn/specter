@@ -180,10 +180,11 @@ Each `exec` slot is argv-only — no shell expansion. For shell semantics,
 wrap with `sh -c`.
 
 An `exec` may set a `timeout`, a duration such as `"5m"`. If its process
-is still running when the timeout elapses, the daemon sends it SIGTERM,
-then SIGKILL if it is still running 5s later, and logs a warning at
-each. A command the daemon stopped has failed, whatever status it exits
-with.
+is still running when the timeout elapses, the daemon sends SIGTERM to
+it and to every process it started, then SIGKILL if it is still running
+5s later, and logs a warning at each. A process it starts under
+`setsid`, or under a shell's `set -m`, is not reached. A command the
+daemon stopped has failed, whatever status it exits with.
 
 ### Pipes
 
@@ -206,12 +207,11 @@ pipe = [
   sent SIGTERM: what it writes can no longer reach the pipe's end. The
   stages after it finish on their own: the next one reads what the
   failed stage wrote to the end, which comes once the failed stage, and
-  any process it started, has exited (see `exec` under
-  [Command output](#command-output)).
+  any process it started, has exited.
 - Pipes require **at least two stages** — `pipe = [{...}]` is rejected
   as `single-stage-pipe`; use top-level `exec` directly.
-- A stage's `timeout` stops that stage; a `timeout` on the pipe itself
-  is rejected.
+- A stage's `timeout` stops that stage and every process it started; a
+  `timeout` on the pipe itself is rejected.
 
 ### Conditionals
 
@@ -264,8 +264,7 @@ every line the build wrote: a failing stage stops only the stages
 before it ([Pipes](#pipes)).
 
 In both, `exec` gives the command the shell's place: it is the process
-Specter runs, so its exit status is the action's, and its `timeout`
-signals the command itself.
+Specter runs, so its exit status is the action's.
 
 ## Hot reload
 

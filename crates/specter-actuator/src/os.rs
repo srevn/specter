@@ -1,8 +1,10 @@
-//! Production [`Spawner`] and [`Child`]: `std::process::Command` starts each process, which is then
-//! waited on and signalled by its pid alone.
+//! Production [`Spawner`] and [`Child`]: `std::process::Command` starts each process at the head of
+//! a process group of its own; the process is then waited on by its pid, and signalled as its group.
 
 use crate::spawner::{Child, Spawner, StageSpec};
+use nix::errno::Errno;
 use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
+use nix::sys::signal::{Signal, killpg};
 use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::os::fd::OwnedFd;
@@ -54,42 +56,33 @@ impl Spawner for OsSpawner {
     }
 }
 
-/// The [`Command`] every child is spawned from, with stdin, stdout and stderr on `/dev/null`, and
-/// its soft open-file limit set back to `open_file_limit` where one is given. Specter keeps nothing
-/// a command prints — an inherited fd would interleave its bytes with the daemon's own lines and
-/// with every other command's — so a command that keeps its output routes it itself.
-/// [`OsSpawner::spawn`] rewires only a pipe's interior links. `Command` inherits all three by
-/// default: a line dropped here hands the child the daemon's own fd, its terminal or its log.
+/// The [`Command`] every child is spawned from: at the head of a process group of its own, with
+/// stdin, stdout and stderr on `/dev/null`, and its soft open-file limit set back to
+/// `open_file_limit` where one is given.
 ///
-/// # Env-handling contract: **additive**
+/// The group is what [`OsChild`] signals: the command and every process it started that stays in
+/// it. One that leaves (`setsid`, a shell's `set -m`) is reached by nothing, nor, under launchd, is
+/// any command once the daemon dies outright: launchd stops what is left in a dead job's own group,
+/// where systemd stops the service's whole cgroup. A signal the command sends its own group, `kill
+/// 0`, reaches neither the daemon nor another command, and a terminal's Ctrl-C reaches the daemon
+/// alone, whose shutdown stops every command.
 ///
-/// `.envs(...)` adds the resolver-emitted `SPECTER_*` vars **on top of** the parent (specter daemon)
-/// process's environment. The child sees `parent_env ∪ resolver_env`, with resolver entries shadowing
-/// any parent-env collisions on the same key.
+/// Specter keeps nothing a command prints — an inherited fd would interleave its bytes with the
+/// daemon's own lines and with every other command's — so a command that keeps its output routes it
+/// itself. [`OsSpawner::spawn`] rewires only a pipe's interior links. `Command` inherits all three
+/// by default: a line dropped here hands the child the daemon's own fd, its terminal or its log.
 ///
-/// **Why not `env_clear()` + additive?** Without per-action env spec (v1 [`StageSpec::env`] only
-/// carries the resolver's `SPECTER_*` set; the action grammar has no operator-side `env` field),
-/// `env_clear()` would strip `PATH`, `HOME`, `LANG`, etc., breaking the common case of `["/bin/sh",
-/// "-c", "..."]` whose body invokes other binaries by name. The operator can already pin specific
-/// parent-env values into argv at resolve time via `${env.NAME}` (snapshot-backed; see
-/// [`crate::env::EnvSnapshot`]) when determinism matters per-placeholder.
-///
-/// **Determinism boundary.** [`crate::env::EnvSnapshot`] freezes `${env.NAME}` resolves at actuator
-/// startup. That guarantee is scoped to specter-mediated placeholder reads — it does **not** extend
-/// to env reads the child performs directly (e.g., a shell script reading `$HOME`). Operators who
-/// require a fully hermetic child env should land per-action `env_clear` + explicit env-spec in v2;
-/// today, the contract is "additive, with snapshot-backed `${env.*}` for the specter-mediated
-/// subset."
-///
-/// **Security boundary.** The child inherits every env var the specter daemon was launched with.
-/// Operators who run specter under a credential-bearing supervisor should scrub the supervisor's
-/// env before spawning specter (a `systemd` unit with `Environment=` is the canonical shape), since
-/// v1 has no actuator-side scrub.
+/// The environment is additive: the daemon's own, with the resolver's `SPECTER_*` variables over
+/// it, each shadowing one of its name. `env_clear()` would strip `PATH`, `HOME` and `LANG` from a
+/// command whose action sets no variable of its own, where a `["/bin/sh", "-c", …]` runs other
+/// binaries by name. The child inherits every variable the daemon was started with, credentials
+/// included: a supervisor's environment is scrubbed before it starts the daemon.
 fn build_command(stage: &StageSpec<'_>, cwd: &Path, open_file_limit: Option<rlim_t>) -> Command {
     let mut cmd = Command::new(&stage.program);
     cmd.args(&stage.args)
         .envs(stage.env.iter().map(|e| (e.key, e.value.as_ref())))
         .current_dir(cwd)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -155,9 +148,9 @@ fn rollback(children: &[Box<dyn Child>]) {
     }
 }
 
-/// A process the daemon spawned, by its pid alone. `std::process::Child` waits through `&mut self`,
-/// which would split the handle that waits from those that signal: it is let go at the spawn, where
-/// it has no `Drop` to kill or reap.
+/// A process the daemon spawned, by its pid alone, which is also the id of the group it leads.
+/// `std::process::Child` waits through `&mut self`, which would split the handle that waits from
+/// those that signal: it is let go at the spawn, where it has no `Drop` to kill or reap.
 struct OsChild {
     pid: u32,
 }
@@ -200,11 +193,11 @@ impl Child for OsChild {
     }
 
     fn signal_term(&self) -> io::Result<()> {
-        signal_pid(self.pid, nix::sys::signal::Signal::SIGTERM)
+        signal_group(self.pid, Signal::SIGTERM)
     }
 
     fn signal_kill(&self) -> io::Result<()> {
-        signal_pid(self.pid, nix::sys::signal::Signal::SIGKILL)
+        signal_group(self.pid, Signal::SIGKILL)
     }
 }
 
@@ -218,23 +211,27 @@ fn pid_from_u32(pid: u32) -> nix::unistd::Pid {
     nix::unistd::Pid::from_raw(i32::try_from(pid).expect("kernel pid_max is well below i32::MAX"))
 }
 
-fn signal_pid(pid: u32, sig: nix::sys::signal::Signal) -> io::Result<()> {
-    use nix::errno::Errno;
-    let pid = pid_from_u32(pid);
-    match nix::sys::signal::kill(pid, sig) {
-        Ok(()) => Ok(()),
-        Err(Errno::ESRCH) => Ok(()), // already gone
+/// Sends `sig` to the group `pid` leads; a group already gone is no error. `EPERM` is a group with
+/// no member the daemon may signal — on macOS also one whose every member has exited unreaped, as a
+/// stage's own process has in the instant before its wait reaps it: xnu skips a zombie
+/// (`bsd/kern/kern_sig.c killpg1`), where Linux and FreeBSD count it signalled and answer `0`
+/// (`kernel/signal.c __kill_pgrp_info`, `sys/kern/kern_sig.c killpg1`).
+fn signal_group(pid: u32, sig: Signal) -> io::Result<()> {
+    match killpg(pid_from_u32(pid), sig) {
+        Ok(()) | Err(Errno::ESRCH) => Ok(()),
         Err(e) => Err(io::Error::from(e)),
     }
 }
 
 #[cfg(test)]
 mod child_tests {
-    //! A real child, waited on and signalled by its pid alone.
+    //! A real child, waited on by its pid and signalled as its group.
 
     use super::*;
-    use crate::testkit::stage;
+    use crate::testkit::{in_time, stage};
     use nix::sys::wait::{WaitPidFlag, waitpid};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     /// A child killed and waited on is reaped: the wait answers the kill, and no child of that number
     /// is left to wait on.
@@ -248,9 +245,38 @@ mod child_tests {
         assert_eq!(child.wait().expect("wait"), EffectOutcome::Failed(Termination::Signal(9)));
         assert_eq!(
             waitpid(pid_from_u32(child.pid()), Some(WaitPidFlag::WNOHANG)),
-            Err(nix::errno::Errno::ECHILD),
+            Err(Errno::ECHILD),
             "the wait reaped it",
         );
+    }
+
+    /// A pipe's first stage, a shell whose `sleep` holds the link's write end, is sent SIGTERM: the
+    /// shell and its `sleep` end together, so the second stage reads to the end of its input and
+    /// exits 0. Sent to the shell's pid alone, the signal would leave the `sleep` holding the link
+    /// for its 30 s; sent to a group the whole pipe shared, it would stop the reader too.
+    #[test]
+    fn a_stop_reaches_what_the_stage_started_and_no_other_stage() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let forked = dir.path().join("forked");
+        let shell = r#"sleep 30 & : > "$0"; wait"#;
+        let stages = [
+            stage(&["/bin/sh", "-c", shell, forked.to_str().expect("a UTF-8 path")]),
+            stage(&["/bin/cat"]),
+        ];
+        let children =
+            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
+        // A stop before the shell forks its `sleep` would end the shell and the link with it, so
+        // the reader would drain whatever the signal reached.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !forked.exists() {
+            assert!(Instant::now() < deadline, "the shell forks its sleep");
+            thread::sleep(Duration::from_millis(10));
+        }
+        children[0].signal_term().expect("SIGTERM");
+        let ended = in_time(move || {
+            children.iter().map(|child| child.wait().expect("wait")).collect::<Vec<_>>()
+        });
+        assert_eq!(ended, [EffectOutcome::Failed(Termination::Signal(15)), EffectOutcome::Ok]);
     }
 }
 

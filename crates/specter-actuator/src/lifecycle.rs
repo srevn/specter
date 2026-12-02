@@ -16,8 +16,9 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
 ///
 /// Its life is kept here, once: nothing is sent to a stage that has ended, a stage is told to stop
 /// once however many ask, and its end wakes whoever waits for it. The kernel reaps the process inside
-/// the child's wait, before the life says it has ended: a signal sent in that window reaches whatever
-/// took the number, and nothing short of a process descriptor closes it.
+/// the child's wait, before the life says it has ended: a signal sent in that window reaches what
+/// is left of the group the process led, whose number no process takes while it lasts, or once that
+/// is gone a group formed under the number since; nothing short of a process descriptor closes it.
 ///
 /// The lock guards the life and no call: every signal is decided under it and sent outside, so
 /// nothing panics while it is held, and a poisoned lock still holds a valid life, read through.

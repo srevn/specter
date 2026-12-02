@@ -48,8 +48,9 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
     );
 }
 
-/// A command that signals its own process group, under a daemon at the head of a group of its own:
-/// the command's group is the daemon's, and its `kill 0` stops the daemon.
+/// A command that signals its own process group leads a group of its own, so its `kill 0` reaches
+/// it alone and the daemon runs on. The daemon leads a group of its own as well: a command that
+/// shared the daemon's would stop the daemon, and not the test.
 #[test]
 fn a_command_that_signals_its_own_group() {
     let mut d = Sandbox::new()
@@ -60,6 +61,11 @@ fn a_command_that_signals_its_own_group() {
     d.settles();
     d.make(&Op::write("w/trig", 1));
     let _ = d.until("w", |shown| shown.state != "idle");
-    assert_eq!(d.idles_or_exits(), "exits 0", "the command's signal stops the daemon");
-    assert_eq!(d.runs("w"), ["held {trig=1}"], "the command ran once");
+    assert_eq!(d.idles_or_exits(), "idle", "the command's signal reaches the command alone");
+    d.stop().pins(
+        "
+        #1 held {trig=1}
+        end: idle; fired 1
+        ",
+    );
 }

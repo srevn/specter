@@ -35,10 +35,10 @@ pub(crate) struct EnvVar<'a> {
 /// The controller thread is the sole caller and never hands its `&dyn Spawner` to another thread,
 /// so the trait asks for neither `Send` nor `Sync`.
 pub(crate) trait Spawner {
-    /// Spawns one process per stage, each stage's stdout the next stage's stdin, and hands each back
-    /// in stage order; an exec is one stage. Where stage K fails to spawn, implementations SIGKILL
-    /// and reap every stage before K and close every link before returning the error: no zombie, no
-    /// orphan descriptor.
+    /// Spawns one process per stage, each at the head of a process group of its own and each stage's
+    /// stdout the next stage's stdin, and hands each back in stage order; an exec is one stage. Where
+    /// stage K fails to spawn, implementations SIGKILL and reap every stage before K and close every
+    /// link before returning the error: no zombie, no orphan descriptor.
     fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>>;
 }
 
@@ -60,8 +60,8 @@ pub(crate) trait Child: Send + Sync {
     /// Blocks until the process ends, and reaps it. Its number is free for reuse once this returns,
     /// so a second call would reap whatever took it.
     fn wait(&self) -> io::Result<EffectOutcome>;
-    /// Sends SIGTERM; a process already gone is no error.
+    /// Sends SIGTERM to the group the process leads; a group already gone is no error.
     fn signal_term(&self) -> io::Result<()>;
-    /// Sends SIGKILL; a process already gone is no error.
+    /// Sends SIGKILL to the group the process leads; a group already gone is no error.
     fn signal_kill(&self) -> io::Result<()>;
 }
