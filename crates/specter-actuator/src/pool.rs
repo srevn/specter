@@ -187,12 +187,6 @@ impl SubprocessActuator {
     }
 
     /// [`Self::run`] over `spawner` — the entry the pool's tests reach with their mock.
-    ///
-    /// `wiring` is taken by value: the controller owns the channels for the lifetime of the run, so
-    /// the caller hands off and is freed from any borrow-tracking. The `select!` block borrows
-    /// channels by reference per-iteration, which is what trips clippy's `needless_pass_by_value` —
-    /// keep the allow to express "owned by the run, used by-ref inside the body" honestly.
-    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn run_with(
         &self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender, spawner: &dyn Spawner,
     ) {
