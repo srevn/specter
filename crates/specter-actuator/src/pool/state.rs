@@ -566,15 +566,6 @@ impl<'a> ActuatorState<'a> {
             .map(Stage::new)
             .collect();
 
-        // Arming ahead of the wait thread is safe: a timer whose step then fails to start sees its
-        // stage end as the controller waits on it below.
-        for (stage, exec) in execs.iter().enumerate() {
-            if let Some(deadline) = exec.timeout() {
-                let ctx = TimerContext { key, cursor, stage };
-                timer::arm_timer(deadline, self.actuator.shutdown_grace, Arc::clone(&stages), ctx);
-            }
-        }
-
         // A pipe goes by its last stage's pid, the one a shell's `$!` names.
         let pid = stages.last().expect("a spawn hands back a process a stage").pid();
         let wait_thread = thread::Builder::new()
@@ -588,18 +579,30 @@ impl<'a> ActuatorState<'a> {
             tracing::error!(?key, cursor, pid, ?e, "wait thread spawn failed; killing the step");
             for stage in stages.iter() {
                 if let Err(e) = stage.kill() {
-                    tracing::warn!(
-                        ?key,
-                        pid = stage.pid(),
-                        ?e,
-                        "SIGKILL of an unwaited step failed"
-                    );
+                    tracing::warn!(pid = stage.pid(), ?e, "SIGKILL of an unwaited step failed");
                 }
             }
             for stage in stages.iter() {
                 stage.wait();
             }
             return Err(SpawnFailureCause::WaitThread);
+        }
+        // Each timer is armed once the wait thread stands, so a step whose timer cannot be armed is
+        // left to that thread: it is killed, and its reap fails it. A deadline is a bound its
+        // operator set, and it does not fail open for want of a thread.
+        let armed = execs.iter().enumerate().try_for_each(|(index, exec)| {
+            exec.timeout().map_or(Ok(()), |deadline| {
+                let ctx = TimerContext { key, cursor, stage: index };
+                timer::arm_timer(deadline, self.actuator.stop_grace, Arc::clone(&stages), ctx)
+            })
+        });
+        if let Err(e) = armed {
+            tracing::error!(?key, cursor, pid, ?e, "timer thread spawn failed; killing the step");
+            for stage in stages.iter() {
+                if let Err(e) = stage.kill() {
+                    tracing::warn!(pid = stage.pid(), ?e, "SIGKILL of an untimed step failed");
+                }
+            }
         }
         tracing::debug!(?key, cursor, pid, stages = stages.len(), "spawned step");
         Ok(stages)
@@ -662,9 +665,10 @@ mod tests {
     //! The state machine driven through its handlers, against the testkit spawner: what each handler
     //! leaves in the slots, the gate and the queue, which the controller harness in `pool.rs` cannot
     //! see.
-    use super::super::{SHUTDOWN_GRACE, SubprocessActuator};
+    use super::super::SubprocessActuator;
     use super::{ActuatorState, Live, Plan, Reaped, Slot};
     use crate::env::EnvSnapshot;
+    use crate::lifecycle::STOP_GRACE;
     use crate::testkit::{MockSpawner, SignalRecord};
     use crate::{EffectCompleteSender, SendError};
     use compact_str::CompactString;
@@ -712,7 +716,7 @@ mod tests {
             Self {
                 actuator: SubprocessActuator::new_with_grace_and_env(
                     nz(concurrency),
-                    SHUTDOWN_GRACE,
+                    STOP_GRACE,
                     EnvSnapshot::from_map::<_, &str, &str>([]),
                 ),
                 spawner: MockSpawner::new(),
@@ -937,7 +941,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let actuator = SubprocessActuator::new_with_grace_and_env_and_tmp(
             nz(1),
-            SHUTDOWN_GRACE,
+            STOP_GRACE,
             EnvSnapshot::from_map::<_, &str, &str>([]),
             dir.path().to_path_buf(),
             std::process::id(),

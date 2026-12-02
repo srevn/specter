@@ -109,7 +109,7 @@ pub(crate) struct RawAction {
     /// own `timeout` on the nested [`RawExec`]; the conditional predicate sets it inside the `when`
     /// table. `None` ⇒ no deadline. Threaded onto [`specter_core::ExecAction::timeout`] and enforced
     /// by the actuator's per-step timer thread: SIGTERM at `now + timeout`, SIGKILL after the
-    /// actuator's `shutdown_grace`.
+    /// actuator's `stop_grace`.
     #[serde(default, deserialize_with = "optional_duration")]
     pub timeout: Option<Duration>,
 }

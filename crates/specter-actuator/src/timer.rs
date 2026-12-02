@@ -11,14 +11,10 @@
 //! would amortise OS thread cost at high pid volumes but adds a coordination point nothing else
 //! needs.
 //!
-//! # Spawn-failure policy
+//! # A timer that cannot be armed
 //!
-//! `thread::Builder::spawn` can fail (OOM, EAGAIN, ulimit) — extremely rare. [`arm_timer`] treats
-//! this as **best-effort**: logs at `tracing::error!` and proceeds without timer enforcement for
-//! that single stage. The alternative (kill the child to fail the plan) would race the step's wait
-//! thread, risking a double-`EffectComplete` for the same Effect. The user-visible regression is
-//! "this one stage ran without its deadline"; the plan otherwise completes normally. The policy lives
-//! at one site (this module) — callers don't choose it per call.
+//! `thread::Builder::spawn` can fail (OOM, EAGAIN, a thread limit) — extremely rare. [`arm_timer`]
+//! says so, and its step is killed (`ActuatorState::spawn_step`).
 //!
 //! # Thread name
 //!
@@ -27,6 +23,7 @@
 
 use crate::lifecycle::Stage;
 use specter_core::DedupKey;
+use std::io;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -40,33 +37,22 @@ pub(crate) struct TimerContext {
 }
 
 /// Arms the timer of stage `ctx.stage` of `stages`: SIGTERM at `deadline`, SIGKILL `grace` later,
-/// unless the stage ends first.
+/// unless the stage ends first. An error is the timer thread's, which could not start.
 ///
 /// `deadline > Duration::ZERO` is config validation's to uphold (`IssueKind::TimeoutZero`); the
 /// `debug_assert!` catches a regression there.
 pub(crate) fn arm_timer(
     deadline: Duration, grace: Duration, stages: Arc<[Stage]>, ctx: TimerContext,
-) {
+) -> io::Result<()> {
     debug_assert!(
         deadline > Duration::ZERO,
         "arm_timer requires deadline > 0; config validation must reject zero",
     );
     let pid = stages[ctx.stage].pid();
-    if let Err(e) = thread::Builder::new()
+    thread::Builder::new()
         .name(format!("act-tmr-{pid}"))
         .spawn(move || run_timer(deadline, grace, &stages[ctx.stage], ctx))
-    {
-        let TimerContext { key, cursor, stage } = ctx;
-        tracing::error!(
-            ?key,
-            cursor,
-            stage,
-            pid,
-            ?deadline,
-            ?e,
-            "step timer thread spawn failed; deadline not enforced",
-        );
-    }
+        .map(drop)
 }
 
 /// The timer thread's body, apart from its spawn so the tests run it on their own thread.

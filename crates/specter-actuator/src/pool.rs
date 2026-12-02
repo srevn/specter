@@ -20,6 +20,7 @@
 mod state;
 use crate::EffectCompleteSender;
 use crate::env::EnvSnapshot;
+use crate::lifecycle::STOP_GRACE;
 use crate::os::OsSpawner;
 use crate::spawner::Spawner;
 use crossbeam::channel::{Receiver, Sender};
@@ -44,10 +45,6 @@ pub fn default_concurrency() -> NonZeroUsize {
         .and_then(|n| NonZeroUsize::new(n.get().saturating_mul(2)))
         .unwrap_or(fallback)
 }
-
-/// SIGTERM → SIGKILL grace: the actuator's [`SubprocessActuator::shutdown_grace`] in production;
-/// tests override it through `SubprocessActuator::new_with_grace_and_env`.
-pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Channels the actuator's controller owns for the lifetime of [`SubprocessActuator::run`].
 ///
@@ -101,9 +98,9 @@ pub struct SubprocessActuator {
     /// The daemon's pid, in every diff file's name (`specter-{pid}-{corr:016x}.diff`): the child's
     /// is not known until after the spawn the file must precede.
     pid: u32,
-    /// SIGTERM → SIGKILL grace, read by the shutdown drain and by every step's timer
-    /// ([`crate::timer::arm_timer`]).
-    shutdown_grace: Duration,
+    /// The grace a stage told to stop is given before it is killed ([`STOP_GRACE`] in production):
+    /// its timer's, and shutdown's, whose drains it also bounds.
+    stop_grace: Duration,
     /// The soft open-file limit every command starts with, where the daemon raised its own
     /// ([`OsSpawner::open_file_limit`]).
     open_file_limit: Option<rlim_t>,
@@ -125,18 +122,17 @@ impl SubprocessActuator {
             env_snapshot: EnvSnapshot::capture(),
             temp_dir: std::env::temp_dir(),
             pid: std::process::id(),
-            shutdown_grace: SHUTDOWN_GRACE,
+            stop_grace: STOP_GRACE,
             // A limit past what the kernel's type holds is none.
             open_file_limit: open_file_limit.map(|n| rlim_t::try_from(n).unwrap_or(RLIM_INFINITY)),
         }
     }
 
-    /// Test-only constructor with a custom shutdown grace and a preconstructed env snapshot;
-    /// `temp_dir` and `actuator_pid` default to ambient process values. Used by tests that need to
-    /// assert shutdown timing or `${env.<NAME>}` resolution (strict-unset → Failed, default
-    /// rendering, etc.) without depending on the ambient process env. For tests that *also* need to
-    /// override the tmp directory (the tmp-dir-from-state fence), see
-    /// [`Self::new_with_grace_and_env_and_tmp`].
+    /// Test-only constructor with a custom stop grace and a preconstructed env snapshot; `temp_dir`
+    /// and `actuator_pid` default to ambient process values. Used by tests that need to assert
+    /// shutdown timing or `${env.<NAME>}` resolution (strict-unset → Failed, default rendering, etc.)
+    /// without depending on the ambient process env. For tests that *also* need to override the tmp
+    /// directory (the tmp-dir-from-state fence), see [`Self::new_with_grace_and_env_and_tmp`].
     #[cfg(test)]
     pub(crate) fn new_with_grace_and_env(
         concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot,
@@ -162,7 +158,7 @@ impl SubprocessActuator {
             env_snapshot: env,
             temp_dir,
             pid,
-            shutdown_grace: grace,
+            stop_grace: grace,
             open_file_limit: None,
         }
     }
@@ -247,11 +243,11 @@ impl SubprocessActuator {
                 tracing::debug!(pid = stage.pid(), ?e, "SIGTERM failed");
             }
         }
-        // Phase 2: drain reaps for shutdown_grace. No pump — pending effects are dropped, not
+        // Phase 2: drain reaps for the stop grace. No pump — pending effects are dropped, not
         // respawned. If `hard` was already set when we entered shutdown (operator double-Ctrl-C),
         // skip the grace entirely. Otherwise the loop also watches `hard_shutdown_rx` and breaks
         // early if it fires mid-grace.
-        let deadline = Instant::now() + self.shutdown_grace;
+        let deadline = Instant::now() + self.stop_grace;
         let mut grace = !hard;
         while state.has_running() && grace {
             let now = Instant::now();
@@ -288,7 +284,7 @@ impl SubprocessActuator {
         // Phase 4: drain remaining reaps. SIGKILL is uninterruptible (kernel guarantee), so the wait
         // threads must return eventually. Cap with a wall-clock guard to avoid hanging on misbehaving
         // mocks; in production this loop terminates within microseconds of phase 3.
-        let final_deadline = Instant::now() + self.shutdown_grace;
+        let final_deadline = Instant::now() + self.stop_grace;
         while state.has_running() {
             let now = Instant::now();
             if now >= final_deadline {
@@ -766,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_grace_expires_then_sigkills_stragglers() {
+    fn shutdown_sigkills_stragglers_once_the_stop_grace_expires() {
         // Use a short grace so the test runs quickly.
         let mut h = Harness::new_with_grace(nz(4), Duration::from_millis(150));
         h.submit(make_effect_perfile(1, 1, 1, 1));
@@ -1923,7 +1919,7 @@ mod tests {
         ]);
         let program = pipe_program(stages);
 
-        // Short shutdown_grace so the SIGKILL escalation also lands inside the test window if SIGTERM
+        // A short stop grace, so the SIGKILL escalation also lands inside the test window if SIGTERM
         // doesn't take effect.
         let mut h = Harness::new_with_grace(nz(4), Duration::from_millis(20));
         h.submit(make_effect_perfile_with_program(55, 55, 55, 1, program));

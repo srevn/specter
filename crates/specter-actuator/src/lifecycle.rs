@@ -8,6 +8,10 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+/// How long a stage told to stop is given to end before it is killed, by its timer and by shutdown
+/// alike.
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
+
 /// One process of a step, shared by all that stop, kill or wait on it.
 ///
 /// Its life is kept here, once: nothing is sent to a stage that has ended, a stage is told to stop
