@@ -74,11 +74,10 @@ pub struct RunWiring {
 /// Build the reap back-channel sized to the resolved concurrency.
 ///
 /// One slot per running step: every wait thread sends exactly one [`Reaped`] in its lifetime
-/// (`state::wait_step` after `drop(permit)`), and the live wait-thread count is bounded by the permit
-/// cap. So a fully-saturated pool draining in lock-step never blocks a permit-released wait thread
-/// on `reap_tx.send` waiting for the controller to consume — backpressure becomes a single-slot blip
-/// only when the controller has fallen behind the spawn rate, and the bin's bounded(1024)
-/// `effects_rx` upstream sets the operator-visible backpressure ceiling anyway.
+/// (`state::wait_step`), and the step's plan holds one of the cap's permits until the controller
+/// takes that report: no more reports wait than the channel holds, so a wait thread's send never
+/// waits on the controller. The bin's bounded(1024) `effects_rx` upstream sets the operator-visible
+/// backpressure ceiling.
 fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
     crossbeam::channel::bounded::<Reaped>(resolved.get())
 }
@@ -1123,15 +1122,10 @@ mod tests {
         h.shutdown();
     }
 
-    /// Multi-step plan + cap=1 + concurrent fresh Sub: the plan's advance-step branch picks up the
-    /// freshly-released permit (reap-side path is on-stack in the controller, so it always wins over
-    /// pump's queue scan for the same permit). The concurrent Sub's plan starts only after the
-    /// multi-step plan terminates.
-    ///
-    /// This is the deterministic shape of "multi-step plan-atomicity under contention": all steps
-    /// of plan A run before plan B starts. The race-on-select shape (where pump's submit-handler
-    /// for B beats handle_reap's advance, parking plan A) is covered deterministically by the
-    /// unit-level `a_step_reaped_with_no_permit_parks_its_plan` in `pool/state.rs`.
+    /// Multi-step plan + cap=1 + concurrent fresh Sub: the plan holds its permit to its end, so the
+    /// concurrent Sub's plan starts only after the multi-step plan terminates. A submit the
+    /// controller takes between a step's end and its report is `pool/state.rs`'s
+    /// `a_plan_keeps_its_permit_between_its_steps`.
     #[test]
     fn multi_step_plan_runs_to_terminus_before_concurrent_sub_starts() {
         let mut h = Harness::new(nz(1)); // cap=1: one global permit
@@ -1145,13 +1139,11 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.spawner.spawns().len(), 1, "B is blocked on the only permit");
 
-        // Reap A's step 0. The wait thread releases the permit, then sends Reaped. The controller's
-        // reap handler is already on the call stack and re-acquires the permit before pump runs —
-        // so step 1 of A spawns next, B still blocked.
+        // Reap A's step 0. Step 1 of A spawns next on the plan's permit, B still blocked.
         h.spawner.complete(s0[0].pid, EffectOutcome::Ok).unwrap();
         let s1 = h.wait_for_spawns(2, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
-        assert_eq!(h.spawner.spawns().len(), 2, "A step 1 took the freed permit; B still blocked");
+        assert_eq!(h.spawner.spawns().len(), 2, "A's step 1 runs on A's permit; B still blocked");
 
         // Reap A's step 1. Plan A terminates; permit released; pump runs B's step 0.
         h.spawner.complete(s1[1].pid, EffectOutcome::Ok).unwrap();

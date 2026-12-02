@@ -16,16 +16,13 @@
 //! stop-on-failure semantics encoded by the lowering pass (Exec/Pipe `on_failed = Terminate`;
 //! predicate `on_failed` ≠ Terminate so the predicate outcome doesn't propagate).
 //!
-//! - **Per plan**: the diff file and the Sub's place at the gate, both carried by the [`Plan`] from
-//!   [`ActuatorState::start_plan`] to [`ActuatorState::finish`].
-//! - **Per step**: the permit, the processes and the wait thread, from [`ActuatorState::spawn_step`]
-//!   to the step's reap; the wait thread releases the permit.
+//! - **Per plan**: the diff file, the Sub's place at the gate and a permit, carried by the [`Plan`]
+//!   from [`ActuatorState::start_plan`] to [`ActuatorState::finish`]: nothing gives the permit back
+//!   between two steps, so a plan's steps run back to back.
+//! - **Per step**: the processes and the wait thread, from [`ActuatorState::spawn_step`] to the
+//!   step's reap.
 //! - **One completion per Effect**, sent by [`ActuatorState::finish`], the one place a plan ends:
 //!   the engine counts Effects, not steps.
-//!
-//! Between two steps a plan parks in its slot when its step's reap finds no permit for the next.
-//! The pump resumes a parked plan ahead of a fresh one: it is the same program, already admitted,
-//! so it passes the per-Sub gate it holds, though not the permit cap.
 
 use super::SubprocessActuator;
 use crate::EffectCompleteSender;
@@ -75,12 +72,13 @@ pub(super) struct Reaped {
 }
 
 /// One Effect's program on its way through the pool: the Effect, the step its walk stands at, the
-/// diff file every step reads, and its Sub's place at the gate. Moved, never shared, and ended once,
-/// by [`ActuatorState::finish`].
+/// diff file every step reads, the permit its steps run on, and its Sub's place at the gate. Moved,
+/// never shared, and ended once, by [`ActuatorState::finish`].
 struct Plan {
     effect: Effect,
     cursor: u32,
     diff: Option<DiffTmpFile>,
+    permit: Permit,
     hold: GateHold,
 }
 
@@ -155,33 +153,12 @@ struct Running {
     plan: Plan,
 }
 
-/// What a slot's plan is doing: nothing, running a step, or parked between two steps for a permit.
-#[derive(Default)]
-enum Live {
-    #[default]
-    Idle,
-    Running(Running),
-    Parked(Plan),
-}
-
-impl Live {
-    /// The running plan, taken out and the slot left idle; any other state stays.
-    fn take_running(&mut self) -> Option<Plan> {
-        match std::mem::take(self) {
-            Self::Running(running) => Some(running.plan),
-            other => {
-                *self = other;
-                None
-            }
-        }
-    }
-}
-
-/// Per-`DedupKey` slot: its live plan, and the Effect to run next, Latest-coalesced. A submit
-/// replaces `pending` alone, so a plan in flight runs all its steps before `pending` starts.
+/// Per-`DedupKey` slot: the plan whose step runs, if any, and the Effect to run next,
+/// Latest-coalesced. A submit replaces `pending` alone, so a plan in flight runs all its steps before
+/// `pending` starts.
 #[derive(Default)]
 struct Slot {
-    live: Live,
+    running: Option<Running>,
     pending: Option<Effect>,
     in_ready_queue: bool,
 }
@@ -236,32 +213,32 @@ impl<'a> ActuatorState<'a> {
 
     /// Every stage of every step that runs.
     pub(super) fn running_stages(&self) -> impl Iterator<Item = &Stage> {
-        self.slots.values().flat_map(|slot| match &slot.live {
-            Live::Running(running) => &running.stages[..],
-            Live::Idle | Live::Parked(_) => &[],
-        })
+        self.slots
+            .values()
+            .filter_map(|slot| slot.running.as_ref())
+            .flat_map(|running| &running.stages[..])
     }
 
     pub(super) fn has_running(&self) -> bool {
         self.running_stages().next().is_some()
     }
 
-    /// Submit handler — enqueue or coalesce, then pump. The newest Effect is its slot's next; a plan
-    /// in flight, running or parked, runs to its end first.
+    /// Submit handler — enqueue or coalesce, then pump. The newest Effect is its slot's next; the
+    /// plan in flight runs to its end first.
     pub(super) fn handle_submit(&mut self, effect: Effect) {
         let key = effect.key();
         tracing::trace!(?key, "submit");
         let slot = self.slots.entry(key).or_default();
         slot.pending = Some(effect);
-        if matches!(slot.live, Live::Idle) {
+        if slot.running.is_none() {
             slot.enqueue(key, &mut self.ready_queue);
         }
         self.pump();
     }
 
-    /// Reap handler — the reaped step's plan takes the edge its outcome selects, then the pump runs.
-    /// In that order, so the reaped plan can take the permit its step just freed before `pump` hands
-    /// it to another (plan-atomicity under contention).
+    /// Reap handler — the reaped step's plan takes the edge its outcome selects, then the pump runs:
+    /// a plan that goes on keeps its permit for its next step, and one that ends gives the pump its
+    /// permit.
     ///
     /// A reap with no plan running in its slot names nothing: the wait thread of every step is its
     /// one reporter, so it would mean a reap delivered twice, a controller breach. It is logged and
@@ -269,8 +246,8 @@ impl<'a> ActuatorState<'a> {
     pub(super) fn handle_reap(&mut self, Reaped { key, outcome }: Reaped) {
         match self.take_running(key) {
             Some(plan) => {
-                if let Some((next, permit)) = self.advance(plan, outcome) {
-                    self.spawn(next, permit);
+                if let Some(next) = self.advance(plan, outcome) {
+                    self.spawn(next);
                 }
             }
             None => tracing::error!(?key, ?outcome, "a reap names no running plan; dropped"),
@@ -290,13 +267,11 @@ impl<'a> ActuatorState<'a> {
     ///   through [`Self::finish`]; the slot's `pending`, work the engine has given up on and would
     ///   not track, goes. A stage that has ended is sent nothing, so a race with a natural reap is
     ///   benign.
-    /// - A plan parked between its steps ends at once through [`Self::finish`], `Failed`, giving
-    ///   its Sub's place at the gate back.
     /// - Every slot but a running one goes, its `pending` with it.
     ///
-    /// Either completion reaches an engine past its gate deadline, which routes it to
-    /// `EffectCompleteOutsideAwaiting`. Nothing waits on what the cancel frees — a parked plan holds
-    /// no permit, and every key of a Sub is its Profile's — so no pump follows.
+    /// The running step's completion reaches an engine past its gate deadline, which routes it to
+    /// `EffectCompleteOutsideAwaiting`. Nothing waits on what the cancel frees — a slot that runs
+    /// nothing holds no permit, and every key of a Sub is its Profile's — so no pump follows.
     ///
     /// **Ready-queue cleanup is load-bearing.** A cancelled key left queued would be queued a second
     /// time by its slot's next submit, and the pump would find that slot running at the second.
@@ -321,7 +296,7 @@ impl<'a> ActuatorState<'a> {
             let Entry::Occupied(mut entry) = self.slots.entry(*key) else {
                 continue;
             };
-            if let Live::Running(Running { stages, .. }) = &entry.get().live {
+            if let Some(Running { stages, .. }) = &entry.get().running {
                 for stage in stages.iter() {
                     if let Err(e) = stage.stop() {
                         // Best-effort: the step's natural reap still ends the plan.
@@ -329,8 +304,8 @@ impl<'a> ActuatorState<'a> {
                     }
                 }
                 entry.get_mut().pending = None;
-            } else if let Live::Parked(plan) = entry.remove().live {
-                self.finish(plan, EffectOutcome::Failed(Termination::Internal));
+            } else {
+                entry.remove();
             }
         }
 
@@ -361,19 +336,19 @@ impl<'a> ActuatorState<'a> {
     }
 
     fn take_running(&mut self, key: DedupKey) -> Option<Plan> {
-        self.slots.get_mut(&key).and_then(|slot| slot.live.take_running())
+        self.slots.get_mut(&key)?.running.take().map(|running| running.plan)
     }
 
     /// Spawns `plan`'s step at its cursor. A step that cannot start fails there and then, and the
     /// failure takes the step's edge as a reaped outcome would: on to the step it names, spawned
     /// the same way, or to the plan's end. Edges point forward, so the loop ends within the program.
-    fn spawn(&mut self, mut plan: Plan, mut permit: Permit) {
+    fn spawn(&mut self, mut plan: Plan) {
         loop {
-            match self.spawn_step(&plan, permit) {
+            match self.spawn_step(&plan) {
                 Ok(stages) => {
                     let slot =
                         self.slots.get_mut(&plan.key()).expect("a plan's slot outlives the plan");
-                    slot.live = Live::Running(Running { stages, plan });
+                    slot.running = Some(Running { stages, plan });
                     return;
                 }
                 Err(cause) => tracing::warn!(
@@ -387,27 +362,21 @@ impl<'a> ActuatorState<'a> {
             else {
                 return;
             };
-            (plan, permit) = next;
+            plan = next;
         }
     }
 
-    /// Takes the edge `outcome` selects out of `plan`'s step: to the plan's end, or to the step it
-    /// names — handed back with a permit to spawn it on, or parked until one frees.
+    /// Takes the edge `outcome` selects out of `plan`'s step: to the step it names, handed back to
+    /// spawn on the plan's own permit, or to the plan's end.
     #[must_use]
-    fn advance(&mut self, mut plan: Plan, outcome: EffectOutcome) -> Option<(Plan, Permit)> {
+    fn advance(&mut self, mut plan: Plan, outcome: EffectOutcome) -> Option<Plan> {
         let outcome = match plan.op().target(&outcome) {
             BranchTarget::Terminate => outcome,
             // "Branch, not guard": a predicate's own outcome never reaches the plan's end.
             BranchTarget::Escape => EffectOutcome::Ok,
             BranchTarget::Continue(step) => {
                 plan.cursor = step.get();
-                return match self.permits.try_acquire() {
-                    Some(permit) => Some((plan, permit)),
-                    None => {
-                        self.park(plan);
-                        None
-                    }
-                };
+                return Some(plan);
             }
         };
         let key = plan.key();
@@ -417,14 +386,16 @@ impl<'a> ActuatorState<'a> {
     }
 
     /// Ends `plan` with `outcome`, the one place a plan ends: its diff file is unlinked, its
-    /// completion sent and its Sub's place at the gate given back. Its slot is the caller's.
+    /// completion sent, and its permit and its Sub's place at the gate given back. Its slot is the
+    /// caller's.
     fn finish(&mut self, plan: Plan, outcome: EffectOutcome) {
-        let Plan { effect, diff, hold, .. } = plan;
+        let Plan { effect, diff, permit, hold, .. } = plan;
         // Unlinked before the completion is sent: on a watch that holds the temp dir, the unlink is
         // then an event of the run, not one after it.
         drop(diff);
         // A closed sink means the engine is gone; the run sees it through its own exits and stops.
         let _ = self.engine.send(EffectCompletion::of(&effect, outcome));
+        drop(permit);
         self.gate.release(hold);
     }
 
@@ -438,21 +409,12 @@ impl<'a> ActuatorState<'a> {
         }
     }
 
-    /// Parks `plan` in its slot until a permit frees; the slot is queued for the pump.
-    fn park(&mut self, plan: Plan) {
-        let key = plan.key();
-        let slot = self.slots.get_mut(&key).expect("a plan's slot outlives the plan");
-        slot.live = Live::Parked(plan);
-        slot.enqueue(key, &mut self.ready_queue);
-    }
-
     /// Spawn ready slots while permits + per-Sub gates allow.
     ///
-    /// A parked plan holds its Sub's place already, so only the permit cap stops it; a fresh one,
-    /// started from the slot's `pending`, waits while its Sub's place is taken. Items blocked by
-    /// either gate are deferred to a transient buffer and restored at end so FIFO is preserved across
-    /// pump invocations; a key short of a permit defers every key behind it too, since all contend
-    /// for the same semaphore.
+    /// A slot's `pending` waits while its Sub's place is taken. Items blocked by either gate are
+    /// deferred to a transient buffer and restored at end so FIFO is preserved across pump
+    /// invocations; a key short of a permit defers every key behind it too, since all contend for
+    /// the same semaphore.
     fn pump(&mut self) {
         debug_assert!(
             self.blocked_scratch.is_empty(),
@@ -462,7 +424,7 @@ impl<'a> ActuatorState<'a> {
             let Some(slot) = self.slots.get_mut(&key) else {
                 continue;
             };
-            if matches!(slot.live, Live::Idle) && self.gate.is_held(key.sub()) {
+            if self.gate.is_held(key.sub()) {
                 self.blocked_scratch.push_back(key);
                 continue;
             }
@@ -472,15 +434,8 @@ impl<'a> ActuatorState<'a> {
                 break;
             };
             slot.in_ready_queue = false;
-            match std::mem::take(&mut slot.live) {
-                Live::Parked(plan) => self.spawn(plan, permit),
-                Live::Idle => {
-                    let effect =
-                        slot.pending.take().expect("a queued idle slot holds its pending Effect");
-                    self.start_plan(effect, permit);
-                }
-                Live::Running(_) => unreachable!("a slot running a step is never queued"),
-            }
+            let effect = slot.pending.take().expect("a queued slot holds its pending Effect");
+            self.start_plan(effect, permit);
         }
         // Drain (don't consume) so the deque retains its capacity for the next pump. The flag is
         // already true (we set it when we pushed and only cleared it on successful spawn). Re-stamp
@@ -495,9 +450,9 @@ impl<'a> ActuatorState<'a> {
         }
     }
 
-    /// Starts `effect`'s plan with `permit`: its diff file is written and its Sub's place at the
-    /// gate taken before the first step spawns, since a step that cannot start may still hand the
-    /// plan on to a later step.
+    /// Starts `effect`'s plan on `permit`, which it holds to its end: its diff file is written and
+    /// its Sub's place at the gate taken before the first step spawns, since a step that cannot start
+    /// may still hand the plan on to a later step.
     fn start_plan(&mut self, effect: Effect, permit: Permit) {
         // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
         let diff = effect.diff().and_then(|diff| {
@@ -517,21 +472,20 @@ impl<'a> ActuatorState<'a> {
             .ok()
         });
         let hold = self.gate.take(effect.sub);
-        self.spawn(Plan { effect, cursor: 0, diff, hold }, permit);
+        self.spawn(Plan { effect, cursor: 0, diff, permit, hold });
     }
 
-    /// Spawns `plan`'s step at its cursor, the step holding `permit` until its reap, and starts the
-    /// wait thread that reports its end. The caller installs the plan as its slot's running one
-    /// before the controller next reads its reap receiver, so the thread's `Reaped` cannot arrive
-    /// first. A step that cannot start leaves nothing running, and its `permit` is released when
-    /// this returns.
+    /// Spawns `plan`'s step at its cursor and starts the wait thread that reports its end. The caller
+    /// installs the plan as its slot's running one before the controller next reads its reap
+    /// receiver, so the thread's `Reaped` cannot arrive first. A step that cannot start leaves
+    /// nothing running.
     ///
     /// Every stage of the op ([`SpawnBody::stages`](specter_core::program::SpawnBody::stages); an
     /// exec is one) resolves against one `now`, so a pipe's stages agree on `${specter.time}` — the
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
     /// spawns no stage of its step.
-    fn spawn_step(&self, plan: &Plan, permit: Permit) -> Result<Arc<[Stage]>, SpawnFailureCause> {
+    fn spawn_step(&self, plan: &Plan) -> Result<Arc<[Stage]>, SpawnFailureCause> {
         let key = plan.key();
         let cursor = plan.cursor;
         let now = SystemTime::now();
@@ -573,7 +527,7 @@ impl<'a> ActuatorState<'a> {
             .name(format!("act-job-{pid}"))
             .spawn({
                 let (stages, reap_tx) = (Arc::clone(&stages), self.reap_tx.clone());
-                move || wait_step(&stages, key, permit, &reap_tx)
+                move || wait_step(&stages, key, &reap_tx)
             });
         if let Err(e) = wait_thread {
             tracing::error!(?key, cursor, pid, ?e, "wait thread spawn failed; killing the step");
@@ -613,44 +567,38 @@ impl Drop for ActuatorState<'_> {
     /// The panic net. A `run` unwinding past its shutdown drops its state here with every step still
     /// running, and a shutdown whose last drain timed out leaves the steps it could not reap. Each
     /// stage is told to stop and killed at once, so its wait thread's wait returns and the kernel
-    /// reaps what is left; the grace and the drain are the shutdown's. Every plan still live, running
-    /// or parked, is abandoned: its gate and its engine sink end with the state.
+    /// reaps what is left; the grace and the drain are the shutdown's. Every plan still running is
+    /// abandoned: its gate and its engine sink end with the state.
     fn drop(&mut self) {
         for slot in self.slots.values_mut() {
-            match std::mem::take(&mut slot.live) {
-                Live::Running(Running { stages, plan }) => {
-                    for stage in stages.iter() {
-                        if let Err(e) = stage.stop() {
-                            tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGTERM failed");
-                        }
-                        if let Err(e) = stage.kill() {
-                            tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGKILL failed");
-                        }
-                    }
-                    plan.abandon();
+            let Some(Running { stages, plan }) = slot.running.take() else {
+                continue;
+            };
+            for stage in stages.iter() {
+                if let Err(e) = stage.stop() {
+                    tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGTERM failed");
                 }
-                Live::Parked(plan) => plan.abandon(),
-                Live::Idle => {}
+                if let Err(e) = stage.kill() {
+                    tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGKILL failed");
+                }
             }
+            plan.abandon();
         }
     }
 }
 
-/// The wait thread's body: waits on its step's stages, releases the step's permit, then reports how
-/// the step ended. The permit goes first, so a spawn for another Sub can take it at once; one for
-/// the same Sub still waits for the controller to end the plan as it takes the report.
+/// The wait thread's body: waits on its step's stages, then reports how the step ended.
 ///
 /// The report is owed whatever the wait does: each stage's own wait ends it on a wait that fails or
 /// panics, and the catch here holds what is left outside those, a pipe's fold, whose stops call into
 /// the child. The thread holds nothing of the plan: the plan, its diff file with it, stays on the
 /// controller, which ends it, so a panic caught here cannot unlink the file early.
-fn wait_step(stages: &[Stage], key: DedupKey, permit: Permit, reap_tx: &Sender<Reaped>) {
+fn wait_step(stages: &[Stage], key: DedupKey, reap_tx: &Sender<Reaped>) {
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(key, stages)))
         .unwrap_or_else(|_| {
             tracing::error!(?key, "wait panicked");
             EffectOutcome::Failed(Termination::Internal)
         });
-    drop(permit);
     if let Err(e) = reap_tx.send(Reaped { key, outcome }) {
         // The controller has shut down ahead of us (post-shutdown orphan: the run's reap receiver
         // dropped with it; the wait thread is the only `Reaped` writer). The reap is no longer
@@ -666,7 +614,7 @@ mod tests {
     //! leaves in the slots, the gate and the queue, which the controller harness in `pool.rs` cannot
     //! see.
     use super::super::SubprocessActuator;
-    use super::{ActuatorState, Live, Plan, Reaped, Slot};
+    use super::{ActuatorState, Reaped};
     use crate::testkit::{MockSpawner, SignalRecord, actuator};
     use crate::{EffectCompleteSender, SendError};
     use compact_str::CompactString;
@@ -730,8 +678,7 @@ mod tests {
             self.spawner.spawns()[n].pid
         }
 
-        /// Ends process `pid` with `outcome`, and returns the report its step's wait thread sends
-        /// once it has released the step's permit.
+        /// Ends process `pid` with `outcome`, and returns the report its step's wait thread sends.
         fn reap(&self, reaped: &Receiver<Reaped>, pid: u32, outcome: EffectOutcome) -> Reaped {
             self.spawner.complete(pid, outcome).expect("a spawned pid");
             reaped.recv_timeout(Duration::from_secs(5)).expect("the step's wait thread reports")
@@ -743,6 +690,22 @@ mod tests {
                 Ok(Input::EffectComplete(completion)) => completion,
                 other => panic!("expected a completion; got {other:?}"),
             }
+        }
+
+        /// The correlation of each step spawned, in the order the steps spawned.
+        fn started(&self) -> Vec<u64> {
+            self.spawner
+                .spawns()
+                .iter()
+                .map(|spawn| {
+                    let (_, correlation) = spawn
+                        .env
+                        .iter()
+                        .find(|(key, _)| key == "SPECTER_CORRELATION")
+                        .expect("every step reads its correlation");
+                    correlation.parse().expect("a correlation is a number")
+                })
+                .collect()
         }
     }
 
@@ -799,20 +762,6 @@ mod tests {
         Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
     }
 
-    /// Starts a two-step plan under `key` and leaves it parked: its first step is reaped Ok after
-    /// the permit that step freed went to another plan. Returns that permit, which the caller holds.
-    fn park_two_step_plan(
-        rig: &Rig, state: &mut ActuatorState<'_>, reaped: &Receiver<Reaped>, key: DedupKey,
-        corr: u64, step0: usize,
-    ) -> crate::permits::Permit {
-        state.handle_submit(effect(key, corr, 2));
-        let report = rig.reap(reaped, rig.pid(step0), EffectOutcome::Ok);
-        let taken = state.permits.try_acquire().expect("step 0's permit is free");
-        state.handle_reap(report);
-        assert!(matches!(state.slots[&key].live, Live::Parked(_)), "the plan parks");
-        taken
-    }
-
     // ---------- reaps ----------
 
     /// A reap whose slot runs no plan names nothing — a breach of the one-report-per-step rule. It
@@ -829,7 +778,7 @@ mod tests {
         state.handle_reap(Reaped { key: gated, outcome: EffectOutcome::Ok });
 
         assert!(rig.completions.try_recv().is_err(), "nothing is sent");
-        assert!(matches!(state.slots[&live].live, Live::Running(_)), "the live plan runs on");
+        assert!(state.slots[&live].running.is_some(), "the live plan runs on");
         assert!(state.gate.is_held(live.sub()), "and keeps its Sub's place");
         assert!(state.slots[&gated].pending.is_some(), "the named slot keeps its pending Effect");
         assert_eq!(state.ready_queue, [gated]);
@@ -868,7 +817,7 @@ mod tests {
         state.handle_reap(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
 
         assert_eq!(rig.spawner.spawns().len(), 2, "step 1 spawned");
-        let Live::Running(running) = &state.slots[&key].live else {
+        let Some(running) = &state.slots[&key].running else {
             panic!("step 1 runs in the plan's slot");
         };
         assert_eq!(running.plan.cursor, 1);
@@ -876,26 +825,25 @@ mod tests {
         assert!(rig.completions.try_recv().is_err(), "no completion mid-plan");
     }
 
-    /// A step reaped Ok whose next finds no permit parks its plan, queued, at the next cursor, its
-    /// Sub's place kept and nothing sent. A submit for the key then replaces `pending` alone.
+    /// A plan keeps its permit between its steps. At concurrency one, A's two-step plan runs and B
+    /// waits; A's first step ends, and a submit the controller takes before that step's report starts
+    /// nothing: the report spawns A's second step, and B and C follow it in turn.
     #[test]
-    fn a_step_reaped_with_no_permit_parks_its_plan() {
+    fn a_plan_keeps_its_permit_between_its_steps() {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
-        let key = perfile_key(13, 13, 13);
-        let _taken = park_two_step_plan(&rig, &mut state, &reaped, key, 1, 0);
+        state.handle_submit(effect(perfile_key(1, 1, 1), 1, 2));
+        state.handle_submit(effect(perfile_key(2, 2, 2), 2, 1));
+        let step0 = rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok);
 
-        let Live::Parked(plan) = &state.slots[&key].live else { unreachable!("parked above") };
-        assert_eq!(plan.cursor, 1);
-        assert!(state.slots[&key].in_ready_queue);
-        assert_eq!(state.ready_queue, [key]);
-        assert!(state.gate.is_held(key.sub()), "a parked plan keeps its Sub's place");
-        assert!(rig.completions.try_recv().is_err(), "no completion while parked");
+        state.handle_submit(effect(perfile_key(3, 3, 3), 3, 1));
+        assert_eq!(rig.started(), [1], "the submit starts nothing");
+        state.handle_reap(step0);
+        for n in 1..3 {
+            state.handle_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
+        }
 
-        state.handle_submit(effect(key, 99, 1));
-        let slot = &state.slots[&key];
-        assert!(matches!(slot.live, Live::Parked(_)), "the parked plan is untouched");
-        assert_eq!(slot.pending.as_ref().map(|e| e.correlation), Some(CorrelationId::from(99)));
+        assert_eq!(rig.started(), [1, 1, 2, 3]);
     }
 
     /// At shutdown a reap ends its plan on the step's own outcome, short of the last step or not,
@@ -965,28 +913,25 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
         let key = perfile_key(30, 30, 30);
-        let doomed = effect(key, 1, 1);
-        let hold = state.gate.take(doomed.sub);
-        let plan = Plan { effect: doomed, cursor: 0, diff: None, hold };
-        state.slots.insert(key, Slot { live: Live::Parked(plan), ..Slot::default() });
+        state.handle_submit(effect(key, 1, 1));
 
-        state.slots.get_mut(&key).expect("the slot").live = Live::Idle;
+        state.slots.get_mut(&key).expect("the plan's slot").running = None;
     }
 
-    /// A state dropped with live plans — a job running, a plan parked — signals the job SIGTERM then
-    /// SIGKILL, and abandons both plans with no tripwire: the gate and the engine sink end with it.
+    /// A state dropped with a plan running, another Sub's Effect waiting for the permit, signals
+    /// the running step SIGTERM then SIGKILL, and abandons its plan with no tripwire: the gate and
+    /// the engine sink end with the state.
     #[test]
-    fn a_state_dropped_with_live_plans_signals_and_abandons_them() {
-        let rig = Rig::new(2);
-        let (mut state, reaped) = rig.state();
-        let running = perfile_key(31, 31, 31);
-        state.handle_submit(effect(running, 1, 1));
-        let _taken = park_two_step_plan(&rig, &mut state, &reaped, perfile_key(32, 32, 32), 2, 1);
+    fn a_state_dropped_with_a_plan_running_signals_and_abandons_it() {
+        let rig = Rig::new(1);
+        let (mut state, _reaped) = rig.state();
+        state.handle_submit(effect(perfile_key(31, 31, 31), 1, 2));
+        state.handle_submit(effect(perfile_key(32, 32, 32), 2, 1));
 
         drop(state);
 
-        let job = rig.pid(0);
-        assert_eq!(rig.spawner.signals(), [SignalRecord::Term(job), SignalRecord::Kill(job)]);
+        let step = rig.pid(0);
+        assert_eq!(rig.spawner.signals(), [SignalRecord::Term(step), SignalRecord::Kill(step)]);
     }
 
     // ---------- handle_cancel (engine-driven per-profile abandon) ----------
@@ -1011,35 +956,7 @@ mod tests {
         assert!(!state.slots.contains_key(&p2), "P's queued work goes with its slot");
         assert!(rig.completions.try_recv().is_err(), "and its Effect is never answered");
         assert!(state.ready_queue.is_empty(), "no P-keyed slot stays queued");
-        assert!(matches!(state.slots[&p1].live, Live::Running(_)), "its reap ends P's plan");
+        assert!(state.slots[&p1].running.is_some(), "its reap ends P's plan");
         assert!(state.gate.is_held(p1.sub()) && state.gate.is_held(q.sub()));
-    }
-
-    /// At concurrency one, Sub B's job holds the permit Sub A's two-step plan parked for, and A's
-    /// Profile is cancelled: A's plan ends Failed at once, its Sub's place is given back and its
-    /// slot gone, so a fresh Effect of A spawns once B's job ends.
-    #[test]
-    fn a_cancel_ends_a_parked_plan_and_frees_its_sub() {
-        let rig = Rig::new(1);
-        let (mut state, reaped) = rig.state();
-        let (a, b) = (perfile_key(40, 40, 40), perfile_key(41, 41, 41));
-        state.handle_submit(effect(a, 1, 2));
-        state.handle_submit(effect(b, 2, 1));
-        let a_step0 = rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok);
-        state.pump(); // B takes the permit A's first step freed
-        state.handle_reap(a_step0);
-        assert!(matches!(state.slots[&a].live, Live::Parked(_)), "A parks for the permit");
-
-        state.handle_cancel(a.profile());
-
-        let completion = rig.completion();
-        assert_eq!(completion.key, a);
-        assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
-        assert!(!state.gate.is_held(a.sub()), "A's place at the gate is given back");
-        assert!(!state.slots.contains_key(&a) && state.ready_queue.is_empty());
-
-        state.handle_submit(effect(a, 3, 1));
-        state.handle_reap(rig.reap(&reaped, rig.pid(1), EffectOutcome::Ok));
-        assert_eq!(rig.spawner.spawns().len(), 3, "A's fresh Effect spawns once B's job ends");
     }
 }
