@@ -33,8 +33,9 @@ use std::collections::BTreeMap;
 /// The `effects` stream in emission order.
 ///
 /// Append-only from outside the module ([`StepOutput::push_effect`]); the order-establishing `reseal`
-/// and the unsorted `push_unsorted` are module-private, so the only public view ([`std::ops::Deref`]
-/// to `&[Effect]`) is always the sorted one.
+/// and the unsorted `push_unsorted` are module-private. The public view ([`std::ops::Deref`] to
+/// `&[Effect]`) is in sort order once the step that built it reseals it
+/// ([`StepOutput::sort_for_emission`]), as every value a step hands on is, and in push order before.
 #[derive(Clone, Debug, Default)]
 pub struct SortedEffects(SmallVec<[Effect; 2]>);
 
@@ -121,7 +122,7 @@ impl StepOutput {
         self.effects.push_unsorted(e);
     }
 
-    /// The emitted effects, always in sort order.
+    /// The emitted effects: in sort order once the step reseals them, in push order before.
     #[must_use]
     pub const fn effects(&self) -> &SortedEffects {
         &self.effects
