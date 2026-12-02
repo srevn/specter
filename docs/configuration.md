@@ -47,13 +47,9 @@ everything else has a default.
 
 ### `max_settle`
 
-Default `1h`. If `actions` has multiple steps, `max_settle * 4` is the
-recovery budget for the whole plan — tune up for long sequences (a
-5-step plan that legitimately runs 25 min would otherwise trip the
-hatch). The same budget bounds the sum of per-step `timeout`s plus the
-SIGTERM→SIGKILL grace (5s by default per step); a plan whose timeouts
-collectively exceed `max_settle * 4` will see the engine force a rebase
-before every timer fires.
+Default `1h`. A command that sets no `timeout` is stopped four
+`max_settle` after it starts: four hours at the default
+([Actions](#actions)).
 
 ### `scope`
 
@@ -179,12 +175,15 @@ exec = ["./scripts/deploy.sh"]
 Each `exec` slot is argv-only — no shell expansion. For shell semantics,
 wrap with `sh -c`.
 
-An `exec` may set a `timeout`, a duration such as `"5m"`. If its process
-is still running when the timeout elapses, the daemon sends SIGTERM to
-it and to every process it started, then SIGKILL if it is still running
-5s later, and logs a warning at each. A process it starts under
-`setsid`, or under a shell's `set -m`, is not reached. A command the
-daemon stopped has failed, whatever status it exits with.
+An `exec` may set a `timeout`, a duration such as `"5m"`; one that sets
+none takes four of its watch's `max_settle`. If its process is still
+running when the timeout elapses, the daemon sends SIGTERM to it and to
+every process it started, then SIGKILL if it is still running 5s later,
+and logs a warning at each. A process it starts under `setsid`, or under
+a shell's `set -m`, is not reached. A command the daemon stopped has
+failed, whatever status it exits with. Each command's timeout counts
+from its own start, so a long run is never cut: a per-file watch runs
+every file it was handed.
 
 ### Pipes
 
@@ -211,7 +210,9 @@ pipe = [
 - Pipes require **at least two stages** — `pipe = [{...}]` is rejected
   as `single-stage-pipe`; use top-level `exec` directly.
 - A stage's `timeout` stops that stage and every process it started; a
-  `timeout` on the pipe itself is rejected.
+  `timeout` on the pipe itself is rejected. Stages that set none share
+  one, from the pipe's start: give the stage that may hang the shorter
+  `timeout`, so the stages after it outlive its stop.
 
 ### Conditionals
 
@@ -284,7 +285,9 @@ always work.
 Reload computes a diff against the current registry; only changed,
 added, or removed watches touch the engine. Watches that are currently
 runtime-disabled (via `specter disable`) stay disabled across reload as
-long as their `[[watch]]` entry remains in the file.
+long as their `[[watch]]` entry remains in the file. A watch removed or
+edited while its commands run lets them run to their end, each stopped
+at its own timeout; `list` no longer shows a removed one meanwhile.
 
 ## Placeholders
 
