@@ -1,4 +1,4 @@
-use super::{Command, Op, Scenario, Watch};
+use super::{At, Command, Op, Scenario, Watch};
 
 /// One append to a watched file, under the default mask.
 fn append() -> Scenario {
@@ -66,6 +66,47 @@ fn a_command_failing_for_one_file_fails_that_files_effect_alone() {
         .filter_map(|line| Some(line.split_once(" exits ")?.1.split_once(':')?.0))
         .collect();
     assert_eq!(exits, ["Failed for a", "Ok for b"]);
+}
+
+/// The trace is the pin: a run exits with its last command, so a change placed at its exit is made
+/// once both of a per-file run's commands have ended.
+#[test]
+fn a_run_exits_with_its_last_command() {
+    let answer = Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w").per_file())
+        .at(1000, Op::write("w/a", 1))
+        .at(1000, Op::write("w/b", 1))
+        .at(At::exit(1, 1), Op::write("w/c", 1))
+        .until(4000)
+        .run();
+    let trace = answer.trace();
+    assert!(trace.iter().any(|line| line.starts_with("2604 w #1 exits Ok for b")));
+    assert!(trace.iter().any(|line| line.starts_with("2605 change Write")));
+}
+
+/// A run fired while its Sub's last command runs waits for it. The gate gives the first run up at
+/// fire + 8000 while its command runs on, its cancel reaching nothing here, and `b` fires the second.
+#[test]
+fn a_run_fired_while_its_subs_last_command_runs_waits_for_it() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w").settle(500).max_settle(2000))
+        .at(1000, Op::write("w/a", 1))
+        .command(1, Command::lasting(9000))
+        .at(9600, Op::write("w/b", 1))
+        .until(12_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            1504 #1 held {a=1} diff c:[a]
+            9506 idle
+            10104 #2 held {a=1 b=1} diff c:[a,b]
+            10806 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
 }
 
 /// The trace is the pin: the reseed an overflow starts reads what the notes it lost said.

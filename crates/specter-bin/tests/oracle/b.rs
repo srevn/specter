@@ -167,10 +167,10 @@ fn b02_a_command_saving_the_file_it_watches() {
     );
 }
 
-/// `trig` at 1000 under a deadline of 2 s: the gate cancels the run at fire + 8000, and the command
-/// dies 5 ms after.
+/// `trig` at 1000 under `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a config takes
+/// over that `settle`: the gate cancels the run at fire + 8000, and the command dies 5 ms after.
 pub(super) fn hung() -> Scenario {
-    on(Watch::at("w").max_settle(2000))
+    on(Watch::at("w").settle(500).max_settle(2000))
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/trig", 1))
         .command(1, Command::lasting(8005).failed())
@@ -183,10 +183,10 @@ fn b06_the_command_never_reports() {
     hung().at(13_000, Op::write("w/tmp", 1)).at(13_100, Op::remove("w/tmp")).run().pins(
         "
         4 idle
-        2004 #1 held {a=1 trig=1} diff c:[trig]
-        10006 idle
-        14102 #2 held {a=1 trig=1} diff c:[trig]
-        14404 idle
+        1504 #1 held {a=1 trig=1} diff c:[trig]
+        9506 idle
+        13602 #2 held {a=1 trig=1} diff c:[trig]
+        13904 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -205,9 +205,9 @@ fn b07_a_per_file_run_failing_for_one_file() {
             "
             4 idle
             2004 #1 held {a=1 b=1} per-file[a,b]
-            2306 idle
+            2606 idle
             7004 #2 held {a=1 b=1 c=1} per-file[a,c]
-            7306 idle
+            7606 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -228,19 +228,20 @@ fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
             "
             4 idle
             2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
-            2306 idle
+            2606 idle
             7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
-            7306 idle
+            7606 idle
             end: idle; view = disk; reference = disk
             ",
         );
 }
 
 /// A per-file watch on `structure` alone, which holds no watch of its files, beside a second watch
-/// of `w`: `a` and `b` made at 1000. The per-file command moves `a` out of `w` 100 ms into its
-/// two-second run, which fails for it; the second watch's command is over at 300 ms, and its read
-/// commits `w` without `a` while that run is in flight, reaping the slot the failed Effect names,
-/// so the run keeps the whole subtree out of the baseline and `b` runs again. `c` made at 6000.
+/// of `w`: `a` and `b` made at 1000. The per-file run's first command moves `a` out of `w` 100 ms
+/// in, and fails for it, each of its two commands lasting two seconds; the second watch's command
+/// is over at 300 ms, and its read commits `w` without `a` while that run is in flight, reaping the
+/// slot the failed Effect names, so the run keeps the whole subtree out of the baseline and `b` runs
+/// again. `c` made at 8000, once the run rests.
 #[test]
 fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
     on(Watch::at("w").per_file().events(STRUCTURE))
@@ -250,7 +251,7 @@ fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() 
         .command(1, Command::lasting(2000).failed_for("a"))
         .at(At::fire(1, 100), Op::rename("w/a", "a"))
         .command_of("w2", 1, Command::lasting(300))
-        .at(6000, Op::write("w/c", 1))
+        .at(8000, Op::write("w/c", 1))
         .run()
         .pins(
             "
@@ -259,11 +260,11 @@ fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() 
             2004 w #1 held {a=1 b=1} per-file[a,b]
             2004 w2 #1 held {a=1 b=1} diff c:[a,b]
             2306 w2 idle
-            4006 w idle
-            7004 w #2 held {b=1 c=1} per-file[c,b]
-            7004 w2 #2 held {b=1 c=1} diff c:[c]
-            7306 w idle
-            7306 w2 idle
+            6006 w idle
+            9004 w #2 held {b=1 c=1} per-file[c,b]
+            9004 w2 #2 held {b=1 c=1} diff c:[c]
+            9306 w2 idle
+            9606 w idle
             end w: idle; view = disk; reference = disk
             end w2: idle; view = disk; reference = disk
             ",
@@ -299,7 +300,7 @@ fn b07_a_per_file_target_whose_slot_another_watch_reaped() {
             3506 w2 gone
             5006 w idle
             7004 w #2 held {a=2 c=1 t=1} per-file[a,c]
-            7306 w idle
+            7606 w idle
             end w: idle; view = disk; reference = disk
             ",
         );

@@ -10,15 +10,17 @@
 //! recency horizon of the driver's sensor drain (`World::drain`), and a step's watch ops through
 //! the driver's own loop (`driver::forward::answer_watch_ops`), each refusal stepped in the forward
 //! of the step that asked. A forward is observed whole: a rest it passes through is no arrival, since
-//! nothing outside the forward could see it. A command is not spawned: its completion is stepped
-//! when the scenario says it ends, and a gate's cancel reaches nothing. A run's Effects all complete
-//! as its command ends, and a run fired while the Sub's last one is in flight starts at once, where
-//! the actuator runs a Sub's plans one at a time. An overflow is the scenario's
-//! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
-//! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
-//! The reactor's wake is not modelled: a note is stepped in the instant it was raised. A walk emitted
-//! at t is read by the walker at t + 1 and answered at t + 2; one cancelled or displaced before its
-//! read is never read, and one read before its cancel is answered, for the engine's gate to drop.
+//! nothing outside the forward could see it. A command is not spawned. Each Effect is a command,
+//! and a Sub's commands run one at a time in the order the step emitted them, as the actuator runs
+//! a Sub's plans: a run fired while the Sub's last command is in flight waits for it. Permits are
+//! not modelled: Subs run beside each other, as the actuator's do while it has a permit free. A
+//! command's completion is stepped when the scenario says it ends, and a gate's cancel reaches
+//! nothing. An overflow is the scenario's ([`Scenario::overflow`]), and the notes it loses have
+//! passed through the watcher first: what the watcher takes from a note for itself, an inotify
+//! descriptor's release, is never lost with it. The reactor's wake is not modelled: a note is stepped
+//! in the instant it was raised. A walk emitted at t is read by the walker at t + 1 and answered at
+//! t + 2; one cancelled or displaced before its read is never read, and one read before its cancel
+//! is answered, for the engine's gate to drop.
 //!
 //! # The clock
 //!
@@ -90,7 +92,7 @@ struct World {
     /// Notes the watcher queued after an instant's drain, which the next instant steps first.
     queued: Vec<WatcherEvent>,
     completions: Vec<Completion>,
-    /// How each Sub's `k`-th command runs, by the name the answer shows it under.
+    /// How the commands of each Sub's `k`-th run run, by the name the answer shows it under.
     commands: BTreeMap<(CompactString, u32), Command>,
     marks: Marks,
     tracked: Vec<Tracked>,
@@ -172,16 +174,17 @@ struct Read {
     response: ProbeResponse,
 }
 
+/// The command of `effect`, the `k`-th run's of the Sub shown as `sub`, ending at `at`.
 struct Completion {
     at: u64,
     sub: CompactString,
     k: u32,
-    effects: Vec<Effect>,
+    effect: Effect,
     command: Command,
 }
 
-/// The instants a change can be placed after: each command's fire and exit, and the first read of
-/// each path a change waits on.
+/// The instants a change can be placed after: each run's fire and exit, and the first read of each
+/// path a change waits on.
 #[derive(Default)]
 struct Marks {
     first: CompactString,
@@ -434,17 +437,18 @@ impl World {
         self.step(&what, Input::ProbeResponse(response));
     }
 
-    fn complete(&mut self, Completion { sub, k, effects, command, .. }: Completion) {
-        self.marks.exits.insert((sub.clone(), k), self.clock.now);
-        for effect in &effects {
-            let outcome = command.exits.outcome(effect);
-            let file = match &effect.target {
-                EffectTarget::PerFile { segment, .. } => format!(" for {segment}"),
-                EffectTarget::Subtree { .. } => String::new(),
-            };
-            let what = format!("{sub} #{k} exits {}{file}", variant(&outcome));
-            self.step(&what, Input::EffectComplete(EffectCompletion::of(effect, outcome)));
+    fn complete(&mut self, Completion { sub, k, effect, command, .. }: Completion) {
+        // A run exits with its last command.
+        if !self.completions.iter().any(|completion| completion.sub == sub && completion.k == k) {
+            self.marks.exits.insert((sub.clone(), k), self.clock.now);
         }
+        let outcome = command.exits.outcome(&effect);
+        let file = match &effect.target {
+            EffectTarget::PerFile { segment, .. } => format!(" for {segment}"),
+            EffectTarget::Subtree { .. } => String::new(),
+        };
+        let what = format!("{sub} #{k} exits {}{file}", variant(&outcome));
+        self.step(&what, Input::EffectComplete(EffectCompletion::of(&effect, outcome)));
     }
 
     fn attach(&mut self, watch: &Watch) {
@@ -552,7 +556,8 @@ impl World {
         self.unread.push(Walk { n, owner, emitted: self.clock.now, request });
     }
 
-    /// The command `run`'s Effects start: one Sub's, fired in one step.
+    /// Fire `run`, one Sub's Effects in one step: each Effect's command starts as the Sub's last
+    /// one ends.
     fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
         let lead = &run[0];
         let sub = self.root.shorten(&lead.sub_name);
@@ -583,8 +588,16 @@ impl World {
         self.marks.fires.insert((sub.clone(), k), self.clock.now);
         let t = self.clock.since_origin().expect("a run comes after the origin");
         self.events.push((t, Event::Run { sub: sub.clone(), k, forced, held, view, did }));
-        let at = self.clock.now + command.lasts;
-        self.completions.push(Completion { at, sub, k, effects: run, command });
+        let mut at = self
+            .completions
+            .iter()
+            .filter(|completion| completion.effect.sub == lead.sub)
+            .map(|completion| completion.at)
+            .fold(self.clock.now, u64::max);
+        for effect in run {
+            at += command.lasts;
+            self.completions.push(Completion { at, sub: sub.clone(), k, effect, command });
+        }
     }
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {

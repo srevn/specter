@@ -99,15 +99,15 @@ impl Scenario {
         self
     }
 
-    /// How the first watch's `k`-th command (1-based) runs; a command not given lasts
-    /// [`Command::default`].
+    /// How the commands of the first watch's `k`-th run (1-based) run: as [`Command::default`] where
+    /// none is given.
     #[must_use]
     pub fn command(mut self, k: u32, command: Command) -> Self {
         self.commands.push((None, k, command));
         self
     }
 
-    /// How the `k`-th command of the Sub shown as `sub` runs.
+    /// How the commands of the `k`-th run of the Sub shown as `sub` run.
     #[must_use]
     pub fn command_of(mut self, sub: &str, k: u32, command: Command) -> Self {
         self.commands.push((Some(sub.into()), k, command));
@@ -241,10 +241,10 @@ impl Watch {
 pub enum At {
     /// `ms` after the origin.
     Origin(u64),
-    /// `after` ms past the instant the `k`-th command (1-based) of `sub` was fired; the first watch's
+    /// `after` ms past the instant the `k`-th run (1-based) of `sub` was fired; the first watch's
     /// where `sub` is `None`.
     Fire { sub: Option<CompactString>, k: u32, after: u64 },
-    /// `after` ms past the instant that command's completion was stepped.
+    /// `after` ms past the instant that run's last completion was stepped.
     Exit { sub: Option<CompactString>, k: u32, after: u64 },
     /// `after` ms past the instant the first walk to list `path` read it: of any watch where `sub`
     /// is `None`, else of the Profile the Sub named `sub` stands on.
@@ -458,7 +458,8 @@ impl Op {
     }
 }
 
-/// How one command runs: it is not spawned; its completion is stepped `lasts` ms after its fire.
+/// How a run's commands run, one an Effect: none is spawned, and each completion is stepped `lasts`
+/// ms after its command starts.
 #[derive(Debug, Clone, Copy)]
 pub struct Command {
     pub(super) lasts: u64,

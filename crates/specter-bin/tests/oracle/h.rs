@@ -371,7 +371,7 @@ fn h10_a_rotated_log_under_two_watches_of_two_masks() {
             4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
             4004 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
             4306 w idle
-            4306 per idle
+            4606 per idle
             8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
             8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
             9004 w idle

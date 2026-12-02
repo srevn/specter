@@ -95,7 +95,7 @@ fn f09_a_failed_per_file_run_then_a_change() {
             2004 #1 held {a=1 trig=1} per-file[trig]
             2306 idle
             7004 #2 held {a=1 new=1 out=1 trig=1} per-file[trig,new]
-            7306 idle
+            7606 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -260,10 +260,10 @@ fn f13_the_command_writes_as_it_dies() {
     super::b::hung().at(At::fire(1, 8003), Op::write("w/late", 1)).run().pins(
         "
         4 idle
-        2004 #1 held {a=1 trig=1} diff c:[trig]
-        10006 idle
-        11011 #2 held {a=1 late=1 trig=1} diff c:[late,trig]
-        11313 idle
+        1504 #1 held {a=1 trig=1} diff c:[trig]
+        9506 idle
+        10011 #2 held {a=1 late=1 trig=1} diff c:[late,trig]
+        10313 idle
         end: idle; view = disk; reference = disk
         ",
     );
