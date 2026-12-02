@@ -436,7 +436,7 @@ fn a_chmod_of_a_watched_file_under_content_and_metadata() {
 
 #[test]
 fn a_mapping_of_a_watched_file_under_content() {
-    after_a_run(Mask::Content, Op::map("w/f.txt")).run().pins(
+    after_a_run(Mask::Content, Op::map_read("w/f.txt")).run().pins(
         "
         4 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
@@ -448,7 +448,7 @@ fn a_mapping_of_a_watched_file_under_content() {
 
 #[test]
 fn a_mapping_of_a_watched_file_under_metadata() {
-    after_a_run(Mask::Metadata, Op::map("w/f.txt")).run().pins(
+    after_a_run(Mask::Metadata, Op::map_read("w/f.txt")).run().pins(
         "
         4 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
@@ -460,11 +460,26 @@ fn a_mapping_of_a_watched_file_under_metadata() {
 
 #[test]
 fn a_mapping_of_a_watched_file_under_content_and_metadata() {
-    after_a_run(Mask::Both, Op::map("w/f.txt")).run().pins(
+    after_a_run(Mask::Both, Op::map_read("w/f.txt")).run().pins(
         "
         4 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2306 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A write through a shared mapping, a change no `write(2)` makes; a read through one makes none.
+#[test]
+fn a_write_through_a_mapping_of_a_watched_file_under_content() {
+    after_a_run(Mask::Content, Op::map_write("w/f.txt")).run().pins(
+        "
+        4 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2306 idle
+        7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
+        7304 idle
         end: idle; view = disk; reference = disk
         ",
     );

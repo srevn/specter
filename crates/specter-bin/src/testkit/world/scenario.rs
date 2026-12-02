@@ -351,7 +351,12 @@ pub enum Op {
         bytes: usize,
     },
     /// Map `path` read-only, read through it, and let it go.
-    Map {
+    MapRead {
+        path: CompactString,
+    },
+    /// Map `path` shared and writable, write its first byte through the mapping, sync it, and let
+    /// it go.
+    MapWrite {
         path: CompactString,
     },
 }
@@ -418,8 +423,13 @@ impl Op {
     }
 
     #[must_use]
-    pub fn map(path: impl Into<CompactString>) -> Self {
-        Self::Map { path: path.into() }
+    pub fn map_read(path: impl Into<CompactString>) -> Self {
+        Self::MapRead { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn map_write(path: impl Into<CompactString>) -> Self {
+        Self::MapWrite { path: path.into() }
     }
 
     /// Make this operation on the tree at `root`, every path relative to it.
@@ -454,7 +464,8 @@ impl Op {
                     fifo.read_exact(&mut vec![0; *bytes])
                 })
             }
-            Self::Map { path: p } => kernel::map(&path(p)),
+            Self::MapRead { path: p } => kernel::map(&path(p)),
+            Self::MapWrite { path: p } => kernel::write_mapped(&path(p)),
         }
     }
 }

@@ -4,7 +4,7 @@ use super::{DEFAULT, STRUCTURE, on, primed, replacing, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
-/// `a` in the tree, and `trig` made at 1000: one run, at 2002 on the default mask.
+/// `a` in the tree, and `trig` made at 1000: one run, at 2004.
 fn triggered(events: ClassSet) -> Scenario {
     w(events).with(Op::write("w/a", 1)).at(1000, Op::write("w/trig", 1))
 }
@@ -102,6 +102,44 @@ fn c04_a_delete_after_the_exit() {
         );
 }
 
+/// C4: a quiet run; `x` made a millisecond after its exit.
+#[test]
+fn c04_a_create_just_after_a_quiet_exit() {
+    triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a=1 trig=1} diff c:[trig]
+        3307 #2 held {a=1 trig=1 x=1} diff c:[x]
+        3609 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C4: `locked/`, which the command never touches, is unreadable from its exit to 5 ms after it; an
+/// append lands 490 ms after the exit.
+#[test]
+fn c04_a_change_after_a_directory_unreadable_across_a_quiet_exit() {
+    w(DEFAULT)
+        .with(Op::mkdir("w/locked"))
+        .with(Op::write("w/big.bin", 1))
+        .at(1000, Op::append("w/big.bin", 1))
+        .at(At::fire(1, 300), Op::chmod("w/locked", 0o000))
+        .at(At::exit(1, 5), Op::chmod("w/locked", 0o755))
+        .at(At::exit(1, 490), Op::append("w/big.bin", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {big.bin=2 locked/{}} diff m:[big.bin]
+            2304 idle
+            3794 #2 held {big.bin=3 locked/{}} diff m:[big.bin]
+            4096 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 #[test]
 fn c05_a_delete_after_the_exit_structure_only() {
     w(STRUCTURE)
@@ -135,35 +173,134 @@ fn c05_a_create_half_a_settle_after_the_exit_structure_only() {
     );
 }
 
-/// C6, F7: `locked/` is unreadable to the exit's walk; an append lands 490 ms after the exit.
+/// `a/f` and `b/g` in the tree, and `trig` made at 1000: one run, at 2004, whose two-second command
+/// appends to `a/f` 100 ms in; the exit's walk reads at exit + 1.
+pub(super) fn writing_one_branch() -> Scenario {
+    super::b::running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/a"))
+            .with(Op::write("w/a/f", 1))
+            .with(Op::mkdir("w/b"))
+            .with(Op::write("w/b/g", 1)),
+    )
+    .at(At::fire(1, 100), Op::append("w/a/f", 1))
+}
+
+/// The command appends to `b/g` too, 200 ms in, and makes `a/` unreadable 1900 ms in, so the exit's
+/// walk is refused.
+fn locked_before_the_exit() -> Scenario {
+    writing_one_branch()
+        .at(At::fire(1, 200), Op::append("w/b/g", 1))
+        .at(At::fire(1, 1900), Op::chmod("w/a", 0o000))
+}
+
+/// C6, F7: `a/` readable again 500 ms after the exit, and `trig` appended 200 ms later.
 #[test]
 fn c06_a_change_after_a_refused_exit_read() {
-    w(DEFAULT)
-        .with(Op::mkdir("w/locked"))
-        .with(Op::write("w/big.bin", 1))
-        .at(1000, Op::append("w/big.bin", 1))
-        .at(At::fire(1, 300), Op::chmod("w/locked", 0o000))
-        .at(At::exit(1, 5), Op::chmod("w/locked", 0o755))
-        .at(At::exit(1, 490), Op::append("w/big.bin", 1))
+    locked_before_the_exit()
+        .at(At::exit(1, 500), Op::chmod("w/a", 0o755))
+        .at(At::exit(1, 700), Op::append("w/trig", 1))
         .run()
         .pins(
             "
             4 idle
-            2002 #1 held {big.bin=2 locked/{}} diff m:[big.bin]
-            2304 idle
-            3794 #2 held {big.bin=3 locked/{}} diff m:[big.bin]
-            4096 idle
+            2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+            4006 idle
+            6708 #2 held {a/{f=2} b/{g=2} trig=2} diff m:[a/f,b/g,trig]
+            7010 idle
             end: idle; view = disk; reference = disk
             ",
         );
 }
 
-/// `big.bin` appended at 1000, and again `after` the exit: the exit's walk is read at exit + 1.
+/// C6, C12: `a/` left unreadable, and `trig` appended 700 ms after the exit.
+#[test]
+fn c06_a_change_after_a_refused_exit_read_left_locked() {
+    locked_before_the_exit().at(At::exit(1, 700), Op::append("w/trig", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        4006 idle
+        12706 idle
+        end: idle; disk {a/(denied) b/{g=2} trig=2}; view {a/{f=1} b/{g=1} trig=1}; \
+        reference {a/{f=1} b/{g=1} trig=1}
+        ",
+    );
+}
+
+/// C6: `a/`, the branch the run wrote, unreadable from a millisecond after the exit, before the
+/// exit's walk reads, to 500 ms after it; `trig` appended 200 ms later.
+#[test]
+fn c06_the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
+    writing_one_branch()
+        .at(At::exit(1, 1), Op::chmod("w/a", 0o000))
+        .at(At::exit(1, 500), Op::chmod("w/a", 0o755))
+        .at(At::exit(1, 700), Op::append("w/trig", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+            4006 idle
+            6708 #2 held {a/{f=2} b/{g=1} trig=2} diff m:[a/f,trig]
+            7010 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// C6: `w` unsearchable (mode 0600) from a millisecond after the exit, before the exit's walk reads,
+/// to 500 ms after it; `trig` appended 200 ms later.
+#[test]
+fn c06_the_anchor_made_unsearchable_before_the_exits_read() {
+    writing_one_branch()
+        .at(At::exit(1, 1), Op::chmod("w", 0o600))
+        .at(At::exit(1, 500), Op::chmod("w", 0o755))
+        .at(At::exit(1, 700), Op::append("w/trig", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+            4006 idle
+            6708 #2 held {a/{f=2} b/{g=1} trig=2} diff m:[a/f,trig]
+            7010 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// C7, F3: `a/n` made a millisecond after the exit, in the branch the run wrote.
+#[test]
+fn c07_a_create_the_exits_walk_reads() {
+    writing_one_branch().at(At::exit(1, 1), Op::write("w/a/n", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 #2 held {a/{f=2 n=1} b/{g=1} trig=1} diff c:[a/n]
+        5309 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// C7's control: `a/n` made two milliseconds after the exit.
+#[test]
+fn c07_a_create_the_exits_walk_does_not_read() {
+    writing_one_branch().at(At::exit(1, 2), Op::write("w/a/n", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5010 #2 held {a/{f=2 n=1} b/{g=1} trig=1} diff c:[a/n]
+        5312 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `a/e`, beside the file the run writes, appended `after` ms past the exit.
 fn appended_after_the_exit(after: u64) -> Scenario {
-    w(DEFAULT)
-        .with(Op::write("w/big.bin", 0))
-        .at(1000, Op::append("w/big.bin", 1))
-        .at(At::exit(1, after), Op::append("w/big.bin", 1))
+    writing_one_branch().with(Op::write("w/a/e", 1)).at(At::exit(1, after), Op::append("w/a/e", 1))
 }
 
 /// C7, F3, C14: the append lands before the exit's walk reads, and the burst it restarts counts its
@@ -173,9 +310,9 @@ fn c07_an_append_the_exits_walk_reads() {
     appended_after_the_exit(1).run().pins(
         "
         4 idle
-        2002 #1 held {big.bin=1} diff m:[big.bin]
-        3305 #2 held {big.bin=2} diff m:[big.bin]
-        3607 idle
+        2004 #1 held {a/{e=1 f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 #2 held {a/{e=2 f=2} b/{g=1} trig=1} diff m:[a/e]
+        5309 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -187,23 +324,9 @@ fn c07_an_append_the_exits_walk_does_not_read() {
     appended_after_the_exit(2).run().pins(
         "
         4 idle
-        2002 #1 held {big.bin=1} diff m:[big.bin]
-        3306 #2 held {big.bin=2} diff m:[big.bin]
-        3608 idle
-        end: idle; view = disk; reference = disk
-        ",
-    );
-}
-
-/// C7, F3.
-#[test]
-fn c07_a_create_the_exits_walk_reads() {
-    triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
-        "
-        4 idle
-        2004 #1 held {a=1 trig=1} diff c:[trig]
-        3307 #2 held {a=1 trig=1 x=1} diff c:[x]
-        3609 idle
+        2004 #1 held {a/{e=1 f=1} b/{g=1} trig=1} diff c:[trig]
+        5008 #2 held {a/{e=2 f=2} b/{g=1} trig=1} diff m:[a/e]
+        5310 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -225,6 +348,105 @@ fn c07_a_delete_the_exits_walk_does_not_read_structure_only() {
             4309 #2 held {trig=1} diff d:[victim.txt]
             4611 idle
             end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `b/n` made a millisecond after the exit, outside the branch the run wrote.
+#[test]
+fn a_create_in_another_branch_before_the_exits_read() {
+    writing_one_branch().at(At::exit(1, 1), Op::write("w/b/n", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
+        5309 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_create_in_another_branch_after_the_exits_read() {
+    writing_one_branch().at(At::exit(1, 2), Op::write("w/b/n", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5010 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
+        5312 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn an_append_in_another_branch_before_the_exits_read() {
+    writing_one_branch().at(At::exit(1, 1), Op::append("w/b/g", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 #2 held {a/{f=2} b/{g=2} trig=1} diff m:[b/g]
+        5309 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn an_append_in_another_branch_after_the_exits_read() {
+    writing_one_branch().at(At::exit(1, 2), Op::append("w/b/g", 1)).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5008 #2 held {a/{f=2} b/{g=2} trig=1} diff m:[b/g]
+        5310 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `a/`, the branch the run wrote, removed a millisecond after the exit.
+#[test]
+fn the_branch_the_run_wrote_removed_before_the_exits_read() {
+    writing_one_branch().at(At::exit(1, 1), Op::remove_all("w/a")).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 #2 held {b/{g=1} trig=1} diff d:[a,a/f]
+        5309 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A second watch of `w`, under another mask and so on a Profile of its own, attaches 500 ms into
+/// the run; a second name made for `b/g` outside the tree half a second later opens its burst, whose
+/// closing read is sent in the first watch's exit instant. `b/g` is saved a millisecond after the
+/// exit, so that read binds the new file while the first watch's walk is in flight.
+#[test]
+fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
+    writing_one_branch()
+        .watch(
+            Watch::at("w")
+                .named("w2")
+                .events(DEFAULT | ClassSet::METADATA)
+                .attached(At::fire(1, 500)),
+        )
+        .at(At::fire(1, 1000), Op::link("w/b/g", "g.link"))
+        .at(At::exit(1, 1), Op::write("w/b/g.tmp", 3))
+        .at(At::exit(1, 1), Op::rename("w/b/g.tmp", "w/b/g"))
+        .run()
+        .pins(
+            "
+            4 w idle
+            2004 w #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+            2506 w2 idle
+            5007 w #2 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
+            5008 w2 #1 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
+            5309 w idle
+            5310 w2 idle
+            end w: idle; view = disk; reference = disk
+            end w2: idle; view = disk; reference = disk
             ",
         );
 }
@@ -477,16 +699,21 @@ fn c13_an_inner_watchs_tail_under_an_outer_structure_only() {
     );
 }
 
-/// The watcher's queue overflows a millisecond after the exit, inside the exit's read.
+/// The command writes `out` 100 ms in; the watcher's queue overflows a millisecond after the exit,
+/// inside the exit's read.
 #[test]
 fn an_overflow_inside_the_exits_read() {
-    super::b::running_for_two_seconds().overflow(At::exit(1, 1)).run().pins(
-        "
-        4 idle
-        2004 #1 held {trig=1} diff c:[trig]
-        5008 #2 held {out=1 trig=1} diff c:[out]
-        5310 idle
-        end: idle; view = disk; reference = disk
-        ",
-    );
+    super::b::running_for_two_seconds(w(DEFAULT))
+        .at(At::fire(1, 100), Op::write("w/out", 1))
+        .overflow(At::exit(1, 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {trig=1} diff c:[trig]
+            5008 #2 held {out=1 trig=1} diff c:[out]
+            5310 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
 }

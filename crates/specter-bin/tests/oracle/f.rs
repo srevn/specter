@@ -4,13 +4,11 @@ use super::{DEFAULT, STRUCTURE, creates, on};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
-/// `tmp` made at exit + 1, which the exit's walk reads, and removed at `removed`.
+/// `a/tmp` made at exit + 1, in the branch the run wrote, and removed at exit + `removed`.
 fn net_zero_around_the_exits_read(removed: u64) -> Scenario {
-    super::w(DEFAULT)
-        .with(Op::write("w/a", 1))
-        .at(1000, Op::write("w/trig", 1))
-        .at(At::exit(1, 1), Op::write("w/tmp", 1))
-        .at(At::exit(1, removed), Op::remove("w/tmp"))
+    super::c::writing_one_branch()
+        .at(At::exit(1, 1), Op::write("w/a/tmp", 1))
+        .at(At::exit(1, removed), Op::remove("w/a/tmp"))
 }
 
 /// Removed before the walk's answer.
@@ -19,8 +17,8 @@ fn f04_a_net_zero_change_straddling_the_exits_read() {
     net_zero_around_the_exits_read(2).run().pins(
         "
         4 idle
-        2004 #1 held {a=1 trig=1} diff c:[trig]
-        3308 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5008 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -32,8 +30,28 @@ fn f04_a_net_zero_change_before_the_exits_read() {
     net_zero_around_the_exits_read(1).run().pins(
         "
         4 idle
-        2004 #1 held {a=1 trig=1} diff c:[trig]
-        3307 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// F5: the command's last act appends to `d/f` in its exit's instant, after the drain, so the note
+/// is stepped after the completion.
+#[test]
+fn f05_the_commands_last_write_heard_after_its_exit() {
+    super::b::running_for_two_seconds(
+        super::w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)),
+    )
+    .after_drain(At::fire(1, 2000), Op::append("w/d/f", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {d/{f=1} trig=1} diff c:[trig]
+        5007 #2 held {d/{f=2} trig=1} diff m:[d/f]
+        5309 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -186,6 +204,27 @@ fn f11_an_entry_made_just_after_the_forced_walks_read_appended_across_the_exit()
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8102 #2 held {f01..f14=1 f15=3} diff c:[f15]
             8404 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f15` lands at 5002, after the forced walk's read; the two-second command appends to it 100 ms
+/// in and makes `out` 50 ms later.
+#[test]
+fn f11_an_entry_made_just_after_the_forced_walks_read_appended_by_the_command() {
+    forced(DEFAULT, 14)
+        .at(5002, Op::write("w/f15", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 100), Op::append("w/f15", 1))
+        .at(At::fire(1, 150), Op::write("w/out", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+            8006 #2 held {f01..f14=1 f15=2 out=1} diff c:[f15,out]
+            8308 idle
             end: idle; view = disk; reference = disk
             ",
         );

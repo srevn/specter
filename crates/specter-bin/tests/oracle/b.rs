@@ -2,6 +2,7 @@
 
 use super::{DEFAULT, STRUCTURE, on, replacing, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
+use specter_core::ClassSet;
 
 /// Another program appends while a six-second command runs.
 #[test]
@@ -163,6 +164,606 @@ fn b02_a_command_saving_the_file_it_watches() {
         11002 #2 held file=6 diff m:[.]
         13004 idle
         end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `trig` made at 1000 in `scenario`'s `w`: one run, whose command lasts two seconds.
+pub(super) fn running_for_two_seconds(scenario: Scenario) -> Scenario {
+    scenario.at(1000, Op::write("w/trig", 1)).command(1, Command::lasting(2000))
+}
+
+/// E8 inside the run: `sub/wo.log` may not be opened (mode 0200), so its watch is refused; the
+/// command appends to it 100 and 500 ms in.
+#[test]
+fn b02_a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/sub"))
+            .with(Op::write("w/sub/wo.log", 1))
+            .with(Op::chmod("w/sub/wo.log", 0o200)),
+    )
+    .at(At::fire(1, 100), Op::append("w/sub/wo.log", 1))
+    .at(At::fire(1, 500), Op::append("w/sub/wo.log", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {sub/{wo.log=1} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// E8 inside the run, at the top level: `wo.log`, appended to 100 ms in.
+#[test]
+fn b02_a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() {
+    running_for_two_seconds(
+        w(DEFAULT).with(Op::write("w/wo.log", 1)).with(Op::chmod("w/wo.log", 0o200)),
+    )
+    .at(At::fire(1, 100), Op::append("w/wo.log", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {trig=1 wo.log=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// E9 inside the run: the command makes `ro` 100 ms in, takes its read permission away 10 ms later
+/// and appends to it 200 ms after that; another program appends to it 400 ms after the exit, which
+/// nothing tells while the watch rests.
+#[test]
+fn b02_a_command_making_a_file_whose_watch_is_refused() {
+    running_for_two_seconds(w(DEFAULT))
+        .at(At::fire(1, 100), Op::write("w/ro", 1))
+        .at(At::fire(1, 110), Op::chmod("w/ro", 0o200))
+        .at(At::fire(1, 300), Op::append("w/ro", 1))
+        .at(At::exit(1, 400), Op::append("w/ro", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {trig=1} diff c:[trig]
+            4006 idle
+            end: idle; disk {ro=3 trig=1}; view {ro=2 trig=1}; reference {ro=2 trig=1}
+            ",
+        );
+}
+
+/// E15 inside the run: the command opens `d/a.txt` with `O_TRUNC` 100 ms in, and writes nothing.
+#[test]
+fn b02_a_command_truncating_a_file() {
+    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/a.txt", 13)))
+        .at(At::fire(1, 100), Op::truncate("w/d/a.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{a.txt=13} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command sets both of `d/f.txt`'s stamps to now, 100 ms in.
+#[test]
+fn b02_a_command_touching_a_file() {
+    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f.txt", 4)))
+        .at(At::fire(1, 100), Op::touch("w/d/f.txt"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{f.txt=4} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// E10 inside the run: `d/t` in `scenario`'s tree; 100 ms in, the command writes `tmp`, and renames
+/// it over `d/t` a millisecond later.
+fn renamed_over_a_watched_file(scenario: Scenario, tmp: &str) -> Scenario {
+    running_for_two_seconds(scenario.with(Op::mkdir("w/d")).with(Op::write("w/d/t", 1)))
+        .at(At::fire(1, 100), Op::write(tmp, 5))
+        .at(At::fire(1, 101), Op::rename(tmp, "w/d/t"))
+}
+
+#[test]
+fn b02_a_command_renaming_over_a_watched_file_from_the_same_directory() {
+    renamed_over_a_watched_file(w(DEFAULT), "w/d/t.new").run().pins(
+        "
+        4 idle
+        2004 #1 held {d/{t=1} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn b02_a_command_renaming_over_a_watched_file_from_another_directory() {
+    renamed_over_a_watched_file(w(DEFAULT).with(Op::mkdir("w/e")), "w/e/t.tmp").run().pins(
+        "
+        4 idle
+        2004 #1 held {d/{t=1} e/{} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn b02_a_command_renaming_over_a_watched_file_from_outside_the_tree() {
+    renamed_over_a_watched_file(w(DEFAULT), "t.out").run().pins(
+        "
+        4 idle
+        2004 #1 held {d/{t=1} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// E16 inside the run: the command moves `s1/a` to `s2/a` 100 ms in, and appends to it 300 and 500
+/// ms in.
+#[test]
+fn b02_a_command_moving_a_file_across_directories() {
+    running_for_two_seconds(
+        w(DEFAULT).with(Op::mkdir("w/s1")).with(Op::mkdir("w/s2")).with(Op::write("w/s1/a", 1)),
+    )
+    .at(At::fire(1, 100), Op::rename("w/s1/a", "w/s2/a"))
+    .at(At::fire(1, 300), Op::append("w/s2/a", 1))
+    .at(At::fire(1, 500), Op::append("w/s2/a", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {s1/{a=1} s2/{} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command moves `s1/dd` to `s2/dd` 100 ms in, then appends to `dd/f`, makes `dd/new` and appends
+/// to `dd/e/g`, a tenth of a second apart.
+#[test]
+fn b02_a_command_moving_a_directory_across_directories() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/s1"))
+            .with(Op::mkdir("w/s1/dd"))
+            .with(Op::mkdir("w/s1/dd/e"))
+            .with(Op::write("w/s1/dd/f", 1))
+            .with(Op::write("w/s1/dd/e/g", 1))
+            .with(Op::mkdir("w/s2")),
+    )
+    .at(At::fire(1, 100), Op::rename("w/s1/dd", "w/s2/dd"))
+    .at(At::fire(1, 300), Op::append("w/s2/dd/f", 1))
+    .at(At::fire(1, 400), Op::write("w/s2/dd/new", 1))
+    .at(At::fire(1, 500), Op::append("w/s2/dd/e/g", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {s1/{dd/{e/{g=1} f=1}} s2/{} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command moves `d` out of the watched tree 100 ms in, writes below it there, and moves it back
+/// 200 ms later.
+#[test]
+fn b02_a_command_moving_a_directory_out_and_back() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/d"))
+            .with(Op::mkdir("w/d/e"))
+            .with(Op::write("w/d/f", 1))
+            .with(Op::write("w/d/e/g", 1)),
+    )
+    .at(At::fire(1, 100), Op::rename("w/d", "d.out"))
+    .at(At::fire(1, 200), Op::append("d.out/f", 1))
+    .at(At::fire(1, 250), Op::write("d.out/n", 1))
+    .at(At::fire(1, 260), Op::append("d.out/e/g", 1))
+    .at(At::fire(1, 300), Op::rename("d.out", "w/d"))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {d/{e/{g=1} f=1} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command renames `p/d` to `p/d2` 100 ms in, and appends to `d2/e/g` 200 ms later.
+#[test]
+fn b02_a_command_renaming_a_directory_in_place() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/p"))
+            .with(Op::mkdir("w/p/d"))
+            .with(Op::mkdir("w/p/d/e"))
+            .with(Op::write("w/p/d/f", 1))
+            .with(Op::write("w/p/d/e/g", 1)),
+    )
+    .at(At::fire(1, 100), Op::rename("w/p/d", "w/p/d2"))
+    .at(At::fire(1, 300), Op::append("w/p/d2/e/g", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {p/{d/{e/{g=1} f=1}} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command gives `d/f.txt` the second name `d/f2` 100 ms in, and removes it 200 ms later.
+#[test]
+fn b02_a_command_making_and_removing_a_second_link() {
+    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f.txt", 4)))
+        .at(At::fire(1, 100), Op::link("w/d/f.txt", "w/d/f2"))
+        .at(At::fire(1, 300), Op::remove("w/d/f2"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{f.txt=4} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `d/f.txt` has a second name, `f.out`, outside the watched tree; the command appends through it
+/// 100 ms in.
+#[test]
+fn b02_a_command_writing_a_file_through_its_name_outside_the_tree() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/d"))
+            .with(Op::write("w/d/f.txt", 4))
+            .with(Op::link("w/d/f.txt", "f.out")),
+    )
+    .at(At::fire(1, 100), Op::append("f.out", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {d/{f.txt=4} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `a/f` has a second name, `b/g`, which inotify refuses a watch of its own; the command appends
+/// through it 100 ms in.
+#[test]
+fn b02_a_command_writing_a_file_through_its_name_in_another_directory() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/a"))
+            .with(Op::mkdir("w/b"))
+            .with(Op::write("w/a/f", 4))
+            .with(Op::link("w/a/f", "w/b/g")),
+    )
+    .at(At::fire(1, 100), Op::append("w/b/g", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=4} b/{g=4} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command writes `d/m.bin` through a shared mapping 100 ms in.
+#[test]
+fn b02_a_command_writing_a_file_through_a_mapping() {
+    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/m.bin", 10)))
+        .at(At::fire(1, 100), Op::map_write("w/d/m.bin"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{m.bin=10} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A file watch on `f`, appended at 1000, whose two-second command writes `f` through a shared
+/// mapping 100 ms in.
+#[test]
+fn b02_a_command_writing_the_file_it_watches_through_a_mapping() {
+    Scenario::new()
+        .with(Op::write("f", 10))
+        .watch(Watch::at("f"))
+        .at(1000, Op::append("f", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 100), Op::map_write("f"))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held file=11 diff m:[.]
+            4004 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command makes `out/a/b/c` 50 to 80 ms in, appends to it at 500 and makes `out/a/x` at 600:
+/// of it all, only `out`'s arrival is told while the command runs.
+#[test]
+fn b02_a_command_writing_at_depth_in_a_directory_it_made() {
+    running_for_two_seconds(w(DEFAULT))
+        .at(At::fire(1, 50), Op::mkdir("w/out"))
+        .at(At::fire(1, 60), Op::mkdir("w/out/a"))
+        .at(At::fire(1, 70), Op::mkdir("w/out/a/b"))
+        .at(At::fire(1, 80), Op::write("w/out/a/b/c", 1))
+        .at(At::fire(1, 500), Op::append("w/out/a/b/c", 1))
+        .at(At::fire(1, 600), Op::write("w/out/a/x", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command appends to `a/b/f` 100 ms in and makes `c/d/n` 100 ms later; `e/h` stands beside.
+#[test]
+fn b02_a_command_writing_deep_in_two_distant_branches() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::mkdir("w/a"))
+            .with(Op::mkdir("w/a/b"))
+            .with(Op::mkdir("w/c"))
+            .with(Op::mkdir("w/c/d"))
+            .with(Op::mkdir("w/e"))
+            .with(Op::write("w/a/b/f", 1))
+            .with(Op::write("w/c/d/g", 1))
+            .with(Op::write("w/e/h", 1)),
+    )
+    .at(At::fire(1, 100), Op::append("w/a/b/f", 1))
+    .at(At::fire(1, 200), Op::write("w/c/d/n", 1))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {a/{b/{f=1}} c/{d/{g=1}} e/{h=1} trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command makes `d` again 100 ms in, alike: a new directory holding `f` and `g`, one byte each,
+/// is made beside it, the old one removed and the new one moved to its name.
+#[test]
+fn b02_a_command_making_a_directory_again() {
+    let watched = running_for_two_seconds(
+        w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)).with(Op::write("w/d/g", 1)),
+    );
+    replacing("w/d", &["f", "g"])
+        .into_iter()
+        .fold(watched, |s, op| s.at(At::fire(1, 100), op))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{f=1 g=1} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command moves `w` away 100 ms in, and moves `w2`, made beside it before the attach, to its
+/// name.
+#[test]
+fn b02_a_command_swapping_its_anchor_by_two_renames() {
+    running_for_two_seconds(
+        w(DEFAULT)
+            .with(Op::write("w/a", 1))
+            .with(Op::mkdir("w2"))
+            .with(Op::write("w2/a", 3))
+            .with(Op::write("w2/b", 1)),
+    )
+    .at(At::fire(1, 100), Op::rename("w", "w.old"))
+    .at(At::fire(1, 100), Op::rename("w2", "w"))
+    .run()
+    .pins(
+        "
+        4 idle
+        2004 #1 held {a=1 trig=1} diff c:[trig]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A per-file watch: `d/a` made at 1000, and its two-second command moves the file to `to` 100 ms in.
+fn moved_by_its_per_file_run(scenario: Scenario, to: &str) -> Scenario {
+    scenario
+        .at(1000, Op::write("w/d/a", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 100), Op::rename("w/d/a", to))
+}
+
+#[test]
+fn b02_a_per_file_run_moving_its_file_out_of_the_tree() {
+    moved_by_its_per_file_run(on(Watch::at("w").per_file()).with(Op::mkdir("w/d")), "a.out")
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{a=1}} per-file[d/a]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn b02_a_per_file_run_moving_its_file_to_another_directory() {
+    let watched = on(Watch::at("w").per_file()).with(Op::mkdir("w/d")).with(Op::mkdir("w/e"));
+    moved_by_its_per_file_run(watched, "w/e/a").run().pins(
+        "
+        4 idle
+        2004 #1 held {d/{a=1} e/{}} per-file[d/a]
+        4006 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The command appends to `d/f` in place 100 ms in, under a mask that hears no content.
+#[test]
+fn b02_a_command_appending_in_place_structure_only() {
+    running_for_two_seconds(w(STRUCTURE).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)))
+        .at(At::fire(1, 100), Op::append("w/d/f", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{f=1} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command makes `d/n` 100 ms in, under a mask that hears no structure: an append to `d/f` at
+/// 1000 runs it.
+#[test]
+fn b02_a_command_creating_a_file_content_only() {
+    w(ClassSet::CONTENT)
+        .with(Op::mkdir("w/d"))
+        .with(Op::write("w/d/f", 1))
+        .at(1000, Op::append("w/d/f", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 100), Op::write("w/d/n", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2002 #1 held {d/{f=2}} diff m:[d/f]
+            4004 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// An outer watch at `w` and an inner one at `w/in` that settles in 300 ms: `a` made at 1000; the
+/// outer's three-second command makes `in/t` 100 ms in, which runs the inner, whose one-second
+/// command makes `in/out` and appends to `in/b` inside the outer's run.
+#[test]
+fn b02_an_inner_watchs_command_writing_inside_an_outer_watchs_run() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/in/b", 1))
+        .watch(Watch::at("w"))
+        .watch(Watch::at("w/in").named("in").settle(300))
+        .at(1000, Op::write("w/a", 1))
+        .command(1, Command::lasting(3000))
+        .at(At::fire(1, 100), Op::write("w/in/t", 1))
+        .command_of("in", 1, Command::lasting(1000))
+        .at(At::fire_of("in", 1, 100), Op::write("w/in/out", 1))
+        .at(At::fire_of("in", 1, 200), Op::append("w/in/b", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            6 in idle
+            2004 w #1 held {a=1 in/{b=1}} diff c:[a]
+            2408 in #1 held {b=1 t=1} diff c:[t]
+            3410 in idle
+            5006 w idle
+            end w: idle; view = disk; reference = disk
+            end in: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f` may not be opened (mode 0200), so its watch is refused; `trig` made at 1000, and the command,
+/// lasting `lasts` ms, makes `f` readable 100 ms in and appends to it 100 ms later. A second watch
+/// of `w`, under another mask and so on a Profile of its own, attaches at `attached`: its first read
+/// binds `f`.
+fn bound_by_a_second_watch(lasts: u64, attached: At) -> Scenario {
+    w(DEFAULT)
+        .with(Op::write("w/f", 1))
+        .with(Op::chmod("w/f", 0o200))
+        .watch(Watch::at("w").named("w2").events(DEFAULT | ClassSet::METADATA).attached(attached))
+        .at(1000, Op::write("w/trig", 1))
+        .command(1, Command::lasting(lasts))
+        .at(At::fire(1, 100), Op::chmod("w/f", 0o644))
+        .at(At::fire(1, 200), Op::append("w/f", 1))
+}
+
+/// The bind lands while the command runs.
+#[test]
+fn b02_a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
+    bound_by_a_second_watch(3000, At::fire(1, 1000)).run().pins(
+        "
+        4 w idle
+        2004 w #1 held {f=1 trig=1} diff c:[trig]
+        3006 w2 idle
+        5006 w idle
+        end w: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The bind lands while the read after the exit is in flight.
+#[test]
+fn b02_a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
+    bound_by_a_second_watch(2000, At::fire(1, 2000)).run().pins(
+        "
+        4 w idle
+        2004 w #1 held {f=1 trig=1} diff c:[trig]
+        4006 w2 idle
+        4006 w idle
+        end w: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The bind lands once the first watch rests.
+#[test]
+fn b02_a_second_watch_binding_a_file_the_command_wrote_just_after_its_exit() {
+    bound_by_a_second_watch(2000, At::exit(1, 1)).run().pins(
+        "
+        4 w idle
+        2004 w #1 held {f=1 trig=1} diff c:[trig]
+        4006 w idle
+        4007 w2 idle
+        end w: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
         ",
     );
 }
@@ -388,23 +989,59 @@ fn b07_a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
     );
 }
 
-/// `trig` at 1000; the command lasts two seconds and writes `out` 100 ms in.
-pub(super) fn running_for_two_seconds() -> Scenario {
-    w(DEFAULT)
-        .at(1000, Op::write("w/trig", 1))
-        .command(1, Command::lasting(2000))
-        .at(At::fire(1, 100), Op::write("w/out", 1))
-}
-
-/// The watcher's queue overflows half a second into the run.
+/// The command writes `out` 100 ms in; the watcher's queue overflows half a second into the run.
 #[test]
 fn an_overflow_while_the_command_runs() {
-    running_for_two_seconds().overflow(At::fire(1, 500)).run().pins(
-        "
-        4 idle
-        2004 #1 held {trig=1} diff c:[trig]
-        4006 idle
-        end: idle; view = disk; reference = disk
-        ",
-    );
+    running_for_two_seconds(w(DEFAULT))
+        .at(At::fire(1, 100), Op::write("w/out", 1))
+        .overflow(At::fire(1, 500))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// Half a second into the run the command makes `sub/new`, its note lost to an overflow.
+#[test]
+fn an_overflow_losing_a_create_in_a_subdirectory_while_the_command_runs() {
+    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/sub")).with(Op::write("w/sub/a", 1)))
+        .at(At::fire(1, 500), Op::write("w/sub/new", 1))
+        .overflow(At::fire(1, 500))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {sub/{a=1} trig=1} diff c:[trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `w` holds `d/` alone, and `d/trig` made at 1000 runs it; half a second into the run the command
+/// makes `new` beside `d`, its note lost to an overflow: of every watched entry, only `w` itself
+/// lists `new`.
+#[test]
+fn an_overflow_losing_a_create_at_the_top_level_while_the_command_runs() {
+    w(DEFAULT)
+        .with(Op::mkdir("w/d"))
+        .with(Op::write("w/d/a", 1))
+        .at(1000, Op::write("w/d/trig", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 500), Op::write("w/new", 1))
+        .overflow(At::fire(1, 500))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{a=1 trig=1}} diff c:[d/trig]
+            4006 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
 }
