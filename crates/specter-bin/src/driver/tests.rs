@@ -26,10 +26,9 @@ use specter_actuator::RunWiring;
 use specter_config::{Config, FileMeta};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, Effect, EffectOp, EntryKind, EntryStat, FsEvent, FsIdentity,
-    Input, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp,
-    StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp,
-    WatchOutcome,
+    ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
+    ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
+    StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -1784,51 +1783,6 @@ fn subtree_effect() -> Effect {
     Effect::subtree(common, None)
 }
 
-/// `forward` dispatches `cancel_effects` ahead of `effects` over the same `effects_tx` channel. The
-/// same-step collision is unconstructable in production but the ordering pins the contract.
-#[test]
-fn forward_dispatches_cancel_before_submit_on_effects_tx() {
-    use slotmap::KeyData;
-
-    let tmp = tempfile::TempDir::new().unwrap();
-    let cfg_path = tmp.path().join("specter.toml");
-    let config = Config::from_str("").expect("empty config parses");
-    let mut rig = rig_for(config, cfg_path);
-
-    let pid_a = ProfileId::from(KeyData::from_ffi(0x10));
-    let pid_b = ProfileId::from(KeyData::from_ffi(0x20));
-
-    let mut out = StepOutput::default();
-    out.push_cancel_effect(pid_a);
-    out.push_cancel_effect(pid_b);
-    out.push_effect(subtree_effect());
-    out.sort_for_emission();
-
-    let outcome = rig.driver.forward(out, Instant::now());
-    assert_eq!(outcome, ControlFlow::Continue(()));
-
-    let mut received: Vec<EffectOp> = Vec::new();
-    while let Ok(op) = rig.actuator_side.effects_rx.try_recv() {
-        received.push(op);
-    }
-    assert_eq!(received.len(), 3, "two cancels + one submit reached the wire");
-    assert!(
-        matches!(received[0], EffectOp::Cancel { profile } if profile == pid_a),
-        "first dispatched op must be the lower-keyed cancel; got {:?}",
-        received[0],
-    );
-    assert!(
-        matches!(received[1], EffectOp::Cancel { profile } if profile == pid_b),
-        "second dispatched op must be the higher-keyed cancel; got {:?}",
-        received[1],
-    );
-    assert!(
-        matches!(received[2], EffectOp::Submit(_)),
-        "submit dispatches after all cancels; got {:?}",
-        received[2],
-    );
-}
-
 // ============================================================
 // forward: the effects channel
 // ============================================================
@@ -1842,10 +1796,9 @@ fn read_file(inode: u64) -> EntryStat {
 }
 
 /// A watch at a pre-placed `/w`, seeded, then fired by an event: its Profile, the fire's output not
-/// yet forwarded, and the fire's instant, which its gate's deadline follows by four `max_settle`.
-/// The event's look shows `a` replaced, an entry seen for the first time, so its window reopens and
-/// the closing read a `settle` on fires; the look's commit binds `a`'s watch, which finds `a` as
-/// the look did.
+/// yet forwarded, and the fire's instant. The event's look shows `a` replaced, an entry seen for
+/// the first time, so its window reopens and the closing read a `settle` on fires; the look's commit
+/// binds `a`'s watch, which finds `a` as the look did.
 fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
     rig.driver.reactor.watcher_mut().serve("/w/a", read_file(2));
     let engine = &mut rig.driver.engine;
@@ -1876,8 +1829,8 @@ fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
     (pid, out, at)
 }
 
-/// Every op on the wire, taken off it.
-fn take_effects(rig: &TestRig) -> Vec<EffectOp> {
+/// Every Effect on the wire, taken off it.
+fn take_effects(rig: &TestRig) -> Vec<Effect> {
     rig.actuator_side.effects_rx.try_iter().collect()
 }
 
@@ -1902,13 +1855,8 @@ fn every_effect_of_a_step_reaches_the_wire() {
 
     assert_eq!(rig.driver.forward(out, Instant::now()), ControlFlow::Continue(()));
 
-    let sent: Vec<u64> = take_effects(&rig)
-        .iter()
-        .map(|op| match op {
-            EffectOp::Submit(effect) => effect.correlation.as_u64(),
-            EffectOp::Cancel { .. } => panic!("a cancel no step emitted: {op:?}"),
-        })
-        .collect();
+    let sent: Vec<u64> =
+        take_effects(&rig).iter().map(|effect| effect.correlation.as_u64()).collect();
     assert_eq!(sent, (0..3000).collect::<Vec<_>>());
 }
 
@@ -3352,15 +3300,15 @@ fn a_busy_watcher_bounds_the_drivers_poll_by_its_pace() {
     assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
 }
 
-/// A watch that fired waits on its run, whose gate's deadline bounds the driver's poll: the deadline
-/// its burst held up to the fire, which no burst holds after it, is no reason to wake.
+/// A watch that fired waits on its run alone, which no timer bounds: the deadline its burst held up
+/// to the fire, which no burst holds after it, is no reason to wake.
 #[test]
 fn a_timer_no_burst_holds_bounds_no_poll() {
     let tmp = tempfile::TempDir::new().unwrap();
     let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
     let (_, out, fired_at) = fired(&mut rig);
     assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
-    assert_eq!(rig.driver.compute_block_timeout(fired_at), Some(MAX_SETTLE * 4), "the gate's");
+    assert_eq!(rig.driver.compute_block_timeout(fired_at), None, "nothing is due");
 }
 
 /// A watcher that owes an event of its own making, which no record announces, is due at once: the
@@ -3388,7 +3336,7 @@ mod dispatch_signal_inner_tests {
     use crossbeam::channel::{Receiver, Sender};
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1};
     use specter_actuator::RunWiring;
-    use specter_core::EffectOp;
+    use specter_core::Effect;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -3399,7 +3347,7 @@ mod dispatch_signal_inner_tests {
         io: ActuatorIO,
         // Held so the sender side stays connected; tests don't read it (no test sends an effect),
         // but its receiver lifetime anchors the channel.
-        _effects_rx: Receiver<EffectOp>,
+        _effects_rx: Receiver<Effect>,
         shutdown_actuator_rx: Receiver<()>,
         hard_shutdown_actuator_rx: Receiver<()>,
         // Held so the receiver clone on the ActuatorIO can observe `Ok(())` when the test plants a

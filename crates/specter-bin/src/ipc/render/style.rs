@@ -83,8 +83,8 @@ pub(crate) enum Severity {
     /// anchor-kind mismatch, a walker-contract breach. The narrow red tier: genuinely wrong.
     Error,
     /// A degraded-but-recovered edge the daemon logs at `warn!` — a failed / vanished probe (the
-    /// errno self-recovers), a purged claim, a forced ceiling, an overflow reseed, a gate deadline
-    /// — plus the wire-only `Missed` data-loss marker. An edge was hit and handled.
+    /// errno self-recovers), a purged claim, a forced ceiling, an overflow reseed — plus the
+    /// wire-only `Missed` data-loss marker. An edge was hit and handled.
     Warn,
     /// The daemon did its primary job — a watch fired. The lone green tier, elevated from the event's
     /// `info!` log level.

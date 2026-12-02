@@ -85,16 +85,15 @@ fn a_run_exits_with_its_last_command() {
     assert!(trace.iter().any(|line| line.starts_with("2605 change Write")));
 }
 
-/// A run fired while its Sub's last command runs waits for it. The gate gives the first run up at
-/// fire + 8000 while its command runs on, its cancel reaching nothing here, and `b` fires the second.
+/// A command lasting past its deadline, four `max_settle` after it starts, is stopped there: its run
+/// ends at the stop, and fails.
 #[test]
-fn a_run_fired_while_its_subs_last_command_runs_waits_for_it() {
+fn a_command_lasting_past_its_deadline_is_stopped_there() {
     Scenario::new()
         .with(Op::mkdir("w"))
         .watch(Watch::at("w").settle(500).max_settle(2000))
         .at(1000, Op::write("w/a", 1))
         .command(1, Command::lasting(9000))
-        .at(9600, Op::write("w/b", 1))
         .until(12_000)
         .run()
         .pins(
@@ -102,9 +101,7 @@ fn a_run_fired_while_its_subs_last_command_runs_waits_for_it() {
             4 idle
             1504 #1 held {a=1} diff c:[a]
             9506 idle
-            10104 #2 held {a=1 b=1} diff c:[a,b]
-            10806 idle
-            end: idle; view = disk; reference = disk
+            end: idle; disk {a=1}; view = disk; reference {}
             ",
         );
 }

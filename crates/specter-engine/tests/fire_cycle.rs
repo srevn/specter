@@ -7,8 +7,7 @@
 //!   baseline.
 //! - The Awaiting counter decrements correctly across multi-Effect bursts and mixed Ok/Failed
 //!   outcomes.
-//! - The `gate_deadline` recovery path force-transitions to Rebasing when the actuator hangs; late
-//!   completions diagnose.
+//! - A completion no run awaits — an earlier run's, its burst parked mid-run — counts for nothing.
 //! - `reap_pending` mid-Awaiting reaps without re-probing.
 //! - An anchor gone while the command runs is the run's, lost at its rebase; gone during Rebasing,
 //!   it finishes the burst at once.
@@ -191,7 +190,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!("expected Active(Awaiting)"),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1));
+    assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1));
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, with the WholeSubtree rebase
     // probe already in flight in this step.
@@ -392,184 +391,6 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
 }
 
 #[test]
-fn fire_cycle_gate_deadline_force_transitions_to_rebasing() {
-    // Drive to Awaiting; advance clock past gate_deadline; pop_expired returns the AwaitGateDeadline
-    // timer; on_timer_expired runs handle_gate_deadline → AwaitGateDeadlineForceRebasing diagnostic +
-    // EffectOp::Cancel emission for the profile; phase == Rebasing; rebase probe emitted.
-    let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let now = Instant::now();
-    let snap = dir_snap(&[]);
-    let (_sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let _stable_out =
-        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
-
-    // Advance clock past gate_deadline (4 * MAX_SETTLE).
-    let gate_t = seed_done + Duration::from_millis(10) + MAX_SETTLE * 8;
-    let mut combined = StepOutput::default();
-    while let Some(entry) = e.pop_expired(gate_t) {
-        let s = e.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            gate_t,
-        );
-        let (_, probe_ops, _, cancel_effects, diagnostics) = s.into_parts();
-        for d in diagnostics {
-            combined.diagnostics.push(d);
-        }
-        for op in probe_ops.into_values() {
-            combined.push_probe_op(op);
-        }
-        for profile in cancel_effects {
-            combined.push_cancel_effect(profile);
-        }
-    }
-    assert!(
-        combined.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::AwaitGateDeadlineForceRebasing { profile, outstanding: 1 }
-                if *profile == pid,
-        )),
-        "gate-deadline force-rebasing diagnostic emitted",
-    );
-    // The engine tells the actuator to abandon in-flight effects on the same edge it gives up waiting
-    // on them; without this, orphaned children would hold permits, FDs, and diff-tmp files until
-    // process exit.
-    let cancels: Vec<_> = combined.cancel_effects().iter().collect();
-    assert_eq!(
-        cancels,
-        vec![pid],
-        "gate-deadline emits exactly one EffectOp::Cancel for the profile",
-    );
-    assert!(matches!(
-        e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing(_)),
-    ));
-    let rebase_emitted = combined
-        .probe_ops()
-        .iter()
-        .any(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid));
-    assert!(rebase_emitted, "rebase probe emitted on gate-deadline force-transition");
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-#[test]
-fn fire_cycle_gate_deadline_on_zombie_burst_reaps_profile() {
-    // Detach the only Sub mid-Awaiting → BurstFinish::Reap (the zombie burst), then let gate_deadline
-    // expire. handle_gate_deadline emits AwaitGateDeadlineReap (not ForceRebasing) and routes through
-    // finish_burst_to_idle → reap_profile, eliding the rebase probe a dying Profile has no consumer
-    // for.
-    let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let now = Instant::now();
-    let snap = dir_snap(&[]);
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let _stable_out =
-        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
-
-    let _detach_out = e.step(Input::DetachSub(sid), seed_done + Duration::from_millis(15));
-    assert!(
-        matches!(
-            e.profiles().get(pid).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. })
-        ),
-        "detach during Awaiting flips the burst's finish directive to Reap",
-    );
-
-    let gate_t = seed_done + Duration::from_millis(10) + MAX_SETTLE * 8;
-    let mut combined = StepOutput::default();
-    while let Some(entry) = e.pop_expired(gate_t) {
-        let s = e.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            gate_t,
-        );
-        let (_, probe_ops, _, cancel_effects, diagnostics) = s.into_parts();
-        for d in diagnostics {
-            combined.diagnostics.push(d);
-        }
-        for op in probe_ops.into_values() {
-            combined.push_probe_op(op);
-        }
-        for profile in cancel_effects {
-            combined.push_cancel_effect(profile);
-        }
-    }
-    assert!(
-        combined.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::AwaitGateDeadlineReap { profile, outstanding: 1 }
-                if *profile == pid,
-        )),
-        "gate-deadline reap diagnostic emitted on zombie burst",
-    );
-    // The zombie burst still emits Cancel — the actuator must SIGTERM the orphaned children even
-    // when the Profile is dying (the engine has already let go of any consumer for the rebased
-    // baseline, but the children still hold OS resources).
-    let cancels: Vec<_> = combined.cancel_effects().iter().collect();
-    assert_eq!(cancels, vec![pid], "zombie gate-deadline emits Cancel for the dying profile");
-    assert!(e.profiles().get(pid).is_none(), "zombie burst reaped; Profile gone from registry");
-    assert!(
-        combined.probe_ops().iter().all(|op| !matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == pid,
-        )),
-        "no rebase probe emitted — the wasted round-trip on a dying Profile is elided",
-    );
-}
-
-#[test]
-fn fire_cycle_late_effect_complete_after_gate_deadline_diagnoses() {
-    // Drive to Awaiting; force gate-deadline to Rebasing; inject EffectComplete::Ok; assert
-    // EffectCompleteOutsideAwaiting.
-    let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let now = Instant::now();
-    let snap = dir_snap(&[]);
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let stable_out =
-        drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
-    let effect = &stable_out.effects()[0];
-
-    // Force gate-deadline.
-    let gate_t = seed_done + Duration::from_millis(10) + MAX_SETTLE * 8;
-    while let Some(entry) = e.pop_expired(gate_t) {
-        e.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            gate_t,
-        );
-    }
-    assert!(matches!(
-        e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing(_)),
-    ));
-
-    // Late EffectComplete::Ok arrives in Rebasing → diagnoses.
-    let late_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
-        gate_t + Duration::from_millis(1),
-    );
-    assert!(
-        late_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
-                if *s == sid && *p == pid,
-        )),
-        "late completion in Rebasing diagnoses",
-    );
-    // Phase unchanged (still Rebasing).
-    assert!(matches!(
-        e.profiles().get(pid).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing(_)),
-    ));
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-#[test]
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     // Drive to Awaiting; the anchor's terminal event is the run's: the burst awaits its run, whose
     // completion sends the rebase, and the rebase that finds nothing at the anchor loses it — the
@@ -599,7 +420,7 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Awaiting { .. }),
+            if matches!(post.phase, PostFirePhase::Awaiting(_)),
     ));
 
     let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
@@ -653,65 +474,6 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 }
 
 #[test]
-fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
-    // Run 1 hangs, and the gate gives it up: its rebase reads the tree and the burst ends. A change
-    // then fires run 2 on the same key, which the actuator holds behind run 1's dying child. When
-    // that child exits, its completion names an Effect run 2 did not emit: it counts for nothing,
-    // and run 2 waits for its own.
-    let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "w");
-    let now = Instant::now();
-    let tree = |size| sized_file_snap("big.bin", EntryKind::File, 1, size);
-    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &tree(1), now);
-
-    let run_1 = drive_to_awaiting(&mut e, pid, r, &tree(2), seed_done + Duration::from_millis(10));
-    assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
-    let gate_at = seed_done + MAX_SETTLE * 8;
-    drain_due(&mut e, gate_at);
-    let _ = rebase_post_fire_to_idle(&mut e, pid, &tree(2), gate_at);
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "run 1 given up");
-    let run_2 = drive_to_awaiting(&mut e, pid, r, &tree(3), gate_at + Duration::from_millis(10));
-    assert_eq!(run_2.effects().len(), 1, "the change fires run 2");
-    // Past the instant `drive_to_awaiting` fired at, whose reads take at most eight rounds.
-    let fired_at = gate_at + SETTLE * 40;
-    let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
-    assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
-
-    let late = e.step(
-        Input::EffectComplete(EffectCompletion::of(earlier, EffectOutcome::Ok)),
-        fired_at + Duration::from_millis(1),
-    );
-    assert!(
-        matches!(
-            e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-                if matches!(post.phase, PostFirePhase::Awaiting { .. })
-        ),
-        "run 2 still awaits its own Effect",
-    );
-    assert!(
-        late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
-            sub: sid,
-            profile: pid,
-            correlation: earlier.correlation,
-            minted_by: None,
-        }),
-        "the earlier run's completion is narrated, naming its Effect",
-    );
-
-    let _ = complete_effect_to_rebasing(&mut e, own, fired_at + Duration::from_millis(2));
-    assert!(
-        matches!(
-            e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-                if matches!(post.phase, PostFirePhase::Rebasing(_))
-        ),
-        "run 2's own completion ends it",
-    );
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-#[test]
 fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     // Run 1's anchor watch is refused while its command runs: the Profile parks, which ends the
     // burst, and the pool still owes run 1's completion. A change at the parent recovers the anchor,
@@ -758,7 +520,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
         matches!(
             e.profiles().get(pid).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-                if matches!(post.phase, PostFirePhase::Awaiting { .. })
+                if matches!(post.phase, PostFirePhase::Awaiting(_))
         ),
         "run 2 still awaits its own Effect",
     );
@@ -855,7 +617,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!(),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 2));
+    assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 2));
     let effect_a = &stable_out.effects()[0];
     let effect_b = &stable_out.effects()[1];
 
@@ -868,7 +630,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!(),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1));
+    assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1));
 
     // Second completion: Failed → outstanding=0 → LastReached. The last completion goes probe-first
     // to Rebasing directly (the Failed outcome decrements the counter uniformly, same as Ok), with
@@ -894,7 +656,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 }
 
 #[test]
-fn fire_cycle_reap_pending_during_awaiting_reaps_at_gate_close() {
+fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
     // Drive to Awaiting; detach the only Sub → reap_pending=true, phase still Awaiting. Inject
     // EffectComplete::Ok → last completion (LastReached) + BurstFinish::Reap → finish_burst_to_idle
     // → reap_profile (deferred). Profile gone from registry; ProfileReaped(DeferredFromBurst)
@@ -1006,8 +768,7 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     let _ = drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let pending_probe_before = e.pending_probe_for(pid);
 
-    // Advance well past max_settle (the BurstDeadline) but stop short of the gate_deadline (4 *
-    // max_settle).
+    // Advance past max_settle, the BurstDeadline's instant.
     let post_burst_deadline = seed_done + Duration::from_millis(10) + MAX_SETTLE * 2;
     let mut combined = StepOutput::default();
     while let Some(entry) = e.pop_expired(post_burst_deadline) {
@@ -1015,13 +776,12 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
             post_burst_deadline,
         );
-        let (_, probe_ops, _, _, _) = s.into_parts();
+        let (_, probe_ops, _, _) = s.into_parts();
         for op in probe_ops.into_values() {
             combined.push_probe_op(op);
         }
     }
-    // No probe emitted — BurstDeadline filtered out, gate_deadline not yet expired (4× max_settle
-    // vs 2×).
+    // No probe emitted: the stale BurstDeadline is filtered out, and Awaiting holds no timer.
     assert!(
         combined.probe_ops().is_empty(),
         "stale BurstDeadline in Awaiting does not emit a probe",
@@ -1031,7 +791,7 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!(),
     };
-    assert!(matches!(phase, PostFirePhase::Awaiting { .. }));
+    assert!(matches!(phase, PostFirePhase::Awaiting(_)));
     assert_eq!(e.pending_probe_for(pid), pending_probe_before, "no probe minted");
 }
 

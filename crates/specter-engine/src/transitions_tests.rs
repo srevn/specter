@@ -715,7 +715,7 @@ fn standard_burst_stable_emits_effect_and_awaits() {
         _ => panic!("expected Active(Awaiting) after firing"),
     };
     assert!(
-        matches!(&burst.phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
+        matches!(&burst.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
         "stable verdict transitions to Awaiting with one outstanding Effect; got {:?}",
         burst.phase,
     );
@@ -983,7 +983,7 @@ fn standard_burst_force_fires_on_max_settle() {
         _ => panic!("expected Active(Awaiting)"),
     };
     assert!(
-        matches!(phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1),
+        matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
         "force-fired stable verdict transitions to Awaiting; got {phase:?}",
     );
     assert_eq!(out.effects().len(), 1);
@@ -1670,7 +1670,7 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
         matches!(
             e.profiles.get(pid).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(&post.phase, PostFirePhase::Awaiting { run, .. } if run.outstanding() == 1)
+                if matches!(&post.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1)
         ),
         "single fire cycle — one outstanding Effect, no second burst",
     );
@@ -1701,10 +1701,9 @@ fn timer_expired_stale_id_emits_diagnostic() {
 
 #[test]
 fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
-    // No path leaves Idle with an outstanding EffectComplete: the burst stays Active(Awaiting) until
-    // completions arrive. A completion landing in Idle is therefore unexpected (gate-deadline
-    // force-transition or anchor-loss) — emit `EffectCompleteOutsideAwaiting` and drop without state
-    // change.
+    // The burst stays Active(Awaiting) until its completions arrive: a completion landing in Idle
+    // is one no run awaits (a refused anchor watch parked the Profile mid-run) — emit
+    // `EffectCompleteOutsideAwaiting` and drop without state change.
     let (mut e, pid, sid, _root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let out = e.step(
@@ -2589,7 +2588,7 @@ fn an_anchor_found_another_object_while_its_command_runs_is_the_runs() {
     assert!(matches!(
         e.profiles.get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), _)
-            if matches!(post.phase, PostFirePhase::Awaiting { .. })
+            if matches!(post.phase, PostFirePhase::Awaiting(_))
     ));
 }
 
@@ -3984,58 +3983,6 @@ fn unread_rebase_answer() -> ProbeOutcome {
     }
 }
 
-/// The gate gives the run up: it fails whole, its one read is sent at once, and the answer moves
-/// the baseline over none of the run's input.
-#[test]
-fn the_gate_gives_the_run_up_and_its_rebase_moves_the_baseline_over_none_of_it() {
-    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
-    let now = Instant::now();
-    let stable_out = drive_to_first_effect(&mut e, pid, root, now);
-    assert_eq!(stable_out.effects().len(), 1, "stable verdict fires one Effect");
-    let before = baseline_hash(&e, pid);
-    let gate_deadline_id = match e.profiles.get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-            PostFirePhase::Awaiting { gate_deadline, .. } => *gate_deadline,
-            other => panic!("expected Active(PostFire(Awaiting)) post-fire; got {other:?}"),
-        },
-        other => panic!("expected Active(PostFire); got {other:?}"),
-    };
-
-    let now_gate = now + MAX_SETTLE * 8;
-    let out_gate = e.step(
-        Input::TimerExpired {
-            profile: pid,
-            kind: TimerKind::AwaitGateDeadline,
-            id: gate_deadline_id,
-        },
-        now_gate,
-    );
-    let rebase_corr =
-        crate::testkit::first_probe_correlation(&out_gate).expect("the gate sends the rebase");
-    let fresh = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: fresh.clone(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        now_gate + Duration::from_millis(1),
-    );
-    assert!(
-        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "the rebase that read ends the burst",
-    );
-    assert_ne!(before, Some(fresh.dir_hash()));
-    assert_eq!(
-        baseline_hash(&e, pid),
-        before,
-        "the run the gate gave up failed whole: its rebase moves the baseline over none of it",
-    );
-}
-
 /// A rebase that read all it was sent for commits the snapshot, rebases the baseline, and finishes.
 #[test]
 fn rebase_authoritative_commits_baseline_and_finishes() {
@@ -5257,7 +5204,7 @@ mod props {
                     }) {
                         last.probe = Some(c);
                     }
-                    extend_step_output(&mut combined, s);
+                    combined.extend([s]);
                 }
                 combined
             }
@@ -5323,21 +5270,6 @@ mod props {
         }
 
         out
-    }
-
-    fn extend_step_output(dst: &mut StepOutput, src: StepOutput) {
-        let (watch_ops, probe_ops, effects, cancel_effects, diagnostics) = src.into_parts();
-        dst.watch_ops.extend(watch_ops);
-        for op in probe_ops.into_values() {
-            dst.push_probe_op(op);
-        }
-        for ef in effects {
-            dst.push_effect(ef);
-        }
-        for profile in cancel_effects {
-            dst.push_cancel_effect(profile);
-        }
-        dst.diagnostics.extend(diagnostics);
     }
 
     fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {

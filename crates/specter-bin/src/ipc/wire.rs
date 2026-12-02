@@ -408,16 +408,6 @@ pub(crate) enum WireDiagnostic {
         resource: WireId,
         event: WireFsEvent,
     },
-    AwaitGateDeadlineForceRebasing {
-        at: WireTime,
-        profile: WireId,
-        outstanding: u32,
-    },
-    AwaitGateDeadlineReap {
-        at: WireTime,
-        profile: WireId,
-        outstanding: u32,
-    },
     QuiescenceCeilingUnreadable {
         at: WireTime,
         profile: WireId,
@@ -708,20 +698,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
                     event: WireFsEvent::from(*event),
                 }
             }
-            Diagnostic::AwaitGateDeadlineForceRebasing { profile, outstanding } => {
-                Self::AwaitGateDeadlineForceRebasing {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                    outstanding: *outstanding,
-                }
-            }
-            Diagnostic::AwaitGateDeadlineReap { profile, outstanding } => {
-                Self::AwaitGateDeadlineReap {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                    outstanding: *outstanding,
-                }
-            }
             Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
                 Self::QuiescenceCeilingUnreadable {
                     at: at.clone(),
@@ -878,8 +854,6 @@ impl WireDiagnostic {
             Self::AnchorKindMismatch { .. } => "anchor_kind_mismatch",
             Self::SpliceCrossedUncovered { .. } => "splice_crossed_uncovered",
             Self::EventAbsorbedByFireTail { .. } => "event_absorbed_by_fire_tail",
-            Self::AwaitGateDeadlineForceRebasing { .. } => "await_gate_deadline_force_rebasing",
-            Self::AwaitGateDeadlineReap { .. } => "await_gate_deadline_reap",
             Self::QuiescenceCeilingUnreadable { .. } => "quiescence_ceiling_unreadable",
             Self::QuiescenceUnreadable { .. } => "quiescence_unreadable",
             Self::QuiescenceCeilingForcedDespiteChange { .. } => {
@@ -954,8 +928,6 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "anchor_kind_mismatch",
     "splice_crossed_uncovered",
     "event_absorbed_by_fire_tail",
-    "await_gate_deadline_force_rebasing",
-    "await_gate_deadline_reap",
     "quiescence_ceiling_unreadable",
     "quiescence_unreadable",
     "quiescence_ceiling_forced_despite_change",
@@ -2301,16 +2273,6 @@ mod tests {
                 profile: WireId(100),
                 resource: WireId(101),
                 event: WireFsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA),
-            },
-            WireDiagnostic::AwaitGateDeadlineForceRebasing {
-                at: at(),
-                profile: WireId(110),
-                outstanding: 1,
-            },
-            WireDiagnostic::AwaitGateDeadlineReap {
-                at: at(),
-                profile: WireId(111),
-                outstanding: 2,
             },
             WireDiagnostic::QuiescenceCeilingUnreadable {
                 at: at(),

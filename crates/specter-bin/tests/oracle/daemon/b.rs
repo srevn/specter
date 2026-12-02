@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// B6's actuator half: a command that never reports — it takes SIGTERM and lives on — is stopped at
 /// its deadline, four `max_settle` after it starts: one SIGTERM there, and SIGKILL a grace later.
-/// The gate reads its tree at the deadline too, and the watch rests while the command lives.
+/// The watch awaits it while it lives, and rests once it is dead.
 #[test]
 fn b06_the_command_never_reports() {
     let d = Sandbox::new()
@@ -26,10 +26,17 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
     d.settles();
     d.make(&Op::write("w/trig", 1));
     let _ = d.until("w", |shown| shown.state == "awaiting");
-    let _ = d.until("w", Shown::rests);
+    let term = d.kept("w", "term");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !term.exists() {
+        assert!(Instant::now() < deadline, "the command is stopped at its deadline");
+        thread::sleep(POLL);
+    }
+    // Between its stop and its kill, the command lives, and the watch awaits it.
     let pid = fs::read_to_string(d.kept("w", "pid")).expect("the command's pid");
     let pid = Pid::from_raw(pid.trim().parse().expect("a pid"));
-    assert_eq!(kill(pid, None), Ok(()), "the command lives on past the watch's rest");
+    assert_eq!(kill(pid, None), Ok(()), "the command lives on past its stop");
+    assert_eq!(d.show("w").map(|shown| shown.state).as_deref(), Some("awaiting"));
 
     // A process its stop killed still answers `kill` until it is reaped. The wait ends long before
     // the command's own twenty seconds, so a stop that missed fails the row instead of ending.
@@ -38,7 +45,7 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         assert!(Instant::now() < deadline, "the command dies of its SIGKILL");
         thread::sleep(POLL);
     }
-    let term = d.kept("w", "term");
+    let _ = d.until("w", Shown::rests);
     assert_eq!(fs::read_to_string(&term).ok().as_deref(), Some("term\n"), "one SIGTERM");
     stamped_after(
         &d.runs_file("w"),

@@ -577,15 +577,11 @@ impl Engine {
     /// Dispatch a [`specter_core::Input::TimerExpired`].
     ///
     /// `kind` tells us which transition this timer drives — a resting pre-fire burst's next read,
-    /// burst-deadline expiry, or gate-deadline expiry (actuator-hang recovery). The `id` epoch
-    /// survives the validation re-check that [`is_timer_referenced`] performs against the live burst
-    /// slot for that `kind`; `pop_expired` already ran the same check before `step` was called, so
-    /// the production path runs it twice (cheap), and any direct `step(Input::TimerExpired)` from a
-    /// test or fuzzer falls through the same gate.
-    ///
-    /// `now` flows through to the handlers that schedule a read: [`Engine::on_settle_expired`] and
-    /// [`Engine::handle_burst_deadline`]. [`Engine::handle_gate_deadline`] sends the rebase, which
-    /// reckons from nothing.
+    /// or burst-deadline expiry. The `id` epoch survives the validation re-check that
+    /// [`is_timer_referenced`] performs against the live burst slot for that `kind`; `pop_expired`
+    /// already ran the same check before `step` was called, so the production path runs it twice
+    /// (cheap), and any direct `step(Input::TimerExpired)` from a test or fuzzer falls through the
+    /// same gate.
     pub(crate) fn on_timer_expired(
         &mut self, profile: ProfileId, kind: TimerKind, id: TimerId, now: Instant,
         out: &mut StepOutput,
@@ -597,7 +593,6 @@ impl Engine {
         match kind {
             TimerKind::Settle => self.on_settle_expired(profile, now, out),
             TimerKind::BurstDeadline => self.handle_burst_deadline(profile, now, out),
-            TimerKind::AwaitGateDeadline => self.handle_gate_deadline(profile, out),
         }
     }
 
@@ -664,7 +659,7 @@ impl Engine {
         // capturing keeps pass 2 a single `&mut` borrow.
         let route = match self.profiles.get(profile_id).map(specter_core::Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), finish)) => match &post.phase {
-                PostFirePhase::Awaiting { .. } => CompletionRoute::CountDown(*finish),
+                PostFirePhase::Awaiting(_) => CompletionRoute::CountDown(*finish),
                 // The run ended at the `Awaiting → Rebasing` edge; a completion arriving while its
                 // rebase reads is one no run awaits.
                 PostFirePhase::Rebasing(_) => CompletionRoute::Diagnose,
@@ -1059,7 +1054,7 @@ impl Engine {
     pub(crate) fn depart_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> Driven {
         match self.profiles.get(profile_id).map(Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
-                if matches!(post.phase, PostFirePhase::Awaiting { .. }) =>
+                if matches!(post.phase, PostFirePhase::Awaiting(_)) =>
             {
                 Driven::Folded
             }
@@ -1468,63 +1463,6 @@ impl Engine {
             .unwrap_or(false);
         if needs_verify {
             self.transition_to_verifying(profile_id, Reach::Close, now, out);
-        }
-    }
-
-    /// `gate_deadline` row — actuator-hang recovery. Force-transitions the burst from `Awaiting` to
-    /// `Rebasing`: the actuator has already hung for 4× max_settle, so the bounded wait is spent.
-    /// The run is failed whole ([`Engine::fail_run`]): no completion says what its outstanding
-    /// Effects did, so the rebase moves the baseline over none of its input. Its one read is sent
-    /// at once ([`Engine::transition_to_rebasing`]), as pre-fire's `handle_burst_deadline` reads at
-    /// once, and its answer is taken as any rebase's is.
-    ///
-    /// Late `EffectComplete` arrivals (after this transition) land in
-    /// [`Diagnostic::EffectCompleteOutsideAwaiting`].
-    ///
-    /// **Zombie burst short-circuit.** A burst carrying [`BurstFinish::Reap`] has no consumer for
-    /// the rebased baseline — its Profile is dying. Skip the rebase probe entirely and route straight
-    /// through `finish_burst_to_idle`, which runs the Draining-sweep reconfirm and then dispatches
-    /// `reap_profile`. The diagnostic still fires so operators see the actuator-hang signal; only
-    /// the wasted rebase round-trip is elided.
-    ///
-    /// Defensive: if the phase has already advanced (e.g., a race with `finalize_anchor_lost`), the
-    /// helper no-ops. The `is_timer_referenced` gate already filters most non-Awaiting fires; this
-    /// guard handles the residual same-step ordering window.
-    fn handle_gate_deadline(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get(profile_id) else {
-            return;
-        };
-        let ProfileState::Active(ActiveBurst::PostFire(post), finish) = p.state() else {
-            return;
-        };
-        let PostFirePhase::Awaiting { run, .. } = &post.phase else {
-            return;
-        };
-        let outstanding = run.outstanding();
-        let zombie = matches!(finish, BurstFinish::Reap { .. });
-
-        // Engine→actuator effect-cancel emission — the single abandonment site, structural dual of
-        // `cancel_owner_probe` for probes. Emitted *before* the phase change so the actuator sees
-        // the cancel ahead of the rebase's response: its end may restart a burst from what the burst
-        // leaves ([`Engine::restart_or_finish`]), which re-submits effects for the same profile in
-        // a later step. The actuator's `handle_cancel` SIGTERMs in-flight children for this profile
-        // and drops queued work; the wait threads still drive natural reap, and the engine routes
-        // the late `EffectComplete` to `EffectCompleteOutsideAwaiting` (zombie case routes to
-        // `EffectCompleteForUnknownSub`). Same emission shape for both zombie and force-rebasing —
-        // the OS resources held by hung children must be released regardless of whether the Profile
-        // has a consumer for the rebased baseline.
-        out.push_cancel_effect(profile_id);
-
-        out.diagnostics.push(if zombie {
-            Diagnostic::AwaitGateDeadlineReap { profile: profile_id, outstanding }
-        } else {
-            Diagnostic::AwaitGateDeadlineForceRebasing { profile: profile_id, outstanding }
-        });
-        if zombie {
-            self.finish_burst_to_idle(profile_id, out);
-        } else {
-            self.fail_run(profile_id);
-            self.transition_to_rebasing(profile_id, out);
         }
     }
 }

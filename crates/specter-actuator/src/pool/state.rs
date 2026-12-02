@@ -39,7 +39,7 @@ use crate::tmp::DiffTmpFile;
 use crossbeam::channel::Sender;
 use specter_core::program::{BranchTarget, ProgramOp};
 use specter_core::{
-    CorrelationId, DedupKey, Effect, EffectCompletion, EffectOutcome, ProfileId, SubId, Termination,
+    CorrelationId, DedupKey, Effect, EffectCompletion, EffectOutcome, SubId, Termination,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
@@ -213,46 +213,6 @@ impl<'a> ActuatorState<'a> {
             None => tracing::error!(?sub, ?outcome, "a reap names no running plan; dropped"),
         }
         self.pump();
-    }
-
-    /// Engine-driven per-profile abandon of in-flight effects.
-    ///
-    /// Sole caller: the controller's `effects_rx` arm on [`specter_core::EffectOp::Cancel`], fed by
-    /// the engine's `handle_gate_deadline` emission. The engine is the authority on what's worth
-    /// running; this handler is the obeyer.
-    ///
-    /// **Per slot of `profile`'s Subs** (a slot's Effects are its Sub's, so one Profile's):
-    ///
-    /// - A running step's stages are told to stop and left in place, for its reap to end its plan
-    ///   through [`Self::finish`]; the Effects waiting behind it, work the engine has given up on
-    ///   and would not track, go unanswered. A stage that has ended is sent nothing, so a race with
-    ///   a natural reap is benign.
-    /// - A slot that runs nothing goes, its Effects with it, and its Sub leaves the queue.
-    ///
-    /// The running step's completion reaches an engine past its gate deadline, which routes it to
-    /// `EffectCompleteOutsideAwaiting`. Nothing waits on what the cancel frees — a slot that runs
-    /// nothing holds no permit — so no pump follows.
-    pub(super) fn handle_cancel(&mut self, profile: ProfileId) {
-        self.slots.retain(|sub, slot| match &slot.running {
-            Some(Running { stages, plan }) => {
-                if plan.effect.profile == profile {
-                    for stage in stages.iter() {
-                        if let Err(e) = stage.stop() {
-                            // Best-effort: the step's natural reap still ends the plan.
-                            tracing::debug!(?sub, pid = stage.pid(), ?e, "cancel SIGTERM failed");
-                        }
-                    }
-                    slot.pending.clear();
-                }
-                true
-            }
-            None => slot.pending.front().is_some_and(|effect| effect.profile != profile),
-        });
-        self.ready_queue.retain(|sub| self.slots.contains_key(sub));
-        tracing::debug!(
-            ?profile,
-            "handle_cancel: running steps told to stop, waiting Effects dropped"
-        );
     }
 
     /// Shutdown-phase reap handler. Ends the plan on the reaped step's outcome — no advance, no
@@ -908,34 +868,5 @@ mod tests {
 
         let step = rig.pid(0);
         assert_eq!(rig.spawner.signals(), [SignalRecord::Term(step), SignalRecord::Kill(step)]);
-    }
-
-    // ---------- handle_cancel (engine-driven per-profile abandon) ----------
-
-    /// The engine's gate-deadline cancel of a Profile tells each of its Subs' running steps to stop
-    /// and drops the Effects waiting behind it unanswered, and a Sub of it waiting its turn leaves
-    /// the queue with its slot; a running step's slot stays, for its reap to end its plan. Another
-    /// Profile's plan is untouched.
-    #[test]
-    fn handle_cancel_sigterms_matching_profile_cleans_queue_preserves_running_plans() {
-        let rig = Rig::new(2);
-        let (mut state, _reaped) = rig.state();
-        let (p, p_queued) = (perfile_key(100, 100, 1), perfile_key(101, 100, 2));
-        let q = perfile_key(200, 200, 3);
-        state.handle_submit(effect(p, 1, 1));
-        state.handle_submit(effect(perfile_key(100, 100, 4), 2, 1)); // waits behind p, in its slot
-        state.handle_submit(effect(q, 3, 1));
-        state.handle_submit(effect(p_queued, 4, 1)); // P's other Sub: no permit is left
-
-        state.handle_cancel(p.profile());
-
-        assert_eq!(rig.spawner.signals(), [SignalRecord::Term(rig.pid(0))], "P's step alone");
-        let slot = &state.slots[&p.sub()];
-        assert!(slot.running.is_some(), "its reap ends P's plan");
-        assert!(slot.pending.is_empty(), "the Effect behind it goes");
-        assert!(!state.slots.contains_key(&p_queued.sub()), "P's queued Sub goes with its slot");
-        assert!(state.ready_queue.is_empty());
-        assert!(rig.completions.try_recv().is_err(), "and no Effect dropped is answered");
-        assert!(state.slots[&q.sub()].running.is_some(), "Q's plan runs on");
     }
 }

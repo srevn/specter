@@ -1403,7 +1403,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(specter_core::ActiveBurst::PostFire(post), _)
-            if matches!(post.phase, specter_core::PostFirePhase::Awaiting { .. }),
+            if matches!(post.phase, specter_core::PostFirePhase::Awaiting(_)),
     ));
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the WholeSubtree rebase

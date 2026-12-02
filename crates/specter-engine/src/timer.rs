@@ -46,13 +46,13 @@ impl PartialOrd for TimerEntry {
 /// cheaper for the typical "schedule, fire, occasionally cancel" workload.
 ///
 /// Sizing: live count is at most two per Active Profile — `Batching` holds `Settle` +
-/// `BurstDeadline`; `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` holds
-/// `AwaitGateDeadline` alone; `Rebasing` holds none. Stale entries are bounded by reads, not events:
-/// a note in `Batching` moves the burst's window and inserts nothing, but for the one that makes a
-/// look due before the close, which re-arms the rest once a read, and a popped `Settle` re-arms only
-/// where the window's close moved later. What goes stale is a timer a phase change overtakes: that
-/// re-armed rest, the resting `Settle` a closing read sent at once leaves (the deadline's, a cold
-/// Seed's), `BurstDeadline` at `Awaiting` entry, and `AwaitGateDeadline` at `Rebasing` entry.
+/// `BurstDeadline`; `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` and `Rebasing`
+/// hold none. Stale entries are bounded by reads, not events: a note in `Batching` moves the burst's
+/// window and inserts nothing, but for the one that makes a look due before the close, which re-arms
+/// the rest once a read, and a popped `Settle` re-arms only where the window's close moved later.
+/// What goes stale is a timer a phase change overtakes: that re-armed rest, the resting `Settle` a
+/// closing read sent at once leaves (the deadline's, a cold Seed's), and `BurstDeadline` at
+/// `Awaiting` entry.
 ///
 /// **Visibility.** `pub(crate)` — the heap itself is engine-internal; the bin layer only ever holds
 /// the [`TimerEntry`] returned by [`crate::Engine::pop_expired`]. Demoting the type keeps the engine

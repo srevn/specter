@@ -431,9 +431,9 @@ pub enum Reach {
 /// The rebase is one read of the whole subtree at the anchor: its answer is a cut, not a proof, and
 /// it is not read again. What the pre-fire burst left unproven crosses the boundary as the
 /// [`Residual`] — no window: a read taken before the command ran proves nothing of the tree after
-/// it. The stale pre-fire deadline timer lazy-drops via [`PostFireBurst::timer_token`]'s `Settle |
-/// BurstDeadline` arm. No probe target on the post-fire side: `Rebasing` always targets the Profile's
-/// anchor (the variant carries the `ProbeSlot` only).
+/// it. The stale pre-fire deadline timer lazy-drops: a post-fire burst holds no timer
+/// ([`ActiveBurst::timer_token`]). No probe target on the post-fire side: `Rebasing` always targets
+/// the Profile's anchor (the variant carries the `ProbeSlot` only).
 ///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
@@ -441,8 +441,8 @@ pub enum Reach {
 pub struct PostFireBurst {
     pub phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
-    /// Effect, or the whole subtree where a subtree Effect failed or the gate gave the run up. The
-    /// baseline moves over none of it ([`crate::Profile::rebase_baseline`]).
+    /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
+    /// it ([`crate::Profile::rebase_baseline`]).
     pub failed: Owed,
     /// What the burst it restarts is born from: what the pre-fire burst left unproven, and what is
     /// said past the fire that the command cannot have written — what the fire's own binds found
@@ -452,13 +452,11 @@ pub struct PostFireBurst {
     pub residual: Residual,
 }
 
-/// Post-fire phase discriminator.
+/// Post-fire phase discriminator: each phase holds the one thing it waits on, the run or the read.
 ///
-/// `Awaiting { run, gate_deadline }`: the fire's Effects are out, and each completion its [`Run`]
-/// holds counts down; the last advances to `Rebasing` (or, when the burst carries
-/// [`crate::BurstFinish::Reap`], finishes the burst). `gate_deadline` is the recovery timer for an
-/// actuator that never reports completion: its expiry gives the run up and forces the burst into
-/// `Rebasing`, or a zombie burst straight into [`crate::ProfileState::Idle`] via reap.
+/// `Awaiting`: the fire's Effects are out, and each completion its [`Run`] holds counts down; the
+/// last advances to `Rebasing` (or, when the burst carries [`crate::BurstFinish::Reap`], finishes
+/// the burst). No timer bounds the wait: each command is bounded by its own deadline, where it runs.
 ///
 /// `Rebasing` carries a [`ProbeSlot`]: the rebase's liveness *and* identity live on the phase, so a
 /// rebase in flight without its correlation is unconstructable. An answer that read all it was sent
@@ -466,10 +464,7 @@ pub struct PostFireBurst {
 /// one that could not commits nothing and parks the whole subtree. Either ends the burst.
 #[derive(Debug)]
 pub enum PostFirePhase {
-    Awaiting {
-        run: Run,
-        gate_deadline: TimerId,
-    },
+    Awaiting(Run),
     /// The rebase at the anchor. The [`ProbeSlot`] holds the correlation its response must echo while
     /// it is in flight; the single disarm at response dispatch is the consume-once guarantee. The
     /// variant requires the slot, so a rebase phase without a correlation is unrepresentable:
@@ -930,8 +925,6 @@ impl PreFireBurst {
     ///   `Verifying`/`Draining` and the arm returns `None`.
     /// - [`TimerKind::BurstDeadline`] — held by [`Deadline::Armed`]; `None` once
     ///   [`Deadline::Reached`].
-    /// - [`TimerKind::AwaitGateDeadline`] — type-impossible here (the field lives on
-    ///   [`PostFireBurst`] only); the arm returns `None` to encode the structural absence.
     ///
     /// Consumed via the [`ActiveBurst`] / [`crate::ProfileState`] delegation chain by the engine's
     /// stale-timer filter; each layer only enumerates the kinds its data shape can actually carry,
@@ -947,7 +940,6 @@ impl PreFireBurst {
                 Deadline::Armed(timer) => Some(timer),
                 Deadline::Reached => None,
             },
-            TimerKind::AwaitGateDeadline => None,
         }
     }
 
@@ -1063,7 +1055,7 @@ impl PreFireBurst {
     /// What the burst leaves crosses as the residual, with no window: a window measures quiet since
     /// a read, and the run stands between this burst's reads and the next. The rest is dropped, by
     /// being left out of the [`PostFireBurst::new`] construction:
-    /// - `deadline` — an armed timer lazy-drops by [`PostFireBurst::timer_token`]'s `None` arm once
+    /// - `deadline` — an armed timer lazy-drops by [`ActiveBurst::timer_token`]'s post-fire arm once
     ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
     /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase. Rebasing always targets the anchor.
@@ -1076,7 +1068,7 @@ impl PreFireBurst {
     ///
     /// Sole production caller: `transition_to_awaiting` in `burst.rs`.
     #[must_use]
-    pub fn into_post_fire(mut self, run: Run, gate_deadline: TimerId) -> PostFireBurst {
+    pub fn into_post_fire(mut self, run: Run) -> PostFireBurst {
         debug_assert!(
             !self.fold_latched.is_latched(),
             "into_post_fire: fold-latched burst must not fire — a latched \
@@ -1084,7 +1076,7 @@ impl PreFireBurst {
              boundary",
         );
         PostFireBurst::new(
-            PostFirePhase::Awaiting { run, gate_deadline },
+            PostFirePhase::Awaiting(run),
             Residual { opened: None, ..self.take_residual() },
         )
     }
@@ -1104,26 +1096,6 @@ fn rest(
 }
 
 impl PostFireBurst {
-    /// The `TimerId` armed on this burst for `kind`, or `None` if the post-fire shape doesn't carry
-    /// a slot for `kind`.
-    ///
-    /// Post-fire owns:
-    /// - [`TimerKind::AwaitGateDeadline`] — lives on [`PostFirePhase::Awaiting`]'s `gate_deadline`
-    ///   field; `None` once the burst leaves `Awaiting` (the field doesn't exist on `Rebasing`).
-    /// - [`TimerKind::Settle`] / [`TimerKind::BurstDeadline`] — type-impossible here (the fields
-    ///   were dropped at [`PreFireBurst::into_post_fire`]); the arm returns `None` to encode the
-    ///   structural absence.
-    #[must_use]
-    pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
-        match kind {
-            TimerKind::AwaitGateDeadline => match &self.phase {
-                PostFirePhase::Awaiting { gate_deadline, .. } => Some(*gate_deadline),
-                PostFirePhase::Rebasing(_) => None,
-            },
-            TimerKind::Settle | TimerKind::BurstDeadline => None,
-        }
-    }
-
     /// Construct a post-fire burst — the single construction seam.
     ///
     /// Born fresh, always: its run has failed nothing, so `failed` takes no parameter — the no-bypass
@@ -1143,7 +1115,7 @@ impl PostFireBurst {
     #[must_use]
     pub(crate) fn kept(&self) -> Cow<'_, Owed> {
         match &self.phase {
-            PostFirePhase::Awaiting { .. } => Cow::Borrowed(&self.failed),
+            PostFirePhase::Awaiting(_) => Cow::Borrowed(&self.failed),
             PostFirePhase::Rebasing(_) => {
                 let Residual { named, owed, .. } = &self.residual;
                 let mut kept = self.failed.clone();
@@ -1171,7 +1143,7 @@ impl PostFireBurst {
         &mut self, correlation: CorrelationId, failed: Owed,
     ) -> AwaitVerdict {
         let verdict = match &mut self.phase {
-            PostFirePhase::Awaiting { run, .. } => run.note(correlation),
+            PostFirePhase::Awaiting(run) => run.note(correlation),
             PostFirePhase::Rebasing(_) => AwaitVerdict::Unawaited,
         };
         if verdict != AwaitVerdict::Unawaited {
@@ -1215,14 +1187,13 @@ impl Residual {
 }
 
 impl ActiveBurst {
-    /// Delegate to the lifecycle-side projection. [`Self::PreFire`] and [`Self::PostFire`] carry
-    /// disjoint timer fields by construction; this dispatcher routes to whichever side the burst is
-    /// currently on without re-enumerating the type-impossible cross-pairs.
+    /// Delegate to the pre-fire burst, which holds every timer a burst arms: [`Self::PostFire`] holds
+    /// none, its run bounded by each command's own deadline and its read by its walk.
     #[must_use]
     pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
             Self::PreFire(pre) => pre.timer_token(kind),
-            Self::PostFire(post) => post.timer_token(kind),
+            Self::PostFire(_) => None,
         }
     }
 
@@ -1291,17 +1262,15 @@ impl ActiveBurst {
     }
 }
 
-/// Discriminator for a scheduled timer's role within a Burst's lifecycle.
+/// Discriminator for a scheduled timer's role within a pre-fire burst's lifecycle.
 ///
 /// `Settle` — the timer a pre-fire burst rests on in [`PreFirePhase::Batching`], armed at its next
 /// read, a look or its closing read ([`PreFireBurst::rest`]). Expiry reads, or re-arms where the
 /// read moved later. `BurstDeadline` — the burst's bound, armed at its birth and held by
 /// [`Deadline::Armed`]. Expiry reaches the deadline and dispatches by current phase. Once the burst
 /// crosses [`PreFireBurst::into_post_fire`] no field holds it, and a stale fire is filtered out by
-/// the [`PostFireBurst::timer_token`] projection (the engine's stale-drain consumes the projection
-/// through [`crate::ProfileState::timer_token`]). `AwaitGateDeadline` — the post-fire side's one
-/// timer, armed at [`PostFirePhase::Awaiting`]'s entry. Expiry means the actuator has not reported
-/// the run, likely a hung child: the engine gives the run up and sends its rebase.
+/// the [`ActiveBurst::timer_token`] projection (the engine's stale-drain consumes the projection
+/// through [`crate::ProfileState::timer_token`]).
 ///
 /// Carried alongside [`TimerId`] on the engine's heap entry and on
 /// [`crate::input::Input::TimerExpired`] so dispatch routes directly on the kind without re-deriving
@@ -1312,7 +1281,6 @@ pub enum TimerKind {
     #[default]
     Settle,
     BurstDeadline,
-    AwaitGateDeadline,
 }
 
 #[cfg(test)]
@@ -1463,44 +1431,6 @@ mod tests {
         }
     }
 
-    /// AwaitGateDeadline is type-impossible on pre-fire — returns None.
-    #[test]
-    fn timer_token_await_gate_is_none_on_prefire() {
-        let pre = batching_burst(tid(1), tid(2));
-        assert!(pre.timer_token(TimerKind::AwaitGateDeadline).is_none());
-    }
-
-    /// AwaitGateDeadline on Awaiting returns the carried token.
-    #[test]
-    fn timer_token_await_gate_on_awaiting_returns_gate_deadline() {
-        let post = PostFireBurst::new(
-            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(55) },
-            Residual::default(),
-        );
-        assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(55)));
-    }
-
-    /// AwaitGateDeadline on Rebasing returns None — the field doesn't exist on that variant.
-    #[test]
-    fn timer_token_await_gate_is_none_on_rebasing() {
-        let post =
-            PostFireBurst::new(PostFirePhase::Rebasing(ProbeSlot::empty()), Residual::default());
-        assert!(post.timer_token(TimerKind::AwaitGateDeadline).is_none());
-    }
-
-    /// Settle / BurstDeadline are type-impossible on post-fire — None for both phases.
-    #[test]
-    fn timer_token_settle_and_burst_deadline_are_none_on_postfire() {
-        for phase in [
-            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(99) },
-            PostFirePhase::Rebasing(ProbeSlot::empty()),
-        ] {
-            let post = PostFireBurst::new(phase, Residual::default());
-            assert!(post.timer_token(TimerKind::Settle).is_none());
-            assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
-        }
-    }
-
     /// [`quiescence_verdict`]'s five rows: a walk that could not read retries while the deadline is
     /// armed and abandons, naming the first directory in path order, once it is reached — whatever
     /// the window; a fully read answer concludes where it met the window closed, deadline or not,
@@ -1533,28 +1463,20 @@ mod tests {
         );
     }
 
-    /// ActiveBurst delegates to the held inner type.
+    /// A pre-fire burst answers for the timers it holds, and a post-fire one holds none.
     #[test]
     fn active_burst_timer_token_dispatches_by_lifecycle() {
         let pre = ActiveBurst::PreFire(Box::new(batching_burst(tid(3), tid(4))));
         assert_eq!(pre.timer_token(TimerKind::Settle), Some(tid(3)));
         assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(tid(4)));
-        assert!(pre.timer_token(TimerKind::AwaitGateDeadline).is_none());
 
-        let post = ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-            PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(9) },
-            Residual::default(),
-        )));
-        assert_eq!(post.timer_token(TimerKind::AwaitGateDeadline), Some(tid(9)));
+        let post = ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 1))));
         assert!(post.timer_token(TimerKind::Settle).is_none());
         assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
     }
 
     fn awaiting_post(run: Run) -> PostFireBurst {
-        PostFireBurst::new(
-            PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            Residual::default(),
-        )
+        PostFireBurst::new(PostFirePhase::Awaiting(run), Residual::default())
     }
 
     /// A run counts its own Effects' completions down to its last. Any other — minted before its
@@ -1766,7 +1688,7 @@ mod tests {
         pre.named = files_said(&["c1"]);
         pre.owed = Owed::Paths(path_set(&["/w/c0"]));
         pre.opened = Some(Opened { at: Instant::now(), by: Unsettled::Event });
-        let post = pre.into_post_fire(run(1, 1), tid(3));
+        let post = pre.into_post_fire(run(1, 1));
         assert_eq!(held(&post.residual.named.files), [Path::new("/w/c1")]);
         assert!(
             matches!(&post.residual.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c0")])
@@ -1806,7 +1728,7 @@ mod tests {
     fn into_post_fire_panics_on_latched_burst_in_debug() {
         let mut pre = batching_burst(tid(7), tid(99));
         pre.latch_fold();
-        let _ = pre.into_post_fire(run(1, 1), tid(55));
+        let _ = pre.into_post_fire(run(1, 1));
     }
 
     /// A restart threads the `absorb` window's birth consult: a window still live folds the burst

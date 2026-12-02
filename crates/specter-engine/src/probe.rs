@@ -272,7 +272,7 @@ impl Engine {
                 PostFirePhase::Rebasing(_) => {
                     Some(ProfileProbeRoute::Rebasing { target: p.resource() })
                 }
-                PostFirePhase::Awaiting { .. } => None,
+                PostFirePhase::Awaiting(_) => None,
             },
             // No slot, structurally — the read-back above already returned `None` for both.
             ProfileState::Idle | ProfileState::Parked => None,
@@ -469,7 +469,7 @@ impl Engine {
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
                 PostFirePhase::Rebasing(_) => Carrier::Rebase,
-                PostFirePhase::Awaiting { .. } => return None,
+                PostFirePhase::Awaiting(_) => return None,
             },
             ProfileState::Idle | ProfileState::Parked => return None,
         };

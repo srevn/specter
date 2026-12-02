@@ -83,8 +83,6 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
         | WireDiagnostic::AnchorKindMismatch { at, .. }
         | WireDiagnostic::SpliceCrossedUncovered { at, .. }
         | WireDiagnostic::EventAbsorbedByFireTail { at, .. }
-        | WireDiagnostic::AwaitGateDeadlineForceRebasing { at, .. }
-        | WireDiagnostic::AwaitGateDeadlineReap { at, .. }
         | WireDiagnostic::QuiescenceCeilingUnreadable { at, .. }
         | WireDiagnostic::QuiescenceUnreadable { at, .. }
         | WireDiagnostic::QuiescenceCeilingForcedDespiteChange { at, .. }
@@ -119,8 +117,8 @@ const fn at_field(d: &WireDiagnostic) -> &WireTime {
 ///   malformed attach request, an anchor-kind mismatch, a walker-contract breach, a watcher's own
 ///   invariant broken).
 /// - `warn!` → [`Severity::Warn`] — a degraded-but-recovered edge: a failed / vanished probe (the
-///   errno self-recovers), a purged claim, a forced ceiling, an overflow reseed, a gate deadline, a
-///   routing breach the helper bailed on.
+///   errno self-recovers), a purged claim, a forced ceiling, an overflow reseed, a routing breach
+///   the helper bailed on.
 /// - `info!` / `debug!` / `trace!` → [`Severity::Info`] — routine lifecycle, benign races, and class
 ///   / consumer drops.
 ///
@@ -167,8 +165,6 @@ const fn severity(d: &WireDiagnostic) -> Severity {
         | W::ProfileClaimPurged { .. }
         | W::AttachResourceStale { .. }
         | W::SpliceCrossedUncovered { .. }
-        | W::AwaitGateDeadlineForceRebasing { .. }
-        | W::AwaitGateDeadlineReap { .. }
         | W::QuiescenceCeilingUnreadable { .. }
         | W::QuiescenceUnreadable { .. }
         | W::QuiescenceCeilingForcedDespiteChange { .. }
@@ -353,11 +349,6 @@ fn write_fields(out: &mut String, d: &WireDiagnostic, sty: Styler) {
             field(out, sty, "profile", profile.0);
             field(out, sty, "resource", resource.0);
             field(out, sty, "event", event);
-        }
-        WireDiagnostic::AwaitGateDeadlineForceRebasing { profile, outstanding, .. }
-        | WireDiagnostic::AwaitGateDeadlineReap { profile, outstanding, .. } => {
-            field(out, sty, "profile", profile.0);
-            field(out, sty, "outstanding", outstanding);
         }
         WireDiagnostic::QuiescenceCeilingUnreadable { profile, first_unread, .. } => {
             field(out, sty, "profile", profile.0);
@@ -725,9 +716,6 @@ mod tests {
                 "diag": tag, "at": at, "profile": id, "resource": id,
                 "event": "content_changed",
             }),
-            "await_gate_deadline_force_rebasing" | "await_gate_deadline_reap" => {
-                json!({"diag": tag, "at": at, "profile": id, "outstanding": 1})
-            }
             "quiescence_ceiling_unreadable" => json!({
                 "diag": tag, "at": at, "profile": id,
                 "first_unread": "/x",

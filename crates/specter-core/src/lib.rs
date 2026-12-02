@@ -41,10 +41,10 @@ pub use fs_id::FsIdentity;
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use input::{Departure, FsEvent, Input, OverflowScope};
 pub use op::{
-    EffectOp, NonEmptyPathSet, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
+    NonEmptyPathSet, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
     ProofAuthority, ProofObligation, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
 };
-pub use output::{CancelEffects, ProbeOps, SortedEffects, StepOutput, StepOutputParts};
+pub use output::{ProbeOps, SortedEffects, StepOutput, StepOutputParts};
 pub use pattern::{PatternError, PatternSpec};
 pub use probe::ProbeSlot;
 pub use profile::{

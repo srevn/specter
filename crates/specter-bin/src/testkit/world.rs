@@ -12,15 +12,17 @@
 //! of the step that asked. A forward is observed whole: a rest it passes through is no arrival, since
 //! nothing outside the forward could see it. A command is not spawned. Each Effect is a command,
 //! and a Sub's commands run one at a time in the order the step emitted them, as the actuator runs
-//! a Sub's plans: a run fired while the Sub's last command is in flight waits for it. Permits are
-//! not modelled: Subs run beside each other, as the actuator's do while it has a permit free. A
-//! command's completion is stepped when the scenario says it ends, and a gate's cancel reaches
-//! nothing. An overflow is the scenario's ([`Scenario::overflow`]), and the notes it loses have
-//! passed through the watcher first: what the watcher takes from a note for itself, an inotify
-//! descriptor's release, is never lost with it. The reactor's wake is not modelled: a note is stepped
-//! in the instant it was raised. A walk emitted at t is read by the walker at t + 1 and answered at
-//! t + 2; one cancelled or displaced before its read is never read, and one read before its cancel
-//! is answered, for the engine's gate to drop.
+//! a Sub's plans. Permits are not modelled: Subs run beside each other, as the actuator's do while
+//! it has a permit free. A command's completion is stepped when the scenario says it ends, or, where
+//! it would run past the deadline its watch's program sets, as it dies of its stop there
+//! ([`Command`]). A Sub fires only once its last command has ended: a refused anchor watch, parking
+//! its Profile mid-run, is the one way past that, and no row makes one, so a fire that meets its
+//! Sub's command still running panics. An overflow is the scenario's ([`Scenario::overflow`]), and
+//! the notes it loses have passed through the watcher first: what the watcher takes from a note for
+//! itself, an inotify descriptor's release, is never lost with it. The reactor's wake is not
+//! modelled: a note is stepped in the instant it was raised. A walk emitted at t is read by the
+//! walker at t + 1 and answered at t + 2; one cancelled or displaced before its read is never read,
+//! and one read before its cancel is answered, for the engine's response gate to drop.
 //!
 //! # The clock
 //!
@@ -51,15 +53,15 @@ pub use scenario::{At, Command, Op, Scenario, Watch};
 use crate::driver::forward::answer_watch_ops;
 use answer::{Did, End, Event, Side};
 use compact_str::CompactString;
-use scenario::{Change, Placed, Target};
+use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectScope, EffectTarget, Input, OverflowScope, PatternSpec, Placeholder, ProbeCorrelation,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId,
-    ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
+    EffectOutcome, EffectScope, EffectTarget, Input, OverflowScope, PatternSpec, Placeholder,
+    ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile,
+    ProfileId, ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
     SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams, SubRegistryDiff,
-    TreeSnapshot, WatchFailure,
+    Termination, TreeSnapshot, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_sensor::{
@@ -174,13 +176,14 @@ struct Read {
     response: ProbeResponse,
 }
 
-/// The command of `effect`, the `k`-th run's of the Sub shown as `sub`, ending at `at`.
+/// The command of `effect`, the `k`-th run's of the Sub shown as `sub`, ending at `at` with
+/// `outcome`.
 struct Completion {
     at: u64,
     sub: CompactString,
     k: u32,
     effect: Effect,
-    command: Command,
+    outcome: EffectOutcome,
 }
 
 /// The instants a change can be placed after: each run's fire and exit, and the first read of each
@@ -437,17 +440,20 @@ impl World {
         self.step(&what, Input::ProbeResponse(response));
     }
 
-    fn complete(&mut self, Completion { sub, k, effect, command, .. }: Completion) {
+    fn complete(&mut self, Completion { sub, k, effect, outcome, .. }: Completion) {
         // A run exits with its last command.
         if !self.completions.iter().any(|completion| completion.sub == sub && completion.k == k) {
             self.marks.exits.insert((sub.clone(), k), self.clock.now);
         }
-        let outcome = command.exits.outcome(&effect);
         let file = match &effect.target {
             EffectTarget::PerFile { segment, .. } => format!(" for {segment}"),
             EffectTarget::Subtree { .. } => String::new(),
         };
-        let what = format!("{sub} #{k} exits {}{file}", variant(&outcome));
+        let stopped = match &outcome {
+            EffectOutcome::Failed(Termination::Stopped) => ", stopped",
+            EffectOutcome::Ok | EffectOutcome::Failed(_) => "",
+        };
+        let what = format!("{sub} #{k} exits {}{file}{stopped}", variant(&outcome));
         self.step(&what, Input::EffectComplete(EffectCompletion::of(&effect, outcome)));
     }
 
@@ -510,7 +516,7 @@ impl World {
         let now = self.clock.at(self.clock.now);
         let mut out = self.engine.step(input, now);
         answer_watch_ops(&mut self.engine, &mut self.watcher, &mut out, now);
-        let (_, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
+        let (_, probe_ops, effects, diagnostics) = out.into_parts();
         let mut notes = Vec::new();
         for op in probe_ops.into_values() {
             self.probe_op(op, &mut notes);
@@ -524,9 +530,6 @@ impl World {
         }
         for run in runs {
             self.fire(run, &mut notes);
-        }
-        if !cancel_effects.is_empty() {
-            notes.push("cancels a command".to_owned());
         }
         for diagnostic in &diagnostics {
             self.diagnostic(diagnostic, &mut notes);
@@ -562,8 +565,8 @@ impl World {
         self.unread.push(Walk { n, owner, emitted: self.clock.now, request });
     }
 
-    /// Fire `run`, one Sub's Effects in one step: each Effect's command starts as the Sub's last
-    /// one ends.
+    /// Fire `run`, one Sub's Effects in one step: each Effect's command starts as the one before it
+    /// ends, its deadline from its own start.
     fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
         let lead = &run[0];
         let sub = self.root.shorten(&lead.sub_name);
@@ -590,19 +593,23 @@ impl World {
             ),
         };
         let command = self.commands.get(&(sub.clone(), k)).copied().unwrap_or_default();
-        notes.push(format!("{sub} #{k} fires, for {} ms", command.lasts));
+        notes.push(format!("{sub} #{k} fires, {command}"));
         self.marks.fires.insert((sub.clone(), k), self.clock.now);
         let t = self.clock.since_origin().expect("a run comes after the origin");
         self.events.push((t, Event::Run { sub: sub.clone(), k, forced, held, view, did }));
-        let mut at = self
-            .completions
-            .iter()
-            .filter(|completion| completion.effect.sub == lead.sub)
-            .map(|completion| completion.at)
-            .fold(self.clock.now, u64::max);
+        assert!(
+            !self.completions.iter().any(|completion| completion.effect.sub == lead.sub),
+            "{sub} fires while its last command runs, as only a park mid-run lets it",
+        );
+        // The world's program is one exec, whose deadline counts from each command's own start.
+        let deadline =
+            u64::try_from(lead.program.ops()[0].body().stages()[0].timeout().as_millis())
+                .expect("a deadline fits the world's clock");
+        let mut at = self.clock.now;
         for effect in run {
-            at += command.lasts;
-            self.completions.push(Completion { at, sub: sub.clone(), k, effect, command });
+            let Exit { after, outcome } = command.exit(&effect, deadline);
+            at += after;
+            self.completions.push(Completion { at, sub: sub.clone(), k, effect, outcome });
         }
     }
 

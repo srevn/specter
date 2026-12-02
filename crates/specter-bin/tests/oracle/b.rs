@@ -167,21 +167,27 @@ fn b02_a_command_saving_the_file_it_watches() {
     );
 }
 
-/// `trig` at 1000 under `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a config takes
-/// over that `settle`: the gate cancels the run at fire + 8000, and the command dies 5 ms after.
-pub(super) fn hung() -> Scenario {
-    on(Watch::at("w").settle(500).max_settle(2000))
+/// `trig` at 1000 under `watch`, `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a
+/// config takes over that `settle`: the command never ends, and is stopped at its deadline, four
+/// `max_settle` after it starts.
+pub(super) fn hung(watch: Watch) -> Scenario {
+    on(watch.settle(500).max_settle(2000))
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/trig", 1))
-        .command(1, Command::lasting(8005).failed())
+        .command(1, Command::default().hung())
         .until(17_000)
 }
 
-/// The command never reports; a change that nets to nothing follows.
+/// The command never reports; a change that nets to nothing follows. The stop fails the run, so the
+/// change runs its input again.
 #[test]
 fn b06_the_command_never_reports() {
-    hung().at(13_000, Op::write("w/tmp", 1)).at(13_100, Op::remove("w/tmp")).run().pins(
-        "
+    hung(Watch::at("w"))
+        .at(13_000, Op::write("w/tmp", 1))
+        .at(13_100, Op::remove("w/tmp"))
+        .run()
+        .pins(
+            "
         4 idle
         1504 #1 held {a=1 trig=1} diff c:[trig]
         9506 idle
@@ -189,7 +195,44 @@ fn b06_the_command_never_reports() {
         13904 idle
         end: idle; view = disk; reference = disk
         ",
+        );
+}
+
+/// The watch detached at 3000, while its command hangs: it is reaped as its command, stopped, ends.
+#[test]
+fn b06_the_command_never_reports_detached_mid_run() {
+    hung(Watch::at("w").detached(3000)).run().pins(
+        "
+        4 idle
+        1504 #1 held {a=1 trig=1} diff c:[trig]
+        9504 gone
+        ",
     );
+}
+
+/// `a`, `b` and `c` made at 1000 under a per-file watch, `settle` 500 ms and `max_settle` 2 s; the
+/// command never ends on `b`, is stopped at its deadline, and the file behind it runs. `c` appended
+/// at 20000: `b`, its run failed, runs again beside it.
+#[test]
+fn b06_the_command_never_reports_for_one_file_of_three() {
+    on(Watch::at("w").per_file().settle(500).max_settle(2000))
+        .at(1000, Op::write("w/a", 1))
+        .at(1000, Op::write("w/b", 1))
+        .at(1000, Op::write("w/c", 1))
+        .command(1, Command::default().hung_for("b"))
+        .at(20_000, Op::append("w/c", 1))
+        .until(22_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            1504 #1 held {a=1 b=1 c=1} per-file[a,b,c]
+            10106 idle
+            20502 #2 held {a=1 b=1 c=2} per-file[b,c]
+            21104 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
 }
 
 /// A per-file run of `a` and `b`, made at 1000, whose command fails for `a`; `c` made at 6000.
@@ -317,29 +360,30 @@ fn five_long_commands(watch: Watch) -> Scenario {
         .until(20_000)
 }
 
-/// B7: `f6` made at 15000.
+/// B7: `f6` made at 15000. Every file runs, each command its own deadline from its own start.
 #[test]
 fn b07_a_per_file_run_longer_than_four_max_settle() {
     five_long_commands(Watch::at("w")).at(15_000, Op::write("w/f6", 1)).run().pins(
         "
         4 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
-        9506 idle
-        15504 #2 held {f1..f6=1} per-file[f1,f2,f3,f4,f5,f6]
-        17306 idle
+        14006 idle
+        15504 #2 held {f1..f6=1} per-file[f6]
+        15806 idle
         end: idle; view = disk; reference = disk
         ",
     );
 }
 
-/// The watch detached at 3000, while its first command runs.
+/// The watch detached at 3000, while its first command runs: it runs what it was handed, and is
+/// reaped at its run's last completion.
 #[test]
 fn b07_a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
     five_long_commands(Watch::at("w").detached(3000)).run().pins(
         "
         4 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
-        9504 gone
+        14004 gone
         ",
     );
 }

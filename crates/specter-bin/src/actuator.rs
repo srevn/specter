@@ -13,7 +13,7 @@
 //! - [`ActuatorIO`] — driver-side handles. Lives on [`crate::driver::EngineDriver`] for the daemon's
 //!   lifetime; [`crate::driver::EngineDriver::dispatch_signal_with_exit_fn`] pulses
 //!   `shutdown_actuator_tx` / `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`.
-//!   `effects_tx` carries every emitted [`EffectOp`].
+//!   `effects_tx` carries every emitted [`Effect`].
 //! - [`RunWiring`] — actuator-thread handles. Owned by the actuator's
 //!   [`specter_actuator::SubprocessActuator::run`] for the lifetime of the call. There is no bin-side
 //!   mirror name: the actuator's own contract is the one struct that crosses the seam.
@@ -39,7 +39,7 @@
 
 use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
 use specter_actuator::RunWiring;
-use specter_core::EffectOp;
+use specter_core::Effect;
 
 /// Driver-side actuator-coordination channel bundle.
 ///
@@ -53,9 +53,9 @@ use specter_core::EffectOp;
 #[derive(Debug)]
 #[must_use]
 pub struct ActuatorIO {
-    /// Effects pipe. The driver dispatches every emitted [`EffectOp`] here; the actuator's controller
+    /// Effects pipe. The driver dispatches every emitted [`Effect`] here; the actuator's controller
     /// drains it via `select!` against its shutdown legs. Unbounded — see the module rustdoc.
-    pub effects_tx: Sender<EffectOp>,
+    pub effects_tx: Sender<Effect>,
     /// Soft-shutdown pulse. The driver pulses once on the first SIGINT / SIGTERM observation; the
     /// actuator's controller drains this to enter its graceful-stop arm (SIGTERM-then-wait fanout
     /// with a grace window).
@@ -75,7 +75,7 @@ impl ActuatorIO {
     /// Allocate the four channel pairs and distribute halves into the driver-side ([`ActuatorIO`])
     /// and the actuator's owned [`RunWiring`] in one move.
     pub fn pair() -> (Self, RunWiring) {
-        let (effects_tx, effects_rx) = unbounded::<EffectOp>();
+        let (effects_tx, effects_rx) = unbounded::<Effect>();
         let (shutdown_actuator_tx, shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_actuator_tx, hard_shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);

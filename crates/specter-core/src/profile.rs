@@ -190,10 +190,6 @@ impl ProfileState {
 
     /// Read the burst-finish directive. `Some(_)` only when the Profile is in an Active burst; `None`
     /// for Idle, Parked, and Pending (where the directive is structurally meaningless).
-    ///
-    /// Read by `Engine::emit` (suppress emission on zombie), `on_effect_complete` (route last
-    /// completion), `handle_gate_deadline` (zombie-skip), and indirectly by every test that inspects
-    /// the reap directive.
     #[must_use]
     pub const fn burst_finish(&self) -> Option<BurstFinish> {
         match self {
@@ -476,7 +472,7 @@ pub enum StateLabel {
     Verifying,
     /// [`PreFirePhase::Draining`] — self-stable, descendants still active.
     Draining,
-    /// [`PostFirePhase::Awaiting`] — Effects emitted, gate counter open.
+    /// [`PostFirePhase::Awaiting`] — Effects emitted, their completions counted down.
     Awaiting,
     /// [`PostFirePhase::Rebasing`] — the run's one read.
     Rebasing,
@@ -2767,7 +2763,7 @@ mod tests {
     #[test]
     fn profile_state_timer_token_idle_returns_none_for_every_kind() {
         let s = ProfileState::Idle;
-        for k in [TimerKind::Settle, TimerKind::BurstDeadline, TimerKind::AwaitGateDeadline] {
+        for k in [TimerKind::Settle, TimerKind::BurstDeadline] {
             assert!(s.timer_token(k).is_none());
         }
     }
@@ -2782,7 +2778,7 @@ mod tests {
             ProbeSlot::empty(),
             DescentWitness::Unobserved,
         ));
-        for k in [TimerKind::Settle, TimerKind::BurstDeadline, TimerKind::AwaitGateDeadline] {
+        for k in [TimerKind::Settle, TimerKind::BurstDeadline] {
             assert!(s.timer_token(k).is_none());
         }
     }
@@ -2796,7 +2792,6 @@ mod tests {
         );
         assert_eq!(state.timer_token(TimerKind::Settle), Some(tid(11)));
         assert_eq!(state.timer_token(TimerKind::BurstDeadline), Some(tid(12)));
-        assert!(state.timer_token(TimerKind::AwaitGateDeadline).is_none());
     }
 
     /// `is_draining` is true exactly on `Active(PreFire(Draining), _)`.
@@ -2848,7 +2843,7 @@ mod tests {
             ),
             ProfileState::Active(
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) },
+                    PostFirePhase::Awaiting(run(1, 1)),
                     Residual::default(),
                 ))),
                 BurstFinish::ReturnToIdle,
@@ -2888,7 +2883,7 @@ mod tests {
             ProfileState::Active(ActiveBurst::PreFire(Box::new(pre)), finish)
         };
         let post = |finish| {
-            let awaiting = PostFirePhase::Awaiting { run: run(1, 1), gate_deadline: tid(3) };
+            let awaiting = PostFirePhase::Awaiting(run(1, 1));
             let post = PostFireBurst::new(awaiting, Residual::default());
             ProfileState::Active(ActiveBurst::PostFire(Box::new(post)), finish)
         };
@@ -3044,10 +3039,7 @@ mod tests {
     }
 
     fn awaiting_post(run: Run) -> PostFireBurst {
-        PostFireBurst::new(
-            PostFirePhase::Awaiting { run, gate_deadline: tid(9) },
-            Residual::default(),
-        )
+        PostFireBurst::new(PostFirePhase::Awaiting(run), Residual::default())
     }
 
     /// `Profile` delegates through the state machine: `Unawaited` for every non-Awaiting state, the

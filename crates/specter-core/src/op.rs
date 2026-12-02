@@ -1,6 +1,5 @@
 //! Watch and Probe ops, plus their request/response payloads.
 
-use crate::effect::Effect;
 use crate::ids::{ProbeCorrelation, ProfileId, ResourceId};
 use crate::resource::ContribKey;
 use crate::scan_config::ScanConfig;
@@ -418,28 +417,6 @@ impl ProbeOp {
             Self::Cancel { owner } => *owner,
         }
     }
-}
-
-/// Engine→actuator wire vocabulary.
-///
-/// Structurally parallel to [`WatchOp`] and [`ProbeOp`]: submit and cancel ride as variants of one
-/// enum, so a single FIFO channel preserves causal order between same-profile submit and cancel
-/// without any extra synchronisation. The actuator's controller dispatches on the variant —
-/// [`Self::Submit`] enters `handle_submit`, [`Self::Cancel`] enters `handle_cancel`.
-///
-/// `Cancel` is emitted by the engine at the `handle_gate_deadline` edge (the sole abandonment site
-/// — the engine waits for natural completion otherwise). The actuator's `handle_cancel` walks the
-/// slot of each of the Profile's Subs, drops the Effects waiting there (work the engine has given
-/// up on), and SIGTERMs the running step (if any), whose reap delivers its `EffectComplete`
-/// naturally. No run awaits that completion by then, so the engine narrates it as
-/// `EffectCompleteOutsideAwaiting`.
-#[derive(Debug, Clone)]
-pub enum EffectOp {
-    /// Engine emits an Effect for the actuator to run.
-    Submit(Effect),
-    /// Engine abandons every in-flight effect belonging to `profile`. Actuator SIGTERMs the running
-    /// step of each of its Subs and drops the Effects waiting behind it.
-    Cancel { profile: ProfileId },
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
-//! F: the command's own writes against its completion, and what a stop reaches: the gate's cancel,
-//! a stage's `timeout`.
+//! F: the command's own writes against its completion, and what a stop at its deadline reaches.
 
-use super::{Daemon, POLL, Sandbox, Shown, Watch, stamped_after};
+use super::{Daemon, POLL, Sandbox, Shown, Watch};
 use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
@@ -65,9 +64,9 @@ fn f02_the_commands_last_write_creates_in_its_tree() {
     );
 }
 
-/// F13's actuator half: the gate's cancel reaches a command that writes as it dies, 300 ms after
-/// its SIGTERM and so after the gate's read, which was taken while it lived; the dying write runs
-/// the watch again, a `settle` after it. The command dies so on its first run alone.
+/// F13's actuator half: a command that writes as it dies, 300 ms after the SIGTERM its deadline
+/// sends. The write is the run's, read by the read after the command's exit, and runs nothing again.
+/// The command dies so on its first run alone.
 #[test]
 fn f13_the_command_writes_as_it_dies() {
     let d = Sandbox::new()
@@ -82,18 +81,14 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         .start();
     d.settles();
     d.make(&Op::write("w/trig", 1));
-    let _ = d.until("w", |shown| shown.fire_count == 2);
+    let _ = d.until("w", |shown| shown.state == "awaiting");
+    let _ = d.until("w", Shown::rests);
     d.settles();
-    stamped_after(
-        &d.path("w/late"),
-        &d.runs_file("w"),
-        Duration::from_millis(90)..Duration::from_millis(500),
-    );
+    assert!(d.path("w/late").exists(), "the command writes as it dies");
     d.stop().pins(
         "
         #1 held {a=1 trig=1}
-        #2 held {a=1 late=0 trig=1}
-        end: idle; fired 2
+        end: idle; fired 1
         ",
     );
 }

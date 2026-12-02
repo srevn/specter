@@ -56,8 +56,8 @@ pub enum BurstHelper {
     TransitionToDraining,
     /// `Engine::transition_to_awaiting` — fire transition (PreFire → PostFire).
     TransitionToAwaiting,
-    /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, or the gate gave it
-    /// up, and its one read is sent.
+    /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, and its one read is
+    /// sent.
     TransitionToRebasing,
 }
 
@@ -140,9 +140,9 @@ pub enum Diagnostic {
     /// `step(Input::TimerExpired)` call from a misbehaving caller.
     StaleTimer { id: TimerId },
     /// An `EffectComplete` no run awaits: the Profile is not in [`crate::PostFirePhase::Awaiting`],
-    /// or the run it awaits did not emit the Effect `correlation` names. Its burst left `Awaiting`
-    /// while the command ran (the gate gave the run up, or the anchor's watch was refused and the
-    /// Profile parked), perhaps to fire again since. The engine counts it for nothing.
+    /// or the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
+    /// command ran — the anchor's watch was refused, and the Profile parked — perhaps to fire again
+    /// since. The engine counts it for nothing.
     EffectCompleteOutsideAwaiting {
         sub: SubId,
         profile: ProfileId,
@@ -351,26 +351,6 @@ pub enum Diagnostic {
     /// may be the command's own write, so it is the run's, noted nowhere, and the rebase's whole
     /// read takes it into the baseline, but for what the run failed. Informational.
     EventAbsorbedByFireTail { profile: ProfileId, resource: ResourceId, event: FsEvent },
-    /// `AwaitGateDeadline` timer elapsed before all outstanding `EffectComplete`s arrived on a live
-    /// (non-Reap) burst — the actuator likely has a hung child or a slow command. The engine fails
-    /// the run whole and force-transitions the burst from [`crate::PostFirePhase::Awaiting`] to
-    /// [`crate::PostFirePhase::Rebasing`], whose read brings the view to the tree as it stands; the
-    /// baseline moves over none of the run's input. Late completions for this profile land in
-    /// [`Self::EffectCompleteOutsideAwaiting`].
-    ///
-    /// Paired with [`Self::AwaitGateDeadlineReap`] — the same trigger on a zombie burst takes the
-    /// reap path instead, and operators see distinct vocabularies for the two recoveries.
-    AwaitGateDeadlineForceRebasing { profile: ProfileId, outstanding: u32 },
-    /// `AwaitGateDeadline` timer elapsed before all outstanding `EffectComplete`s arrived on a zombie
-    /// ([`crate::BurstFinish::Reap`]) burst — the only Sub detached mid-`Awaiting`, so the burst
-    /// has no consumer for a rebased baseline. The engine elides the rebase round-trip (wasted work
-    /// on a dying Profile) and routes through `finish_burst_to_idle`, which then dispatches the
-    /// deferred reap. Late completions land in [`Self::EffectCompleteForUnknownSub`] (the Sub left
-    /// the registry at detach).
-    ///
-    /// The structural mirror of [`Self::AwaitGateDeadlineForceRebasing`] — same gate-deadline
-    /// trigger, the [`crate::BurstFinish`] in effect at expiry picks the variant.
-    AwaitGateDeadlineReap { profile: ProfileId, outstanding: u32 },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
     /// region must never become the dedup / Seed baseline — and the next burst re-proves what it

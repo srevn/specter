@@ -7,6 +7,7 @@ use specter_core::{
     ClassSet, Effect, EffectOutcome, EffectScope, EffectTarget, SubtreeScan, Termination,
 };
 use specter_sensor::testkit::kernel;
+use std::fmt;
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -458,40 +459,48 @@ impl Op {
     }
 }
 
-/// How a run's commands run, one an Effect: none is spawned, and each completion is stepped `lasts`
-/// ms after its command starts.
+/// How a run's commands run, one an Effect: none is spawned.
+///
+/// Each runs `lasts` ms from its own start and exits `Ok`, or `Failed` where the scenario fails it;
+/// one that would run past the deadline its watch's program sets, a hung one always, is stopped
+/// there, as the daemon stops it, and ends `Failed` `dies` ms later.
 #[derive(Debug, Clone, Copy)]
 pub struct Command {
-    pub(super) lasts: u64,
-    pub(super) exits: Exit,
+    lasts: u64,
+    fails: Option<Which>,
+    hangs: Option<Which>,
+    dies: u64,
 }
 
+/// Which of a run's commands a [`Command`] says a thing of: every one, or the one a per-file run
+/// hands it for this file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Exit {
-    Ok,
-    Failed,
-    /// Failed for the Effect a per-file run hands it for this file, and `Ok` for every other.
-    FailedFor(&'static str),
+enum Which {
+    All,
+    For(&'static str),
 }
 
-impl Exit {
-    /// How `effect` completes: a failure is an exit status of 1.
-    pub(super) fn outcome(self, effect: &Effect) -> EffectOutcome {
-        let failed = match self {
-            Self::Ok => false,
-            Self::Failed => true,
-            Self::FailedFor(file) => {
+impl Which {
+    fn holds(self, effect: &Effect) -> bool {
+        match self {
+            Self::All => true,
+            Self::For(file) => {
                 matches!(&effect.target, EffectTarget::PerFile { segment, .. } if segment == file)
             }
-        };
-        if failed { EffectOutcome::Failed(Termination::Exit(1)) } else { EffectOutcome::Ok }
+        }
     }
 }
 
+/// When a command ends, counted from its start, and how.
+pub(super) struct Exit {
+    pub(super) after: u64,
+    pub(super) outcome: EffectOutcome,
+}
+
 impl Default for Command {
-    /// 300 ms, and `Ok`.
+    /// 300 ms, and `Ok`; stopped, it dies at once.
     fn default() -> Self {
-        Self { lasts: 300, exits: Exit::Ok }
+        Self { lasts: 300, fails: None, hangs: None, dies: 0 }
     }
 }
 
@@ -503,14 +512,63 @@ impl Command {
 
     #[must_use]
     pub const fn failed(mut self) -> Self {
-        self.exits = Exit::Failed;
+        self.fails = Some(Which::All);
         self
     }
 
     /// Fails the Effect a per-file run hands it for `file` alone.
     #[must_use]
     pub const fn failed_for(mut self, file: &'static str) -> Self {
-        self.exits = Exit::FailedFor(file);
+        self.fails = Some(Which::For(file));
         self
+    }
+
+    /// Never ends of itself: it is stopped at its deadline.
+    #[must_use]
+    pub const fn hung(mut self) -> Self {
+        self.hangs = Some(Which::All);
+        self
+    }
+
+    /// Hangs on the Effect a per-file run hands it for `file` alone.
+    #[must_use]
+    pub const fn hung_for(mut self, file: &'static str) -> Self {
+        self.hangs = Some(Which::For(file));
+        self
+    }
+
+    /// Stopped, dies `ms` later, as a command that cleans up on its SIGTERM: under the grace the
+    /// daemon gives it before its SIGKILL.
+    #[must_use]
+    pub const fn dying(mut self, ms: u64) -> Self {
+        self.dies = ms;
+        self
+    }
+
+    /// How `effect`'s command ends where its deadline is `deadline` ms after its start: stopped there
+    /// where it would run past it, a stop failing it whatever it exits with; otherwise as the
+    /// scenario says, a failure an exit status of 1.
+    pub(super) fn exit(self, effect: &Effect, deadline: u64) -> Exit {
+        if self.hangs.is_some_and(|hangs| hangs.holds(effect)) || self.lasts > deadline {
+            let outcome = EffectOutcome::Failed(Termination::Stopped);
+            return Exit { after: deadline + self.dies, outcome };
+        }
+        let outcome = if self.fails.is_some_and(|fails| fails.holds(effect)) {
+            EffectOutcome::Failed(Termination::Exit(1))
+        } else {
+            EffectOutcome::Ok
+        };
+        Exit { after: self.lasts, outcome }
+    }
+}
+
+impl fmt::Display for Command {
+    /// As the trace says it at its fire.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.hangs {
+            Some(Which::All) => f.write_str("hung"),
+            Some(Which::For(file)) => write!(f, "for {} ms, {file} hung", self.lasts),
+            None => write!(f, "for {} ms", self.lasts),
+        }
     }
 }

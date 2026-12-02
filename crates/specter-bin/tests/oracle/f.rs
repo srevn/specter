@@ -254,17 +254,20 @@ fn f12_a_forced_walk_the_walker_is_denied_structure_only() {
         );
 }
 
-/// B6's command writes as it dies, after the gate's read.
+/// B6's command writes as it dies, 5 ms after its stop: the write is the run's, read by the read
+/// after the run's last completion, and the run failed, so its input stays out of the reference.
 #[test]
 fn f13_the_command_writes_as_it_dies() {
-    super::b::hung().at(At::fire(1, 8003), Op::write("w/late", 1)).run().pins(
-        "
-        4 idle
-        1504 #1 held {a=1 trig=1} diff c:[trig]
-        9506 idle
-        10011 #2 held {a=1 late=1 trig=1} diff c:[late,trig]
-        10313 idle
-        end: idle; view = disk; reference = disk
-        ",
-    );
+    super::b::hung(Watch::at("w"))
+        .command(1, Command::default().hung().dying(5))
+        .at(At::fire(1, 8003), Op::write("w/late", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            1504 #1 held {a=1 trig=1} diff c:[trig]
+            9511 idle
+            end: idle; disk {a=1 late=1 trig=1}; view = disk; reference {a=1}
+            ",
+        );
 }

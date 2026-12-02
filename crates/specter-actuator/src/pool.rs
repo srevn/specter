@@ -25,7 +25,7 @@ use crate::os::OsSpawner;
 use crate::spawner::Spawner;
 use crossbeam::channel::{Receiver, Sender};
 use nix::sys::resource::{RLIM_INFINITY, rlim_t};
-use specter_core::EffectOp;
+use specter_core::Effect;
 use state::{ActuatorState, Reaped};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -57,8 +57,8 @@ pub fn default_concurrency() -> NonZeroUsize {
 #[derive(Debug)]
 #[must_use]
 pub struct RunWiring {
-    /// Effects pipe. The controller drains [`EffectOp`]s via `select!` against the shutdown legs.
-    pub effects_rx: Receiver<EffectOp>,
+    /// Effects pipe. The controller drains [`Effect`]s via `select!` against the shutdown legs.
+    pub effects_rx: Receiver<Effect>,
     /// Soft-shutdown pulse. Drained once at the start of the graceful stop arm (SIGTERM-then-wait
     /// fanout with the grace window).
     pub shutdown_rx: Receiver<()>,
@@ -127,14 +127,13 @@ impl SubprocessActuator {
         }
     }
 
-    /// Block until shutdown. Drains [`EffectOp`]s (submit + cancel) off `wiring.effects_rx`,
-    /// dispatches to spawner / cancel handler, reaps wait threads, propagates
-    /// [`crate::EffectCompletion`] envelopes through `engine_in`. Returns when `wiring.effects_rx`
-    /// disconnects or `wiring.shutdown_rx` signals; performs the SIGTERM → 5s grace → SIGKILL
-    /// sequence on the way out. If `wiring.hard_shutdown_rx` fires (operator pressed Ctrl-C twice
-    /// within `HARD_EXIT_WINDOW`), the grace is pre-empted: the loop breaks immediately, the SIGTERM
-    /// phase still runs (cheap; gives well-behaved children a chance to exit cleanly), then phase
-    /// 2's grace becomes a near-zero wait before phase 3 SIGKILLs everything still alive.
+    /// Block until shutdown. Drains [`Effect`]s off `wiring.effects_rx` into the pool, reaps wait
+    /// threads, propagates [`crate::EffectCompletion`] envelopes through `engine_in`. Returns when
+    /// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` signals; performs the SIGTERM → 5s
+    /// grace → SIGKILL sequence on the way out. If `wiring.hard_shutdown_rx` fires (operator pressed
+    /// Ctrl-C twice within `HARD_EXIT_WINDOW`), the grace is pre-empted: the loop breaks immediately,
+    /// the SIGTERM phase still runs (cheap; gives well-behaved children a chance to exit cleanly),
+    /// then phase 2's grace becomes a near-zero wait before phase 3 SIGKILLs everything still alive.
     ///
     /// `wiring.hard_shutdown_done_tx` is the back-channel to the signal thread: the actuator pulses
     /// it once at the close of phase 3 SIGKILL fanout (trigger-agnostic — pulse fires whenever phase
@@ -163,8 +162,7 @@ impl SubprocessActuator {
         loop {
             crossbeam::select! {
                 recv(effects_rx) -> msg => match msg {
-                    Ok(EffectOp::Submit(effect)) => state.handle_submit(effect),
-                    Ok(EffectOp::Cancel { profile }) => state.handle_cancel(profile),
+                    Ok(effect) => state.handle_submit(effect),
                     Err(crossbeam::channel::RecvError) => {
                         // Bin closed `effects_tx` — the driver's `ActuatorIO` dropped. Distinct
                         // trigger from the `shutdown_rx` / `hard_shutdown_rx` arms below: those are
@@ -279,8 +277,8 @@ mod tests {
     use specter_core::testkit::{predicate_then_program, single_exec_program};
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectOp, EffectOutcome, EffectTarget, ExecAction, Input, ProfileId,
-        ResourceId, ResourceKind, SubId, Termination,
+        EffectCompletion, EffectOutcome, EffectTarget, ExecAction, Input, ProfileId, ResourceId,
+        ResourceKind, SubId, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
@@ -392,12 +390,8 @@ mod tests {
 
     /// Spawn the controller in a thread; return the channels + a join handle. `concurrency` is the
     /// global cap.
-    ///
-    /// Tests submit Effects via [`Self::submit`], which lifts `Effect` into [`EffectOp::Submit`] at
-    /// the channel boundary; cancel-arm coverage lives in `pool/state.rs`'s direct `handle_cancel`
-    /// tests against pre-loaded state.
     struct Harness {
-        effects_tx: Sender<EffectOp>,
+        effects_tx: Sender<Effect>,
         shutdown_tx: Sender<()>,
         hard_shutdown_tx: Sender<()>,
         hard_shutdown_done_rx: Receiver<()>,
@@ -413,7 +407,7 @@ mod tests {
 
         /// Spawn the controller thread around `actuator` and wire the channels.
         fn over(actuator: SubprocessActuator) -> Self {
-            let (effects_tx, effects_rx) = unbounded::<EffectOp>();
+            let (effects_tx, effects_rx) = unbounded::<Effect>();
             let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
@@ -445,7 +439,7 @@ mod tests {
         }
 
         fn submit(&self, e: Effect) {
-            self.effects_tx.send(EffectOp::Submit(e)).expect("submit");
+            self.effects_tx.send(e).expect("submit");
         }
 
         /// Drop the controller's `effects_rx` peer by overwriting `self.effects_tx` with an orphan
@@ -456,7 +450,7 @@ mod tests {
         /// The orphan tx is retained on `self` so an accidental subsequent `submit()` fails loudly
         /// with `SendError` instead of silently succeeding against a dead actuator.
         fn close_effects_tx_for_test(&mut self) {
-            let (orphan_tx, orphan_rx) = bounded::<EffectOp>(1);
+            let (orphan_tx, orphan_rx) = bounded::<Effect>(1);
             drop(orphan_rx);
             let _orig = std::mem::replace(&mut self.effects_tx, orphan_tx);
         }

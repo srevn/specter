@@ -279,8 +279,8 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     //
     //    The wake'd channels are `unbounded` because the wake edge is the back-pressure surface — a
     //    bounded channel would require a `try_send` arm in the sender wrappers, which adds a drop
-    //    path the engine's recovery contract does not cover for prober responses (a dropped
-    //    `ProbeResponse` would leak a probe correlation; there is no `gate_deadline` for probes).
+    //    path nothing recovers: a dropped `ProbeResponse` would leak a probe correlation, and a
+    //    dropped completion would leave its run awaited for good.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
     let (prober_tx, prober_rx) = crossbeam::channel::unbounded::<Input>();
     let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded::<Input>();

@@ -3,9 +3,7 @@
 //!
 //! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → [`answer_watch_ops`]
 //! (inline against the owned watcher, each refusal stepped at once and its output taken in);
-//! `probe_ops` → `prober.submit` / `cancel`; `cancel_effects` + `effects` → `actuator_io.effects_tx`
-//! (lifted to [`EffectOp::Cancel`] / [`EffectOp::Submit`], cancels first so a defensive same-step
-//! cancel + submit for one profile would kill stale before spawn new); `diagnostics` →
+//! `probe_ops` → `prober.submit` / `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` →
 //! [`log_diagnostic`] AND [`crate::driver::Hub::dispatch_to_subscribers`] (fan-out to live IPC
 //! subscribers, with a single `SystemTime::now()` capture per `StepOutput` so every subscriber sees
 //! byte-identical `at` for the same emission).
@@ -22,8 +20,7 @@ use super::EngineDriver;
 use super::ipc::conns::DiagSub;
 use crate::ipc::wire::WireTime;
 use specter_core::{
-    Diagnostic, EffectOp, Input, ProbeOp, StepOutput, WatchFailure, WatchOp, WatchOutcome,
-    WatchResponse,
+    Diagnostic, Input, ProbeOp, StepOutput, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
 };
 use specter_engine::Engine;
 use specter_sensor::FsWatcher;
@@ -45,7 +42,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// holds a watch the sensor refused, and what leaves below carries the refusals' outputs: a walk
     /// emitted beside a refused watch never leaves, its refusal's cancel in its place.
     ///
-    /// **Every op reaches `effects_tx`, in the step's order.** The channel has no bound
+    /// **Every Effect reaches `effects_tx`, in the step's order.** The channel has no bound
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops; its one
     /// error, `Disconnected`, is terminal (the actuator thread is gone — no recovery possible).
     ///
@@ -63,7 +60,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // Terminal-consumer drain: `out` is already resealed (every `StepOutput`-returning entry
         // point sorts before returning), so a single by-value destructure preserves the sort and
         // the dispatch order below without one clone per Effect.
-        let (_, probe_ops, effects, cancel_effects, diagnostics) = out.into_parts();
+        let (_, probe_ops, effects, diagnostics) = out.into_parts();
 
         for op in probe_ops.into_values() {
             match op {
@@ -72,17 +69,8 @@ impl<W: FsWatcher> EngineDriver<W> {
             }
         }
 
-        // Cancel-effects dispatch BEFORE submits over the same `effects_tx`. Defense in depth: by
-        // construction a same-step cancel + submit for one profile cannot occur
-        // (`handle_gate_deadline` emits no Effects; the post-fire stable verdict path emits no
-        // cancel), but if a future emission site ever introduced the cross-stream race, "kill stale
-        // before spawn new" is the right ordering and is structural here, not a documented
-        // convention. The single `effects_tx` channel keeps the engine→actuator FIFO single, so
-        // causal order between same-profile cancel and a later submit (in a later step) is preserved
-        // automatically.
-        let cancels = cancel_effects.into_iter().map(|profile| EffectOp::Cancel { profile });
-        for op in cancels.chain(effects.into_iter().map(EffectOp::Submit)) {
-            if self.actuator_io.effects_tx.send(op).is_err() {
+        for effect in effects {
+            if self.actuator_io.effects_tx.send(effect).is_err() {
                 tracing::error!("actuator disconnected; shutting down");
                 return ControlFlow::Break(());
             }
@@ -215,7 +203,7 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
                 ?profile,
                 ?correlation,
                 ?minted_by,
-                "effect_complete arrived outside Awaiting (gate-deadline force-transition or anchor-loss); dropped",
+                "a completion of an Effect no run awaits; dropped",
             );
         }
         Diagnostic::EffectCompleteForUnknownSub { sub } => tracing::warn!(
@@ -369,17 +357,6 @@ pub(super) fn log_diagnostic(d: &Diagnostic) {
             ?resource,
             ?event,
             "fs event while the command runs; the run's, read by its rebase",
-        ),
-        Diagnostic::AwaitGateDeadlineForceRebasing { profile, outstanding } => tracing::warn!(
-            ?profile,
-            outstanding,
-            "await-gate deadline elapsed; force-transitioning to Rebasing (actuator likely hung)",
-        ),
-        Diagnostic::AwaitGateDeadlineReap { profile, outstanding } => tracing::warn!(
-            ?profile,
-            outstanding,
-            "await-gate deadline elapsed on zombie burst; \
-             skipping rebase and reaping profile (actuator likely hung, sole sub detached)",
         ),
         Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
             tracing::warn!(
@@ -564,8 +541,6 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::AnchorKindMismatch { .. }
         | D::SpliceCrossedUncovered { .. }
         | D::EventAbsorbedByFireTail { .. }
-        | D::AwaitGateDeadlineForceRebasing { .. }
-        | D::AwaitGateDeadlineReap { .. }
         | D::QuiescenceCeilingUnreadable { .. }
         | D::QuiescenceUnreadable { .. }
         | D::QuiescenceCeilingForcedDespiteChange { .. }

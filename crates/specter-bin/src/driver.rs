@@ -145,7 +145,7 @@ pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// Wired in by [`Self::new`] from `App::run`'s [`ActuatorIO::pair`] allocation;
     /// [`Self::dispatch_signal_with_exit_fn`] pulses `shutdown_actuator_tx` /
     /// `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`. [`Self::forward`] dispatches
-    /// every emitted `EffectOp` through `effects_tx`.
+    /// every emitted [`Effect`](specter_core::Effect) through `effects_tx`.
     actuator_io: ActuatorIO,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
@@ -370,14 +370,14 @@ impl<W: FsWatcher> EngineDriver<W> {
         let out = self.engine.cancel_all_in_flight_probes();
         // INVARIANT: cancel_all_in_flight_probes emits exclusively `ProbeOp::Cancel` ops (see
         // `engine::probe::cancel_owner_probe` — the disarm-then-`Cancel` choke this drain iterates
-        // over). `watch_ops`, `effects`, and `cancel_effects` are therefore structurally empty:
-        // `forward` answers no watch op, so the instant it is handed is never read, and sends nothing
-        // to the actuator, so its `ControlFlow` is structurally `Continue`. The cancels dispatch
-        // through `forward`'s probe arm directly to the prober (no channel, no shutdown race), so
-        // the discard is intentional. A future refactor adding non-probe ops to
-        // `cancel_all_in_flight_probes` must thread `Break` here.
+        // over). `watch_ops` and `effects` are therefore structurally empty: `forward` answers no
+        // watch op, so the instant it is handed is never read, and sends nothing to the actuator,
+        // so its `ControlFlow` is structurally `Continue`. The cancels dispatch through `forward`'s
+        // probe arm directly to the prober (no channel, no shutdown race), so the discard is
+        // intentional. A future refactor adding non-probe ops to `cancel_all_in_flight_probes` must
+        // thread `Break` here.
         debug_assert!(
-            out.watch_ops.is_empty() && out.effects().is_empty() && out.cancel_effects().is_empty(),
+            out.watch_ops.is_empty() && out.effects().is_empty(),
             "cancel_all_in_flight_probes must emit only ProbeOp::Cancel",
         );
         let _ = self.forward(out, Instant::now());

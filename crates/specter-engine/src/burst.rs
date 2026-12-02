@@ -298,7 +298,7 @@ impl Engine {
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
             return match (said, &post.phase) {
-                (Said::Event, PostFirePhase::Awaiting { .. }) | (Said::Other, _) => Driven::Folded,
+                (Said::Event, PostFirePhase::Awaiting(_)) | (Said::Other, _) => Driven::Folded,
                 (Said::Own, _) => {
                     post.residual.named.note(noted.clone());
                     Driven::Joined
@@ -490,16 +490,6 @@ impl Engine {
         }
     }
 
-    /// The run is given up before its last completion: no completion says what its outstanding
-    /// Effects did, so it failed whole ([`Owed::Whole`]). Field write only — the caller decides when
-    /// the rebase reads.
-    pub(crate) fn fail_run(&mut self, profile_id: ProfileId) {
-        if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
-        {
-            post.failed = Owed::Whole;
-        }
-    }
-
     /// Phase: `Batching` (or `Draining`) → `Verifying`, a walk of `reach` sent at `now`. Mints a
     /// fresh correlation; emits `ProbeOp::Probe`.
     ///
@@ -632,48 +622,19 @@ impl Engine {
     ///
     /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed; the
     /// last advances to `Rebasing` (or, when the burst carries [`BurstFinish::Reap`], finishes the
-    /// burst).
-    ///
-    /// **Gate timer.** Schedules an `AwaitGateDeadline` at `now + max_settle * 4` as a recovery hatch
-    /// for actuator hangs. The multiplier (v1 default) gives a generous budget — the timer is not
-    /// meant to cap normal command runs, only to keep the engine from wedging if the actuator never
-    /// reports back. Operator-tunable knobs are out of scope for v1.
+    /// burst). The engine arms no timer here: each command is bounded by its own deadline, where it
+    /// runs, and a run ends at its last completion alone.
     ///
     /// **The deadline's hand-off.** An armed pre-fire `BurstDeadline` timer stays in the heap, held
     /// by no post-fire field — `is_timer_referenced` filters it out of the post-fire phases, so a
     /// late expiry is dropped silently by `pop_expired`. We do not cancel it eagerly: lazy
     /// invalidation is the cheaper path and `BurstDeadline` carries no payload that would leak.
-    ///
-    /// **Scheduling order vs the fire move.** The gate timer is scheduled after the entry gate and
-    /// a live-id `max_settle` read but before the `map_state` fire move — so a stale id early-returns
-    /// *before* scheduling and never orphans a timer. The fire move is then infallible for a live
-    /// id (`map_state` always installs the closure's result; there is no "swap to Idle then fail to
-    /// install" two-step), so an orphaned gate timer is structurally impossible here. A stray one
-    /// would lazy-drop via `is_timer_referenced` regardless.
     pub(crate) fn transition_to_awaiting(
-        &mut self, profile_id: ProfileId, run: Run, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, run: Run, out: &mut StepOutput,
     ) {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
-        // `max_settle` is identity (folds into `config_hash`), so it is variant-independent — the
-        // entry gate already proved `Active(PreFire(_))`, and no shape re-check guards this read.
-        // The stale-id arm is dead after the gate (single-threaded step, nothing reaps between);
-        // kept as the cheap early-out that also avoids scheduling an orphan gate timer for a vanished
-        // id.
-        let Some(max_settle) = self.profiles.get(profile_id).map(Profile::max_settle) else {
-            return;
-        };
-
-        // v1 default: 4× max_settle. Saturating multiplication keeps the arithmetic total —
-        // `Duration::saturating_mul` clamps at `Duration::MAX`, leaving the deadline well beyond
-        // any reasonable wall-clock horizon.
-        let gate_deadline = self.timers.schedule(
-            now + max_settle.saturating_mul(4),
-            profile_id,
-            TimerKind::AwaitGateDeadline,
-        );
-
         // Typed fire move PreFire → PostFire. `into_post_fire` consumes the pre-fire burst by value,
         // so the transform primitive `map_state` extracts the prior and installs the post-fire result
         // in one reconcile — no swap-to-Idle-then-reinstall dance. `finish` rides across the fire
@@ -684,7 +645,7 @@ impl Engine {
         self.profiles.map_state(profile_id, |prior| match prior {
             ProfileState::Active(ActiveBurst::PreFire(pre), finish) => (
                 ProfileState::Active(
-                    ActiveBurst::PostFire(Box::new(pre.into_post_fire(run, gate_deadline))),
+                    ActiveBurst::PostFire(Box::new(pre.into_post_fire(run))),
                     finish,
                 ),
                 (),
@@ -702,11 +663,10 @@ impl Engine {
         // `map_state`'s `Option<()>` is dropped: `None` is a stale id, dead after the entry gate.
     }
 
-    /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion or where the gate gave
-    /// it up, and its one read is sent. A fresh correlation is minted and the `Rebasing` phase is
-    /// written armed with it, in one move: the slot *is* the phase, so I5 holds by representability
-    /// (`Awaiting` holds no slot). [`Self::emit_owner_probe`] targets the anchor and reads the
-    /// correlation back off the slot.
+    /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
+    /// sent. A fresh correlation is minted and the `Rebasing` phase is written armed with it, in
+    /// one move: the slot *is* the phase, so I5 holds by representability (`Awaiting` holds no slot).
+    /// [`Self::emit_owner_probe`] targets the anchor and reads the correlation back off the slot.
     ///
     /// **`prior` is shipped but not skip-trusted.** The probe ships `Profile.current` as `prior`,
     /// but its obligation is `WholeSubtree` (the command just mutated the tree — no trustworthy
@@ -783,8 +743,8 @@ impl Engine {
         //  - Response-path dispatchers (every arm reached through `on_probe_response`, the
         //    walker-contract-violated one included) run only after the typed demux disarmed via
         //    take_owner_probe; nothing between that disarm and the call re-arms.
-        //  - Awaiting-phase callers (on_effect_complete reap, handle_gate_deadline zombie) are
-        //    guarded to Active(PostFire(Awaiting)) — Awaiting holds no slot.
+        //  - The Awaiting-phase caller (on_effect_complete's reap) is guarded to
+        //    Active(PostFire(Awaiting)) — Awaiting holds no slot.
         //  - The anchor's loss (finalize_anchor_lost) disarms first, by cancel_owner_probe. Named
         //    at this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
         //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
