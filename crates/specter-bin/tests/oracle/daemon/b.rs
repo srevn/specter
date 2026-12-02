@@ -47,3 +47,19 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         ",
     );
 }
+
+/// A command that signals its own process group, under a daemon at the head of a group of its own:
+/// the command's group is the daemon's, and its `kill 0` stops the daemon.
+#[test]
+fn a_command_that_signals_its_own_group() {
+    let mut d = Sandbox::new()
+        .with(&Op::mkdir("w"))
+        .watch(Watch::at("w").then("kill 0"))
+        .own_group()
+        .start();
+    d.settles();
+    d.make(&Op::write("w/trig", 1));
+    let _ = d.until("w", |shown| shown.state != "idle");
+    assert_eq!(d.idles_or_exits(), "exits 0", "the command's signal stops the daemon");
+    assert_eq!(d.runs("w"), ["held {trig=1}"], "the command ran once");
+}

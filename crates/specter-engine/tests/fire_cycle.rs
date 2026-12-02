@@ -16,19 +16,22 @@
 //!   read, and a Standard burst over the tree its last run left.
 
 use compact_str::CompactString;
-use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven};
+use specter_core::testkit::{
+    MockSensor, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
+};
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
     Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
     FsEvent, FsIdentity, Input, LeafEntry, Opened, PostFirePhase, PreFirePhase, ProbeCorrelation,
     ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
     ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId,
-    SubtreeScan, Termination, TreeSnapshot, Unsettled,
+    SubtreeScan, Termination, TreeSnapshot, Unsettled, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    anchor_dir, answer_walk, attach_structure_only, complete_effect_to_rebasing, drain_due,
-    first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
+    Verify, anchor_dir, answer_walk, attach_structure_only, complete_effect_to_rebasing,
+    conclude_with, descent_advance, drain_due, first_probe_correlation, pid_of,
+    rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -671,6 +674,79 @@ fn fire_cycle_earlier_runs_completion_leaves_next_run_awaiting() {
     assert_eq!(run_2.effects().len(), 1, "the change fires run 2");
     // Past the instant `drive_to_awaiting` fired at, whose reads take at most eight rounds.
     let fired_at = gate_at + SETTLE * 40;
+    let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
+    assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
+
+    let late = e.step(
+        Input::EffectComplete(EffectCompletion::of(earlier, EffectOutcome::Ok)),
+        fired_at + Duration::from_millis(1),
+    );
+    assert!(
+        matches!(
+            e.profiles().get(pid).unwrap().state(),
+            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+                if matches!(post.phase, PostFirePhase::Awaiting { .. })
+        ),
+        "run 2 still awaits its own Effect",
+    );
+    assert!(
+        late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
+            sub: sid,
+            profile: pid,
+            correlation: earlier.correlation,
+            minted_by: None,
+        }),
+        "the earlier run's completion is narrated, naming its Effect",
+    );
+
+    let _ = complete_effect_to_rebasing(&mut e, own, fired_at + Duration::from_millis(2));
+    assert!(
+        matches!(
+            e.profiles().get(pid).unwrap().state(),
+            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
+                if matches!(post.phase, PostFirePhase::Rebasing(_))
+        ),
+        "run 2's own completion ends it",
+    );
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+#[test]
+fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
+    // Run 1's anchor watch is refused while its command runs: the Profile parks, which ends the
+    // burst, and the pool still owes run 1's completion. A change at the parent recovers the anchor,
+    // and its Seed fires run 2 on the same key. Run 1's completion then names an Effect run 2 did
+    // not emit: it counts for nothing, and run 2 waits for its own.
+    let mut e = Engine::new();
+    let parent = anchor_dir(&mut e, "var");
+    let r = e.tree_mut().ensure_child(parent, "w", ResourceRole::User).expect("test live parent");
+    e.tree_mut().set_kind(r, ResourceKind::Dir);
+    let now = Instant::now();
+    let tree = |size| sized_file_snap("big.bin", EntryKind::File, 1, size);
+    let (sid, pid, seed_done) = attach_and_complete_seed(&mut e, r, &tree(1), now);
+
+    let run_1 = drive_to_awaiting(&mut e, pid, r, &tree(2), seed_done + Duration::from_millis(10));
+    assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
+    // Past the instant `drive_to_awaiting` fired at, whose reads take at most eight rounds.
+    let parked_at = seed_done + SETTLE * 40;
+    let _ = e.step(MockSensor::refused(r, WatchFailure::Pressure { errno: 24 }), parked_at);
+    let parked = e.profiles().get(pid).unwrap();
+    assert!(matches!(parked.state(), ProfileState::Parked), "the refused anchor parks mid-run");
+    assert_eq!(
+        parked.baseline(),
+        &Baseline::Snapshot(TreeSnapshot::Dir(tree(1))),
+        "the park leaves the baseline where the run found it",
+    );
+
+    let recovered_at = parked_at + Duration::from_millis(1);
+    let _ = e.step(
+        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        recovered_at,
+    );
+    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), recovered_at);
+    let Verify { out: run_2, at: fired_at } =
+        conclude_with(&mut e, pid, || proven(tree(3)), recovered_at);
+    assert_eq!(run_2.effects().len(), 1, "the recovered anchor fires run 2");
     let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
 

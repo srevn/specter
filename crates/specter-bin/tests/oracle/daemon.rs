@@ -22,6 +22,7 @@ use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::ops::Range;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -46,6 +47,7 @@ pub(super) struct Sandbox {
     /// What `ulimit` is told before the daemon starts: an open-file limit, and which.
     ulimit: Option<String>,
     tmpdir: Option<&'static str>,
+    own_group: bool,
     _dir: TempDir,
 }
 
@@ -56,7 +58,7 @@ impl Sandbox {
         assert!(!root.to_string_lossy().contains('\''), "the scripts quote the root in ''");
         fs::create_dir(root.join("tree")).expect("the tree is made");
         fs::create_dir(root.join("runs")).expect("the runs' directory is made");
-        Self { root, watches: Vec::new(), ulimit: None, tmpdir: None, _dir: dir }
+        Self { root, watches: Vec::new(), ulimit: None, tmpdir: None, own_group: false, _dir: dir }
     }
 
     /// The tree holds `op`'s result before the daemon starts.
@@ -85,6 +87,13 @@ impl Sandbox {
     /// Start the daemon with `TMPDIR` at `dir` in the tree, where its actuator writes each diff file.
     pub(super) const fn tmpdir(mut self, dir: &'static str) -> Self {
         self.tmpdir = Some(dir);
+        self
+    }
+
+    /// Start the daemon at the head of a process group of its own. nextest gives each test one, and
+    /// the daemon starts in it otherwise: a signal to the daemon's group would reach the test.
+    pub(super) const fn own_group(mut self) -> Self {
+        self.own_group = true;
         self
     }
 
@@ -127,6 +136,9 @@ impl Sandbox {
         if let Some(dir) = self.tmpdir {
             command.env("TMPDIR", self.root.join("tree").join(dir));
         }
+        if self.own_group {
+            command.process_group(0);
+        }
         let child = command.spawn().unwrap_or_else(|e| panic!("the daemon spawns: {e}"));
         let mut daemon = Daemon { child, sandbox: self };
         daemon.bound();
@@ -165,7 +177,8 @@ impl Sandbox {
             .collect();
             format!("events = {}", json(&names))
         }));
-        lines.push(format!("actions = [{{ exec = {} }}]", json(&argv)));
+        let timeout = watch.timeout.map_or_default(|ms| format!(r#", timeout = "{ms}ms""#));
+        lines.push(format!("actions = [{{ exec = {}{timeout} }}]", json(&argv)));
         lines.join("\n") + "\n"
     }
 
@@ -202,6 +215,7 @@ pub(super) struct Watch {
     max_settle: Option<u64>,
     per_file: bool,
     action: Action,
+    timeout: Option<u64>,
 }
 
 /// What a watch's command is.
@@ -224,6 +238,7 @@ impl Watch {
             max_settle: None,
             per_file: false,
             action: Action::Stamp { then: "" },
+            timeout: None,
         }
     }
 
@@ -262,6 +277,12 @@ impl Watch {
     /// The command is `argv`, and stamps nothing.
     pub(super) const fn exec(mut self, argv: &'static [&'static str]) -> Self {
         self.action = Action::Exec(argv);
+        self
+    }
+
+    /// The command's `timeout`: the daemon stops it `ms` after it starts.
+    pub(super) const fn timeout(mut self, ms: u64) -> Self {
+        self.timeout = Some(ms);
         self
     }
 }

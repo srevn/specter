@@ -1,7 +1,11 @@
-//! F: the command's own writes against its completion, and the gate's cancel.
+//! F: the command's own writes against its completion, and what a stop reaches: the gate's cancel,
+//! a stage's `timeout`.
 
-use super::{Daemon, Sandbox, Watch, stamped_after};
+use super::{Daemon, Sandbox, Shown, Watch, stamped_after};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use specter_bin::testkit::world::Op;
+use std::fs;
 use std::time::Duration;
 
 /// `w` holding `trig.log` and `out.log`, empty, watched by `watch`; `settle` 50 ms.
@@ -123,6 +127,34 @@ fn f16_a_command_that_leaves_a_writer_behind() {
         #1 held {out.log=0 trig.log=1}
         #2 held {out.log=1 trig.log=1}
         end: idle; fired 2
+        ",
+    );
+}
+
+/// F16, by a signal: a wrapper that starts a child and waits for it, stopped at its `timeout`. The
+/// stop reaches the wrapper alone, and the child runs on.
+#[test]
+fn f16_a_wrapper_stopped_at_its_timeout() {
+    let d = Sandbox::new()
+        .with(&Op::mkdir("w"))
+        .watch(Watch::at("w").timeout(500).then(
+            r#"sleep 30 & echo $! > "$RUNS.child"
+wait"#,
+        ))
+        .start();
+    d.settles();
+    d.make(&Op::write("w/trig", 1));
+    let _ = d.until("w", |shown| shown.state == "awaiting");
+    let _ = d.until("w", Shown::rests);
+
+    let child = fs::read_to_string(d.kept("w", "child")).expect("the child's pid");
+    let child = Pid::from_raw(child.trim().parse().expect("a pid"));
+    assert_eq!(kill(child, None), Ok(()), "the child outlives its wrapper's stop");
+    kill(child, Signal::SIGKILL).expect("the child is killed");
+    d.stop().pins(
+        "
+        #1 held {trig=1}
+        end: idle; fired 1
         ",
     );
 }

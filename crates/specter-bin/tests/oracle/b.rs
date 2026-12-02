@@ -306,6 +306,44 @@ fn b07_a_per_file_target_whose_slot_another_watch_reaped() {
         );
 }
 
+/// `f1` … `f5` made at 1000 under `watch`, per file, `settle` 500 ms and `max_settle` 2 s; each
+/// file's command lasts two and a half seconds, so the run lasts longer than four `max_settle`.
+fn five_long_commands(watch: Watch) -> Scenario {
+    (1..=5)
+        .fold(on(watch.per_file().settle(500).max_settle(2000)), |s, i| {
+            s.at(1000, Op::write(format!("w/f{i}"), 1))
+        })
+        .command(1, Command::lasting(2500))
+        .until(20_000)
+}
+
+/// B7: `f6` made at 15000.
+#[test]
+fn b07_a_per_file_run_longer_than_four_max_settle() {
+    five_long_commands(Watch::at("w")).at(15_000, Op::write("w/f6", 1)).run().pins(
+        "
+        4 idle
+        1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
+        9506 idle
+        15504 #2 held {f1..f6=1} per-file[f1,f2,f3,f4,f5,f6]
+        17306 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// The watch detached at 3000, while its first command runs.
+#[test]
+fn b07_a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
+    five_long_commands(Watch::at("w").detached(3000)).run().pins(
+        "
+        4 idle
+        1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
+        9504 gone
+        ",
+    );
+}
+
 /// `trig` at 1000; the command lasts two seconds and writes `out` 100 ms in.
 pub(super) fn running_for_two_seconds() -> Scenario {
     w(DEFAULT)
