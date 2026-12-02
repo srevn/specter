@@ -149,9 +149,8 @@ fn enabled_string_value_yields_parse_error() {
 }
 
 /// Per-action `timeout` (a duration string at the TOML layer) round-trips through validation into
-/// [`ExecAction::timeout`]. Pinned in one test: string-to-duration mapping, per-action threading,
-/// AND omitted-as-`None` are all observable in the same program — the middle step carries `None`,
-/// the outer steps carry distinct durations.
+/// [`ExecAction::timeout`], and an action that sets none takes four `max_settle`: the middle step
+/// carries four of the default's hour, the outer steps their own durations.
 #[test]
 fn exec_timeout_threads_per_action() {
     let toml = "[[watch]]\nname = \"t\"\npath = \"/\"\n\
@@ -161,7 +160,7 @@ fn exec_timeout_threads_per_action() {
                   { exec = [\"c\"], timeout = \"30s\" },\n\
                 ]";
     let cfg = Config::from_str(toml).unwrap();
-    let timeouts: Vec<Option<Duration>> = cfg.watches[0]
+    let timeouts: Vec<Duration> = cfg.watches[0]
         .program
         .ops()
         .iter()
@@ -172,7 +171,7 @@ fn exec_timeout_threads_per_action() {
         .collect();
     assert_eq!(
         timeouts,
-        vec![Some(Duration::from_millis(500)), None, Some(Duration::from_secs(30)),],
+        [Duration::from_millis(500), Duration::from_hours(4), Duration::from_secs(30)],
     );
 }
 
@@ -311,7 +310,7 @@ fn conditional_predicate_carries_per_step_timeout() {
     let SpawnBody::Exec(exec) = &p.ops()[0].body() else {
         panic!("expected SpawnBody::Exec for predicate");
     };
-    assert_eq!(exec.timeout(), Some(Duration::from_secs(2)));
+    assert_eq!(exec.timeout(), Duration::from_secs(2));
 }
 
 /// `when` without `then` is rejected at the variant-completeness gate as
@@ -503,10 +502,11 @@ fn pipe_two_stages_lowers_to_single_op() {
 }
 
 /// Each pipe stage carries its own per-stage `timeout`. Validation threads the Duration onto the
-/// `ExecAction.timeout` field of the corresponding stage. Stages without a timeout have `None`.
+/// `ExecAction.timeout` field of the corresponding stage, and a stage that sets none takes four of
+/// its watch's `max_settle`.
 #[test]
 fn pipe_stage_timeouts_threaded_per_stage() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
+    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\nmax_settle = \"2s\"\n\
                 actions = [\n\
                   { pipe = [\n\
                     { exec = [\"a\"], timeout = \"500ms\" },\n\
@@ -518,9 +518,9 @@ fn pipe_stage_timeouts_threaded_per_stage() {
     let SpawnBody::Pipe(stages) = &cfg.watches[0].program.ops()[0].body() else {
         panic!("expected SpawnBody::Pipe");
     };
-    assert_eq!(stages.stages()[0].timeout(), Some(Duration::from_millis(500)));
-    assert_eq!(stages.stages()[1].timeout(), None);
-    assert_eq!(stages.stages()[2].timeout(), Some(Duration::from_secs(2)));
+    assert_eq!(stages.stages()[0].timeout(), Duration::from_millis(500));
+    assert_eq!(stages.stages()[1].timeout(), Duration::from_secs(8));
+    assert_eq!(stages.stages()[2].timeout(), Duration::from_secs(2));
 }
 
 /// Empty pipe is rejected as `IssueKind::EmptyPipe`.

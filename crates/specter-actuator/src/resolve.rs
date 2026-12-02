@@ -621,7 +621,7 @@ mod tests {
     use std::borrow::Cow;
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     /// Empty env snapshot used by tests that don't exercise `${env.<NAME>}` resolution, threaded
     /// through the `resolve` helper.
@@ -669,7 +669,7 @@ mod tests {
             correlation,
             forced,
             sub_name: CompactString::from(sub_name),
-            program: single_exec_program(argv),
+            program: single_exec_program(argv, Duration::MAX),
             anchor_path: Arc::from(anchor_path.to_path_buf()),
             anchor_kind: ResourceKind::Dir,
             exclude: Arc::from(Vec::<CompactString>::new()),

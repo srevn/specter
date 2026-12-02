@@ -29,7 +29,7 @@ fn build_program() -> Arc<ActionProgram> {
             ArgPart::literal("/bin/build"),
             ArgPart::Placeholder(Placeholder::Path),
         ])],
-        None,
+        Duration::MAX,
     )));
     b.patch_on_ok(h, BranchTarget::Escape).unwrap();
     b.patch_on_failed(h, BranchTarget::Terminate).unwrap();

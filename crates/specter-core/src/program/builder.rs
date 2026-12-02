@@ -233,9 +233,13 @@ mod tests {
     use super::{Edge, OpHandle, ProgramBuilder, ProgramError};
     use crate::program::exec::{ArgPart, ArgTemplate, ExecAction};
     use crate::program::op::{BranchIndex, BranchTarget, SpawnBody};
+    use std::time::Duration;
 
     fn exec_body() -> SpawnBody {
-        SpawnBody::Exec(ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/true")])], None))
+        SpawnBody::Exec(ExecAction::new(
+            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
+            Duration::MAX,
+        ))
     }
 
     /// Empty builder → `EmptyProgram` on build.

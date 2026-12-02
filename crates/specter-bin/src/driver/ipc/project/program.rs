@@ -54,9 +54,9 @@ fn write_body(out: &mut String, body: &SpawnBody) {
     }
 }
 
-/// Argv joined by a single space, then an optional ` (timeout …)` suffix on a per-stage basis.
-/// Default-untimed Execs render unannotated; operators see per-stage timeouts in the pipe form. The
-/// timeout renders in the config's duration grammar, so it pastes straight back into the TOML.
+/// Argv joined by a single space, then the stage's ` (timeout …)`, a default deadline as one the
+/// operator wrote. The timeout renders in the config's duration grammar, so it pastes straight back
+/// into the TOML.
 fn write_exec(out: &mut String, exec: &ExecAction) {
     for (i, arg) in exec.argv().iter().enumerate() {
         if i > 0 {
@@ -64,9 +64,7 @@ fn write_exec(out: &mut String, exec: &ExecAction) {
         }
         write_template(out, arg);
     }
-    if let Some(d) = exec.timeout() {
-        let _ = write!(out, " (timeout {})", DisplayDuration(d));
-    }
+    let _ = write!(out, " (timeout {})", DisplayDuration(exec.timeout()));
 }
 
 /// One argv slot's parts written back-to-back. Two adjacent parts (a literal `--flag=` followed by
@@ -133,15 +131,11 @@ mod tests {
     use std::time::Duration;
 
     fn exec_with(parts: impl IntoIterator<Item = ArgPart>) -> ExecAction {
-        ExecAction::new([ArgTemplate::new(parts)], None)
+        ExecAction::new([ArgTemplate::new(parts)], Duration::from_hours(4))
     }
 
     fn exec_with_args(args: impl IntoIterator<Item = ArgTemplate>) -> ExecAction {
-        ExecAction::new(args, None)
-    }
-
-    fn exec_timed(parts: impl IntoIterator<Item = ArgPart>, timeout: Duration) -> ExecAction {
-        ExecAction::new([ArgTemplate::new(parts)], Some(timeout))
+        ExecAction::new(args, Duration::from_hours(4))
     }
 
     fn single_op_program(
@@ -166,7 +160,10 @@ mod tests {
         let prog = single_op_program(body, BranchTarget::Escape, BranchTarget::Terminate);
         let lines = render(&prog);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0], "[0] exec /bin/build${specter.path}  ok→escape fail→terminate");
+        assert_eq!(
+            lines[0],
+            "[0] exec /bin/build${specter.path} (timeout 4h)  ok→escape fail→terminate",
+        );
     }
 
     /// `pipe(N)` prefix carries the stage count and stages join on ` | `. Pins both the
@@ -185,7 +182,8 @@ mod tests {
         // Adjacent literals in one ArgTemplate concatenate (no space).
         assert_eq!(
             lines[0],
-            "[0] pipe(3) /bin/cat | /bin/grepfoo | /bin/wc  ok→escape fail→terminate",
+            "[0] pipe(3) /bin/cat (timeout 4h) | /bin/grepfoo (timeout 4h) | /bin/wc (timeout 4h)  \
+             ok→escape fail→terminate",
         );
     }
 
@@ -203,7 +201,10 @@ mod tests {
         ]));
         let prog = single_op_program(body, BranchTarget::Escape, BranchTarget::Terminate);
         let lines = render(&prog);
-        assert_eq!(lines[0], "[0] exec --input=${specter.path} /log  ok→escape fail→terminate");
+        assert_eq!(
+            lines[0],
+            "[0] exec --input=${specter.path} /log (timeout 4h)  ok→escape fail→terminate",
+        );
     }
 
     /// Both env forms render with the right delimiter. `default = None` is `${env.NAME}`; `default =
@@ -219,7 +220,10 @@ mod tests {
         ]));
         let prog = single_op_program(body, BranchTarget::Escape, BranchTarget::Terminate);
         let lines = render(&prog);
-        assert_eq!(lines[0], "[0] exec ${env.HOME} ${env.EDITOR:-vi}  ok→escape fail→terminate");
+        assert_eq!(
+            lines[0],
+            "[0] exec ${env.HOME} ${env.EDITOR:-vi} (timeout 4h)  ok→escape fail→terminate",
+        );
     }
 
     /// Branch targets render to `#N` / `terminate` / `escape`. `Continue` is built via the builder's
@@ -239,28 +243,7 @@ mod tests {
         let prog = b.build().unwrap();
         let lines = render(&prog);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "[0] exec /bin/a  ok→#1 fail→terminate");
-        assert_eq!(lines[1], "[1] exec /bin/b  ok→escape fail→terminate");
-    }
-
-    /// `(timeout …)` suffix only appears when the operator set one. Default-untimed Execs render
-    /// unannotated.
-    #[test]
-    fn render_exec_with_timeout_appends_suffix() {
-        let body =
-            SpawnBody::Exec(exec_timed([ArgPart::literal("/bin/slow")], Duration::from_secs(5)));
-        let prog = single_op_program(body, BranchTarget::Escape, BranchTarget::Terminate);
-        let lines = render(&prog);
-        assert_eq!(lines[0], "[0] exec /bin/slow (timeout 5s)  ok→escape fail→terminate");
-
-        // Negative control: default-untimed exec carries no suffix.
-        let untimed = SpawnBody::Exec(exec_with([ArgPart::literal("/bin/fast")]));
-        let prog2 = single_op_program(untimed, BranchTarget::Escape, BranchTarget::Terminate);
-        let lines2 = render(&prog2);
-        assert!(
-            !lines2[0].contains("(timeout"),
-            "untimed exec must not render (timeout …) — got {:?}",
-            lines2[0],
-        );
+        assert_eq!(lines[0], "[0] exec /bin/a (timeout 4h)  ok→#1 fail→terminate");
+        assert_eq!(lines[1], "[1] exec /bin/b (timeout 4h)  ok→escape fail→terminate");
     }
 }

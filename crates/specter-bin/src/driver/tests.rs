@@ -1773,7 +1773,10 @@ fn subtree_effect() -> Effect {
         correlation: CorrelationId::default(),
         forced: false,
         sub_name: CompactString::new(""),
-        program: single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])]),
+        program: single_exec_program(
+            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
+            Duration::MAX,
+        ),
         anchor_path: Arc::from(PathBuf::new()),
         anchor_kind: specter_core::ResourceKind::Dir,
         exclude: Arc::from(Vec::<CompactString>::new()),

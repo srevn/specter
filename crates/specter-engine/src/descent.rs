@@ -958,9 +958,10 @@ mod tests {
     }
 
     fn empty_program() -> Arc<ActionProgram> {
-        single_exec_program([specter_core::ArgTemplate::new([specter_core::ArgPart::literal(
-            "/bin/true",
-        )])])
+        single_exec_program(
+            [specter_core::ArgTemplate::new([specter_core::ArgPart::literal("/bin/true")])],
+            Duration::MAX,
+        )
     }
 
     /// Set up an Engine with `/foo` as a Dir; attach a Sub at path `/foo/bar`. Bar doesn't exist

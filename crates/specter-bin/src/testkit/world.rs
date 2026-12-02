@@ -466,16 +466,22 @@ impl World {
             EffectScope::SubtreeRoot => ClassSet::DEFAULT_SUBTREE_ROOT,
             EffectScope::PerStableFile => ClassSet::DEFAULT_PER_FILE,
         });
+        let max_settle = Duration::from_millis(watch.max_settle);
         // A program that names what the change created is handed the diff, which the answer shows.
-        let program = single_exec_program([
-            ArgTemplate::new([ArgPart::literal("true")]),
-            ArgTemplate::new([ArgPart::Placeholder(Placeholder::Created)]),
-        ]);
+        // Its exec sets no `timeout`, so it is stopped four `max_settle` after it starts, as a config
+        // lowers it.
+        let program = single_exec_program(
+            [
+                ArgTemplate::new([ArgPart::literal("true")]),
+                ArgTemplate::new([ArgPart::Placeholder(Placeholder::Created)]),
+            ],
+            max_settle.saturating_mul(4),
+        );
         let request = SubAttachRequest {
             name: watch.name.clone(),
             target,
             scan: watch.scan.clone(),
-            max_settle: Duration::from_millis(watch.max_settle),
+            max_settle,
             events,
             params: SubParams {
                 settle: Duration::from_millis(watch.settle),

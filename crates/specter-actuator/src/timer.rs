@@ -1,11 +1,11 @@
-//! A stage's `timeout`: a thread of its own waits for the stage's end, and where the deadline comes
-//! first sends its process SIGTERM, then SIGKILL a grace later, and logs each.
+//! A stage's deadline, its exec's `timeout`: a thread of its own waits for the stage's end, and where
+//! the deadline comes first sends its process SIGTERM, then SIGKILL a grace later, and logs each.
 //!
 //! The thread shares its step's stages and nothing else — no join handle, no cancellation channel —
 //! and ends with its stage: it waits on the stage's end ([`Stage::ends_within`]), and a stage that
 //! has ended is sent nothing ([`Stage::stop`], [`Stage::kill`]).
 //!
-//! # Why one thread per timed stage
+//! # Why one thread per stage
 //!
 //! It mirrors the wait thread: the same lifetime, the same stages shared. A consolidated timer heap
 //! would amortise OS thread cost at high pid volumes but adds a coordination point nothing else

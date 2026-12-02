@@ -107,9 +107,9 @@ pub(crate) struct RawAction {
     /// Per-step deadline as a duration string (`"500ms"`, `"30s"`, `"5m"`). Valid only on
     /// `exec`-bearing actions; validation rejects it on non-exec variants. Pipe stages each set their
     /// own `timeout` on the nested [`RawExec`]; the conditional predicate sets it inside the `when`
-    /// table. `None` ⇒ no deadline. Threaded onto [`specter_core::ExecAction::timeout`] and enforced
-    /// by the actuator's per-step timer thread: SIGTERM at `now + timeout`, SIGKILL after the
-    /// actuator's `stop_grace`.
+    /// table. `None` ⇒ four of the watch's `max_settle`. Threaded onto
+    /// [`specter_core::ExecAction::timeout`] and enforced by the actuator's per-step timer thread:
+    /// SIGTERM at `now + timeout`, SIGKILL after the actuator's `stop_grace`.
     #[serde(default, deserialize_with = "optional_duration")]
     pub timeout: Option<Duration>,
 }

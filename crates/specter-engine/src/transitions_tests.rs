@@ -47,14 +47,14 @@ const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 
 fn empty_program() -> Arc<ActionProgram> {
-    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])])
+    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
 }
 
 fn diff_program() -> Arc<ActionProgram> {
-    single_exec_program([ArgTemplate::new([
-        ArgPart::literal("fmt"),
-        ArgPart::Placeholder(Placeholder::Created),
-    ])])
+    single_exec_program(
+        [ArgTemplate::new([ArgPart::literal("fmt"), ArgPart::Placeholder(Placeholder::Created)])],
+        Duration::MAX,
+    )
 }
 
 /// Engine + Sub attached at `/anchor` (Dir, recursive). Returns the engine, `ProfileId`, `SubId`.

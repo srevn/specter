@@ -73,6 +73,7 @@ impl ActionProgram {
 mod tests {
     use super::{ActionProgram, BranchIndex, BranchTarget, ProgramBuilder, ProgramOp, SpawnBody};
     use crate::program::exec::{ArgPart, ArgTemplate, ExecAction, Placeholder};
+    use std::time::Duration;
 
     fn build_one_op_program(body: SpawnBody) -> ActionProgram {
         let mut b = ProgramBuilder::new();
@@ -89,7 +90,7 @@ mod tests {
                 ArgPart::literal("/bin/build"),
                 ArgPart::Placeholder(Placeholder::Path),
             ])],
-            None,
+            Duration::MAX,
         ));
         let program = build_one_op_program(body);
         assert!(!program.references_diff_derived());
@@ -106,7 +107,7 @@ mod tests {
         ] {
             let body = SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::Placeholder(p)])],
-                None,
+                Duration::MAX,
             ));
             let program = build_one_op_program(body);
             assert!(
@@ -124,11 +125,11 @@ mod tests {
             let mut b = ProgramBuilder::new();
             let h0 = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                None,
+                Duration::MAX,
             )));
             let h1 = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/false")])],
-                None,
+                Duration::MAX,
             )));
             b.patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
             b.patch_on_failed(h0, BranchTarget::Terminate).unwrap();
@@ -151,7 +152,7 @@ mod tests {
         // path so the trait bound stays referenced and any accidental Copy-derive surfaces.
         let body = SpawnBody::Exec(ExecAction::new(
             [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            None,
+            Duration::MAX,
         ));
         let op = ProgramOp::new(body, BranchTarget::Escape, BranchTarget::Terminate);
         let cloned = op.clone();

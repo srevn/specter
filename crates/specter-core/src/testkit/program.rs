@@ -2,15 +2,18 @@
 //!
 //! The production lowering path lives in `specter-config`; consumers of the engine and actuator don't
 //! depend on `specter-config`, so they need a backdoor for fixture construction. These helpers are
-//! the canonical shape — a fixture built via `single_exec_program(argv)` is operationally identical
-//! to one produced by config lowering of a single `[[watch.actions]] exec = [...]` entry.
+//! the canonical shape — a fixture built via `single_exec_program(argv, timeout)` is operationally
+//! identical to one produced by config lowering of a single `[[watch.actions]] exec = [...]` entry
+//! whose deadline is `timeout`.
 
 use crate::program::{
     ActionProgram, ArgTemplate, BranchTarget, ExecAction, ProgramBuilder, SpawnBody,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
-/// Single-exec program with no per-step timeout.
+/// Single-exec program, its process stopped `timeout` after it starts: a fixture whose command no
+/// deadline should stop passes `Duration::MAX`.
 ///
 /// Covers the common fixture shape used across engine and actuator tests. The returned `Arc` is the
 /// same shape `lower_to_program` mints, so it can flow directly into a [`crate::SpawnSpec`] or an
@@ -20,9 +23,11 @@ use std::sync::Arc;
 /// - `on_ok = Escape` (natural completion at top level).
 /// - `on_failed = Terminate` (stop-on-failure, outcome propagates).
 #[must_use]
-pub fn single_exec_program(argv: impl IntoIterator<Item = ArgTemplate>) -> Arc<ActionProgram> {
+pub fn single_exec_program(
+    argv: impl IntoIterator<Item = ArgTemplate>, timeout: Duration,
+) -> Arc<ActionProgram> {
     let mut b = ProgramBuilder::new();
-    let h = b.emit(SpawnBody::Exec(ExecAction::new(argv, None)));
+    let h = b.emit(SpawnBody::Exec(ExecAction::new(argv, timeout)));
     b.patch_on_ok(h, BranchTarget::Escape).expect("Escape target is unconditionally accepted");
     b.patch_on_failed(h, BranchTarget::Terminate)
         .expect("Terminate target is unconditionally accepted");

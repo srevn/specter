@@ -82,8 +82,7 @@ pub enum IssueKind {
     /// schema" case at config-load time.
     TimeoutNotApplicable,
     /// `actions[i].timeout` is `Some(Duration::ZERO)`. A zero-duration timeout would SIGTERM the
-    /// child before it makes any progress, which is almost certainly a typo. Operators wanting "no
-    /// deadline" omit the field entirely.
+    /// child before it makes any progress, which is almost certainly a typo.
     TimeoutZero,
     /// `actions[i]` partially sets the conditional triple: `when` without `then`, or `then` / `else`
     /// without `when`. The grammar requires both `when` and `then` together; `else` is optional.

@@ -926,12 +926,15 @@ mod tests {
                 ArgPart::literal("/bin/build"),
                 ArgPart::Placeholder(Placeholder::Path),
             ])],
-            None,
+            Duration::MAX,
         ))
     }
 
     fn program_with(p: Placeholder) -> Arc<ActionProgram> {
-        single_exec_program(ExecAction::new([ArgTemplate::new([ArgPart::Placeholder(p)])], None))
+        single_exec_program(ExecAction::new(
+            [ArgTemplate::new([ArgPart::Placeholder(p)])],
+            Duration::MAX,
+        ))
     }
 
     /// What a fixture Sub runs: `program` at `scope`, debounced at `SETTLE`.

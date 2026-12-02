@@ -183,7 +183,7 @@ pub const fn anchor_ok(leaf: LeafEntry) -> ProbeOutcome {
 /// to config-lowering one `exec = ["/bin/true"]`.
 #[must_use]
 pub fn empty_program() -> Arc<ActionProgram> {
-    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])])
+    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
 }
 
 /// Mint one fresh `ProfileId` from a throwaway slotmap — for sensor / prober tests that need a

@@ -34,9 +34,13 @@ use std::sync::Arc;
 ///
 /// ```compile_fail
 /// use specter_core::program::{ProgramOp, SpawnBody, ExecAction, ArgTemplate, ArgPart, BranchTarget};
+/// use std::time::Duration;
 /// // must not compile: `ProgramOp` fields are private, no `pub` constructor
 /// let _ = ProgramOp {
-///     body: SpawnBody::Exec(ExecAction::new([ArgTemplate::new([ArgPart::literal("x")])], None)),
+///     body: SpawnBody::Exec(ExecAction::new(
+///         [ArgTemplate::new([ArgPart::literal("x")])],
+///         Duration::MAX,
+///     )),
 ///     on_ok: BranchTarget::Escape,
 ///     on_failed: BranchTarget::Terminate,
 /// };
@@ -225,9 +229,10 @@ mod tests {
     use crate::program::ProgramError;
     use crate::program::exec::{ArgPart, ArgTemplate, ExecAction, Placeholder};
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn exec_with(part: ArgPart) -> ExecAction {
-        ExecAction::new([ArgTemplate::new([part])], None)
+        ExecAction::new([ArgTemplate::new([part])], Duration::MAX)
     }
 
     fn op_with_edges(body: SpawnBody, on_ok: BranchTarget, on_failed: BranchTarget) -> ProgramOp {

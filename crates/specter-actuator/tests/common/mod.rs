@@ -153,7 +153,10 @@ impl Drop for Harness {
 /// to satisfy `Effect.program: Arc<ActionProgram>` while keeping fixture call sites' `Vec<String>`
 /// ergonomics intact.
 fn literal_program(argv: Vec<String>) -> Arc<ActionProgram> {
-    single_exec_program(argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])))
+    single_exec_program(
+        argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])),
+        Duration::MAX,
+    )
 }
 
 /// Wrap a sequence of literal argvs as a multi-op [`ActionProgram`] — one `Exec` op per inner vec,
@@ -170,7 +173,7 @@ pub fn literal_multi_program(steps: Vec<Vec<String>>) -> Arc<ActionProgram> {
         }
         let exec = ExecAction::new(
             argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])),
-            None,
+            Duration::MAX,
         );
         let h = b.emit(SpawnBody::Exec(exec));
         b.patch_on_failed(h, BranchTarget::Terminate).unwrap();

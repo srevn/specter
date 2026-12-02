@@ -27,6 +27,8 @@ pub(crate) const DEFAULT_MAX_SETTLE: Duration = Duration::from_hours(1);
 /// `max_settle = "200ms"`) and the semantic nonsense of `max_settle ≤ settle` (a single settle round
 /// would already exceed it).
 const MAX_SETTLE_FLOOR_FACTOR: u32 = 4;
+/// An `exec` that sets no `timeout` is stopped this many of its watch's `max_settle` after it starts.
+const DEFAULT_TIMEOUT_FACTOR: u32 = 4;
 /// Hard cap on `[[watch.actions]]` conditional nesting depth. Each `when` / `then` / `else` triple
 /// descends one level of validator recursion; [`validate_action_list`] short-circuits with
 /// [`IssueKind::ConditionalNestedTooDeep`] when the depth bound is exceeded, keeping the validator's
@@ -485,7 +487,7 @@ fn validate_name(idx: usize, raw_name: &str) -> Result<(), ValidationIssue> {
 /// The returned Arc is the same allocation the engine's `Sub.program` and every emitted
 /// `Effect.program` references — one shared bytecode IR per validated Sub.
 fn validate_actions(
-    idx: usize, raw_actions: &[RawAction],
+    idx: usize, raw_actions: &[RawAction], default_timeout: Duration,
 ) -> Result<Arc<ActionProgram>, Vec<ValidationIssue>> {
     if raw_actions.is_empty() {
         return Err(vec![ValidationIssue::new(
@@ -496,7 +498,7 @@ fn validate_actions(
         )]);
     }
 
-    let tree = validate_action_list(idx, "actions", raw_actions, 0)?;
+    let tree = validate_action_list(idx, "actions", raw_actions, 0, default_timeout)?;
     lower_to_program(&tree)
         .map_err(|e| vec![ValidationIssue::from_program_error(&e, Some(idx), "actions")])
 }
@@ -519,7 +521,7 @@ fn validate_actions(
 /// validator past the bound, and the lowering pass downstream can rely on the guarantee without a
 /// mirror check.
 fn validate_action_list(
-    watch_idx: usize, path: &str, raw_actions: &[RawAction], depth: u8,
+    watch_idx: usize, path: &str, raw_actions: &[RawAction], depth: u8, default_timeout: Duration,
 ) -> Result<Vec<Action>, Vec<ValidationIssue>> {
     if depth > MAX_CONDITIONAL_DEPTH {
         return Err(vec![ValidationIssue::new(
@@ -535,7 +537,7 @@ fn validate_action_list(
     let mut errors: Vec<ValidationIssue> = Vec::new();
     for (j, raw) in raw_actions.iter().enumerate() {
         let child_path = format!("{path}[{j}]");
-        match validate_one_action(watch_idx, &child_path, raw, depth) {
+        match validate_one_action(watch_idx, &child_path, raw, depth, default_timeout) {
             Ok(action) => tree.push(action),
             Err(mut es) => errors.append(&mut es),
         }
@@ -552,7 +554,7 @@ fn validate_action_list(
 /// `depth` is the conditional nesting level of the enclosing slice — passed unchanged to
 /// [`validate_conditional`], which bumps it by `1` before descending into `then` / `else`.
 fn validate_one_action(
-    watch_idx: usize, path: &str, raw: &RawAction, depth: u8,
+    watch_idx: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
     let is_exec = raw.exec.is_some();
     let is_pipe = raw.pipe.is_some();
@@ -592,13 +594,14 @@ fn validate_one_action(
         )]);
     }
     if let Some(argv) = raw.exec.as_deref() {
-        return validate_exec_argv(watch_idx, path, "exec", argv, raw.timeout).map(Action::Exec);
+        return validate_exec_argv(watch_idx, path, "exec", argv, raw.timeout, default_timeout)
+            .map(Action::Exec);
     }
     if let Some(stages) = raw.pipe.as_deref() {
-        return validate_pipe(watch_idx, path, stages);
+        return validate_pipe(watch_idx, path, stages, default_timeout);
     }
     if is_conditional {
-        return validate_conditional(watch_idx, path, raw, depth);
+        return validate_conditional(watch_idx, path, raw, depth, default_timeout);
     }
     unreachable!("variants_set ∈ {{1}} and exec/pipe/conditional are exhaustive in v1")
 }
@@ -617,7 +620,7 @@ fn validate_one_action(
 /// [`specter_core::program::SpawnBody::Pipe`] without re-allocating (the newtype is zero-cost over
 /// the shared `Arc`).
 fn validate_pipe(
-    watch_idx: usize, path: &str, stages: &[RawExec],
+    watch_idx: usize, path: &str, stages: &[RawExec], default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
     if stages.is_empty() {
         return Err(vec![ValidationIssue::new(
@@ -642,7 +645,7 @@ fn validate_pipe(
     let mut errors: Vec<ValidationIssue> = Vec::new();
     for (idx, stage) in stages.iter().enumerate() {
         let stage_path = format!("{path}.pipe[{idx}]");
-        match validate_raw_exec(watch_idx, &stage_path, stage) {
+        match validate_raw_exec(watch_idx, &stage_path, stage, default_timeout) {
             Ok(exec) => validated.push(exec),
             Err(mut es) => errors.append(&mut es),
         }
@@ -665,7 +668,7 @@ fn validate_pipe(
 /// the slice this conditional lives in; recursion into `then` / `else` advances it by `1` so
 /// [`validate_action_list`]'s [`MAX_CONDITIONAL_DEPTH`] gate sees the descending count.
 fn validate_conditional(
-    watch_idx: usize, path: &str, raw: &RawAction, depth: u8,
+    watch_idx: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
     let when_raw = raw.when.as_ref();
     let then_raw = raw.then.as_deref();
@@ -704,10 +707,10 @@ fn validate_conditional(
     }
 
     let when_path = format!("{path}.when");
-    let when_r = validate_raw_exec(watch_idx, &when_path, when_raw);
+    let when_r = validate_raw_exec(watch_idx, &when_path, when_raw, default_timeout);
 
     let then_path = format!("{path}.then");
-    let then_r = validate_action_list(watch_idx, &then_path, then_raw, depth + 1);
+    let then_r = validate_action_list(watch_idx, &then_path, then_raw, depth + 1, default_timeout);
 
     // `Some(empty)` normalises to `None` so the AST shape matches the lowering precondition
     // (`Some(_)` ⇒ non-empty body). Lowering also handles empty defensively, but normalising here
@@ -715,7 +718,7 @@ fn validate_conditional(
     let otherwise_r: Result<Option<Vec<Action>>, Vec<ValidationIssue>> = match otherwise_raw {
         Some(body) if !body.is_empty() => {
             let p = format!("{path}.else");
-            validate_action_list(watch_idx, &p, body, depth + 1).map(Some)
+            validate_action_list(watch_idx, &p, body, depth + 1, default_timeout).map(Some)
         }
         Some(_) | None => Ok(None),
     };
@@ -746,20 +749,19 @@ fn validate_conditional(
 /// timeout = "..." }`) and pipe stages. Delegates to [`validate_exec_argv`] under the path label
 /// `"<path>.exec"` so argv-slot errors quote the surrounding action's location.
 fn validate_raw_exec(
-    watch_idx: usize, path: &str, raw: &RawExec,
+    watch_idx: usize, path: &str, raw: &RawExec, default_timeout: Duration,
 ) -> Result<ExecAction, Vec<ValidationIssue>> {
-    validate_exec_argv(watch_idx, path, "exec", &raw.exec, raw.timeout)
+    validate_exec_argv(watch_idx, path, "exec", &raw.exec, raw.timeout, default_timeout)
 }
 
 /// Validate one `exec = [...]` argv plus its optional `timeout`. Each empty slot or parse failure
 /// yields one [`ValidationIssue`]; the function returns `Err` on any failure so the partial argv
 /// can't reach the engine.
 ///
-/// `timeout` is the operator-supplied per-step deadline (a duration string at the TOML layer;
-/// [`Duration`] here). When `Some`, the validated duration is also checked for `> 0` — a
-/// zero-duration timeout is rejected as a configuration error: the SIGTERM would fire before the
-/// child has any chance to make progress, which is almost certainly a typo (`"0s"`, `"0ms"`).
-/// Operators wanting "no timeout" omit the field entirely.
+/// `timeout` is the operator's per-step deadline (a duration string at the TOML layer; [`Duration`]
+/// here); an `exec` that sets none takes `default_timeout`, its watch's. A zero `timeout` is rejected
+/// as a configuration error: the SIGTERM would fire before the child has any chance to make progress,
+/// which is almost certainly a typo (`"0s"`, `"0ms"`).
 ///
 /// `path` is the surrounding action's breadcrumb (e.g., `"actions[0]"` or `"actions[0].then[1]"`);
 /// `argv_field` is the field name of the argv slot within that action — `"exec"` for both top-level
@@ -767,6 +769,7 @@ fn validate_raw_exec(
 /// so the path is unambiguous.
 fn validate_exec_argv(
     watch_idx: usize, path: &str, argv_field: &str, raw_argv: &[String], timeout: Option<Duration>,
+    default_timeout: Duration,
 ) -> Result<ExecAction, Vec<ValidationIssue>> {
     if raw_argv.is_empty() {
         return Err(vec![ValidationIssue::new(
@@ -808,12 +811,15 @@ fn validate_exec_argv(
             "actions",
             IssueKind::TimeoutZero,
             format!(
-                "{path}.timeout must be > 0 \
-                 (omit the field for `no deadline`)",
+                "{path}.timeout must be > 0 (omit it for {DEFAULT_TIMEOUT_FACTOR} × max_settle)"
             ),
         ));
     }
-    if errors.is_empty() { Ok(ExecAction::new(argv, timeout)) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(ExecAction::new(argv, timeout.unwrap_or(default_timeout)))
+    } else {
+        Err(errors)
+    }
 }
 
 /// Validate `settle` / `max_settle`. Returns `Ok((settle, max_settle))` when both pass;
@@ -1117,9 +1123,13 @@ fn validate_target(idx: usize, raw_path: &str) -> Result<WatchTarget, Validation
 /// the events parser falls back to the default scope ([`EffectScope::default`]) to keep a phantom
 /// events error from cascading — the scope error already surfaces from `scope_r`.
 fn validate_watch(idx: usize, raw: &RawWatch) -> Result<SubSpec, Vec<ValidationIssue>> {
+    // Read off the raw `max_settle`, whatever its own check finds: a watch whose `max_settle` fails
+    // it is refused whole, so no program lowered over it leaves.
+    let default_timeout =
+        raw.max_settle.unwrap_or(DEFAULT_MAX_SETTLE).saturating_mul(DEFAULT_TIMEOUT_FACTOR);
     let target_r = validate_target(idx, &raw.path);
     let name_r = validate_name(idx, &raw.name);
-    let program_r = validate_actions(idx, &raw.actions);
+    let program_r = validate_actions(idx, &raw.actions, default_timeout);
     let scope_r = validate_scope(idx, raw.scope.as_deref());
     let settle_r = validate_settle(idx, raw.settle, raw.max_settle);
     let scan_r = validate_scan(idx, raw);

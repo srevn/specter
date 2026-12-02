@@ -269,6 +269,7 @@ mod tests {
     use slotmap::KeyData;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn rid(n: u64) -> ResourceId {
         ResourceId::from(KeyData::from_ffi(n))
@@ -288,7 +289,7 @@ mod tests {
         let mut b = ProgramBuilder::new();
         let h = b.emit(SpawnBody::Exec(ExecAction::new(
             [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            None,
+            Duration::MAX,
         )));
         b.patch_on_ok(h, BranchTarget::Escape).unwrap();
         b.patch_on_failed(h, BranchTarget::Terminate).unwrap();

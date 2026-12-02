@@ -340,7 +340,7 @@ mod tests {
             }
             let h = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                None,
+                Duration::MAX,
             )));
             b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
             prev = Some(h);
@@ -1137,10 +1137,13 @@ mod tests {
     /// Build a single-op program whose argv is the one given [`ArgPart`]. The actuator-level env
     /// tests need to inject precise `EnvVar` placeholders without routing through the config layer.
     fn env_var_program(name: &str, default: Option<&str>) -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::EnvVar {
-            name: name.into(),
-            default: default.map(CompactString::from),
-        }])])
+        single_exec_program(
+            [ArgTemplate::new([ArgPart::EnvVar {
+                name: name.into(),
+                default: default.map(CompactString::from),
+            }])],
+            Duration::MAX,
+        )
     }
 
     /// Strict-unset: an Effect that references an unset env var with no default terminates the plan
@@ -1216,7 +1219,7 @@ mod tests {
         let mut b = ProgramBuilder::new();
         let h = b.emit(SpawnBody::Exec(ExecAction::new(
             [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            Some(d),
+            d,
         )));
         b.patch_on_ok(h, BranchTarget::Escape).unwrap();
         b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
@@ -1298,8 +1301,8 @@ mod tests {
     /// without propagation), then the then-Exec.
     fn predicate_then_no_else(when_label: &str, then_label: &str) -> Arc<ActionProgram> {
         predicate_then_program(
-            ExecAction::new([ArgTemplate::new([ArgPart::literal(when_label)])], None),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal(then_label)])], None),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal(when_label)])], Duration::MAX),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal(then_label)])], Duration::MAX),
         )
     }
 
@@ -1314,14 +1317,14 @@ mod tests {
         let mut b = ProgramBuilder::new();
         let pred = b.emit(SpawnBody::Exec(ExecAction::new(
             [ArgTemplate::new([ArgPart::literal(when_label)])],
-            None,
+            Duration::MAX,
         )));
         // then enters at cursor 1
         let then_first = b.continue_to_next();
         b.patch_on_ok(pred, then_first).unwrap();
         let then_h = b.emit(SpawnBody::Exec(ExecAction::new(
             [ArgTemplate::new([ArgPart::literal(then_label)])],
-            None,
+            Duration::MAX,
         )));
         // else enters at cursor 2 — patch predicate's on_failed to it, and then-Exec's on_ok is
         // Escape (skip past else).
@@ -1331,7 +1334,7 @@ mod tests {
         b.patch_on_failed(then_h, BranchTarget::Terminate).unwrap();
         let else_h = b.emit(SpawnBody::Exec(ExecAction::new(
             [ArgTemplate::new([ArgPart::literal(else_label)])],
-            None,
+            Duration::MAX,
         )));
         b.patch_on_ok(else_h, BranchTarget::Escape).unwrap();
         b.patch_on_failed(else_h, BranchTarget::Terminate).unwrap();
@@ -1432,9 +1435,9 @@ mod tests {
         let program = predicate_then_program(
             ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/check")])],
-                Some(Duration::from_millis(200)),
+                Duration::from_millis(200),
             ),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/then")])], None),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/then")])], Duration::MAX),
         );
         h.submit(make_effect_perfile_with_program(12, 12, 12, 1, program));
         let pid = h.wait_for_spawns(1, Duration::from_secs(1))[0].pid;
@@ -1514,13 +1517,13 @@ mod tests {
                     name: CompactString::new("MISSING"),
                     default: None,
                 }])],
-                None,
+                Duration::MAX,
             )));
             let then_first = b.continue_to_next();
             b.patch_on_ok(pred, then_first).unwrap();
             let then_h = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/then")])],
-                None,
+                Duration::MAX,
             )));
             let else_first = b.continue_to_next();
             b.patch_on_failed(pred, else_first).unwrap();
@@ -1528,7 +1531,7 @@ mod tests {
             b.patch_on_failed(then_h, BranchTarget::Terminate).unwrap();
             let else_h = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/else")])],
-                None,
+                Duration::MAX,
             )));
             b.patch_on_ok(else_h, BranchTarget::Escape).unwrap();
             b.patch_on_failed(else_h, BranchTarget::Terminate).unwrap();
@@ -1583,21 +1586,21 @@ mod tests {
             let mut b = ProgramBuilder::new();
             let a = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/a")])],
-                None,
+                Duration::MAX,
             )));
             let after_a = b.continue_to_next();
             b.patch_on_ok(a, after_a).unwrap();
             b.patch_on_failed(a, BranchTarget::Terminate).unwrap();
             let pred = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/b")])],
-                None,
+                Duration::MAX,
             )));
             let after_pred = b.continue_to_next();
             b.patch_on_ok(pred, after_pred).unwrap();
             b.patch_on_failed(pred, BranchTarget::Escape).unwrap();
             let c = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/c")])],
-                None,
+                Duration::MAX,
             )));
             b.patch_on_ok(c, BranchTarget::Escape).unwrap();
             b.patch_on_failed(c, BranchTarget::Terminate).unwrap();
@@ -1669,8 +1672,8 @@ mod tests {
     #[test]
     fn pipe_two_stages_both_ok_emits_single_ok_completion() {
         let stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], None),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], None),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Duration::MAX),
         ]);
         let program = pipe_program(stages);
 
@@ -1699,8 +1702,8 @@ mod tests {
     #[test]
     fn pipe_spawn_failure_terminates_plan_failed() {
         let stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], None),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], None),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Duration::MAX),
         ]);
         let program = pipe_program(stages);
 
@@ -1723,8 +1726,8 @@ mod tests {
     #[test]
     fn pipe_followed_by_exec_runs_only_on_pipe_ok() {
         let pipe_stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], None),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], None),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Duration::MAX),
         ]);
         let program = {
             let mut b = ProgramBuilder::new();
@@ -1736,7 +1739,7 @@ mod tests {
             b.patch_on_failed(p, BranchTarget::Terminate).unwrap();
             let exec_after = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/after")])],
-                None,
+                Duration::MAX,
             )));
             b.patch_on_ok(exec_after, BranchTarget::Escape).unwrap();
             b.patch_on_failed(exec_after, BranchTarget::Terminate).unwrap();
@@ -1787,15 +1790,14 @@ mod tests {
         }
     }
 
-    /// Per-stage timeout: the pipe carries a stage whose `ExecAction.timeout` is set. The per-stage
-    /// timer thread fires at the deadline and signals SIGTERM. The test verifies the recorded signal
-    /// lands on the right pid.
+    /// Per-stage timeout: each stage of a pipe is timed by its own exec's deadline. Stage 1's timer
+    /// fires at its deadline and signals SIGTERM, on stage 1's pid alone.
     #[test]
     fn pipe_stage_timeout_sigterms_unfinished_stage() {
         let timeout = Duration::from_millis(60);
         let stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], None),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Some(timeout)),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
+            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], timeout),
         ]);
         let program = pipe_program(stages);
 
@@ -1823,12 +1825,12 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         }
-        // Stage 0 has no timeout, so nothing has signalled it yet. This runs before stage 1
+        // Stage 0's deadline is far off, so nothing has signalled it yet. This runs before stage 1
         // completes: once stage 1 has failed, stage 0 is upstream of a failure and is stopped.
         let signals = h.spawner.signals();
         assert!(
             !signals.contains(&SignalRecord::Term(stage0_pid)),
-            "stage 0 (no timeout) must not receive timer-driven SIGTERM",
+            "stage 0, its deadline far off, must not receive timer-driven SIGTERM",
         );
 
         // Complete both stages so the pipe's wait ends: stage 1 as its timeout's SIGTERM ends it,

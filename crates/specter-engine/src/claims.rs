@@ -312,7 +312,7 @@ mod tests {
     const MAX_SETTLE: Duration = Duration::from_secs(6);
 
     fn empty_program() -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])])
+        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
     }
 
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence

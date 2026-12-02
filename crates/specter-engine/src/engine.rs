@@ -1179,7 +1179,7 @@ mod tests {
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             Duration::from_millis(100),
             Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty()),
+            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
             specter_core::EffectScope::SubtreeRoot,
             specter_core::ClassSet::default(),
         );
@@ -1211,7 +1211,7 @@ mod tests {
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             Duration::from_millis(100),
             Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty()),
+            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
             specter_core::EffectScope::SubtreeRoot,
             specter_core::ClassSet::default(),
         );
@@ -1256,7 +1256,7 @@ mod tests {
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             Duration::from_millis(100),
             Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty()),
+            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
             specter_core::EffectScope::SubtreeRoot,
             specter_core::ClassSet::default(),
         );
@@ -1295,7 +1295,7 @@ mod tests {
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             Duration::from_millis(100),
             Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty()),
+            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
             specter_core::EffectScope::SubtreeRoot,
             specter_core::ClassSet::default(),
         );
@@ -1357,7 +1357,7 @@ mod tests {
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             Duration::from_secs(6),
             settle,
-            specter_core::testkit::single_exec_program(std::iter::empty()),
+            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
             specter_core::EffectScope::SubtreeRoot,
             ClassSet::DEFAULT_SUBTREE_ROOT,
         )
@@ -1541,7 +1541,7 @@ mod tests {
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             Duration::from_secs(6),
             Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty()),
+            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
             specter_core::EffectScope::SubtreeRoot,
             ClassSet::EMPTY,
         );

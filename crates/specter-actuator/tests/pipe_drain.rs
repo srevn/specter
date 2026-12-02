@@ -20,7 +20,10 @@ fn pipe_program(stages: Vec<Vec<String>>) -> Arc<ActionProgram> {
     let action_stages: Arc<[ExecAction]> = stages
         .into_iter()
         .map(|argv| {
-            ExecAction::new(argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])), None)
+            ExecAction::new(
+                argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])),
+                Duration::MAX,
+            )
         })
         .collect::<Vec<_>>()
         .into();

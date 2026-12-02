@@ -457,13 +457,11 @@ impl<'a> ActuatorState<'a> {
             return Err(SpawnFailureCause::WaitThread);
         }
         // Each timer is armed once the wait thread stands, so a step whose timer cannot be armed is
-        // left to that thread: it is killed, and its reap fails it. A deadline is a bound its
-        // operator set, and it does not fail open for want of a thread.
+        // left to that thread: it is killed, and its reap fails it. A deadline is the one bound on
+        // a command, and it does not fail open for want of a thread.
         let armed = execs.iter().enumerate().try_for_each(|(index, exec)| {
-            exec.timeout().map_or(Ok(()), |deadline| {
-                let ctx = TimerContext { key, cursor, stage: index };
-                timer::arm_timer(deadline, self.actuator.stop_grace, Arc::clone(&stages), ctx)
-            })
+            let ctx = TimerContext { key, cursor, stage: index };
+            timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&stages), ctx)
         });
         if let Err(e) = armed {
             tracing::error!(?key, cursor, pid, ?e, "timer thread spawn failed; killing the step");
@@ -645,7 +643,7 @@ mod tests {
             }
             let h = b.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                None,
+                Duration::MAX,
             )));
             b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
             prev = Some(h);

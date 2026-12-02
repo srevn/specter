@@ -60,8 +60,8 @@ const LABEL_WIDTH: usize = 16;
 /// profile_id      4321
 ///
 /// program (2 ops):
-///   [0] exec /bin/build  ok→#1 fail→terminate
-///   [1] exec /bin/notify  ok→escape fail→terminate
+///   [0] exec /bin/build (timeout 4h)  ok→#1 fail→terminate
+///   [1] exec /bin/notify (timeout 4h)  ok→escape fail→terminate
 /// ```
 ///
 /// A `mint` reaction (discovery template) swaps the spawn-only lines for the template's knobs — no
@@ -83,7 +83,7 @@ const LABEL_WIDTH: usize = 16;
 /// profile_id      4321
 ///
 /// minted program (1 op):
-///   [0] exec /bin/rotate  ok→escape fail→terminate
+///   [0] exec /bin/rotate (timeout 4h)  ok→escape fail→terminate
 /// ```
 fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
     out.reserve(512);

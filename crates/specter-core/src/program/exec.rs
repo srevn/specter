@@ -1,40 +1,43 @@
 //! Leaf types for the action IR — argv specs and placeholders.
 //!
 //! These types describe *what one process looks like*: a frozen `Box<[ArgTemplate]>` of argv parts,
-//! plus a per-step timeout. They are shared between every op variant in [`super::SpawnBody`] (single
-//! `Exec` and N-stage `Pipe`) and never carry control-flow state — that lives one layer up in
-//! [`super::ProgramOp`].
+//! plus the deadline it is stopped at. They are shared between every op variant in
+//! [`super::SpawnBody`] (single `Exec` and N-stage `Pipe`) and never carry control-flow state — that
+//! lives one layer up in [`super::ProgramOp`].
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use std::time::Duration;
 
-/// One leaf-process specification: a frozen argv plus an optional per-step timeout.
+/// One leaf-process specification: a frozen argv, and the deadline its process is stopped at.
 ///
-/// `timeout`: `None` ⇒ no deadline; `Some(d)` ⇒ SIGTERM at `now + d`, SIGKILL after the actuator's
-/// stop grace. A process the SIGTERM kills ends `Failed(Signal(15))`, one only the SIGKILL kills
-/// `Failed(Signal(9))` ([`crate::Termination::Signal`]). No cross-field invariant — an empty argv
-/// or a zero timeout is rejected at config validation, not here — so [`Self::new`] is `pub` for
-/// `specter-config` lowering; fields are private only to force the constructor (no struct-literal
+/// `timeout` counts from the process's start: SIGTERM then, SIGKILL after the actuator's stop grace.
+/// A process the SIGTERM kills ends `Failed(Signal(15))`, one only the SIGKILL kills
+/// `Failed(Signal(9))` ([`crate::Termination::Signal`]). It is never absent: an `exec` that sets
+/// none takes its watch's default where the config lowers it. No cross-field invariant — an empty
+/// argv or a zero timeout is rejected at config validation, not here — so [`Self::new`] is `pub`
+/// for `specter-config` lowering; fields are private only to force the constructor (no struct-literal
 /// or half-built bypass) and keep the representation free behind the accessors.
 ///
 /// The struct literal is rejected — [`Self::new`] is the only path:
 ///
 /// ```compile_fail
 /// // must not compile: `ExecAction` fields are private
-/// let _ = specter_core::program::ExecAction { argv: Box::new([]), timeout: None };
+/// let _ = specter_core::program::ExecAction {
+///     argv: Box::new([]),
+///     timeout: std::time::Duration::ZERO,
+/// };
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecAction {
     argv: Box<[ArgTemplate]>,
-    timeout: Option<Duration>,
+    timeout: Duration,
 }
 
 impl ExecAction {
-    /// Build a leaf spec. `Option<Duration>` is the timeout's with/without encoding — there is no
-    /// separate setter and no partial-construction window.
+    /// Build a leaf spec, whole: there is no setter.
     #[must_use]
-    pub fn new(argv: impl IntoIterator<Item = ArgTemplate>, timeout: Option<Duration>) -> Self {
+    pub fn new(argv: impl IntoIterator<Item = ArgTemplate>, timeout: Duration) -> Self {
         Self { argv: argv.into_iter().collect::<Vec<_>>().into_boxed_slice(), timeout }
     }
 
@@ -45,9 +48,9 @@ impl ExecAction {
         &self.argv
     }
 
-    /// The per-step timeout, if any.
+    /// The deadline its process is stopped at, counted from its start.
     #[must_use]
-    pub const fn timeout(&self) -> Option<Duration> {
+    pub const fn timeout(&self) -> Duration {
         self.timeout
     }
 
@@ -220,22 +223,6 @@ mod tests {
         assert!(!part.is_multivalue());
     }
 
-    /// `ExecAction::new(argv, Some(d))` records the per-step deadline; `ExecAction::new(argv, None)`
-    /// leaves `timeout = None`. There is no separate setter — the constructor's `Option<Duration>`
-    /// is the with/without encoding.
-    #[test]
-    fn exec_action_new_records_optional_timeout() {
-        let exec = ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            Some(Duration::from_secs(2)),
-        );
-        assert_eq!(exec.timeout(), Some(Duration::from_secs(2)));
-
-        let exec_default =
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/true")])], None);
-        assert_eq!(exec_default.timeout(), None);
-    }
-
     /// `ExecAction::references_diff_derived` is `true` iff any argv part is a diff-derived
     /// placeholder. Anchor-only argv ⇒ `false`.
     #[test]
@@ -245,7 +232,7 @@ mod tests {
                 ArgPart::literal("/bin/build"),
                 ArgPart::Placeholder(Placeholder::Path),
             ])],
-            None,
+            Duration::MAX,
         );
         assert!(!anchor_only.references_diff_derived());
 
@@ -256,7 +243,8 @@ mod tests {
             Placeholder::RenamedFrom,
             Placeholder::RenamedTo,
         ] {
-            let exec = ExecAction::new([ArgTemplate::new([ArgPart::Placeholder(p)])], None);
+            let exec =
+                ExecAction::new([ArgTemplate::new([ArgPart::Placeholder(p)])], Duration::MAX);
             assert!(
                 exec.references_diff_derived(),
                 "references_diff_derived must be true for argv containing {p:?}"

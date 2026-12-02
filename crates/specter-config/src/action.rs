@@ -213,9 +213,10 @@ mod tests {
         ActionProgram, ArgPart, ArgTemplate, BranchTarget, ExecAction, ProgramOp, SpawnBody,
     };
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn exec_with_literal(literal: &str) -> ExecAction {
-        ExecAction::new([ArgTemplate::new([ArgPart::literal(literal)])], None)
+        ExecAction::new([ArgTemplate::new([ArgPart::literal(literal)])], Duration::MAX)
     }
 
     /// Build a `Continue(idx)` for assertion ergonomics. The `BranchIndex::new` constructor is sealed

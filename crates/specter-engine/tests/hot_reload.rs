@@ -19,7 +19,7 @@ use specter_engine::testkit::{
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Answer `pid`'s single in-flight probe with `proven(snap)` at `at`.
 fn respond(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant) -> StepOutput {
@@ -703,7 +703,8 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
         let _ = respond(&mut e, pid, &dir_snap(&[]), now);
     }
 
-    let program = single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])]);
+    let program =
+        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX);
     let mut edit = watch;
     edit.params.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
     let t1 = now + SETTLE;
@@ -800,7 +801,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
 
     let mut command = slow;
     command.params.spawn = SpawnSpec::new(
-        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])]),
+        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX),
         EffectScope::SubtreeRoot,
     );
     let _ = e.step(params_edit(command), now);
