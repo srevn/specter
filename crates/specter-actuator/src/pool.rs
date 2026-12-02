@@ -86,24 +86,25 @@ fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
 /// The actuator's controller, one per process, blocking in [`Self::run`] for the bin's lifetime.
 ///
 /// It holds what every step of every plan reads; what a run changes — slots, queue, gates, permits
-/// — is the run's own `pool::state::ActuatorState`.
+/// — is the run's own `pool::state::ActuatorState`. Its fields are settings with no invariant across
+/// them, `pub(crate)` so the testkit builds one by name.
 #[derive(Debug)]
 pub struct SubprocessActuator {
-    concurrency: NonZeroUsize,
+    pub(crate) concurrency: NonZeroUsize,
     /// The operator env captured at startup, read for every `${env.<NAME>}` substitution.
-    env_snapshot: EnvSnapshot,
+    pub(crate) env_snapshot: EnvSnapshot,
     /// The operator's `$TMPDIR` captured at startup, where every diff file is written, so the spawn
     /// path makes no `getenv(TMPDIR)` per Effect.
-    temp_dir: PathBuf,
+    pub(crate) temp_dir: PathBuf,
     /// The daemon's pid, in every diff file's name (`specter-{pid}-{corr:016x}.diff`): the child's
     /// is not known until after the spawn the file must precede.
-    pid: u32,
+    pub(crate) pid: u32,
     /// The grace a stage told to stop is given before it is killed ([`STOP_GRACE`] in production):
     /// its timer's, and shutdown's, whose drains it also bounds.
-    stop_grace: Duration,
+    pub(crate) stop_grace: Duration,
     /// The soft open-file limit every command starts with, where the daemon raised its own
     /// ([`OsSpawner::open_file_limit`]).
-    open_file_limit: Option<rlim_t>,
+    pub(crate) open_file_limit: Option<rlim_t>,
 }
 
 impl SubprocessActuator {
@@ -125,41 +126,6 @@ impl SubprocessActuator {
             stop_grace: STOP_GRACE,
             // A limit past what the kernel's type holds is none.
             open_file_limit: open_file_limit.map(|n| rlim_t::try_from(n).unwrap_or(RLIM_INFINITY)),
-        }
-    }
-
-    /// Test-only constructor with a custom stop grace and a preconstructed env snapshot; `temp_dir`
-    /// and `actuator_pid` default to ambient process values. Used by tests that need to assert
-    /// shutdown timing or `${env.<NAME>}` resolution (strict-unset → Failed, default rendering, etc.)
-    /// without depending on the ambient process env. For tests that *also* need to override the tmp
-    /// directory (the tmp-dir-from-state fence), see [`Self::new_with_grace_and_env_and_tmp`].
-    #[cfg(test)]
-    pub(crate) fn new_with_grace_and_env(
-        concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot,
-    ) -> Self {
-        Self::new_with_grace_and_env_and_tmp(
-            concurrency,
-            grace,
-            env,
-            std::env::temp_dir(),
-            std::process::id(),
-        )
-    }
-
-    /// Test-only constructor that lets callers override every piece of startup-immutable state —
-    /// `temp_dir` and `actuator_pid` alongside the env and grace. The single use is the fence that
-    /// asserts `DiffTmpFile::create` reads from `ActuatorState.temp_dir`, not `std::env::temp_dir()`.
-    #[cfg(test)]
-    pub(crate) const fn new_with_grace_and_env_and_tmp(
-        concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot, temp_dir: PathBuf, pid: u32,
-    ) -> Self {
-        Self {
-            concurrency,
-            env_snapshot: env,
-            temp_dir,
-            pid,
-            stop_grace: grace,
-            open_file_limit: None,
         }
     }
 
@@ -307,7 +273,7 @@ impl SubprocessActuator {
 mod tests {
     use super::RunWiring;
     use crate::env::EnvSnapshot;
-    use crate::testkit::{MockSpawner, SignalRecord, SpawnRecord};
+    use crate::testkit::{MockSpawner, SignalRecord, SpawnRecord, actuator};
     use crate::{EffectCompleteSender, SendError, SubprocessActuator};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
@@ -442,50 +408,13 @@ mod tests {
         join: Option<thread::JoinHandle<()>>,
     }
 
-    /// Empty env snapshot — convenience for the majority of tests that don't exercise `${env.<NAME>}`
-    /// resolution.
-    fn empty_env() -> EnvSnapshot {
-        EnvSnapshot::from_map::<_, &str, &str>([])
-    }
-
     impl Harness {
         fn new(concurrency: NonZeroUsize) -> Self {
-            Self::new_with_grace_and_env(concurrency, Duration::from_secs(5), empty_env())
+            Self::over(actuator(concurrency))
         }
 
-        fn new_with_grace(concurrency: NonZeroUsize, grace: Duration) -> Self {
-            Self::new_with_grace_and_env(concurrency, grace, empty_env())
-        }
-
-        fn new_with_grace_and_env(
-            concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot,
-        ) -> Self {
-            Self::spawn_controller(move || {
-                SubprocessActuator::new_with_grace_and_env(concurrency, grace, env)
-            })
-        }
-
-        /// Inject a custom `temp_dir` into the actuator state — the only call site is the fence that
-        /// pins `start_plan` reading from `ActuatorState.temp_dir` rather than calling
-        /// `std::env::temp_dir()` per Effect.
-        fn new_with_grace_and_env_and_tmp(
-            concurrency: NonZeroUsize, grace: Duration, env: EnvSnapshot, temp_dir: PathBuf,
-        ) -> Self {
-            let pid = std::process::id();
-            Self::spawn_controller(move || {
-                SubprocessActuator::new_with_grace_and_env_and_tmp(
-                    concurrency,
-                    grace,
-                    env,
-                    temp_dir,
-                    pid,
-                )
-            })
-        }
-
-        /// Common backbone: spawn the controller thread around a freshly-built actuator and wire
-        /// the channels.
-        fn spawn_controller(build: impl FnOnce() -> SubprocessActuator + Send + 'static) -> Self {
+        /// Spawn the controller thread around `actuator` and wire the channels.
+        fn over(actuator: SubprocessActuator) -> Self {
             let (effects_tx, effects_rx) = bounded::<EffectOp>(1024);
             let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
@@ -497,14 +426,13 @@ mod tests {
             let join = thread::Builder::new()
                 .name("test-actuator-controller".into())
                 .spawn(move || {
-                    let a = build();
                     let wiring = RunWiring {
                         effects_rx,
                         shutdown_rx,
                         hard_shutdown_rx,
                         hard_shutdown_done_tx,
                     };
-                    a.run_with(wiring, &*engine_in, spawner_clone.as_ref());
+                    actuator.run_with(wiring, &*engine_in, spawner_clone.as_ref());
                 })
                 .expect("spawn controller");
             Self {
@@ -758,7 +686,10 @@ mod tests {
     #[test]
     fn shutdown_sigkills_stragglers_once_the_stop_grace_expires() {
         // Use a short grace so the test runs quickly.
-        let mut h = Harness::new_with_grace(nz(4), Duration::from_millis(150));
+        let mut h = Harness::over(SubprocessActuator {
+            stop_grace: Duration::from_millis(150),
+            ..actuator(nz(4))
+        });
         h.submit(make_effect_perfile(1, 1, 1, 1));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         let pid = s[0].pid;
@@ -795,7 +726,10 @@ mod tests {
         // pulse so the signal thread can proceed with `process::exit` instead of relying on a sleep
         // heuristic. With a long grace (5s) configured, this test asserts that SIGKILL lands *well*
         // before the grace would have elapsed.
-        let mut h = Harness::new_with_grace(nz(4), Duration::from_secs(5));
+        let mut h = Harness::over(SubprocessActuator {
+            stop_grace: Duration::from_secs(5),
+            ..actuator(nz(4))
+        });
         h.submit(make_effect_perfile(1, 1, 1, 1));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         let pid = s[0].pid;
@@ -995,12 +929,10 @@ mod tests {
 
         let custom = tempfile::tempdir().expect("custom tempdir");
 
-        let mut h = Harness::new_with_grace_and_env_and_tmp(
-            nz(4),
-            Duration::from_secs(5),
-            empty_env(),
-            custom.path().to_path_buf(),
-        );
+        let mut h = Harness::over(SubprocessActuator {
+            temp_dir: custom.path().to_path_buf(),
+            ..actuator(nz(4))
+        });
         let diff = Arc::new(Diff {
             created: smallvec![EntryRef {
                 segment: CompactString::from("a.rs"),
@@ -1309,7 +1241,7 @@ mod tests {
     /// reaps Ok.
     #[test]
     fn env_var_unset_with_default_renders_default_in_argv() {
-        let mut h = Harness::new_with_grace_and_env(nz(4), Duration::from_secs(5), empty_env());
+        let mut h = Harness::new(nz(4));
         h.submit(make_effect_perfile_with_program(
             2,
             2,
@@ -1328,11 +1260,10 @@ mod tests {
     /// injected snapshot, not the ambient process env.
     #[test]
     fn env_var_present_substitutes_from_injected_snapshot() {
-        let mut h = Harness::new_with_grace_and_env(
-            nz(4),
-            Duration::from_secs(5),
-            EnvSnapshot::from_map([("SPECTER_TEST_X", "value-x")]),
-        );
+        let mut h = Harness::over(SubprocessActuator {
+            env_snapshot: EnvSnapshot::from_map([("SPECTER_TEST_X", "value-x")]),
+            ..actuator(nz(4))
+        });
         h.submit(make_effect_perfile_with_program(
             3,
             3,
@@ -1673,11 +1604,7 @@ mod tests {
             b.patch_on_failed(else_h, BranchTarget::Terminate).unwrap();
             Arc::new(b.build().unwrap())
         };
-        let mut h = Harness::new_with_grace_and_env(
-            nz(4),
-            Duration::from_secs(5),
-            EnvSnapshot::from_map::<_, &str, &str>([]),
-        );
+        let mut h = Harness::new(nz(4));
         h.submit(make_effect_perfile_with_program(5, 5, 5, 1, program));
 
         // The else-branch spawn must be the only spawn recorded — the predicate's resolver-failure
@@ -1944,7 +1871,10 @@ mod tests {
 
         // A short stop grace, so the SIGKILL escalation also lands inside the test window if SIGTERM
         // doesn't take effect.
-        let mut h = Harness::new_with_grace(nz(4), Duration::from_millis(20));
+        let mut h = Harness::over(SubprocessActuator {
+            stop_grace: Duration::from_millis(20),
+            ..actuator(nz(4))
+        });
         h.submit(make_effect_perfile_with_program(55, 55, 55, 1, program));
         let spawns = h.wait_for_spawns(2, Duration::from_secs(1));
         let stage0_pid = spawns[0].pid;

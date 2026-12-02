@@ -667,9 +667,7 @@ mod tests {
     //! see.
     use super::super::SubprocessActuator;
     use super::{ActuatorState, Live, Plan, Reaped, Slot};
-    use crate::env::EnvSnapshot;
-    use crate::lifecycle::STOP_GRACE;
-    use crate::testkit::{MockSpawner, SignalRecord};
+    use crate::testkit::{MockSpawner, SignalRecord, actuator};
     use crate::{EffectCompleteSender, SendError};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
@@ -714,11 +712,7 @@ mod tests {
         fn new(concurrency: usize) -> Self {
             let (tx, completions) = unbounded();
             Self {
-                actuator: SubprocessActuator::new_with_grace_and_env(
-                    nz(concurrency),
-                    STOP_GRACE,
-                    EnvSnapshot::from_map::<_, &str, &str>([]),
-                ),
+                actuator: actuator(nz(concurrency)),
                 spawner: MockSpawner::new(),
                 engine: TestEngineIn(tx),
                 completions,
@@ -939,13 +933,7 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let actuator = SubprocessActuator::new_with_grace_and_env_and_tmp(
-            nz(1),
-            STOP_GRACE,
-            EnvSnapshot::from_map::<_, &str, &str>([]),
-            dir.path().to_path_buf(),
-            std::process::id(),
-        );
+        let actuator = SubprocessActuator { temp_dir: dir.path().to_path_buf(), ..actuator(nz(1)) };
         let spawner = MockSpawner::new();
         let probe = TempDirProbe { dir: dir.path().to_path_buf(), held_a_file: Mutex::default() };
         let (reap_tx, reaped) = bounded(1);

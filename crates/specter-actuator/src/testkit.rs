@@ -197,6 +197,17 @@ impl MockSpawner {
     }
 }
 
+/// An actuator over `concurrency` permits, as [`crate::SubprocessActuator::new`] makes one but for
+/// its env snapshot, which is empty: no command reads the test's own environment through
+/// `${env.<NAME>}`. A test sets another setting over it by name, in a struct update.
+#[cfg(test)]
+pub(crate) fn actuator(concurrency: std::num::NonZeroUsize) -> crate::SubprocessActuator {
+    crate::SubprocessActuator {
+        env_snapshot: crate::env::EnvSnapshot::from_map::<_, &str, &str>([]),
+        ..crate::SubprocessActuator::new(concurrency, None)
+    }
+}
+
 /// A stage running `command` — its program, then its arguments — with no env of its own.
 #[cfg(test)]
 pub(crate) fn stage(command: &[&str]) -> StageSpec<'static> {
