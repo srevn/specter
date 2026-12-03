@@ -194,15 +194,9 @@ pub enum Diagnostic {
     /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
     /// burst, or the one a rebase restarts, reads the listing that held it.
     ProbeVanished { profile: ProfileId },
-    /// Probe returned [`crate::op::ProbeOutcome::Failed`] where it says something of the Profile:
-    /// at its anchor, or for want of a resource. The engine forks on the typed [`ProbeFailure`]:
-    /// `Denied` at the anchor tears the anchor watch down (like `Vanished`); `Pressure` is a walk
-    /// that read nothing — before a fire the burst reads again a `settle` on and finishes only once
-    /// the deadline is reached, so the diagnostic can recur across a burst's retries, each one an
-    /// honest signal bounded by the deadline; a rebase is not read again, and parks what its run
-    /// absorbed. A walk denied its root below the anchor is an unread directory
-    /// ([`Self::QuiescenceUnreadable`]). The operator-visible errno reads off `failure.errno()` at
-    /// the IPC seam.
+    /// A read failed at the Profile's anchor, or for want of a resource; `failure` says which. A
+    /// walk denied its root below the anchor is an unread directory instead
+    /// ([`Self::QuiescenceUnreadable`]).
     ProbeFailed { profile: ProfileId, failure: ProbeFailure },
     /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in no class of
     /// its `events_union` (a departure's class by the slot's kind): the user opted out of the class
@@ -252,10 +246,8 @@ pub enum Diagnostic {
     /// is in the stream — this variant alone is the self-healing rewind; this variant *followed by*
     /// `ProfileParked` is the dead-ended abandon.
     PendingPathProbeVanished { profile: ProfileId, prefix: ResourceId },
-    /// Pending-path descent probe returned [`crate::op::ProbeOutcome::Failed`] for `prefix`. The
-    /// Engine retains the pending state and waits for the next event at `prefix` (`on_descent_event`)
-    /// before retrying. `failure` carries the typed routing target; the operator-visible errno reads
-    /// off `failure.errno()`.
+    /// A pending-path descent's read of `prefix` failed, as `failure` says; the descent waits for
+    /// the next change at `prefix`.
     PendingPathProbeFailed { profile: ProfileId, prefix: ResourceId, failure: ProbeFailure },
     /// Pending-path descent probe observed a healthy `prefix` but the next awaited `segment` is not
     /// present under it yet — the descent parks until the next event at the prefix

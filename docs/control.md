@@ -372,11 +372,11 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `invalid_burst_transition` | warn | A daemon fault in a watch's states, caught and refused. Report it. |
 | `pending_path_awaiting_segment` | debug | A watch waiting for its path back sees `prefix` but not yet `segment`; it waits for a change there. |
 | `pending_path_materialized` | info, debug where an attach found its path there | A watch's path is there: found at an attach (`entry=attach`, `witness=unobserved`), made or come back after it was seen gone (`witness=appeared`), or found again by a parked watch (`entry=park`). The watch reads its tree, and, where the path appeared, runs. |
-| `pending_path_probe_failed` | warn | A watch waiting for its path could not read `prefix` (`errno`); it waits for a change there. |
+| `pending_path_probe_failed` | warn | A watch waiting for its path could not read `prefix` (`failure`: `denied`, or `pressure` for want of descriptors or memory); it waits for a change there. |
 | `pending_path_probe_vanished` | warn | A watch waiting for its path found `prefix` gone and waits one level up; `profile_parked` follows where none is left. |
 | `pending_path_retries_exhausted` | warn | A watch waiting for its path could not read `prefix` for want of descriptors or memory, `retries` times; it waits for a change there or an overflow. |
 | `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`); it waits for a file or a directory there. |
-| `probe_failed` | warn | A read of a watch's path failed (`errno`): a path it may not read parks the watch; a want of descriptors or memory reads again a `settle` later. |
+| `probe_failed` | warn | A read of a watch's path failed (`failure`): a path that refused it (`denied`) parks the watch; for want of descriptors or memory (`pressure`) it reads again a `settle` later. |
 | `probe_vanished` | warn | A watch's path is gone; it waits for the path to come back. |
 | `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), at the parent it watches for the path's return (`watch_root_parent`), or on the way to a path not there yet (`descent_prefix`). |
 | `profile_parked` | warn | A watch stopped: its path's read was denied, its path's watch refused, or its path is gone with no parent to wait on. It starts again at a change in `recovery`, at an overflow, or when attached again. |

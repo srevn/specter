@@ -279,20 +279,6 @@ pub enum ProbeFailure {
     Pressure { errno: i32 },
 }
 
-impl ProbeFailure {
-    /// Underlying errno carried by every variant. Convenience for diagnostic logging and the IPC
-    /// wire (which carries the integer, not the variant kind: the routing target is engine-internal
-    /// today, not operator-actionable).
-    ///
-    /// Equivalent to a two-arm `match`; the `const` shape mirrors [`WatchFailure::errno`].
-    #[must_use]
-    pub const fn errno(&self) -> i32 {
-        match self {
-            Self::Denied { errno } | Self::Pressure { errno } => *errno,
-        }
-    }
-}
-
 /// Walker outcome.
 ///
 /// Five variants. `Vanished` / `Failed` are intent-agnostic (the engine routes those by

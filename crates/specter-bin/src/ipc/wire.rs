@@ -52,7 +52,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
     DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, Forced, FsEvent, MintEntry,
-    OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
+    OverflowScope, ProbeFailure, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
     SpliceFailureCause, StateLabel, SubRef, Termination, Unsettled, UnwatchableKind, WatchFailure,
 };
 use std::num::NonZeroU32;
@@ -358,7 +358,7 @@ pub(crate) enum WireDiagnostic {
     },
     ProbeFailed {
         profile: WireId,
-        errno: i32,
+        failure: WireProbeFailure,
     },
     EventClassDropped {
         resource: WireId,
@@ -391,7 +391,7 @@ pub(crate) enum WireDiagnostic {
     PendingPathProbeFailed {
         profile: WireId,
         prefix: WireId,
-        errno: i32,
+        failure: WireProbeFailure,
     },
     PendingPathAwaitingSegment {
         profile: WireId,
@@ -593,9 +593,7 @@ impl From<&Diagnostic> for WireDiagnostic {
             }
             Diagnostic::ProbeFailed { profile, failure } => Self::ProbeFailed {
                 profile: WireId::from(*profile),
-                // Wire carries the operator-visible integer; the typed routing-target variant is
-                // engine-internal.
-                errno: failure.errno(),
+                failure: WireProbeFailure::from(*failure),
             },
             Diagnostic::EventClassDropped { resource, event, profile } => Self::EventClassDropped {
                 resource: WireId::from(*resource),
@@ -633,7 +631,7 @@ impl From<&Diagnostic> for WireDiagnostic {
                 Self::PendingPathProbeFailed {
                     profile: WireId::from(*profile),
                     prefix: WireId::from(*prefix),
-                    errno: failure.errno(),
+                    failure: WireProbeFailure::from(*failure),
                 }
             }
             Diagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => {
@@ -1230,6 +1228,33 @@ impl std::fmt::Display for WireOverflowScope {
         match self {
             Self::Resource { resource } => write!(f, "resource/{}", resource.0),
             Self::Global => f.write_str("global"),
+        }
+    }
+}
+
+/// What a read met ([`ProbeFailure`]), on the wire: its class, and the errno beside it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum WireProbeFailure {
+    Denied { errno: i32 },
+    Pressure { errno: i32 },
+}
+
+impl From<ProbeFailure> for WireProbeFailure {
+    fn from(f: ProbeFailure) -> Self {
+        match f {
+            ProbeFailure::Denied { errno } => Self::Denied { errno },
+            ProbeFailure::Pressure { errno } => Self::Pressure { errno },
+        }
+    }
+}
+
+impl std::fmt::Display for WireProbeFailure {
+    /// One token, as a line's field takes it: `denied(errno=13)`, `pressure(errno=24)`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Denied { errno } => write!(f, "denied(errno={errno})"),
+            Self::Pressure { errno } => write!(f, "pressure(errno={errno})"),
         }
     }
 }
@@ -2434,10 +2459,10 @@ mod tests {
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireClassSet,
         WireDeparture, WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic,
         WireEffectOutcome, WireEffectScope, WireForced, WireFsEvent, WireLevel, WireLine,
-        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
-        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome, WireSpliceFailureCause,
-        WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
-        WireWatchFailure,
+        WireMintEntry, WireOverflowScope, WirePath, WireProbeFailure, WireProfileStateDiscriminant,
+        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome,
+        WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTermination, WireTime,
+        WireUnsettled, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2445,7 +2470,7 @@ mod tests {
     use slotmap::KeyData;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-        DetachReason, EffectOutcome, EffectScope, FsEvent, MintEntry, OverflowScope,
+        DetachReason, EffectOutcome, EffectScope, FsEvent, MintEntry, OverflowScope, ProbeFailure,
         ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
         StateLabel, Termination, Unsettled, UnwatchableKind, WatchFailure,
     };
@@ -2880,7 +2905,7 @@ mod tests {
         onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
         onto([Unsettled::Event, Unsettled::Surprise], WireUnsettled::ALL);
         onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
-        // Four words carry a payload and have no `ALL`: each is spelled whole.
+        // Five words carry a payload and have no `ALL`: each is spelled whole.
         onto(
             [EffectOutcome::Ok, EffectOutcome::Failed(Termination::Exit(3))],
             [WireEffectOutcome::Ok, WireEffectOutcome::Failed(WireTermination::Exit { code: 3 })],
@@ -2898,6 +2923,10 @@ mod tests {
                 WireTermination::Signal { signal: 15 },
                 WireTermination::Stopped,
             ],
+        );
+        onto(
+            [ProbeFailure::Denied { errno: 13 }, ProbeFailure::Pressure { errno: 24 }],
+            [WireProbeFailure::Denied { errno: 13 }, WireProbeFailure::Pressure { errno: 24 }],
         );
         onto(
             [

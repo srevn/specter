@@ -246,8 +246,11 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 profile: key(32),
                 failure: ProbeFailure::Denied { errno: 13 },
             },
-            json!({"diag": "probe_failed", "level": "warn", "profile": id(32), "errno": 13}),
-            "profile=4294967328  errno=13",
+            json!({
+                "diag": "probe_failed", "level": "warn",
+                "profile": id(32), "failure": {"kind": "denied", "errno": 13},
+            }),
+            "profile=4294967328  failure=denied(errno=13)",
         ),
         (
             Diagnostic::EventClassDropped {
@@ -312,9 +315,9 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({
                 "diag": "pending_path_probe_failed", "level": "warn",
-                "profile": id(52), "prefix": id(53), "errno": 24,
+                "profile": id(52), "prefix": id(53), "failure": {"kind": "pressure", "errno": 24},
             }),
-            "profile=4294967348  prefix=4294967349  errno=24",
+            "profile=4294967348  prefix=4294967349  failure=pressure(errno=24)",
         ),
         (
             Diagnostic::PendingPathAwaitingSegment {

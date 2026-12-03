@@ -125,9 +125,9 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
         WireDiagnostic::ConfigDiffUnknownSub { name }
         | WireDiagnostic::ConfigDiffRebindFallbackAttach { name } => field(out, sty, "name", name),
         WireDiagnostic::ProbeVanished { profile } => field(out, sty, "profile", profile.0),
-        WireDiagnostic::ProbeFailed { profile, errno } => {
+        WireDiagnostic::ProbeFailed { profile, failure } => {
             field(out, sty, "profile", profile.0)?;
-            field(out, sty, "errno", errno)
+            field(out, sty, "failure", failure)
         }
         WireDiagnostic::EventClassDropped { resource, event, profile }
         | WireDiagnostic::EventOutsideProofObject { resource, event, profile } => {
@@ -152,10 +152,10 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "profile", profile.0)?;
             field(out, sty, "prefix", prefix.0)
         }
-        WireDiagnostic::PendingPathProbeFailed { profile, prefix, errno } => {
+        WireDiagnostic::PendingPathProbeFailed { profile, prefix, failure } => {
             field(out, sty, "profile", profile.0)?;
             field(out, sty, "prefix", prefix.0)?;
-            field(out, sty, "errno", errno)
+            field(out, sty, "failure", failure)
         }
         WireDiagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => {
             field(out, sty, "profile", profile.0)?;
@@ -300,7 +300,9 @@ mod tests {
     use super::render;
     use crate::ipc::protocol::WireId;
     use crate::ipc::render::style::{self, Styler};
-    use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireSubRef, WireTime};
+    use crate::ipc::wire::{
+        WireDiagnostic, WireLevel, WireLine, WireProbeFailure, WireSubRef, WireTime,
+    };
     use crate::testkit::{stream_lines, strip_ansi};
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
@@ -345,7 +347,10 @@ mod tests {
             count: NonZeroU32::new(3).expect("three"),
             forced: None,
         };
-        let failed = WireDiagnostic::ProbeFailed { profile: WireId(1), errno: 13 };
+        let failed = WireDiagnostic::ProbeFailed {
+            profile: WireId(1),
+            failure: WireProbeFailure::Denied { errno: 13 },
+        };
         let breach = WireDiagnostic::WalkerContractViolated { owner: WireId(1) };
         for (diag, word, tag) in [
             (fired, style::level(WireLevel::Info), style::FIRED),
