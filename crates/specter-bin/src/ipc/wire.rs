@@ -2031,7 +2031,12 @@ mod tests {
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
     use serde_json::Value;
-    use specter_core::{ClassSet, Departure, FsEvent};
+    use slotmap::KeyData;
+    use specter_core::{
+        AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DetachReason, EffectScope,
+        EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, ReapTrigger,
+        ResourceId, ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
+    };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -2249,6 +2254,113 @@ mod tests {
             let json = format!("\"{token}\"");
             assert!(serde_json::from_str::<WireFsEvent>(&json).is_err(), "{token:?} admitted");
         }
+    }
+
+    /// Each word crosses the wire from its core twin, one to one: the core variants, listed in the
+    /// order of the word enum's `ALL`, land on it in that order, and a variant added to both fails
+    /// to compile here until it is listed. A fs event's words are
+    /// [`a_fs_event_crosses_the_wire_as_its_words`]'s.
+    #[test]
+    fn each_word_crosses_the_wire_from_its_core_twin() {
+        fn onto<C, W, const N: usize>(core: [C; N], wire: [W; N])
+        where
+            C: Copy + std::fmt::Debug,
+            W: From<C> + Copy + std::fmt::Debug + Eq,
+        {
+            for (c, w) in core.into_iter().zip(wire) {
+                assert_eq!(W::from(c), w, "{c:?}");
+            }
+        }
+        onto([ReapTrigger::Immediate, ReapTrigger::DeferredFromBurst], WireReapTrigger::ALL);
+        onto([ResourceKind::File, ResourceKind::Dir, ResourceKind::Unknown], WireResourceKind::ALL);
+        onto(
+            [EntryKind::File, EntryKind::Dir, EntryKind::Symlink, EntryKind::Other],
+            WireEntryKind::ALL,
+        );
+        onto([UnwatchableKind::Symlink, UnwatchableKind::Special], WireUnwatchableKind::ALL);
+        onto([MintEntry::Enumerated, MintEntry::Appeared], WireMintEntry::ALL);
+        onto(
+            [ClaimKind::Anchor, ClaimKind::WatchRootParent, ClaimKind::DescentPrefix],
+            WireClaimKind::ALL,
+        );
+        onto(
+            [
+                SpliceFailureCause::TargetOutsideAnchorSubtree,
+                SpliceFailureCause::SlotReapedMidGraft,
+                SpliceFailureCause::IntermediateUncovered,
+            ],
+            WireSpliceFailureCause::ALL,
+        );
+        onto(
+            [
+                DetachReason::ConfigDiffRemoved,
+                DetachReason::ConfigDiffIdentityChanged,
+                DetachReason::IpcDisabled,
+                DetachReason::MatchVanished,
+                DetachReason::TemplateDetached,
+            ],
+            WireDetachReason::ALL,
+        );
+        onto(
+            [
+                BurstHelper::StartSeedBurst,
+                BurstHelper::StartStandardBurst,
+                BurstHelper::Note,
+                BurstHelper::ReseedBurst,
+                BurstHelper::TransitionToBatching,
+                BurstHelper::TransitionToVerifying,
+                BurstHelper::TransitionToDraining,
+                BurstHelper::TransitionToAwaiting,
+                BurstHelper::TransitionToRebasing,
+            ],
+            WireBurstHelper::ALL,
+        );
+        onto(
+            [
+                ProfileStateDiscriminant::Idle,
+                ProfileStateDiscriminant::Parked,
+                ProfileStateDiscriminant::Pending,
+                ProfileStateDiscriminant::ActivePreFire,
+                ProfileStateDiscriminant::ActivePostFire,
+            ],
+            WireProfileStateDiscriminant::ALL,
+        );
+        onto(
+            [
+                StateLabel::Idle,
+                StateLabel::Parked,
+                StateLabel::Pending,
+                StateLabel::Batching,
+                StateLabel::Verifying,
+                StateLabel::Draining,
+                StateLabel::Awaiting,
+                StateLabel::Rebasing,
+            ],
+            WireStateLabel::ALL,
+        );
+        onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
+        onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
+        // Two words carry a payload and have no `ALL`: each is spelled whole.
+        onto(
+            [
+                WatchFailure::Pressure { errno: 24 },
+                WatchFailure::Unwatchable { errno: 13 },
+                WatchFailure::Invariant { errno: 9 },
+            ],
+            [
+                WireWatchFailure::Pressure { errno: 24 },
+                WireWatchFailure::Resource { errno: 13 },
+                WireWatchFailure::Invariant { errno: 9 },
+            ],
+        );
+        let resource = ResourceId::from(KeyData::from_ffi(13));
+        onto(
+            [OverflowScope::Resource(resource), OverflowScope::Global],
+            [
+                WireOverflowScope::Resource { resource: WireId::from(resource) },
+                WireOverflowScope::Global,
+            ],
+        );
     }
 
     #[test]
