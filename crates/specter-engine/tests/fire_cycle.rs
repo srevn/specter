@@ -367,8 +367,8 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
             );
             assert_eq!(
                 pre.opened,
-                Some(Opened { at: said_at, by: Unsettled::Event }),
-                "its window opens where the event said it, not at the rebase's answer",
+                Some(Opened { at: said_at, by: Unsettled::Event, path: Some(child_path) }),
+                "its window opens where and when the event said it, not at the rebase's answer",
             );
         }
         other => panic!("expected a restarted Batching burst, got {other:?}"),

@@ -2910,7 +2910,7 @@ mod tests {
         let subtree = || mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let chain = || Profile::new(r, ProfileIdentity::discovery(Arc::clone(&pattern)), None);
         let asked = || PreFireBurst {
-            opened: Some(Opened { at: Instant::now(), by: Unsettled::Event }),
+            opened: Some(Opened { at: Instant::now(), by: Unsettled::Event, path: None }),
             ..batching_burst(tid(1), tid(2))
         };
         let folding = || {
@@ -3332,7 +3332,11 @@ mod tests {
         p.note_suppressed();
         assert_eq!(p.suppressed_count(), 0, "nothing asked a cold read for quiet");
 
-        let asked = crate::burst::Opened { at: Instant::now(), by: crate::burst::Unsettled::Event };
+        let asked = crate::burst::Opened {
+            at: Instant::now(),
+            by: crate::burst::Unsettled::Event,
+            path: None,
+        };
         p.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
         p.note_suppressed();
         assert_eq!(p.suppressed_count(), 1, "an event asked");

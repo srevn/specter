@@ -73,6 +73,14 @@ impl Noted {
         }
     }
 
+    /// The entry it names: the listing that moved, the file that changed, the name that was left.
+    #[must_use]
+    pub const fn path(&self) -> &Arc<Path> {
+        match self {
+            Self::Listing(path) | Self::File(path) | Self::Gone(path) => path,
+        }
+    }
+
     /// The chain a walk reads afresh for it: the listing that moved, the file that changed, the
     /// listing that held what left.
     #[must_use]
@@ -338,8 +346,8 @@ pub struct PreFireBurst {
     /// read all it was sent for: each is named once, as it joins. A look leaves it: it is not sent
     /// for them.
     pub unread: PathSet,
-    /// When the window last opened, and by what: an event, or a commit that reopened it. `None` where
-    /// nothing has asked the burst for quiet: its window is closed.
+    /// When the window last opened, by what, and at which entry: an event, or a commit that reopened
+    /// it. `None` where nothing has asked the burst for quiet: its window is closed.
     pub opened: Option<Opened>,
     /// The earliest instant the burst's next read may start: its birth, a look's rest, counted from
     /// the look's answer, or a `settle` after a walk that could not read.
@@ -638,11 +646,16 @@ pub enum Unsettled {
     Surprise,
 }
 
-/// When a burst's window last opened, and by what. The window closes a `settle` after `at`.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+/// When a burst's window last opened, by what, and at which entry. The window closes a `settle` after
+/// `at`.
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Opened {
     pub at: Instant,
     pub by: Unsettled,
+    /// The entry an event or a bind's finding named, or the first a commit showed of the kind that
+    /// reopened the window. `None` where no one entry opened it: a burst born owing, or told several
+    /// things at once, and a first read over no view.
+    pub path: Option<Arc<Path>>,
 }
 
 /// The window a walk's answer met: closed where it had closed by the time the walk was sent and
@@ -661,7 +674,8 @@ pub enum Deadline {
     Reached,
 }
 
-/// How a commit reopens a burst's window, and what it leaves owed a read at the close.
+/// How a commit reopens a burst's window, at which entry, and what it leaves owed a read at the
+/// close.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Reopened {
     /// A surprise where any difference went unannounced; an event where every one was, and an entry
@@ -669,6 +683,8 @@ pub struct Reopened {
     pub by: Unsettled,
     /// What the answer showed that no event announced, each owed a read by every later close.
     pub owed: PathSet,
+    /// The entry of the first difference of the kind `by` says, a renamed entry at its new name.
+    pub path: Option<Arc<Path>>,
 }
 
 /// What a commit shows that a burst's window reopens for, against what the burst was told and owes.
@@ -702,7 +718,7 @@ pub struct Reopened {
 /// rename out of a directory gone is sorted whole, that directory's watch having held until it went.
 /// A directory renamed in this diff is heard under its old name, the watch the kernel reports it by
 /// until a commit claims the new. Over no view every entry is seen for the first time and none could
-/// have been announced: the window reopens as an event's.
+/// have been announced: the window reopens as an event's, at no one entry.
 #[must_use]
 pub fn reopens(
     diff: &Diff, base: &Path, prior: Option<&TreeSnapshot>, answer: &TreeSnapshot,
@@ -710,13 +726,14 @@ pub fn reopens(
 ) -> Option<Reopened> {
     let Some(prior) = prior else {
         return (proof.contains(ClassSet::STRUCTURE) && !diff.created.is_empty())
-            .then(|| Reopened { by: Unsettled::Event, owed: PathSet::new() });
+            .then(|| Reopened { by: Unsettled::Event, owed: PathSet::new(), path: None });
     };
     let mut sort = Sort::new(diff, base, heard, owed);
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.differences(diff, prior, answer, proof);
-    let Sort { by, owed, .. } = sort;
-    by.map(|by| Reopened { by, owed: owed.into_iter().collect() })
+    let (by, rel) = sort.reopened?;
+    let path = sort.at(rel);
+    Some(Reopened { by, owed: sort.owed.into_iter().collect(), path: Some(path) })
 }
 
 /// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
@@ -733,7 +750,8 @@ struct Sort<'a> {
     moved: BTreeMap<&'a str, &'a str>,
     /// What the burst owes every later closing read.
     owes: &'a Owed,
-    by: Option<Unsettled>,
+    /// By what the window reopens, and the entry of the first difference of that kind.
+    reopened: Option<(Unsettled, &'a str)>,
     /// What nothing announced, as found: made a set once, where it is returned, for one path inserted
     /// at a time is a search apiece.
     owed: Vec<Arc<Path>>,
@@ -755,7 +773,7 @@ impl<'a> Sort<'a> {
                 .map(|rename| (rename.to.segment.as_str(), rename.from.segment.as_str()))
                 .collect(),
             owes,
-            by: None,
+            reopened: None,
             owed: Vec::new(),
         }
     }
@@ -786,58 +804,58 @@ impl<'a> Sort<'a> {
 
     /// A known entry gone, unless it went with its directory: its own departure, or an event at its
     /// directory, announces it.
-    fn departed(&mut self, rel: &str) -> ControlFlow<()> {
+    fn departed(&mut self, rel: &'a str) -> ControlFlow<()> {
         if !under(&self.deleted, rel) && !self.gone(rel) && !self.listing(parent(rel)) {
-            return self.surprise(parent(rel).unwrap_or_default());
+            return self.surprise(rel, parent(rel).unwrap_or_default());
         }
         ControlFlow::Continue(())
     }
 
     /// An entry for the first time, unless it came with its directory: an event at its directory,
     /// or a departure at its own name whose object another replaced, announces it.
-    fn first_seen(&mut self, rel: &str) -> ControlFlow<()> {
+    fn first_seen(&mut self, rel: &'a str) -> ControlFlow<()> {
         if under(&self.created, rel) {
             return ControlFlow::Continue(());
         }
         if self.listing(parent(rel)) || self.gone(rel) {
-            self.by.get_or_insert(Unsettled::Event);
+            self.event(rel);
             ControlFlow::Continue(())
         } else {
-            self.surprise(parent(rel).unwrap_or_default())
+            self.surprise(rel, parent(rel).unwrap_or_default())
         }
     }
 
     /// A known entry under another name, unless it moved with its directory: its own departure
     /// announces it, and otherwise an event at the directory it left and one at the directory it
     /// joined — where that came with it, nothing could have.
-    fn renamed(&mut self, from: &str, to: &str) -> ControlFlow<()> {
+    fn renamed(&mut self, from: &str, to: &'a str) -> ControlFlow<()> {
         if self.carried(from, to) || self.gone(from) {
             return ControlFlow::Continue(());
         }
         if !self.listing(parent(from)) {
-            self.surprise(parent(from).unwrap_or_default())?;
+            self.surprise(to, parent(from).unwrap_or_default())?;
         }
         if !under(&self.created, to) && !self.listing(parent(to)) {
-            self.surprise(parent(to).unwrap_or_default())?;
+            self.surprise(to, parent(to).unwrap_or_default())?;
         }
         ControlFlow::Continue(())
     }
 
     /// A renamed file whose bytes moved too: an event at the file, at either name, announces it.
-    fn rewritten(&mut self, from: &str, to: &str) -> ControlFlow<()> {
+    fn rewritten(&mut self, from: &str, to: &'a str) -> ControlFlow<()> {
         if !self.files.contains(from) && !self.files.contains(to) {
-            return self.surprise(to);
+            return self.surprise(to, to);
         }
         ControlFlow::Continue(())
     }
 
     /// A known file whose bytes moved: an event at it announces it; a departure at its name says
     /// another object took the number, seen for the first time.
-    fn modified(&mut self, rel: &str) -> ControlFlow<()> {
+    fn modified(&mut self, rel: &'a str) -> ControlFlow<()> {
         if self.gone(rel) {
-            self.by.get_or_insert(Unsettled::Event);
+            self.event(rel);
         } else if !self.files.contains(rel) {
-            return self.surprise(rel);
+            return self.surprise(rel, rel);
         }
         ControlFlow::Continue(())
     }
@@ -873,14 +891,23 @@ impl<'a> Sort<'a> {
         if rel.is_empty() { Arc::from(self.base) } else { Arc::from(self.base.join(rel)) }
     }
 
-    /// A difference nothing announced: the window reopens by a surprise, and `rel` is owed a read.
-    /// A burst that owes the whole subtree reads it anyway, so nothing is owed, and the sort is
-    /// settled: no difference after a surprise can move it.
-    fn surprise(&mut self, rel: &str) -> ControlFlow<()> {
-        self.by = Some(Unsettled::Surprise);
+    /// A difference at `rel` something announced, an entry seen for the first time: the window
+    /// reopens by an event, there where nothing reopened it before.
+    fn event(&mut self, rel: &'a str) {
+        self.reopened.get_or_insert((Unsettled::Event, rel));
+    }
+
+    /// A difference at `rel` nothing announced: the window reopens by a surprise, there where no
+    /// surprise reopened it before, and `owed` — `rel`, or the directory that held it — is owed a
+    /// read. A burst that owes the whole subtree reads it anyway, so nothing is owed, and the sort
+    /// is settled: no difference after a surprise can move it.
+    fn surprise(&mut self, rel: &'a str, owed: &str) -> ControlFlow<()> {
+        if !matches!(self.reopened, Some((Unsettled::Surprise, _))) {
+            self.reopened = Some((Unsettled::Surprise, rel));
+        }
         match self.owes {
             Owed::Paths(_) => {
-                let owed = self.at(rel);
+                let owed = self.at(owed);
                 self.owed.push(owed);
                 ControlFlow::Continue(())
             }
@@ -1044,7 +1071,7 @@ impl PreFireBurst {
         deadline: TimerId, named: Named, owed: Owed, opened: Option<Opened>, born: Instant,
         fold_latched: bool, settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
     ) -> Self {
-        let (reach, at) = rest(&named, opened, born, settle);
+        let (reach, at) = rest(&named, opened.as_ref(), born, settle);
         Self {
             deadline: Deadline::Armed(deadline),
             phase: PreFirePhase::Batching { reach, timer: arm(at) },
@@ -1065,7 +1092,7 @@ impl PreFireBurst {
     /// closing read's to take, which reads all that was said.
     #[must_use]
     pub fn rest(&self, settle: Duration) -> (Reach, Instant) {
-        rest(&self.named, self.opened, self.next_read, settle)
+        rest(&self.named, self.opened.as_ref(), self.next_read, settle)
     }
 
     /// The window an answer to the walk `sent` then meets: open, by what last opened it, where that
@@ -1074,8 +1101,8 @@ impl PreFireBurst {
     /// it closed.
     #[must_use]
     pub fn window(&self, sent: Instant, settle: Duration) -> Window {
-        match self.opened {
-            Some(Opened { at, by }) if at + settle > sent => Window::Open(by),
+        match &self.opened {
+            Some(Opened { at, by, .. }) if *at + settle > sent => Window::Open(*by),
             Some(_) | None => Window::Closed,
         }
     }
@@ -1167,7 +1194,7 @@ impl PreFireBurst {
 /// [`PreFireBurst::rest`]'s rule, over the fields it reads: one body, so a burst is born resting by
 /// it before the burst exists to ask.
 fn rest(
-    named: &Named, opened: Option<Opened>, next_read: Instant, settle: Duration,
+    named: &Named, opened: Option<&Opened>, next_read: Instant, settle: Duration,
 ) -> (Reach, Instant) {
     let close = opened.map_or(next_read, |opened| (opened.at + settle).max(next_read));
     if named.owes_look() && next_read < close {
@@ -1284,7 +1311,8 @@ impl Residual {
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
     /// residual's did — a forced conclusion's own window, or the last thing said after a run's exit
-    /// — and at `now`, by an event, where neither did: no window crosses a run.
+    /// — and at `now`, by an event, where neither did: no window crosses a run. A window it opens
+    /// itself was opened by no one entry.
     #[must_use]
     pub fn into_pre_fire(
         self, parked: Owed, deadline: TimerId, now: Instant, fold_latched: bool, settle: Duration,
@@ -1293,9 +1321,9 @@ impl Residual {
         let Self { named, mut owed, opened } = self;
         owed.union(parked);
         let opened = if owed.is_empty() {
-            opened.unwrap_or(Opened { at: now, by: Unsettled::Event })
+            opened.unwrap_or(Opened { at: now, by: Unsettled::Event, path: None })
         } else {
-            Opened { at: now, by: Unsettled::Surprise }
+            Opened { at: now, by: Unsettled::Surprise, path: None }
         };
         PreFireBurst::new(deadline, named, owed, Some(opened), now, fold_latched, settle, arm)
     }
@@ -1740,7 +1768,7 @@ mod tests {
         let born = Instant::now();
         let mut pre = batching_burst(tid(1), tid(2));
         pre.next_read = born;
-        pre.opened = Some(Opened { at: born, by: Unsettled::Event });
+        pre.opened = Some(Opened { at: born, by: Unsettled::Event, path: None });
         assert_eq!(pre.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
 
         pre.named.note(Noted::Listing(Arc::from(Path::new("/w"))));
@@ -1766,7 +1794,7 @@ mod tests {
             tid(1),
             named,
             Owed::default(),
-            Some(Opened { at: born, by: Unsettled::Event }),
+            Some(Opened { at: born, by: Unsettled::Event, path: None }),
             born,
             false,
             SETTLE,
@@ -1784,7 +1812,7 @@ mod tests {
 
     /// A burst restarted from what was said alone is told it, is Standard, owes nothing, and opens
     /// its window at its birth by an event: no window crosses a run. Told files alone, it rests for
-    /// that window's close.
+    /// that window's close, opened by no one entry.
     #[test]
     fn a_restart_from_what_was_said_opens_at_its_birth() {
         let now = Instant::now();
@@ -1801,46 +1829,54 @@ mod tests {
         assert_eq!(armed, Some(now + SETTLE), "the close, a settle after its birth");
         assert_eq!(held(&pre.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
         assert!(pre.owed.is_empty());
-        assert_eq!(pre.opened, Some(Opened { at: now, by: Unsettled::Event }));
+        assert_eq!(pre.opened, Some(Opened { at: now, by: Unsettled::Event, path: None }));
     }
 
     /// Where the residual's window opened — a forced conclusion's own, or the last thing said after
-    /// a run's exit — the restart's opens, and closes a settle after.
+    /// a run's exit — the restart's opens, at the same entry, and closes a settle after.
     #[test]
     fn a_restart_opens_where_its_residuals_window_did() {
-        let said = Opened { at: Instant::now(), by: Unsettled::Event };
-        let now = said.at + SETTLE / 2;
+        let born = Instant::now();
+        let said =
+            Opened { at: born, by: Unsettled::Event, path: Some(Arc::from(Path::new("/w/c1"))) };
+        let now = born + SETTLE / 2;
         let mut armed = None;
-        let pre =
-            Residual { named: files_said(&["c1"]), opened: Some(said), ..Residual::default() }
-                .into_pre_fire(Owed::default(), tid(1), now, false, SETTLE, |at| {
-                    armed = Some(at);
-                    tid(2)
-                });
+        let pre = Residual {
+            named: files_said(&["c1"]),
+            opened: Some(said.clone()),
+            ..Residual::default()
+        }
+        .into_pre_fire(Owed::default(), tid(1), now, false, SETTLE, |at| {
+            armed = Some(at);
+            tid(2)
+        });
         assert_eq!(pre.opened, Some(said));
-        assert_eq!(armed, Some(said.at + SETTLE));
+        assert_eq!(armed, Some(born + SETTLE));
     }
 
     /// What is owed — the residual's own, or what was parked — no event will announce: the restart
-    /// owes it, and its window opens at its birth by a surprise, wherever the residual's opened.
+    /// owes it, and its window opens at its birth by a surprise, at no one entry, wherever and at
+    /// whichever the residual's opened.
     #[test]
     fn a_restart_that_owes_anything_opens_at_its_birth_by_a_surprise() {
         let born = Instant::now();
-        let said = Some(Opened { at: born, by: Unsettled::Event });
+        let said =
+            Opened { at: born, by: Unsettled::Event, path: Some(Arc::from(Path::new("/w/c2"))) };
         let now = born + SETTLE / 2;
         let owing = Residual {
             owed: Owed::Paths(path_set(&["/w/c1"])),
-            opened: said,
+            opened: Some(said.clone()),
             ..Residual::default()
         }
         .into_pre_fire(Owed::default(), tid(1), now, false, SETTLE, |_| tid(2));
         assert!(matches!(&owing.owed, Owed::Paths(owed) if held(owed) == [Path::new("/w/c1")]));
-        assert_eq!(owing.opened, Some(Opened { at: now, by: Unsettled::Surprise }));
+        assert_eq!(owing.opened, Some(Opened { at: now, by: Unsettled::Surprise, path: None }));
 
-        let parked = Residual { named: files_said(&["c2"]), opened: said, ..Residual::default() }
-            .into_pre_fire(Owed::Whole, tid(1), now, false, SETTLE, |_| tid(2));
+        let parked =
+            Residual { named: files_said(&["c2"]), opened: Some(said), ..Residual::default() }
+                .into_pre_fire(Owed::Whole, tid(1), now, false, SETTLE, |_| tid(2));
         assert!(matches!(parked.owed, Owed::Whole), "it owes what was parked");
-        assert_eq!(parked.opened, Some(Opened { at: now, by: Unsettled::Surprise }));
+        assert_eq!(parked.opened, Some(Opened { at: now, by: Unsettled::Surprise, path: None }));
         assert_eq!(held(&parked.named.files), [Path::new("/w/c2")], "and is told what was said");
     }
 
@@ -1868,7 +1904,7 @@ mod tests {
         let mut pre = batching_burst(tid(1), tid(2));
         pre.named = files_said(&["c1"]);
         pre.owed = Owed::Paths(path_set(&["/w/c0"]));
-        pre.opened = Some(Opened { at: Instant::now(), by: Unsettled::Event });
+        pre.opened = Some(Opened { at: Instant::now(), by: Unsettled::Event, path: None });
         let post = pre.into_post_fire(run(1, 1));
         assert_eq!(held(&post.residual.named.files), [Path::new("/w/c1")]);
         assert!(
@@ -2004,12 +2040,18 @@ mod tests {
             sorted_on(ClassSet::SUBTREE_CHANGES, &Owed::default(), prior, answer, told)
         }
 
-        fn by_an_event() -> Reopened {
-            Reopened { by: Unsettled::Event, owed: super::PathSet::new() }
+        /// Reopened by an event, at the entry `rel`.
+        fn by_an_event(rel: &str) -> Reopened {
+            Reopened { by: Unsettled::Event, owed: super::PathSet::new(), path: Some(at(rel)) }
         }
 
-        fn by_a_surprise(owed: &[&str]) -> Reopened {
-            Reopened { by: Unsettled::Surprise, owed: owed.iter().map(|rel| at(rel)).collect() }
+        /// Reopened by a surprise, at the entry `rel`, owing `owed`.
+        fn by_a_surprise(rel: &str, owed: &[&str]) -> Reopened {
+            Reopened {
+                by: Unsettled::Surprise,
+                owed: owed.iter().map(|rel| at(rel)).collect(),
+                path: Some(at(rel)),
+            }
         }
 
         /// A known file's bytes moved: an event at it announces the change; a listing's event does
@@ -2020,7 +2062,7 @@ mod tests {
             assert_eq!(sorted(&before, &after, [Noted::File(at("f"))]), None);
             assert_eq!(
                 sorted(&before, &after, [Noted::Listing(at(""))]),
-                Some(by_a_surprise(&["f"]))
+                Some(by_a_surprise("f", &["f"]))
             );
         }
 
@@ -2029,7 +2071,7 @@ mod tests {
         #[test]
         fn a_modified_file_whose_name_was_left_is_first_seen() {
             let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
-            assert_eq!(sorted(&before, &after, [Noted::Gone(at("f"))]), Some(by_an_event()));
+            assert_eq!(sorted(&before, &after, [Noted::Gone(at("f"))]), Some(by_an_event("f")));
         }
 
         /// A known entry gone: its own departure, or its directory's event, announces it; another
@@ -2041,7 +2083,7 @@ mod tests {
             assert_eq!(sorted(&before, &after, [Noted::Listing(at("d"))]), None);
             assert_eq!(
                 sorted(&before, &after, [Noted::Listing(at(""))]),
-                Some(by_a_surprise(&["d"]))
+                Some(by_a_surprise("d/f", &["d"]))
             );
         }
 
@@ -2056,7 +2098,7 @@ mod tests {
             assert_eq!(sorted(&before, &after, both), None);
             assert_eq!(
                 sorted(&before, &after, [Noted::Listing(at("a"))]),
-                Some(by_a_surprise(&["b"]))
+                Some(by_a_surprise("b/f", &["b"]))
             );
         }
 
@@ -2068,7 +2110,7 @@ mod tests {
             let left = || Noted::Gone(at("f.part"));
             assert_eq!(sorted(&before, &after, [left(), Noted::File(at("f.part"))]), None);
             assert_eq!(sorted(&before, &after, [left(), Noted::File(at("f"))]), None);
-            assert_eq!(sorted(&before, &after, [left()]), Some(by_a_surprise(&["f"])));
+            assert_eq!(sorted(&before, &after, [left()]), Some(by_a_surprise("f", &["f"])));
         }
 
         /// An entry seen for the first time always reopens: by an event where its directory's event,
@@ -2077,9 +2119,25 @@ mod tests {
         #[test]
         fn a_first_seen_entry_always_reopens() {
             let (before, after) = ([("d", dir(3, &[]))], [("d", dir(3, &[("f", file(2, 1))]))]);
-            assert_eq!(sorted(&before, &after, [Noted::Listing(at("d"))]), Some(by_an_event()));
-            assert_eq!(sorted(&before, &after, [Noted::Gone(at("d/f"))]), Some(by_an_event()));
-            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&["d"])));
+            assert_eq!(
+                sorted(&before, &after, [Noted::Listing(at("d"))]),
+                Some(by_an_event("d/f"))
+            );
+            assert_eq!(sorted(&before, &after, [Noted::Gone(at("d/f"))]), Some(by_an_event("d/f")));
+            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise("d/f", &["d"])));
+        }
+
+        /// The window reopens at the entry of the first difference of the kind the sort settles on:
+        /// the first an event announced, until a difference nothing announced takes it.
+        #[test]
+        fn a_reopened_window_is_at_the_first_entry_of_its_kind() {
+            let before = [("d", dir(3, &[])), ("x", file(2, 1))];
+            let two_new =
+                [("d", dir(3, &[("f", file(4, 1)), ("g", file(5, 1))])), ("x", file(2, 1))];
+            let told = || [Noted::Listing(at("d"))];
+            assert_eq!(sorted(&before, &two_new, told()), Some(by_an_event("d/f")));
+            let new_and_grown = [("d", dir(3, &[("f", file(4, 1))])), ("x", file(2, 2))];
+            assert_eq!(sorted(&before, &new_and_grown, told()), Some(by_a_surprise("x", &["x"])));
         }
 
         /// What a directory held went, came or moved with it: a directory gone, first seen or renamed
@@ -2090,7 +2148,7 @@ mod tests {
             assert_eq!(sorted(&[("d", held())], &[], [Noted::Gone(at("d"))]), None);
             assert_eq!(
                 sorted(&[], &[("d", held())], [Noted::Listing(at(""))]),
-                Some(by_an_event())
+                Some(by_an_event("d"))
             );
             assert_eq!(sorted(&[("d", held())], &[("e", held())], [Noted::Gone(at("d"))]), None);
         }
@@ -2104,7 +2162,10 @@ mod tests {
             let after = [("e", dir(3, &[])), ("x", dir(6, &[("s", dir(4, &[("g", file(5, 1))]))]))];
             let renamed = || Noted::Gone(at("d"));
             assert_eq!(sorted(&before, &after, [renamed(), Noted::Gone(at("d/s"))]), None);
-            assert_eq!(sorted(&before, &after, [renamed()]), Some(by_a_surprise(&["d", "x"])));
+            assert_eq!(
+                sorted(&before, &after, [renamed()]),
+                Some(by_a_surprise("x/s", &["d", "x"]))
+            );
         }
 
         /// A renamed directory's watch reports under its old name until a commit claims the new: an
@@ -2116,13 +2177,13 @@ mod tests {
             let renamed = || Noted::Gone(at("d"));
             assert_eq!(
                 sorted(&before, &added, [renamed(), Noted::Listing(at("d"))]),
-                Some(by_an_event())
+                Some(by_an_event("e/g"))
             );
-            assert_eq!(sorted(&before, &added, [renamed()]), Some(by_a_surprise(&["e"])));
+            assert_eq!(sorted(&before, &added, [renamed()]), Some(by_a_surprise("e/g", &["e"])));
 
             let replaced = [("e", dir(3, &[("f", file(9, 1))]))];
             let left = [renamed(), Noted::Gone(at("d/f"))];
-            assert_eq!(sorted(&before, &replaced, left), Some(by_an_event()));
+            assert_eq!(sorted(&before, &replaced, left), Some(by_an_event("e/f")));
         }
 
         /// A rename into a directory first seen is half that directory's: nothing watched where it
@@ -2131,18 +2192,21 @@ mod tests {
         #[test]
         fn a_rename_into_a_first_seen_directory_sorts_its_departure_alone() {
             let (before, after) = ([("f", file(2, 1))], [("n", dir(3, &[("f", file(2, 1))]))]);
-            assert_eq!(sorted(&before, &after, [Noted::Listing(at(""))]), Some(by_an_event()));
-            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&[""])));
+            assert_eq!(sorted(&before, &after, [Noted::Listing(at(""))]), Some(by_an_event("n")));
+            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise("n", &[""])));
 
             let before = [("d", dir(4, &[("f", file(2, 1))]))];
             let after = [("d", dir(4, &[("n", dir(3, &[("f", file(2, 1))]))]))];
-            assert_eq!(sorted(&before, &after, [Noted::Listing(at("d"))]), Some(by_an_event()));
+            assert_eq!(
+                sorted(&before, &after, [Noted::Listing(at("d"))]),
+                Some(by_an_event("d/n"))
+            );
 
             let before = [("f", file(2, 1)), ("n", dir(3, &[]))];
             let after = [("n", dir(3, &[("f", file(2, 1))]))];
             assert_eq!(
                 sorted(&before, &after, [Noted::Listing(at(""))]),
-                Some(by_a_surprise(&["n"]))
+                Some(by_a_surprise("n/f", &["n"]))
             );
         }
 
@@ -2154,7 +2218,10 @@ mod tests {
             let after = [("x", dir(4, &[("f", file(2, 1))]))];
             let (gone, joined) = (|| Noted::Gone(at("d")), || Noted::Listing(at("x")));
             assert_eq!(sorted(&before, &after, [gone(), Noted::Listing(at("d")), joined()]), None);
-            assert_eq!(sorted(&before, &after, [gone(), joined()]), Some(by_a_surprise(&["d"])));
+            assert_eq!(
+                sorted(&before, &after, [gone(), joined()]),
+                Some(by_a_surprise("x/f", &["d"]))
+            );
         }
 
         /// A renamed directory carries only what kept its name under it: an entry renamed inside
@@ -2166,13 +2233,19 @@ mod tests {
             let before = [("d", dir(3, &[("a", file(2, 1))]))];
             let after = [("e", dir(3, &[("b", file(2, 1))]))];
             assert_eq!(sorted(&before, &after, [renamed(), Noted::Listing(at("d"))]), None);
-            assert_eq!(sorted(&before, &after, [renamed()]), Some(by_a_surprise(&["d", "e"])));
+            assert_eq!(
+                sorted(&before, &after, [renamed()]),
+                Some(by_a_surprise("e/b", &["d", "e"]))
+            );
 
             let before = [("d", dir(3, &[])), ("f", file(2, 1))];
             let after = [("e", dir(3, &[("f", file(2, 1))]))];
             let left = || Noted::Listing(at(""));
             assert_eq!(sorted(&before, &after, [renamed(), left(), Noted::Listing(at("d"))]), None);
-            assert_eq!(sorted(&before, &after, [renamed(), left()]), Some(by_a_surprise(&["e"])));
+            assert_eq!(
+                sorted(&before, &after, [renamed(), left()]),
+                Some(by_a_surprise("e/f", &["e"]))
+            );
         }
 
         /// A difference in a class the shape's proof does not hold is none: a matched file that grows
@@ -2184,7 +2257,7 @@ mod tests {
                 sorted_on(ClassSet::MEMBERSHIP_CHANGES, &Owed::default(), &before, &after, []),
                 None
             );
-            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise(&["f"])));
+            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise("f", &["f"])));
         }
 
         /// A burst that owes the whole subtree reads every entry at each close: what nothing
@@ -2196,13 +2269,13 @@ mod tests {
             let after = [("f", file(2, 2)), ("g", file(3, 2))];
             let owing =
                 |owed: &Owed| sorted_on(ClassSet::SUBTREE_CHANGES, owed, &before, &after, []);
-            assert_eq!(owing(&Owed::default()), Some(by_a_surprise(&["f", "g"])));
-            assert_eq!(owing(&Owed::Whole), Some(by_a_surprise(&[])));
+            assert_eq!(owing(&Owed::default()), Some(by_a_surprise("f", &["f", "g"])));
+            assert_eq!(owing(&Owed::Whole), Some(by_a_surprise("f", &[])));
         }
 
         /// Over no view every entry is seen for the first time and none could have been announced:
-        /// the window reopens as an event's, owing nothing; a first read that shows nothing reopens
-        /// nothing.
+        /// the window reopens as an event's, at no one entry, owing nothing; a first read that shows
+        /// nothing reopens nothing.
         #[test]
         fn a_read_over_no_view_reopens_by_an_event() {
             let over_none = |answer: Arc<DirSnapshot>| {
@@ -2216,7 +2289,10 @@ mod tests {
                     ClassSet::SUBTREE_CHANGES,
                 )
             };
-            assert_eq!(over_none(listing(1, &[("f", file(2, 1))])), Some(by_an_event()));
+            assert_eq!(
+                over_none(listing(1, &[("f", file(2, 1))])),
+                Some(Reopened { by: Unsettled::Event, owed: super::PathSet::new(), path: None })
+            );
             assert_eq!(over_none(listing(1, &[])), None);
         }
     }

@@ -1131,7 +1131,7 @@ mod tests {
 
     /// What an event asks of a burst: quiet, from now.
     fn asked() -> Opened {
-        Opened { at: Instant::now(), by: Unsettled::Event }
+        Opened { at: Instant::now(), by: Unsettled::Event, path: None }
     }
 
     /// A Profile at `r` driven into a pre-fire burst `opened` by what asked it for quiet, if anything

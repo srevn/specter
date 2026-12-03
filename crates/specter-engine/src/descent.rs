@@ -1238,8 +1238,9 @@ mod tests {
                 e.profiles()
                     .get(pid)
                     .and_then(specter_core::Profile::pre_fire_burst)
-                    .is_some_and(|pre| pre.opened.is_some()),
-                "{kind:?}: the file's appearance opens its Seed's window",
+                    .and_then(|pre| pre.opened.as_ref())
+                    .is_some_and(|opened| opened.path == e.tree().path_of(bar)),
+                "{kind:?}: the file's appearance opens its Seed's window, at the anchor",
             );
             let _ = e.cancel_all_in_flight_probes();
         }

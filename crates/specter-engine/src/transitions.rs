@@ -503,7 +503,7 @@ impl Engine {
         // rather than conclude over a diff nothing sorted.
         let Some(base) = self.tree.path_of(target) else {
             debug_assert!(false, "reopened: the commit's root {target:?} resolves no path");
-            return Some(Reopened { by: Unsettled::Event, owed: PathSet::new() });
+            return Some(Reopened { by: Unsettled::Event, owed: PathSet::new(), path: None });
         };
         reopens(
             &committed.diff,

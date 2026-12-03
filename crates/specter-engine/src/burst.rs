@@ -132,8 +132,8 @@ impl Engine {
     /// before that read proves nothing, so a `settle` spent waiting for it is a wait no reader needs.
     /// It is born resting by the rule every burst is ([`PreFireBurst::new`]), and the read goes over
     /// that rest, as a reached deadline's does. Its window opens at its birth where something asked
-    /// it for quiet — a trigger, or evidence an earlier burst parked — and nothing about its reads
-    /// forks on that.
+    /// it for quiet — a trigger, at its entry, or evidence an earlier burst parked, at no one entry
+    /// — and nothing about its reads forks on that.
     ///
     /// - **`None`** — the engine decided the Seed, with no kernel signal behind it. Nothing asks it
     ///   for quiet unless an earlier burst parked evidence, so its first fully read answer meets
@@ -189,12 +189,16 @@ impl Engine {
             .profiles
             .get_mut(profile_id)
             .map_or_else(Owed::default, Profile::take_standing_obligation);
+        let path = trigger.as_ref().map(|trigger| Arc::clone(trigger.path()));
+        let opened = (path.is_some() || !parked.is_empty()).then_some(Opened {
+            at: now,
+            by: Unsettled::Event,
+            path,
+        });
         let mut named = Named::default();
         if let Some(trigger) = trigger {
             named.note(trigger);
         }
-        let opened = (!named.is_empty() || !parked.is_empty())
-            .then_some(Opened { at: now, by: Unsettled::Event });
 
         self.profiles.transition_state(
             profile_id,
@@ -219,13 +223,13 @@ impl Engine {
         self.transition_to_verifying(profile_id, Reach::Close, now, out);
     }
 
-    /// Start a Standard burst: its window opened at `now` by what `trigger` says, which it is told,
-    /// its deadline, and its first rest ([`PreFireBurst::new`]): a look at once where the trigger
-    /// is a listing's or a departure, its window's close otherwise. No walk is sent here: a look
-    /// starts by its timer, popped after the drain that named it, so it covers every listing that
-    /// drain named. No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh query
-    /// ([`crate::coverage::has_holding_descendant`]) over the live tree, so a burst start contributes
-    /// nothing to maintain.
+    /// Start a Standard burst: its window opened at `now` by what `trigger` says, at its entry, which
+    /// it is told, its deadline, and its first rest ([`PreFireBurst::new`]): a look at once where
+    /// the trigger is a listing's or a departure, its window's close otherwise. No walk is sent here:
+    /// a look starts by its timer, popped after the drain that named it, so it covers every listing
+    /// that drain named. No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh
+    /// query ([`crate::coverage::has_holding_descendant`]) over the live tree, so a burst start
+    /// contributes nothing to maintain.
     pub(crate) fn start_standard_burst(
         &mut self, profile_id: ProfileId, trigger: Noted, now: Instant, out: &mut StepOutput,
     ) {
@@ -251,6 +255,8 @@ impl Engine {
             .profiles
             .get_mut(profile_id)
             .map_or_else(Owed::default, Profile::take_standing_obligation);
+        let opened =
+            Opened { at: now, by: Unsettled::Event, path: Some(Arc::clone(trigger.path())) };
         let mut named = Named::default();
         named.note(trigger);
 
@@ -261,7 +267,7 @@ impl Engine {
                     deadline,
                     named,
                     owed,
-                    Some(Opened { at: now, by: Unsettled::Event }),
+                    Some(opened),
                     now,
                     fold_latched,
                     settle,
@@ -277,10 +283,11 @@ impl Engine {
     /// `noted` was said, by `said`, while `profile_id`'s burst is in flight.
     ///
     /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
-    /// an event, which breaks the surprise streak: the kernel spoke. A walk in flight is kept, and
-    /// its answer meets the window open. A burst resting for its close rests again where a look now
-    /// comes first, and one in `Draining` rests again ([`Self::transition_to_batching`]); otherwise
-    /// a resting burst keeps its timer, which re-arms at its pop where the window's close moved.
+    /// an event, at its entry, which breaks the surprise streak: the kernel spoke. A walk in flight
+    /// is kept, and its answer meets the window open. A burst resting for its close rests again where
+    /// a look now comes first, and one in `Draining` rests again ([`Self::transition_to_batching`]);
+    /// otherwise a resting burst keeps its timer, which re-arms at its pop where the window's close
+    /// moved.
     ///
     /// Past its fire what the command may have written is the run's, which absorbs it
     /// ([`specter_core::PostFireBurst::absorb`]) for its rebase to read: an event while the command
@@ -309,7 +316,11 @@ impl Engine {
                 }
                 (Said::Event, PostFirePhase::Rebasing { .. }) => {
                     post.residual.named.note(noted.clone());
-                    post.residual.opened = Some(Opened { at: now, by: Unsettled::Event });
+                    post.residual.opened = Some(Opened {
+                        at: now,
+                        by: Unsettled::Event,
+                        path: Some(Arc::clone(noted.path())),
+                    });
                     Driven::Joined
                 }
             };
@@ -322,7 +333,8 @@ impl Engine {
             unreachable!("note: Profile {profile_id:?} not Active after require_active proved it");
         };
         pre.named.note(noted.clone());
-        pre.opened = Some(Opened { at: now, by: Unsettled::Event });
+        pre.opened =
+            Some(Opened { at: now, by: Unsettled::Event, path: Some(Arc::clone(noted.path())) });
         pre.surprised = 0;
         let rests_again = match pre.phase {
             PreFirePhase::Batching { reach: Reach::Close, .. } => pre.rest(settle).0 == Reach::Look,
@@ -373,9 +385,9 @@ impl Engine {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
     /// every later closing read, with what its commit showed that no event announced; the window
-    /// reopens at `now` where the commit asked, by `reopened` — a surprise counts toward the streak.
-    /// A look holds the burst's next read [`LOOK_REST`] times what it cost, from its answer; a
-    /// closing read clears `unread`, so a directory that closes again is named again.
+    /// reopens at `now` where the commit asked, by `reopened` and at its entry — a surprise counts
+    /// toward the streak. A look holds the burst's next read [`LOOK_REST`] times what it cost, from
+    /// its answer; a closing read clears `unread`, so a directory that closes again is named again.
     pub(crate) fn walked(
         &mut self, profile_id: ProfileId, reopened: Option<Reopened>, now: Instant,
     ) {
@@ -397,9 +409,9 @@ impl Engine {
                 Reach::Close => pre.unread = PathSet::new(),
             }
         }
-        if let Some(Reopened { by, owed }) = reopened {
+        if let Some(Reopened { by, owed, path }) = reopened {
             pre.owed.owe(owed);
-            pre.opened = Some(Opened { at: now, by });
+            pre.opened = Some(Opened { at: now, by, path });
             if matches!(by, Unsettled::Surprise) {
                 pre.surprised = pre.surprised.saturating_add(1);
             }
@@ -1447,14 +1459,14 @@ mod tests {
             e.note(pid, &Noted::File(Arc::clone(&file)), Said::Event, last_event, &mut out);
         }
 
-        // ── Invariant 1: the window opened at the latest note.
+        // ── Invariant 1: the window opened at the latest note, at its entry.
         let burst = match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
             _ => panic!("expected Active"),
         };
         assert_eq!(
             burst.opened,
-            Some(Opened { at: last_event, by: Unsettled::Event }),
+            Some(Opened { at: last_event, by: Unsettled::Event, path: Some(Arc::clone(&file)) }),
             "the window opened at the most recent note",
         );
         let initial_settle_timer = match burst.phase {
@@ -2133,8 +2145,11 @@ mod tests {
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
         e.transition_to_verifying(pid, Reach::Close, now, &mut out);
         let _ = e.take_owner_probe(pid);
-        let surprise =
-            Reopened { by: Unsettled::Surprise, owed: std::iter::once(Arc::clone(&rp)).collect() };
+        let surprise = Reopened {
+            by: Unsettled::Surprise,
+            owed: std::iter::once(Arc::clone(&rp)).collect(),
+            path: Some(Arc::clone(&rp)),
+        };
         e.walked(pid, Some(surprise), now);
         e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
         e.transition_to_batching(pid, &mut out);

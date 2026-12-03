@@ -249,8 +249,9 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
         e.profiles()
             .get(pid)
             .and_then(specter_core::Profile::pre_fire_burst)
-            .is_some_and(|pre| pre.opened.is_some()),
-        "the parked evidence opens the window of the Seed born over it",
+            .and_then(|pre| pre.opened.as_ref())
+            .is_some_and(|opened| opened.path.is_none()),
+        "the parked evidence opens the window of the Seed born over it, at no one entry",
     );
 
     // `a` was replaced while the change went unread. The Seed's first read meets its window open

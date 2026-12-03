@@ -112,7 +112,11 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     assert_eq!(a1, ProofAuthority::Authoritative);
     assert_eq!(
         sorted(&s0, &s1, &told),
-        Some(Reopened { by: Unsettled::Event, owed: specter_core::PathSet::new() }),
+        Some(Reopened {
+            by: Unsettled::Event,
+            owed: specter_core::PathSet::new(),
+            path: Some(Arc::from(root.join("incoming/x"))),
+        }),
         "`incoming/x` is seen for the first time, announced by its listing",
     );
 
@@ -128,7 +132,11 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     let blob: Arc<Path> = Arc::from(root.join("data/blob.bin"));
     assert_eq!(
         sorted(&s1, &s2, &told),
-        Some(Reopened { by: Unsettled::Surprise, owed: std::iter::once(blob).collect() }),
+        Some(Reopened {
+            by: Unsettled::Surprise,
+            owed: std::iter::once(Arc::clone(&blob)).collect(),
+            path: Some(blob),
+        }),
         "the WholeSubtree read finds the write no event announced — no false quiet",
     );
 

@@ -978,8 +978,8 @@ fn standard_burst_force_fires_on_max_settle() {
     assert!(out.effects()[0].forced, "force-fired Effect must carry forced=true");
 }
 
-/// No event cancels a walk: a change during the Seed's walk is noted — the window opens at it — and
-/// the walk stays in flight, its correlation and its phase as they were.
+/// No event cancels a walk: a change during the Seed's walk is noted — the window opens at it, at
+/// its entry — and the walk stays in flight, its correlation and its phase as they were.
 #[test]
 fn an_event_during_a_walk_keeps_the_walk() {
     let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
@@ -995,7 +995,7 @@ fn an_event_during_a_walk_keeps_the_walk() {
         other => panic!("expected Active(PreFire), got {other:?}"),
     };
     assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
-    assert_eq!(burst.opened, Some(Opened { at, by: Unsettled::Event }));
+    assert_eq!(burst.opened, Some(Opened { at, by: Unsettled::Event, path: e.tree.path_of(root) }));
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -1567,16 +1567,19 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
     complete_seed_burst(&mut e, pid);
     let t0 = Instant::now();
 
-    // First anchor event opens the Standard burst (Idle → Batching).
+    // First anchor event opens the Standard burst (Idle → Batching), its window at the event.
     let out_a =
         e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
+    let root_path = e.tree.path_of(root).expect("anchor path resolves");
+    let at_root =
+        |at| Some(Opened { at, by: Unsettled::Event, path: Some(Arc::clone(&root_path)) });
     assert!(
         matches!(
             e.profiles.get(pid).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                if matches!(pre.phase, PreFirePhase::Batching { .. })
+                if matches!(pre.phase, PreFirePhase::Batching { .. }) && pre.opened == at_root(t0)
         ),
-        "first anchor event opens Batching",
+        "first anchor event opens Batching, its window opened at the event",
     );
     assert!(out_a.effects().is_empty(), "no fire at burst open");
 
@@ -1594,17 +1597,12 @@ fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
             matches!(pre.phase, PreFirePhase::Batching { .. }),
             "second anchor event keeps Batching (timer reused, not re-minted)",
         );
-        let root_path = e.tree.path_of(root).expect("anchor path resolves");
         assert!(
             pre.named.chains().contains(&root_path),
             "the burst is told the anchor event's path, a chain its closing read reads — not \
              silently dropped",
         );
-        assert_eq!(
-            pre.opened,
-            Some(Opened { at: t1, by: Unsettled::Event }),
-            "the anchor event opened the window anew",
-        );
+        assert_eq!(pre.opened, at_root(t1), "the anchor event opened the window anew");
     }
     assert!(out_b.effects().is_empty(), "no fire on the second event");
 
@@ -2126,7 +2124,12 @@ fn sensor_overflow_reseeds_a_settling_burst_in_place() {
         .and_then(specter_core::Profile::pre_fire_burst)
         .expect("still settling");
     assert_eq!(before.surprised, 1, "fixture: a surprise reopened the window");
-    let (opened, deadline) = (before.opened, before.deadline);
+    assert_eq!(
+        before.opened.as_ref().and_then(|opened| opened.path.clone()),
+        e.tree.path_of(root).map(|root| Arc::from(root.join("x"))),
+        "at the entry it showed",
+    );
+    let (opened, deadline) = (before.opened.clone(), before.deadline);
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
 
@@ -2135,7 +2138,7 @@ fn sensor_overflow_reseeds_a_settling_burst_in_place() {
         .get(pid)
         .and_then(specter_core::Profile::pre_fire_burst)
         .expect("the burst is kept");
-    assert_eq!((pre.opened, pre.deadline), (opened, deadline), "its window and deadline stand");
+    assert_eq!((&pre.opened, pre.deadline), (&opened, deadline), "its window and deadline stand");
     assert_eq!(pre.surprised, 0, "its surprises count from the overflow");
     assert!(matches!(pre.owed, Owed::Whole));
     assert!(
@@ -4038,8 +4041,8 @@ fn a_quiet_run_restarts_at_its_completion_on_what_its_residual_names() {
     assert!(pre.named.files.contains(&e.tree.path_of(a).expect("a.rs resolves")));
     assert_eq!(
         pre.opened,
-        Some(specter_core::Opened { at: done_at, by: Unsettled::Event }),
-        "its window opens at the completion",
+        Some(specter_core::Opened { at: done_at, by: Unsettled::Event, path: None }),
+        "its window opens at the completion, at no one entry",
     );
     assert!(p.state().burst_fold_latched(), "born under the window live at the completion");
 }
@@ -4879,7 +4882,7 @@ fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
         let mut out = StepOutput::default();
         e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
             .expect("the view takes the answer");
-        e.walked(pid, Some(Reopened { by, owed: PathSet::new() }), now);
+        e.walked(pid, Some(Reopened { by, owed: PathSet::new(), path: None }), now);
         e.dispatch_pre_fire_verdict(pid, &ProofAuthority::Authoritative, now, now, &mut out);
 
         assert!(
