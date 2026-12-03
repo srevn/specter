@@ -18,6 +18,10 @@
 //! unrestricted [`From<u64>`] construction surface, and an `as_u64` accessor for the formatting paths
 //! that need the inner value. The macro owns the shape; value monotonicity is the minting counter's
 //! contract, not the type's (see `monotonic_id!`).
+//!
+//! Every id, of either family, is known outside the engine by one number, its `as_u64` — a key's
+//! `(version << 32) | index`, a token's count — which the wire carries and its `Display` prints, so
+//! a log line and a `tail` line spell one id alike.
 
 slotmap::new_key_type! {
     pub struct ResourceId;
@@ -25,11 +29,36 @@ slotmap::new_key_type! {
     pub struct SubId;
 }
 
+/// Give each slotmap key the number it is known by outside the engine, and a `Display` that prints
+/// it.
+macro_rules! key_number {
+    ($($name:ident),+) => {$(
+        impl $name {
+            /// The number this key is known by outside the engine: slotmap's
+            /// [`KeyData::as_ffi`](slotmap::KeyData::as_ffi), `(version << 32) | index`, stable
+            /// across its releases.
+            #[must_use]
+            pub fn as_u64(self) -> u64 {
+                slotmap::Key::data(&self).as_ffi()
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                std::fmt::Display::fmt(&self.as_u64(), f)
+            }
+        }
+    )+};
+}
+
+key_number!(ResourceId, ProfileId, SubId);
+
 /// Declare a strongly-typed monotonic correlation token.
 ///
 /// Emits a tuple struct `pub struct $name(u64)` deriving the conventional correlation-token set
 /// (`Copy`, `Clone`, `Debug`, `Default`, `Eq`, `PartialEq`, `Ord`, `PartialOrd`), a [`From<u64>`]
-/// impl, and an inherent `as_u64` accessor for formatting paths (env vars, tmp file names).
+/// impl, an inherent `as_u64` accessor for formatting paths (env vars, tmp file names), and a
+/// `Display` that prints it.
 ///
 /// **What the macro guarantees: shape, not values.** The inner `u64` is private and tuple
 /// construction (`$name(N)`) is rejected outside this module, so the macro is the single authority
@@ -87,6 +116,12 @@ macro_rules! monotonic_id {
                 self.0
             }
         }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                std::fmt::Display::fmt(&self.0, f)
+            }
+        }
     };
 }
 
@@ -119,4 +154,30 @@ monotonic_id! {
     /// [`Diagnostic::StaleProbeResponse`](crate::diag::Diagnostic::StaleProbeResponse) without
     /// touching live burst state.
     ProbeCorrelation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
+    use slotmap::KeyData;
+
+    /// Every id prints as the number the wire carries: a key its `(version << 32) | index`, a token
+    /// its count.
+    #[test]
+    fn an_id_prints_as_the_number_the_wire_carries() {
+        // `from_ffi` makes a version odd, so slot 5's first key is version 1.
+        let key = KeyData::from_ffi(5);
+        let keys = [
+            ResourceId::from(key).to_string(),
+            ProfileId::from(key).to_string(),
+            SubId::from(key).to_string(),
+        ];
+        assert_eq!(keys, ["4294967301"; 3]);
+        let tokens = [
+            TimerId::from(41).to_string(),
+            CorrelationId::from(41).to_string(),
+            ProbeCorrelation::from(41).to_string(),
+        ];
+        assert_eq!(tokens, ["41"; 3]);
+    }
 }

@@ -109,7 +109,7 @@ impl KqueueWatcher {
         register(&self.kq, file.as_fd(), r, fflags)?;
         let (stat, meta) = bind::placed(&file, path, kind)?;
         tracing::debug!(
-            ?r,
+            %r,
             ?path,
             ?kind,
             ?events,
@@ -175,7 +175,7 @@ impl FsWatcher for KqueueWatcher {
         // Dropping the entry closes its descriptor, and the kernel removes the vnode registration
         // as it closes. Idempotent on stale ids.
         let removed = self.by_resource.remove(r).is_some();
-        tracing::debug!(?r, removed, "kqueue unwatch");
+        tracing::debug!(%r, removed, "kqueue unwatch");
     }
 
     /// A bind touches no descriptor but its own slot's: every event comes from a note.

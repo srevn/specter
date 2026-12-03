@@ -28,7 +28,6 @@
 
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
-use slotmap::Key;
 use specter_core::{ProfileId, ResourceId, SubId};
 
 use super::framing::InfallibleSerialize;
@@ -269,11 +268,8 @@ impl std::fmt::Display for WireErrorCode {
     }
 }
 
-/// Stable wire-side projection of a `specter-core` slotmap key.
-///
-/// The wire form is the bare `u64` returned by [`slotmap::KeyData::as_ffi`] — documented as
-/// `(generation << 32) | index`, stable across slotmap minor releases. `Debug` would order
-/// differently across versions and is not used here.
+/// Stable wire-side projection of a `specter-core` slotmap key: the number the key is known by
+/// outside the engine ([`SubId::as_u64`]), which its `Display` prints on every log line.
 ///
 /// One-way only: every [`From`] impl is *into* `WireId`. There is no `From<u64>` for the four core
 /// key types because the daemon must not admit a [`WireId`] from a client: see [`WireRequest`].
@@ -291,19 +287,19 @@ pub(crate) struct WireId(pub(crate) u64);
 
 impl From<SubId> for WireId {
     fn from(k: SubId) -> Self {
-        Self(k.data().as_ffi())
+        Self(k.as_u64())
     }
 }
 
 impl From<ProfileId> for WireId {
     fn from(k: ProfileId) -> Self {
-        Self(k.data().as_ffi())
+        Self(k.as_u64())
     }
 }
 
 impl From<ResourceId> for WireId {
     fn from(k: ResourceId) -> Self {
-        Self(k.data().as_ffi())
+        Self(k.as_u64())
     }
 }
 

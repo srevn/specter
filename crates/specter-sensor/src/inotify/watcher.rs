@@ -108,7 +108,7 @@ impl InotifyWatcher {
         let mask = compute_install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(
-            ?r,
+            %r,
             ?path,
             ?kind,
             ?events,
@@ -164,14 +164,14 @@ impl InotifyWatcher {
             .map(|entry| compute_install_mask(entry.held.events(), entry.held.kind()))
         else {
             tracing::error!(
-                ?other,
+                %other,
                 wd,
                 "a mapped wd's slot holds no entry; its mask stays replaced"
             );
             return;
         };
         if let Err(e) = self.add_watch(fd, mask) {
-            tracing::warn!(?other, wd, error = ?e, "inotify mask give-back failed; it keeps the asker's");
+            tracing::warn!(%other, wd, error = ?e, "inotify mask give-back failed; it keeps the asker's");
         }
     }
 
@@ -246,7 +246,7 @@ impl FsWatcher for InotifyWatcher {
         self.read_when_due();
         if let Some(wd) = self.watches.remove(r) {
             self.release(wd);
-            tracing::debug!(?r, wd, "inotify unwatch");
+            tracing::debug!(%r, wd, "inotify unwatch");
         }
     }
 

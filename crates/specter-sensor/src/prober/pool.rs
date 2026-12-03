@@ -265,8 +265,8 @@ impl Prober for WorkerProber {
         // pre-disconnect and post-disconnect calls.
         let Some(tx) = self.queue_tx.as_ref() else {
             tracing::debug!(
-                owner = ?req.owner(),
-                correlation = ?req.correlation(),
+                owner = %req.owner(),
+                correlation = %req.correlation(),
                 "prober queue closed; submit dropped",
             );
             return;
@@ -277,8 +277,8 @@ impl Prober for WorkerProber {
             // current ownership only happens via `WorkerProber::shutdown` — i.e. clean teardown.
             // `debug!` matches that severity.
             tracing::debug!(
-                owner = ?dropped.owner(),
-                correlation = ?dropped.correlation(),
+                owner = %dropped.owner(),
+                correlation = %dropped.correlation(),
                 "prober queue closed; submit dropped",
             );
         }
@@ -358,15 +358,15 @@ pub(super) fn run_worker<F>(
         // closed the per-owner probe channel on cancel-emit, so a missing response is harmless.
         let still_wanted = lock_expected(expected).get(&owner).copied() == Some(correlation);
         if !still_wanted {
-            tracing::debug!(?owner, ?correlation, "probe cancelled before dispatch");
+            tracing::debug!(%owner, %correlation, "probe cancelled before dispatch");
             continue;
         }
 
         let outcome =
             std::panic::catch_unwind(AssertUnwindSafe(|| probe(&req))).unwrap_or_else(|_| {
                 tracing::error!(
-                    ?owner,
-                    ?correlation,
+                    %owner,
+                    %correlation,
                     "prober worker panicked; emitting Failed(EIO)",
                 );
                 ProbeOutcome::Failed(PROBER_FAULT)

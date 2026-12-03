@@ -122,7 +122,7 @@ impl Drop for Unanswered {
         if std::thread::panicking() {
             return;
         }
-        tracing::error!(correlation = ?self.0, "a plan was dropped before it ended; never answered");
+        tracing::error!(correlation = %self.0, "a plan was dropped before it ended; never answered");
         debug_assert!(false, "the plan of {:?} was dropped before it ended", self.0);
     }
 }
@@ -210,7 +210,7 @@ impl<'a> ActuatorState<'a> {
                     self.spawn(next);
                 }
             }
-            None => tracing::error!(?sub, ?outcome, "a reap names no running plan; dropped"),
+            None => tracing::error!(%sub, ?outcome, "a reap names no running plan; dropped"),
         }
         self.pump();
     }
@@ -220,9 +220,9 @@ impl<'a> ActuatorState<'a> {
     /// phase 3's SIGKILL fan-out won't re-signal an already-reaped step. A reap with no plan running
     /// is logged and dropped, as in [`Self::handle_reap`].
     pub(super) fn handle_reap_drop(&mut self, Reaped { sub, outcome }: Reaped) {
-        tracing::trace!(?sub, ?outcome, "reap drop");
+        tracing::trace!(%sub, ?outcome, "reap drop");
         let Some(plan) = self.take_running(sub) else {
-            tracing::error!(?sub, ?outcome, "a reap names no running plan; dropped");
+            tracing::error!(%sub, ?outcome, "a reap names no running plan; dropped");
             return;
         };
         self.finish(plan, outcome);
@@ -334,7 +334,7 @@ impl<'a> ActuatorState<'a> {
             )
             .inspect_err(|e| {
                 tracing::warn!(
-                    correlation = ?effect.correlation,
+                    correlation = %effect.correlation,
                     ?e,
                     "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
                 );

@@ -150,7 +150,7 @@ fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
             let outcome = watcher.watch(resource, &path, events);
             if outcome == WatchOutcome::Vanished {
                 tracing::debug!(
-                    ?resource,
+                    %resource,
                     ?path,
                     "watch found nothing at its name, or another object since"
                 );
