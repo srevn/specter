@@ -82,7 +82,7 @@ impl ProgramOp {
     /// `Ok ⇒ on_ok`, `Failed ⇒ on_failed`. The exit-code / signal payload on `Failed` is irrelevant
     /// to routing — it propagates verbatim when the edge terminates the plan.
     #[must_use]
-    pub const fn target(&self, outcome: &EffectOutcome) -> BranchTarget {
+    pub const fn target(&self, outcome: EffectOutcome) -> BranchTarget {
         match outcome {
             EffectOutcome::Ok => self.on_ok,
             EffectOutcome::Failed(_) => self.on_failed,
@@ -287,7 +287,7 @@ mod tests {
             BranchTarget::Continue(BranchIndex::new(3)),
             BranchTarget::Terminate,
         );
-        assert_eq!(op.target(&EffectOutcome::Ok), BranchTarget::Continue(BranchIndex::new(3)));
+        assert_eq!(op.target(EffectOutcome::Ok), BranchTarget::Continue(BranchIndex::new(3)));
     }
 
     #[test]
@@ -300,8 +300,8 @@ mod tests {
         // Routing is by-discriminant — exit code / signal don't change the edge selection.
         let failed_exit = EffectOutcome::Failed(Termination::Exit(1));
         let failed_signal = EffectOutcome::Failed(Termination::Signal(15));
-        assert_eq!(op.target(&failed_exit), BranchTarget::Terminate);
-        assert_eq!(op.target(&failed_signal), BranchTarget::Terminate);
+        assert_eq!(op.target(failed_exit), BranchTarget::Terminate);
+        assert_eq!(op.target(failed_signal), BranchTarget::Terminate);
     }
 
     #[test]

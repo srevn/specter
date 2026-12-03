@@ -224,23 +224,15 @@ impl Default for DedupKey {
 /// The engine discriminates only `Ok` vs `Failed`: what a failed Effect was handed stays out of the
 /// baseline ([`crate::PostFireBurst::failed`]). The [`Termination`] payload is diagnostic (logging);
 /// it is not a routing input.
-///
-/// `Hash` is intentionally not derived — outcomes are consumed by name (`Ok` vs `Failed`) at the
-/// engine's effect-completion dispatcher; no caller keys a map by an outcome, so a `Hash` impl would
-/// be dead surface.
-#[derive(Debug, Default, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EffectOutcome {
-    #[default]
     Ok,
     Failed(Termination),
 }
 
 /// How a failed step ended: by its process's own exit or signal, by the daemon's stop, or by the
 /// actuator's failure to run or wait on it. A pipe ends as its rightmost failed stage ended.
-///
-/// `Hash` is intentionally not derived — variants are consumed by name for diagnostic formatting;
-/// no caller keys a map by a termination payload, so a `Hash` impl would be dead surface.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Termination {
     /// A resolver or spawn failure, a wait that failed or panicked, or a synthesised plan outcome —
     /// no exit code and no signal.
@@ -259,11 +251,7 @@ pub enum Termination {
 ///
 /// `key` routes it to its Profile, and `correlation` tells which Effect it completes
 /// ([`crate::Run`]).
-///
-/// `Clone` is derived so [`crate::Input`] (which the bin's wake-bearing adapters lift the value into)
-/// can stay `Clone` symmetric with every other variant — production code moves the envelope by value
-/// through each layer, but tests that record `Input` streams need it cloneable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct EffectCompletion {
     pub key: DedupKey,
     pub correlation: CorrelationId,

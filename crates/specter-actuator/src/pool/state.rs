@@ -266,7 +266,7 @@ impl<'a> ActuatorState<'a> {
     /// spawn on the plan's own permit, or to the plan's end.
     #[must_use]
     fn advance(&mut self, mut plan: Plan, outcome: EffectOutcome) -> Option<Plan> {
-        let outcome = match plan.op().target(&outcome) {
+        let outcome = match plan.op().target(outcome) {
             BranchTarget::Terminate => outcome,
             // "Branch, not guard": a predicate's own outcome never reaches the plan's end.
             BranchTarget::Escape => EffectOutcome::Ok,

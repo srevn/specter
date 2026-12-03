@@ -69,7 +69,7 @@ impl Pipefail {
     /// already folded in.
     #[must_use = "the stages it returns are the caller's to stop"]
     fn record(&mut self, stage: usize, outcome: EffectOutcome) -> Range<usize> {
-        let stopped = self.rightmost.as_ref().map_or(0, |&(failed, _)| failed + 1);
+        let stopped = self.rightmost.map_or(0, |(failed, _)| failed + 1);
         match outcome {
             EffectOutcome::Failed(ended) if stage >= stopped => {
                 self.rightmost = Some((stage, ended));
@@ -156,14 +156,8 @@ mod tests {
     fn pipefail_ends_as_the_rightmost_failure() {
         let upstream = failed(Termination::Signal(13));
         let rightmost = failed(Termination::Exit(4));
-        assert_eq!(
-            fold([(0, upstream.clone()), (1, rightmost.clone()), (2, EffectOutcome::Ok)]),
-            rightmost
-        );
-        assert_eq!(
-            fold([(1, rightmost.clone()), (2, EffectOutcome::Ok), (0, upstream)]),
-            rightmost
-        );
+        assert_eq!(fold([(0, upstream), (1, rightmost), (2, EffectOutcome::Ok)]), rightmost);
+        assert_eq!(fold([(1, rightmost), (2, EffectOutcome::Ok), (0, upstream)]), rightmost);
         assert_eq!(
             fold([(0, EffectOutcome::Ok), (1, EffectOutcome::Ok), (2, EffectOutcome::Ok)]),
             EffectOutcome::Ok
