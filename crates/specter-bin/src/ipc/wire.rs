@@ -2526,4 +2526,18 @@ mod tests {
             .collect();
         assert_eq!(tags, KNOWN_WIRE_VARIANTS);
     }
+
+    /// `docs/control.md`'s *Lines* holds one row for each tag the stream carries, in the order of
+    /// their names, so a line added, renamed or removed moves the reference with it.
+    #[test]
+    fn the_reference_says_what_each_line_means() {
+        let reference = include_str!("../../../../docs/control.md");
+        let lines = reference.split("\n## Lines\n").nth(1).expect("control.md has its Lines");
+        let table = lines.split("\n## ").next().expect("Lines ends at the next section");
+        let tags: Vec<&str> =
+            table.lines().filter_map(|row| row.strip_prefix("| `")?.split('`').next()).collect();
+        let mut known = KNOWN_WIRE_VARIANTS.to_vec();
+        known.sort_unstable();
+        assert_eq!(tags, known);
+    }
 }
