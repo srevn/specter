@@ -35,7 +35,7 @@ pub struct Effect {
     pub sub: SubId,
     pub profile: ProfileId,
     /// The Profile's anchor resource (frozen `Profile.resource`). Not derivable from [`Effect::key`]
-    /// — `DedupKey::Subtree` does not carry it — so it is an irreducible identity scalar.
+    /// — `EffectKey::Subtree` does not carry it — so it is an irreducible identity scalar.
     pub anchor: ResourceId,
     /// The Effect's name, which its completion echoes ([`EffectCompletion::of`]) for the
     /// [`crate::Run`] that emitted it to count. The actuator reads it only for the
@@ -115,16 +115,15 @@ impl Effect {
         }
     }
 
-    /// The key its completion is routed by ([`EffectCompletion::key`]). Slotmap keys are `Copy`, so
-    /// this is cheap; callers need it owned anyway.
+    /// The key its completion is routed by ([`EffectCompletion::key`]).
     #[must_use]
-    pub const fn key(&self) -> DedupKey {
+    pub const fn key(&self) -> EffectKey {
         match &self.target {
             EffectTarget::Subtree { .. } => {
-                DedupKey::Subtree { sub: self.sub, profile: self.profile }
+                EffectKey::Subtree { sub: self.sub, profile: self.profile }
             }
             EffectTarget::PerFile { resource, .. } => {
-                DedupKey::PerFile { sub: self.sub, profile: self.profile, resource: *resource }
+                EffectKey::PerFile { sub: self.sub, profile: self.profile, resource: *resource }
             }
         }
     }
@@ -133,7 +132,7 @@ impl Effect {
     /// PerFile on the file resource. Replay determinism depends on this being stable.
     ///
     /// No `ProfileId` in the tuple. `SubId` already determines the Profile (`Sub.profile` is
-    /// functional), so adding it cannot refine the partition. [`DedupKey::PerFile`] carries it for
+    /// functional), so adding it cannot refine the partition. [`EffectKey::PerFile`] carries it for
     /// an unrelated reason — that key routes a completion to its Profile.
     #[must_use]
     pub const fn sort_key(&self) -> (SubId, ResourceId) {
@@ -177,20 +176,14 @@ impl Effect {
 }
 
 /// The key a completion is routed by: the Sub, its Profile, and a per-file Effect's file.
-///
-/// Both variants carry the owning Profile. The `profile` field on `PerFile` adds no partitioning
-/// power (the `sub` already determines the Profile), but it makes the `key → profile` lookup
-/// constant-time symmetrically across both arms — the engine credits the per-Profile
-/// `PostFirePhase::Awaiting` counter on every `EffectComplete`, so this lookup is hot.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-pub enum DedupKey {
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum EffectKey {
     PerFile { sub: SubId, profile: ProfileId, resource: ResourceId },
     Subtree { sub: SubId, profile: ProfileId },
 }
 
-impl DedupKey {
-    /// The Profile that owns this key's emission record. Both variants carry the field; the match
-    /// is exhaustive and `const`.
+impl EffectKey {
+    /// The Profile the completion is routed to.
     #[must_use]
     pub const fn profile(&self) -> ProfileId {
         match *self {
@@ -198,24 +191,12 @@ impl DedupKey {
         }
     }
 
-    /// The Sub that emitted this key. Both variants carry the field; callers needing the `(sub,
-    /// target)` sort key for [`crate::StepOutput::sort_for_emission`] reach through here rather than
-    /// re-implementing the match.
+    /// The Sub the Effect was emitted for.
     #[must_use]
     pub const fn sub(&self) -> SubId {
         match *self {
             Self::PerFile { sub, .. } | Self::Subtree { sub, .. } => sub,
         }
-    }
-}
-
-impl Default for DedupKey {
-    /// Null `DedupKey` for test fodder — used by tests that synthesize `Input::EffectComplete` with
-    /// a Sub that is not in the registry (engine emits `EffectCompleteForUnknownSub` and drops).
-    /// Not a `SmallVec` sentinel: `DedupKey` is stored inside `Effect`, not directly in
-    /// `StepOutput.effects`.
-    fn default() -> Self {
-        Self::Subtree { sub: SubId::default(), profile: ProfileId::default() }
     }
 }
 
@@ -253,7 +234,7 @@ pub enum Termination {
 /// ([`crate::Run`]).
 #[derive(Debug, Clone, Copy)]
 pub struct EffectCompletion {
-    pub key: DedupKey,
+    pub key: EffectKey,
     pub correlation: CorrelationId,
     pub outcome: EffectOutcome,
 }
@@ -293,8 +274,8 @@ impl std::fmt::Display for SendError {
 impl std::error::Error for SendError {}
 
 #[cfg(test)]
-mod dedup_key_tests {
-    use super::DedupKey;
+mod tests {
+    use super::EffectKey;
     use crate::ids::{ProfileId, ResourceId, SubId};
     use slotmap::KeyData;
 
@@ -303,8 +284,8 @@ mod dedup_key_tests {
         let p = ProfileId::from(KeyData::from_ffi(7));
         let s = SubId::from(KeyData::from_ffi(11));
         let r = ResourceId::from(KeyData::from_ffi(13));
-        let perfile = DedupKey::PerFile { sub: s, profile: p, resource: r };
-        let subtree = DedupKey::Subtree { sub: s, profile: p };
+        let perfile = EffectKey::PerFile { sub: s, profile: p, resource: r };
+        let subtree = EffectKey::Subtree { sub: s, profile: p };
         assert_eq!(perfile.profile(), p, "PerFile.profile() returns the owning Profile");
         assert_eq!(subtree.profile(), p, "Subtree.profile() returns the owning Profile");
     }

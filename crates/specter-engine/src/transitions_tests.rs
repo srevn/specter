@@ -22,8 +22,8 @@ use specter_core::program::SpawnBody;
 use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, proven, single_exec_program};
 use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
-    ChildEntry, ClaimKind, ClassSet, CorrelationId, DedupKey, Departure, DescentWitness,
-    Diagnostic, DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
+    ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
+    DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome,
     EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry, Named,
     NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
     PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
@@ -730,8 +730,8 @@ fn standard_burst_stable_emits_effect_and_awaits() {
     assert!(!eff.sub_name.is_empty(), "sub_name populated for ${{specter.watch}} / SPECTER_WATCH");
     assert!(!eff.forced, "SPECTER_FORCED == \"0\" derives from forced=false");
     assert!(
-        matches!(eff.key(), specter_core::DedupKey::Subtree { .. }),
-        "EVENT_KIND=dir-subtree derives from DedupKey::Subtree variant",
+        matches!(eff.target, specter_core::EffectTarget::Subtree { .. }),
+        "EVENT_KIND=dir-subtree derives from the Subtree target",
     );
     // SPECTER_DIFF_PATH is an actuator-side augmentation; engine's Effect doesn't carry it. The
     // structural witness is `eff.diff()`:
@@ -1696,7 +1696,7 @@ fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
     complete_seed_burst(&mut e, pid);
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
-            key: DedupKey::Subtree { sub: sid, profile: pid },
+            key: EffectKey::Subtree { sub: sid, profile: pid },
             correlation: CorrelationId::default(),
             outcome: EffectOutcome::Ok,
         }),
@@ -1724,7 +1724,7 @@ fn effect_complete_failed_in_idle_diagnoses_and_keeps_baseline() {
     let pre_baseline = matches!(e.profiles.get(pid).unwrap().baseline(), Baseline::Snapshot(_));
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
-            key: DedupKey::Subtree { sub: sid, profile: pid },
+            key: EffectKey::Subtree { sub: sid, profile: pid },
             correlation: CorrelationId::default(),
             outcome: EffectOutcome::Failed(Termination::Exit(1)),
         }),
@@ -2984,7 +2984,7 @@ fn per_stable_file_fires_one_effect_per_created_entry() {
     let per_file_effects: Vec<&specter_core::Effect> = out
         .effects()
         .iter()
-        .filter(|e| matches!(&e.key(), DedupKey::PerFile { sub, .. } if *sub == sid))
+        .filter(|e| matches!(&e.key(), EffectKey::PerFile { sub, .. } if *sub == sid))
         .collect();
     assert_eq!(per_file_effects.len(), 2, "one Effect per created file");
     for eff in &per_file_effects {
@@ -3012,8 +3012,8 @@ fn per_stable_file_fires_one_effect_per_created_entry() {
             "relative() = {:?}",
             eff.relative(),
         );
-        // SPECTER_EVENT_KIND="file" derives from the DedupKey::PerFile variant.
-        assert!(matches!(eff.key(), specter_core::DedupKey::PerFile { .. }));
+        // SPECTER_EVENT_KIND="file" derives from the PerFile target.
+        assert!(matches!(eff.target, specter_core::EffectTarget::PerFile { .. }));
     }
 }
 
@@ -3050,7 +3050,7 @@ fn per_stable_file_fires_on_a_file_renamed_into_place() {
     let fired: Vec<&str> = out
         .effects()
         .iter()
-        .filter(|eff| matches!(&eff.key(), DedupKey::PerFile { sub, .. } if *sub == sid))
+        .filter(|eff| matches!(&eff.key(), EffectKey::PerFile { sub, .. } if *sub == sid))
         .map(specter_core::Effect::relative)
         .collect();
     assert_eq!(fired, ["a.rs"], "the renamed file runs once, under its new name");
@@ -3107,7 +3107,7 @@ fn per_stable_file_skips_dir_entries() {
     let per_file_effects: Vec<&specter_core::Effect> = out
         .effects()
         .iter()
-        .filter(|e| matches!(&e.key(), DedupKey::PerFile { sub, .. } if *sub == sid))
+        .filter(|e| matches!(&e.key(), EffectKey::PerFile { sub, .. } if *sub == sid))
         .collect();
     assert_eq!(
         per_file_effects.len(),
@@ -3169,7 +3169,7 @@ fn subtree_effect_target_is_anchor_at_emission() {
 
     assert_eq!(out.effects().len(), 1, "Subtree-Ok fires one Effect");
     assert!(
-        matches!(&out.effects()[0].key(), DedupKey::Subtree { profile, .. } if *profile == pid),
+        matches!(&out.effects()[0].key(), EffectKey::Subtree { profile, .. } if *profile == pid),
         "Effect is keyed Subtree at the burst's Profile",
     );
     assert_eq!(
@@ -5560,7 +5560,7 @@ mod props {
                     Some(effect) => EffectCompletion::of(effect, EffectOutcome::Ok),
                     // Nothing fired yet: a completion no run awaits.
                     None => EffectCompletion {
-                        key: DedupKey::Subtree { sub: sid, profile: pid },
+                        key: EffectKey::Subtree { sub: sid, profile: pid },
                         correlation: CorrelationId::default(),
                         outcome: EffectOutcome::Ok,
                     },

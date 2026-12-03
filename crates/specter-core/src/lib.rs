@@ -34,7 +34,7 @@ pub use burst::{
 pub use diag::{BurstHelper, ClaimKind, DetachReason, Diagnostic, SpliceFailureCause};
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
-    DedupKey, Effect, EffectCommon, EffectCompletion, EffectOutcome, EffectTarget, SendError,
+    Effect, EffectCommon, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError,
     Termination,
 };
 pub use fs_id::FsIdentity;

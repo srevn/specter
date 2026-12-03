@@ -22,7 +22,7 @@
 //! 8-byte prefix leaves a 7-digit pid whole. The key, cursor and stage are in its lines.
 
 use crate::lifecycle::Stage;
-use specter_core::DedupKey;
+use specter_core::EffectKey;
 use std::io;
 use std::sync::Arc;
 use std::thread;
@@ -31,7 +31,7 @@ use std::time::Duration;
 /// The stage a timer times — stage `stage` of its step — as its lines say it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TimerContext {
-    pub key: DedupKey,
+    pub key: EffectKey,
     pub cursor: u32,
     pub stage: usize,
 }
@@ -87,13 +87,17 @@ mod tests {
 
     use super::{TimerContext, run_timer};
     use crate::testkit::{MockSpawner, SignalRecord, in_time};
-    use specter_core::{DedupKey, EffectOutcome, Termination};
+    use specter_core::{EffectKey, EffectOutcome, ProfileId, SubId, Termination};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
     fn ctx() -> TimerContext {
-        TimerContext { key: DedupKey::default(), cursor: 0, stage: 0 }
+        TimerContext {
+            key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
+            cursor: 0,
+            stage: 0,
+        }
     }
 
     /// A timer returns as its stage ends, its deadline and its grace as far as a `Duration` reaches:

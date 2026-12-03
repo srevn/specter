@@ -187,7 +187,7 @@ impl Extend<Self> for StepOutput {
 mod tests {
     use super::*;
     use crate::diff::Diff;
-    use crate::effect::{DedupKey, EffectCommon};
+    use crate::effect::{EffectCommon, EffectKey};
     use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId};
     use crate::op::ProbeRequest;
     use crate::program::{
@@ -230,7 +230,7 @@ mod tests {
     /// take their natural empty values. `anchor` doubles as the Subtree sort resource: setting it
     /// to `target` keeps `sort_key().1 == target` for the Subtree arm. The PerFile arm keys on its
     /// own `resource`, which the test always passes equal to `target`.
-    fn effect(key: DedupKey, target: ResourceId) -> Effect {
+    fn effect(key: EffectKey, target: ResourceId) -> Effect {
         let common = EffectCommon {
             sub: key.sub(),
             profile: key.profile(),
@@ -244,8 +244,8 @@ mod tests {
             exclude: Arc::from(Vec::<CompactString>::new()),
         };
         match key {
-            DedupKey::Subtree { .. } => Effect::subtree(common, None::<Arc<Diff>>),
-            DedupKey::PerFile { resource, .. } => Effect::per_file(
+            EffectKey::Subtree { .. } => Effect::subtree(common, None::<Arc<Diff>>),
+            EffectKey::PerFile { resource, .. } => Effect::per_file(
                 common,
                 resource,
                 CompactString::new(""),
@@ -410,13 +410,13 @@ mod tests {
         let r_hi = rid(9);
         // Push out of order: (sub_b, hi), (sub_a, hi), (sub_a, lo).
         let mut out = StepOutput::default();
-        out.push_effect(effect(DedupKey::Subtree { sub: sub_b, profile: prof }, r_hi));
+        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile: prof }, r_hi));
         out.push_effect(effect(
-            DedupKey::PerFile { sub: sub_a, profile: prof, resource: r_hi },
+            EffectKey::PerFile { sub: sub_a, profile: prof, resource: r_hi },
             r_hi,
         ));
         out.push_effect(effect(
-            DedupKey::PerFile { sub: sub_a, profile: prof, resource: r_lo },
+            EffectKey::PerFile { sub: sub_a, profile: prof, resource: r_lo },
             r_lo,
         ));
 

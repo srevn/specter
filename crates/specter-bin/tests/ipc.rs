@@ -1457,8 +1457,7 @@ fn disable_streams_sub_detached_before_profile_reaped() {
     assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
 
     // Filter is exhaustive over the expected emissions; any other variant arriving on this stream
-    // would be a test-environment artefact (the seed pass does not fire — a fresh Profile has no
-    // prior `DedupKey::Subtree` hash to drift against).
+    // would be a test-environment artefact.
     let (mut tail, rx) = spawn_client_stream(
         &sb,
         "tail",

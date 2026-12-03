@@ -39,7 +39,7 @@ use crate::tmp::DiffTmpFile;
 use crossbeam::channel::Sender;
 use specter_core::program::{BranchTarget, ProgramOp};
 use specter_core::{
-    CorrelationId, DedupKey, Effect, EffectCompletion, EffectOutcome, SubId, Termination,
+    CorrelationId, Effect, EffectCompletion, EffectKey, EffectOutcome, SubId, Termination,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
@@ -87,7 +87,7 @@ struct Plan {
 }
 
 impl Plan {
-    const fn key(&self) -> DedupKey {
+    const fn key(&self) -> EffectKey {
         self.effect.key()
     }
 
@@ -466,7 +466,7 @@ impl Drop for ActuatorState<'_> {
 /// panics, and the catch here holds what is left outside those, a pipe's fold, whose stops call into
 /// the child. The thread holds nothing of the plan: the plan, its diff file with it, stays on the
 /// controller, which ends it, so a panic caught here cannot unlink the file early.
-fn wait_step(stages: &[Stage], key: DedupKey, reap_tx: &Sender<Reaped>) {
+fn wait_step(stages: &[Stage], key: EffectKey, reap_tx: &Sender<Reaped>) {
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(key, stages)))
         .unwrap_or_else(|_| {
             tracing::error!(?key, "wait panicked");
@@ -493,9 +493,9 @@ mod tests {
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
     use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, CorrelationId, DedupKey, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectOutcome, ExecAction, Input, ProfileId, ResourceId, ResourceKind,
-        SubId, Termination,
+        ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
+        EffectCompletion, EffectKey, EffectOutcome, ExecAction, Input, ProfileId, ResourceId,
+        ResourceKind, SubId, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
@@ -581,9 +581,9 @@ mod tests {
         }
     }
 
-    fn perfile_key(sub_seed: u64, profile_seed: u64, res_seed: u64) -> DedupKey {
+    fn perfile_key(sub_seed: u64, profile_seed: u64, res_seed: u64) -> EffectKey {
         use slotmap::KeyData;
-        DedupKey::PerFile {
+        EffectKey::PerFile {
             sub: SubId::from(KeyData::from_ffi(sub_seed)),
             profile: ProfileId::from(KeyData::from_ffi(profile_seed)),
             resource: ResourceId::from(KeyData::from_ffi(res_seed)),
@@ -615,8 +615,8 @@ mod tests {
     }
 
     /// A per-file Effect under `key`, its program `steps` long, its correlation `corr`.
-    fn effect(key: DedupKey, corr: u64, steps: usize) -> Effect {
-        let DedupKey::PerFile { sub, profile, resource } = key else {
+    fn effect(key: EffectKey, corr: u64, steps: usize) -> Effect {
+        let EffectKey::PerFile { sub, profile, resource } = key else {
             unreachable!("the tests key per-file Effects alone");
         };
         let common = EffectCommon {

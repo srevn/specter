@@ -939,7 +939,7 @@ mod tests {
     use super::*;
     use specter_core::testkit::{MockSensor, dir_snap, proven};
     use specter_core::{
-        ClassSet, DedupKey, EffectCompletion, EffectOutcome, FsEvent, Input, ProbeCorrelation,
+        ClassSet, EffectCompletion, EffectKey, EffectOutcome, FsEvent, Input, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, ResourceId, StepOutput, SubId, SubRegistryDiff,
         SubtreeScan, TimerId, TimerKind, WatchOp,
     };
@@ -1012,7 +1012,7 @@ mod tests {
         let mut e = Engine::new();
         let out = e.step(
             Input::EffectComplete(EffectCompletion {
-                key: DedupKey::default(),
+                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             }),

@@ -3219,7 +3219,7 @@ fn effect_complete_send_then_wake_drains_through_token_waker() {
 
     rig.effect_complete_tx()
         .send(Input::EffectComplete(specter_core::EffectCompletion {
-            key: specter_core::DedupKey::Subtree {
+            key: specter_core::EffectKey::Subtree {
                 sub: SubId::default(),
                 profile: specter_core::ProfileId::default(),
             },
@@ -3262,7 +3262,7 @@ fn fs_event_and_effect_complete_both_drain_in_one_tick() {
     // Queue an EffectComplete via the wake'd channel.
     rig.effect_complete_tx()
         .send(Input::EffectComplete(specter_core::EffectCompletion {
-            key: specter_core::DedupKey::Subtree {
+            key: specter_core::EffectKey::Subtree {
                 sub: SubId::default(),
                 profile: specter_core::ProfileId::default(),
             },

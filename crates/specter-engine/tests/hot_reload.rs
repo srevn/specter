@@ -4,9 +4,9 @@
 use compact_str::CompactString;
 use specter_core::testkit::{dir_snap, empty_program, proven, single_exec_program};
 use specter_core::{
-    ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DedupKey, DetachReason, Diagnostic,
-    DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Input,
-    MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
+    ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
+    DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent,
+    Input, MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
     SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRegistryDiff, SubtreeScan,
     WatchOp,
 };
@@ -436,7 +436,7 @@ fn effect_complete_after_detach_drops_silently() {
     // Inject EffectComplete for the now-removed Sub.
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
-            key: DedupKey::Subtree { sub: sid, profile: pid },
+            key: EffectKey::Subtree { sub: sid, profile: pid },
             correlation: CorrelationId::default(),
             outcome: EffectOutcome::Ok,
         }),

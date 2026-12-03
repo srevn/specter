@@ -210,14 +210,12 @@ pub fn perfile_effect_with_program(
 
 /// Build a PerFile Effect with a literal `argv` and the given correlation.
 ///
-/// `profile_seed` mints the `DedupKey::PerFile.profile` field via [`unique_profile_id`]; tests that
-/// don't care about Profile identity can pass any stable value (e.g., the same as `sub_seed`).
+/// `profile_seed` mints the Effect's `profile` via [`unique_profile_id`]; tests that don't care about
+/// Profile identity can pass any stable value (e.g., the same as `sub_seed`).
 ///
 /// `cwd` is mapped onto `anchor_path` with `anchor_kind = Dir`, so the actuator's `compute_cwd`
-/// returns the same path. The fixture leaves `target_relative` empty — `SPECTER_PATH` then mirrors
-/// `anchor_path` (the resolver derives `target_path` from `anchor_path` when `target_relative` is
-/// empty). Tests asserting on `SPECTER_PATH` set `target_relative` directly to introduce a per-file
-/// segment.
+/// returns the same path. The Effect's per-file segment is empty; a test asserting on `SPECTER_PATH`
+/// gives it one.
 pub fn perfile_effect(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: PathBuf,
 ) -> Effect {

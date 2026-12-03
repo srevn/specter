@@ -19,8 +19,8 @@ use specter_core::testkit::{
     MockSensor, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
 };
 use specter_core::{
-    ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
-    Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
+    ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
+    DirMeta, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
     FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
@@ -1008,7 +1008,7 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
         drive_to_awaiting(&mut e, pid, r, &pre_emit, seed_done + Duration::from_millis(10));
     assert_eq!(stable_out.effects().len(), 1, "one PerFile Effect for foo.rs");
     let effect_key = stable_out.effects()[0].key();
-    assert!(matches!(effect_key, DedupKey::PerFile { .. }), "expected PerFile key for foo.rs");
+    assert!(matches!(effect_key, EffectKey::PerFile { .. }), "expected PerFile key for foo.rs");
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, minting the WholeSubtree
     // rebase probe in this step's output.
@@ -1075,7 +1075,7 @@ fn fire_cycle_perfile_refires_on_real_change() {
     let perfile1: Vec<_> = out1
         .effects()
         .iter()
-        .filter(|ef| matches!(ef.key(), DedupKey::PerFile { sub, .. } if sub == sid))
+        .filter(|ef| matches!(ef.key(), EffectKey::PerFile { sub, .. } if sub == sid))
         .collect();
     assert_eq!(perfile1.len(), 1, "Burst 1: PerFile Effect fires for the created foo.rs");
     let effect1 = perfile1[0];
@@ -1098,7 +1098,7 @@ fn fire_cycle_perfile_refires_on_real_change() {
     let perfile2 = out2
         .effects()
         .iter()
-        .filter(|ef| matches!(ef.key(), DedupKey::PerFile { sub, .. } if sub == sid))
+        .filter(|ef| matches!(ef.key(), EffectKey::PerFile { sub, .. } if sub == sid))
         .count();
     assert_eq!(
         perfile2, 1,

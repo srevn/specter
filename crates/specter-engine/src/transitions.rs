@@ -13,8 +13,8 @@ use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, CorrelationId, Deadline,
-    DedupKey, Denial, DescentRemaining, DescentWitness, DetachReason, Diagnostic, EffectCompletion,
+    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, CorrelationId, Deadline, Denial,
+    DescentRemaining, DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectKey,
     EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase,
     PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
     QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason, StepOutput, SubId,
@@ -629,7 +629,7 @@ impl Engine {
 
     /// Dispatch a [`specter_core::Input::EffectComplete`].
     ///
-    /// The Profile is resolved from the completion's key ([`DedupKey::profile`] is O(1)); the Sub
+    /// The Profile is resolved from the completion's key ([`EffectKey::profile`] is O(1)); the Sub
     /// registry is consulted only for the late-completion diagnostic.
     ///
     /// What a completion its run counts failed joins what the run failed
@@ -659,10 +659,10 @@ impl Engine {
         let profile_id = key.profile();
         let failed = match (outcome, key) {
             (EffectOutcome::Ok, _) => Owed::default(),
-            (EffectOutcome::Failed(_), DedupKey::Subtree { .. }) => Owed::Whole,
+            (EffectOutcome::Failed(_), EffectKey::Subtree { .. }) => Owed::Whole,
             // A slot another watch's release reaped while the run was in flight resolves no path:
             // the whole subtree, so the baseline moves less, never more.
-            (EffectOutcome::Failed(_), DedupKey::PerFile { resource, .. }) => self
+            (EffectOutcome::Failed(_), EffectKey::PerFile { resource, .. }) => self
                 .tree
                 .path_of(resource)
                 .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
@@ -702,7 +702,7 @@ impl Engine {
     /// [`Diagnostic::EffectCompleteForUnknownSub`]; still-registered → Profile-keyed
     /// [`Diagnostic::EffectCompleteOutsideAwaiting`], naming the Effect.
     fn diagnose_late_completion(
-        &self, key: DedupKey, correlation: CorrelationId, out: &mut StepOutput,
+        &self, key: EffectKey, correlation: CorrelationId, out: &mut StepOutput,
     ) {
         let sub = key.sub();
         out.diagnostics.push(match self.subs.get(sub) {

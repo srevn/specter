@@ -7,8 +7,8 @@
 //! the in-flight step's `effect.program.ops()[N+1]` is sourced from the same `Arc` installed at plan
 //! start, never from a later submit's program.
 //!
-//! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same `DedupKey`
-//! carrying the new plan. This test drives it end-to-end through real subprocesses.
+//! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same Sub carrying
+//! the new plan. This test drives it end-to-end through real subprocesses.
 
 #![cfg(unix)]
 #![allow(clippy::redundant_clone, clippy::similar_names, clippy::useless_conversion)]
@@ -53,8 +53,8 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     let plan_a = literal_multi_program(vec![touch("a0", "0.2"), touch("a1", "0.05")]);
     let plan_b = literal_multi_program(vec![touch("b0", "0.05")]);
 
-    // Effect 1 (plan_a) and Effect 2 (plan_b) share a DedupKey so submit-2 hits the same slot.
-    // Distinct correlations preserve engine-side identity.
+    // Effect 1 (plan_a) and Effect 2 (plan_b) share a Sub, so submit-2 hits the same slot. Distinct
+    // correlations preserve engine-side identity.
     let key_seeds = (7, 7, 7);
     h.submit(perfile_effect_with_program(
         key_seeds.0,

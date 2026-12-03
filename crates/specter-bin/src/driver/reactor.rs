@@ -576,8 +576,8 @@ mod tests {
     use crate::signals::register_signal_handlers;
     use crossbeam::channel::unbounded;
     use specter_core::{
-        ClassSet, CorrelationId, DedupKey, EffectCompletion, EffectOutcome, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, WatchFailure, WatchOutcome,
+        ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation,
+        ProbeOutcome, ProbeResponse, ProfileId, SubId, WatchFailure, WatchOutcome,
     };
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
     use std::os::fd::BorrowedFd;
@@ -783,7 +783,7 @@ mod tests {
             .expect("send a probe answer");
         effect_tx
             .send(Input::EffectComplete(EffectCompletion {
-                key: DedupKey::default(),
+                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             }))

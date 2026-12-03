@@ -332,7 +332,7 @@ fn seed_burst_descendants_watched_via_first_probe() {
     let watches =
         resp_out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     // Files don't get Watch ops; only the Dir descendant contributes. The File still materializes
-    // as a Resource (for PerStableFile DedupKey support), no FD.
+    // as a Resource, with no FD.
     assert_eq!(watches, 1, "one Watch for Dir descendant only");
 }
 

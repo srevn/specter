@@ -590,7 +590,7 @@ mod tests {
     use mio::{Events, Poll, Token};
     use specter_actuator::EffectCompleteSender;
     use specter_core::{
-        CorrelationId, DedupKey, EffectCompletion, EffectOutcome, Input, ProbeCorrelation,
+        CorrelationId, EffectCompletion, EffectKey, EffectOutcome, Input, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, SubId,
     };
     use specter_sensor::ProberResponseSender;
@@ -649,7 +649,7 @@ mod tests {
         let profile = ProfileId::default();
         sender
             .send(EffectCompletion {
-                key: DedupKey::Subtree { sub, profile },
+                key: EffectKey::Subtree { sub, profile },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             })

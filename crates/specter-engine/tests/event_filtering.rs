@@ -12,9 +12,9 @@ use specter_core::testkit::{
     anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, leaf, proven,
 };
 use specter_core::{
-    AnchorClaim, Baseline, BurstFinish, ClassSet, DedupKey, Departure, Diagnostic, DirMeta,
-    DirSnapshot, EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse,
-    ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan,
+    AnchorClaim, Baseline, BurstFinish, ClassSet, Departure, Diagnostic, DirMeta, DirSnapshot,
+    EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan,
     TreeSnapshot, WatchOp,
 };
 use specter_engine::Engine;
@@ -743,40 +743,6 @@ fn it_ef_5_second_profile_widens_mask_emits_fresh_watch() {
         2,
         "watch_demand bumped 1→2 on second attach (union changes drive Watch even off the 0↔1 edge)",
     );
-    let _ = e.cancel_all_in_flight_probes();
-}
-
-// ───────────────────────────────────────────────────────────────────────
-// IT-EF-2 dedup — the actuator's `DedupKey::Subtree` carries the Profile id, so two Profiles with
-// different masks get distinct coalescing keys.
-// ───────────────────────────────────────────────────────────────────────
-
-#[test]
-fn it_ef_2_dedup_keys_disambiguated_by_profile_id() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "build");
-    let cfg = SubtreeScan::builder().build();
-    let (sid_a, pid_a) = attach(
-        &mut e,
-        "make",
-        SubAttachAnchor::Resource(root),
-        cfg.clone(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        Instant::now(),
-    );
-    let (sid_b, pid_b) = attach(
-        &mut e,
-        "audit",
-        SubAttachAnchor::Resource(root),
-        cfg,
-        ClassSet::METADATA,
-        MAX_SETTLE,
-        Instant::now(),
-    );
-    let dk_a = DedupKey::Subtree { sub: sid_a, profile: pid_a };
-    let dk_b = DedupKey::Subtree { sub: sid_b, profile: pid_b };
-    assert_ne!(dk_a, dk_b, "DedupKey::Subtree partitions by (sub, profile)");
     let _ = e.cancel_all_in_flight_probes();
 }
 

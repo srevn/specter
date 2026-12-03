@@ -3,7 +3,7 @@
 
 use crate::lifecycle::Stage;
 use crossbeam::channel::unbounded;
-use specter_core::{DedupKey, EffectOutcome, Termination};
+use specter_core::{EffectKey, EffectOutcome, Termination};
 use std::io;
 use std::ops::Range;
 use std::thread;
@@ -16,7 +16,7 @@ use std::thread;
 /// the failure was ever read. The stage threads are scoped to the wait, so one that died before it
 /// reported would make the wait itself panic: a stage whose ending is unknown never folds as one
 /// that succeeded.
-pub(crate) fn wait(key: DedupKey, stages: &[Stage]) -> EffectOutcome {
+pub(crate) fn wait(key: EffectKey, stages: &[Stage]) -> EffectOutcome {
     if let [lone] = stages {
         return lone.wait();
     }
@@ -89,7 +89,7 @@ impl Pipefail {
 /// waits on are waited on here. The pipe ends `Internal`, as a step does whose own wait thread failed
 /// to start.
 fn fail_unstarted(
-    key: DedupKey, unstarted: usize, err: &io::Error, stages: &[Stage],
+    key: EffectKey, unstarted: usize, err: &io::Error, stages: &[Stage],
 ) -> EffectOutcome {
     tracing::error!(
         ?key,
@@ -115,7 +115,7 @@ mod tests {
 
     use super::Pipefail;
     use crate::testkit::{MockSpawner, SignalRecord, in_time};
-    use specter_core::{DedupKey, EffectOutcome, Termination};
+    use specter_core::{EffectKey, EffectOutcome, ProfileId, SubId, Termination};
     use std::sync::Arc;
 
     fn failed(ended: Termination) -> EffectOutcome {
@@ -172,7 +172,8 @@ mod tests {
         for stage in &*stages {
             spawner.complete(stage.pid(), EffectOutcome::Ok).unwrap();
         }
-        let outcome = in_time(move || super::wait(DedupKey::default(), &stages));
+        let key = EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() };
+        let outcome = in_time(move || super::wait(key, &stages));
         assert_eq!(outcome, EffectOutcome::Ok);
         assert!(spawner.signals().is_empty(), "nothing is stopped");
     }
@@ -188,7 +189,8 @@ mod tests {
         spawner.complete_on_signal(p0, failed(Termination::Signal(15)));
         spawner.complete_on_signal(p1, failed(Termination::Signal(15)));
         spawner.complete(p2, failed(Termination::Exit(9))).unwrap();
-        let outcome = in_time(move || super::wait(DedupKey::default(), &stages));
+        let key = EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() };
+        let outcome = in_time(move || super::wait(key, &stages));
         assert_eq!(outcome, failed(Termination::Exit(9)));
         assert_eq!(
             spawner.signals(),
