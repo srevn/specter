@@ -3947,6 +3947,43 @@ fn a_run_that_left_nothing_to_read_ends_at_its_last_completion() {
     );
 }
 
+/// A run that absorbed nothing and left nothing owed still has what no kernel watch speaks for to
+/// read: an entry whose watch was refused is read by the rebase, its chain alone.
+#[test]
+fn a_run_whose_view_holds_an_entry_with_no_watch_sends_its_rebase_for_it() {
+    let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
+    let now = Instant::now();
+    let stable_out = drive_to_first_effect(&mut e, pid, root, now);
+    let effect = &stable_out.effects()[0];
+    let refused = e.tree.lookup(Some(root), "a.rs").expect("the fire's view holds a.rs");
+    e.tree.refuse(refused);
+
+    let out = e.step(
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+        now + SETTLE * 3,
+    );
+
+    let req = out
+        .probe_ops()
+        .iter()
+        .find_map(|op| match op {
+            ProbeOp::Probe { request } => Some(request),
+            ProbeOp::Cancel { .. } => None,
+        })
+        .expect("the rebase is sent for the entry no watch speaks for");
+    let (anchor, unwatched) = (e.tree.path_of(root).unwrap(), e.tree.path_of(refused).unwrap());
+    match req {
+        ProbeRequest::Subtree {
+            target_path, obligation: ProofObligation::Chains(chains), ..
+        } => {
+            assert_eq!(*target_path, anchor, "a file's chain roots at its listed directory");
+            assert!(chains.iter().eq([&unwatched]), "it reads that entry's chain: {chains:?}");
+        }
+        other => panic!("the rebase reads the entry's chain; got {other:?}"),
+    }
+    let _ = e.cancel_all_in_flight_probes();
+}
+
 /// What a fire left owed is read by its run's rebase, though the run absorbed nothing: a conclusion
 /// a surprise forced keeps all its burst owes, which no event will name.
 ///

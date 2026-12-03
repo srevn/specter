@@ -18,6 +18,7 @@ mod timer;
 mod transitions;
 mod watch;
 
+pub use burst::Unwatched;
 // `covers` is the only cross-crate coverage primitive. `nearest_covering_ancestor` is engine-internal
 // (`pub(crate)` in `coverage`): it is the reconfirm query core, with no external consumer.
 pub use coverage::covers;

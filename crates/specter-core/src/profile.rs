@@ -1635,15 +1635,14 @@ impl Profile {
         self.cfg.has_per_file_fds
     }
 
-    /// True iff the events mask announces every class the shape's proof object holds
-    /// ([`ScanConfig::proof_classes`]): a watch speaks for each entry it is on. Where it does not,
-    /// no watch speaks for the whole subtree — every leaf, without `content`; every listing, without
-    /// `structure` — and every closing read reads it whole. The composition of the two frozen
-    /// identity halves; it holds no shape knowledge itself. Not `const`: reads the shape through
-    /// [`Self::config`]'s `Arc` deref.
+    /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
+    /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
+    /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
+    /// The composition of the two frozen identity halves; it holds no shape knowledge itself. Not
+    /// `const`: reads the shape through [`Self::config`]'s `Arc` deref.
     #[must_use]
-    pub fn events_witness_quiescence(&self) -> bool {
-        self.events().contains(self.config().proof_classes())
+    pub fn unannounced(&self) -> ClassSet {
+        self.config().proof_classes() - self.events()
     }
 
     /// The substitution-side projection of `ScanConfig.exclude` (source strings, builder-canonical
@@ -2265,37 +2264,45 @@ mod tests {
         assert!(!p.has_per_file_fds());
     }
 
-    /// For the `Subtree` shape, [`Profile::events_witness_quiescence`] is true iff the mask holds
-    /// both classes of [`ClassSet::SUBTREE_CHANGES`]: a mask that misses either leaves no watch to
-    /// speak for the whole subtree. (The shape dispatch — a `MatchChain` Profile under the identical
-    /// masks — is pinned by [`events_witness_quiescence_dispatches_on_scan_shape`].)
+    /// For the `Subtree` shape, [`Profile::unannounced`] is what [`ClassSet::SUBTREE_CHANGES`] holds
+    /// beyond the mask: `metadata` is no class of the proof. (The shape dispatch — a `MatchChain`
+    /// Profile under the identical masks — is pinned by [`unannounced_dispatches_on_scan_shape`].)
     #[test]
-    fn events_witness_quiescence_tracks_subtree_changes_mask() {
+    fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
-        let witnesses =
-            |events| mk_profile(r, cfg(), MAX_SETTLE, events, None).events_witness_quiescence();
+        let unannounced = |events| mk_profile(r, cfg(), MAX_SETTLE, events, None).unannounced();
 
-        assert!(!witnesses(ClassSet::EMPTY), "an empty events mask catches nothing");
-        assert!(!witnesses(ClassSet::STRUCTURE), "without content, no watch speaks for a leaf");
-        assert!(!witnesses(ClassSet::CONTENT), "without structure, no watch speaks for a listing");
-        assert!(!witnesses(ClassSet::CONTENT | ClassSet::METADATA));
-        assert!(!witnesses(ClassSet::STRUCTURE | ClassSet::METADATA));
-        assert!(witnesses(ClassSet::SUBTREE_CHANGES));
-        assert!(witnesses(ClassSet::SUBTREE_CHANGES | ClassSet::METADATA));
+        assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "no class announced");
+        assert_eq!(
+            unannounced(ClassSet::STRUCTURE),
+            ClassSet::CONTENT,
+            "without content, no watch speaks for a leaf",
+        );
+        assert_eq!(
+            unannounced(ClassSet::CONTENT),
+            ClassSet::STRUCTURE,
+            "without structure, no watch speaks for a listing",
+        );
+        assert_eq!(unannounced(ClassSet::CONTENT | ClassSet::METADATA), ClassSet::STRUCTURE);
+        assert_eq!(unannounced(ClassSet::STRUCTURE | ClassSet::METADATA), ClassSet::CONTENT);
+        assert_eq!(unannounced(ClassSet::SUBTREE_CHANGES), ClassSet::EMPTY);
+        assert_eq!(unannounced(ClassSet::SUBTREE_CHANGES | ClassSet::METADATA), ClassSet::EMPTY);
     }
 
-    /// The criterion is shape-owned: a `MatchChain` Profile's proof object is the match set, whose
-    /// changes are all `structure` — so the STRUCTURE-only mask that fails the `Subtree` criterion
-    /// (the sibling test above) is a chain's whole mask, and every watch on it speaks for the set.
+    /// The classes are shape-owned: a `MatchChain` Profile's proof object is the match set, whose
+    /// changes are all `structure` — so the STRUCTURE-only mask that leaves `content` unannounced
+    /// on a `Subtree` (the sibling test above) is a chain's whole mask, and every watch on it speaks
+    /// for the set.
     #[test]
-    fn events_witness_quiescence_dispatches_on_scan_shape() {
+    fn unannounced_dispatches_on_scan_shape() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
         let chain = Profile::new(r, ProfileIdentity::discovery(Arc::new(pattern)), None);
-        assert!(
-            chain.events_witness_quiescence(),
+        assert_eq!(
+            chain.unannounced(),
+            ClassSet::EMPTY,
             "STRUCTURE covers MEMBERSHIP_CHANGES — every watch speaks for the match set",
         );
     }

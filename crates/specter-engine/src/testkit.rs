@@ -195,9 +195,8 @@ pub fn attach_seeded(
 
 /// Attach a subtree-root Sub with `events: STRUCTURE`, returning `(SubId, ProfileId)`.
 ///
-/// The resulting Profile fails [`specter_core::Profile::events_witness_quiescence`]: in-place writes
-/// raise `CONTENT` events that this mask drops at the per-Profile class filter, so no watch speaks
-/// for a leaf, and every closing read reads the whole subtree.
+/// The resulting Profile leaves `content` unannounced ([`specter_core::Profile::unannounced`]): no
+/// file holds a watch, so no watch speaks for a leaf, and every closing read reads the whole subtree.
 ///
 /// Fixture defaults: `MAX_SETTLE`, the default (unbounded) [`SubtreeScan`], name `"build"`. A test
 /// needing a bounded scan or a different `max_settle` reaches for [`attach`] directly. The helper
@@ -216,12 +215,10 @@ pub fn attach_structure_only(
         MAX_SETTLE,
         now,
     );
-    debug_assert!(
-        !e.profiles()
-            .get(pid)
-            .expect("attach_structure_only just attached")
-            .events_witness_quiescence(),
-        "attach_structure_only must produce a Profile no watch speaks for whole",
+    debug_assert_eq!(
+        e.profiles().get(pid).expect("attach_structure_only just attached").unannounced(),
+        ClassSet::CONTENT,
+        "attach_structure_only must produce a Profile that leaves content unannounced",
     );
     (sid, pid)
 }

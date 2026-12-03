@@ -339,8 +339,8 @@ impl ClassSet {
 
     /// The classes a subtree's proof object holds: its entries' coming and going (`structure`) and
     /// their files' bytes (`content`) — what a closing read must hear announced to stand on a watch,
-    /// for the shape whose proof is a content hash (`ScanConfig::Subtree`). A mask without both is
-    /// read whole at every close ([`crate::Profile::events_witness_quiescence`]).
+    /// for the shape whose proof is a content hash (`ScanConfig::Subtree`). What a mask lacks of
+    /// them it leaves unannounced ([`crate::Profile::unannounced`]).
     ///
     /// **Kernel-event-vocabulary assumption.** An in-place write is announced only where the kernel
     /// surfaces it as a `content` event (`NOTE_WRITE` / `NOTE_EXTEND` on kqueue, `IN_MODIFY` /
@@ -452,6 +452,14 @@ impl std::ops::BitAnd for ClassSet {
 impl std::ops::BitAndAssign for ClassSet {
     fn bitand_assign(&mut self, rhs: Self) {
         self.0 &= rhs.0;
+    }
+}
+
+impl std::ops::Sub for ClassSet {
+    type Output = Self;
+    /// The classes `self` holds and `rhs` does not.
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 & !rhs.0)
     }
 }
 

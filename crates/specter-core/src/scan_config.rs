@@ -374,17 +374,12 @@ impl ScanConfig {
 
     /// The classes this shape's proof object holds: a difference a read shows in another is none,
     /// and a mask that misses one leaves no watch to speak for the whole subtree
-    /// (`Profile::events_witness_quiescence`).
+    /// (`Profile::unannounced`).
     ///
     /// - `Subtree` proves a content hash ⇒ [`ClassSet::SUBTREE_CHANGES`]: its entries and their
     ///   files' bytes.
     /// - `MatchChain` proves a match set ⇒ [`ClassSet::MEMBERSHIP_CHANGES`]: its members' coming
     ///   and going; a matched file that grows moves nothing of it.
-    ///
-    /// The returned set is always non-empty. [`ClassSet::contains`] reports `false` for an empty
-    /// argument, so a hypothetical shape that holds no class must not encode itself as `EMPTY` here
-    /// — every mask would read as missing it. Such a shape needs an explicit fold at the projection
-    /// instead.
     #[must_use]
     pub const fn proof_classes(&self) -> ClassSet {
         match self {

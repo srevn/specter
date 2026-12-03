@@ -4,14 +4,39 @@ use crate::Engine;
 use crate::transitions::{Driven, Said};
 use smallvec::SmallVec;
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstHelper, ContribKey, Deadline, Diagnostic, DirSnapshot, Named,
-    NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger, Reopened,
-    ResourceId, Run, StableReason, StepOutput, TimerKind, Tree, Unsettled,
+    ActiveBurst, BurstFinish, BurstHelper, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot,
+    Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger,
+    Reopened, ResourceId, Run, StableReason, StepOutput, TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+
+/// What a Profile's view holds that no kernel watch speaks for ([`Engine::unwatched`]): the classes
+/// in which no watch speaks for any of its entries, and the entries whose own watch the Tree holds
+/// unbound.
+#[derive(Debug)]
+pub struct Unwatched<I> {
+    /// The classes of the shape's proof the mask leaves unannounced ([`Profile::unannounced`]).
+    pub unannounced: ClassSet,
+    /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
+    /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
+    /// another Profile's among them, is tested for this Profile's claim.
+    pub entries: I,
+}
+
+impl<'a, I: Iterator<Item = &'a Arc<Path>>> Unwatched<I> {
+    /// What a read takes of it: the whole subtree where the mask leaves a class unannounced, which
+    /// holds every entry, so the entries are never scanned there; each entry's path otherwise.
+    pub(crate) fn into_owed(self) -> Owed {
+        if self.unannounced.is_empty() {
+            Owed::Paths(self.entries.cloned().collect())
+        } else {
+            Owed::Whole
+        }
+    }
+}
 
 /// How many times what a look cost the burst rests before its next look. A rest of `k` times the
 /// last look's cost holds a burst's looks to `1 / (1 + k)` of one worker whatever a look costs; a
@@ -538,7 +563,7 @@ impl Engine {
             let pre = p.pre_fire_burst()?;
             let read = match reach {
                 Reach::Look => pre.look(),
-                Reach::Close => pre.closing_read(|| self.unwatched(profile_id)),
+                Reach::Close => pre.closing_read(|| self.unwatched(profile_id).into_owed()),
             };
             // A burst names something at its birth or owes the whole subtree, and what it owes only
             // grows: a read of nothing is a should-never, which degrades to the whole subtree.
@@ -584,30 +609,25 @@ impl Engine {
         self.emit_owner_probe(profile_id, out);
     }
 
-    /// What `profile_id`'s view holds that no watch speaks for: the whole subtree where its mask
-    /// leaves a class of its shape's proof unannounced ([`Profile::events_witness_quiescence`]) —
-    /// every leaf, without `content`; every listing, without `structure` — and otherwise its entries
-    /// on the slots the Tree holds unbound, a watch the sensor refused or that left with its object.
-    /// Every closing read reads it, so an entry no event can name is quiet on two reads that bracket
-    /// the window: the view before it, and the closing read at its end. A rebase reads it too: no
-    /// event names what such an entry did while the command ran.
-    fn unwatched(&self, profile_id: ProfileId) -> Owed {
-        let Some(p) = self.profiles.get(profile_id) else {
-            return Owed::default();
-        };
-        if !p.events_witness_quiescence() {
-            return Owed::Whole;
-        }
+    /// What `profile_id`'s view holds that no kernel watch speaks for. Every closing read reads it,
+    /// so an entry no event can name is quiet on two reads that bracket the window: the view before
+    /// it, and the closing read at its end. A rebase reads it too: no event names what such an entry
+    /// did while the command ran.
+    #[must_use]
+    pub fn unwatched(
+        &self, profile_id: ProfileId,
+    ) -> Unwatched<impl Iterator<Item = &Arc<Path>> + '_> {
         let key = ContribKey::ProfileDescendant(profile_id);
-        Owed::Paths(
-            self.tree
-                .unbound()
-                .filter(|&r| {
-                    self.tree.get(r).is_some_and(|slot| slot.contributions().contains_key(&key))
-                })
-                .filter_map(|r| self.tree.path_of(r))
-                .collect(),
-        )
+        Unwatched {
+            unannounced: self
+                .profiles
+                .get(profile_id)
+                .map_or(ClassSet::EMPTY, Profile::unannounced),
+            entries: self.tree.unbound().filter_map(move |r| {
+                let slot = self.tree.get(r)?;
+                slot.contributions().contains_key(&key).then_some(slot.path())
+            }),
+        }
     }
 
     /// The walk `profile_id`'s rebase, sent now, takes: what the run left to read
@@ -626,7 +646,7 @@ impl Engine {
                  completion"
             );
         };
-        walk(p, post.rebase(|| self.unwatched(profile_id)), &self.tree)
+        walk(p, post.rebase(|| self.unwatched(profile_id).into_owed()), &self.tree)
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
