@@ -18,10 +18,10 @@
 //! the `#[serde]` tags.
 //!
 //! Adding a [`WireDiagnostic`] variant is a paired edit: declare it, write its [`From<(&Diagnostic,
-//! &WireTime)>`] arm, add the matching arm in [`WireDiagnostic::variant_name`], and add a tag entry
-//! in [`KNOWN_WIRE_VARIANTS`]. The first three edits are exhaustive `match` arms so the compiler
-//! refuses the change without them; the fourth is pinned by a drift test that fails on either side
-//! diverging from the witness set.
+//! &WireTime)>`] arm, add the matching arm in [`WireDiagnostic::variant_name`], add a tag entry in
+//! [`KNOWN_WIRE_VARIANTS`], and give its line a row in the bin's testkit
+//! (`testkit::diagnostic_lines`). The first three edits are exhaustive `match` arms, so the compiler
+//! refuses the change without them; a drift test fails until the last two are made.
 //!
 //! # Round-trip completeness
 //!
@@ -2029,8 +2029,9 @@ mod tests {
         WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
+    use crate::testkit::{diagnostic_lines, stream_lines};
+    use serde_json::Value;
     use specter_core::{ClassSet, Departure, FsEvent};
-    use std::collections::BTreeSet;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -2146,235 +2147,30 @@ mod tests {
         assert_eq!(WireWatchFailure::Invariant { errno: 22 }.to_string(), "invariant(errno=22)");
     }
 
-    /// Witness fixture covering every [`WireDiagnostic`] variant.
-    ///
-    /// Two cross-cutting pins read this list:
-    ///
-    /// 1. [`wire_diagnostic_round_trips_via_serde`] — serialize each witness, deserialize,
-    ///    re-serialize, assert byte equality. Catches a serde derive macro regression on either half
-    ///    of the round-trip.
-    /// 2. [`known_wire_variants_matches_variant_name`] — every tag here matches its variant's
-    ///    [`WireDiagnostic::variant_name`] and appears in [`KNOWN_WIRE_VARIANTS`] (and vice versa).
-    ///
-    /// A new [`WireDiagnostic`] variant needs (a) its `From<(&Diagnostic, &WireTime)>` arm
-    /// (compile-time, exhaustive), (b) its `variant_name` arm (compile-time, exhaustive), (c) a tag
-    /// in [`KNOWN_WIRE_VARIANTS`], and (d) a witness here. The drift test fails when (c) or (d) lag.
-    fn variant_witnesses() -> Vec<WireDiagnostic> {
-        let at = || WireTime::from(UNIX_EPOCH);
-        vec![
-            WireDiagnostic::StaleProbeResponse { at: at(), owner: WireId(1), correlation: 7 },
-            WireDiagnostic::StaleTimer { at: at(), id: 9 },
-            WireDiagnostic::EffectCompleteOutsideAwaiting {
-                at: at(),
-                sub: WireId(11),
-                profile: WireId(22),
-                minted_by: None,
-            },
-            WireDiagnostic::EffectCompleteForUnknownSub { at: at(), sub: WireId(13) },
-            WireDiagnostic::DetachUnknownSub { at: at(), sub: WireId(17) },
-            WireDiagnostic::ConfigDiffUnknownSub { at: at(), name: "foo".into() },
-            WireDiagnostic::ConfigDiffRebindFallbackAttach { at: at(), name: "baz".into() },
-            WireDiagnostic::ProbeVanished { at: at(), profile: WireId(31) },
-            WireDiagnostic::ProbeFailed { at: at(), profile: WireId(32), errno: 5 },
-            WireDiagnostic::EventClassDropped {
-                at: at(),
-                resource: WireId(40),
-                event: WireFsEvent::Changed(ClassSet::CONTENT),
-                profile: WireId(41),
-            },
-            WireDiagnostic::EventOutsideProofObject {
-                at: at(),
-                resource: WireId(45),
-                event: WireFsEvent::Changed(ClassSet::STRUCTURE),
-                profile: WireId(46),
-            },
-            WireDiagnostic::EventOnUnwatchedResource { at: at(), resource: WireId(42) },
-            WireDiagnostic::EventNoConsumer { at: at(), resource: WireId(43) },
-            WireDiagnostic::WatchOpRejected {
-                at: at(),
-                resource: WireId(44),
-                failure: WireWatchFailure::Pressure { errno: 24 },
-            },
-            WireDiagnostic::BoundNotAsRead { at: at(), profile: WireId(45), resource: WireId(46) },
-            WireDiagnostic::PendingPathProbeVanished {
-                at: at(),
-                profile: WireId(50),
-                prefix: WireId(51),
-            },
-            WireDiagnostic::PendingPathProbeFailed {
-                at: at(),
-                profile: WireId(52),
-                prefix: WireId(53),
-                errno: 13,
-            },
-            WireDiagnostic::PendingPathAwaitingSegment {
-                at: at(),
-                profile: WireId(54),
-                prefix: WireId(55),
-                segment: "app.log".into(),
-            },
-            WireDiagnostic::PendingPathUnwatchable {
-                at: at(),
-                profile: WireId(54),
-                prefix: WireId(55),
-                segment: "app.fifo".into(),
-                kind: WireUnwatchableKind::Special,
-            },
-            WireDiagnostic::PendingPathRetriesExhausted {
-                at: at(),
-                profile: WireId(56),
-                prefix: WireId(57),
-                retries: 3,
-                errno: 24,
-            },
-            WireDiagnostic::PendingPathMaterialized {
-                at: at(),
-                profile: WireId(58),
-                anchor: WireId(59),
-            },
-            WireDiagnostic::ReapPendingCancelled { at: at(), profile: WireId(60) },
-            WireDiagnostic::ProfileReaped {
-                at: at(),
-                profile: WireId(61),
-                via: WireReapTrigger::Immediate,
-            },
-            WireDiagnostic::ProfileParked {
-                at: at(),
-                profile: WireId(62),
-                recovery: Some(WireId(63)),
-            },
-            WireDiagnostic::ProfileClaimPurged {
-                at: at(),
-                profile: WireId(70),
-                claim: WireClaimKind::Anchor,
-                resource: WireId(71),
-                failure: WireWatchFailure::Resource { errno: 28 },
-            },
-            WireDiagnostic::AttachPathInvalid {
-                at: at(),
-                path: WirePath::from(Path::new("/tmp/x")),
-                hint: "relative".into(),
-            },
-            WireDiagnostic::AttachResourceStale { at: at(), resource: WireId(90) },
-            WireDiagnostic::AnchorKindMismatch {
-                at: at(),
-                profile: WireId(91),
-                prior_kind: WireResourceKind::Dir,
-                response_kind: WireResourceKind::File,
-            },
-            WireDiagnostic::SpliceCrossedUncovered {
-                at: at(),
-                profile: WireId(92),
-                target: WireId(93),
-                cause: WireSpliceFailureCause::TargetOutsideAnchorSubtree,
-            },
-            WireDiagnostic::EventAbsorbedByFireTail {
-                at: at(),
-                profile: WireId(100),
-                resource: WireId(101),
-                event: WireFsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA),
-            },
-            WireDiagnostic::QuiescenceCeilingUnreadable {
-                at: at(),
-                profile: WireId(120),
-                first_unread: WirePath::from(Path::new("/tmp/x/y")),
-            },
-            WireDiagnostic::QuiescenceUnreadable {
-                at: at(),
-                profile: WireId(121),
-                unread: WirePath::from(Path::new("/tmp/x/z")),
-            },
-            WireDiagnostic::QuiescenceCeilingForcedDespiteChange { at: at(), profile: WireId(123) },
-            WireDiagnostic::ChangeOutsideEventMask { at: at(), profile: WireId(125), retries: 4 },
-            WireDiagnostic::SensorOverflow { at: at(), scope: WireOverflowScope::Global },
-            WireDiagnostic::SubAttached {
-                at: at(),
-                sub: WireId(150),
-                name: "watch".into(),
-                minted_by: None,
-            },
-            WireDiagnostic::SubFired {
-                at: at(),
-                sub: WireId(151),
-                profile: WireId(152),
-                count: 3,
-                minted_by: Some(WireId(159)),
-            },
-            WireDiagnostic::QuiescenceAbsorbed { at: at(), profile: WireId(157) },
-            WireDiagnostic::AbsorbArmed {
-                at: at(),
-                profile: WireId(158),
-                mode: WireAbsorbMode::ConsumeOnFirst,
-            },
-            WireDiagnostic::SubDetached {
-                at: at(),
-                sub: WireId(153),
-                profile: WireId(154),
-                reason: WireDetachReason::TemplateDetached,
-                minted_by: Some(WireId(160)),
-            },
-            WireDiagnostic::SubRebound { at: at(), sub: WireId(155), minted_by: None },
-            WireDiagnostic::RebindUnknownSub { at: at(), sub: WireId(156) },
-            WireDiagnostic::DiscoveryMinted {
-                at: at(),
-                template: WireId(190),
-                path: WirePath::from(Path::new("/srv/app1/log")),
-                kind: WireResourceKind::Dir,
-                entry: WireMintEntry::Appeared,
-            },
-            WireDiagnostic::DiscoveryUnsupportedAnchorKind {
-                at: at(),
-                template: WireId(194),
-                path: WirePath::from(Path::new("/srv/app1/current")),
-                kind: WireEntryKind::Symlink,
-            },
-            WireDiagnostic::DiscoveryFanoutThreshold {
-                at: at(),
-                template: WireId(191),
-                count: 1024,
-            },
-            WireDiagnostic::DiscoverySubReaped {
-                at: at(),
-                template: WireId(192),
-                sub: WireId(193),
-                path: WirePath::from(Path::new("/srv/app1/log")),
-            },
-            WireDiagnostic::DiscoveryDenied {
-                at: at(),
-                template: WireId(194),
-                path: WirePath::from(Path::new("/srv/lost+found")),
-            },
-            WireDiagnostic::InvalidBurstTransition {
-                at: at(),
-                profile: WireId(180),
-                helper: WireBurstHelper::TransitionToVerifying,
-                observed: WireProfileStateDiscriminant::Idle,
-            },
-            WireDiagnostic::WalkerContractViolated { at: at(), owner: WireId(181) },
-            WireDiagnostic::Missed { at: at(), count: 5 },
-        ]
+    /// Each diagnostic crosses the wire as the line the table spells for it, each field under its
+    /// own key.
+    #[test]
+    fn a_diagnostic_crosses_the_wire_as_its_line() {
+        let at = WireTime::from(UNIX_EPOCH);
+        for (diagnostic, line) in diagnostic_lines() {
+            let projected = WireDiagnostic::from((&diagnostic, &at));
+            assert_eq!(serde_json::to_value(projected).expect("serialize"), line, "{diagnostic:?}");
+        }
     }
 
-    /// Every [`WireDiagnostic`] variant round-trips through serde identity: serialize → JSON bytes
-    /// → deserialize → re-serialize → same bytes.
-    ///
-    /// Identity check is via re-serialization because [`WireDiagnostic`] is intentionally not
-    /// `PartialEq` — adding the derive would propagate the bound to every transitively-reached enum
-    /// and the canonical wire bytes already are the identity. A serde derive macro regression on
-    /// either half of the round-trip fails this test.
+    /// Every line of the stream parses as a [`WireDiagnostic`] that writes it back, no key missing
+    /// or added, and the bytes it writes parse back to themselves. The bytes are parsed, not a
+    /// [`Value`]: a `Value` keeps one of a key written twice, which the typed parse refuses.
     #[test]
     fn wire_diagnostic_round_trips_via_serde() {
-        for w in variant_witnesses() {
-            let bytes = serde_json::to_string(&w).expect("serialize");
-            let back: WireDiagnostic =
-                serde_json::from_str(&bytes).expect("deserialize the same bytes");
-            let again = serde_json::to_string(&back).expect("re-serialize");
-            assert_eq!(
-                again,
-                bytes,
-                "round-trip identity broke for variant tagged {}",
-                w.variant_name(),
-            );
+        for line in stream_lines() {
+            let wire: WireDiagnostic =
+                serde_json::from_value(line.clone()).expect("the line parses");
+            let bytes = serde_json::to_string(&wire).expect("serialize");
+            let written: Value = serde_json::from_str(&bytes).expect("the wire writes JSON");
+            assert_eq!(written, line, "{bytes}");
+            let back: WireDiagnostic = serde_json::from_str(&bytes).expect("the bytes parse back");
+            assert_eq!(serde_json::to_string(&back).expect("re-serialize"), bytes);
         }
     }
 
@@ -2533,44 +2329,22 @@ mod tests {
         assert_snake_round_trip(&WireReloadTrigger::ALL, WireReloadTrigger::as_str);
     }
 
-    /// [`KNOWN_WIRE_VARIANTS`] aligns with [`WireDiagnostic::variant_name`] and the
-    /// [`variant_witnesses`] fixture: same set, same size, no duplicates. A new variant that lands
-    /// without a tag entry (or a tag without a witness) fails here loudly.
+    /// [`KNOWN_WIRE_VARIANTS`] lists the stream's tags in the table's order, each once, and a line's
+    /// `diag` is its variant's [`WireDiagnostic::variant_name`]: a variant without its tag or its
+    /// line fails here.
     #[test]
     fn known_wire_variants_matches_variant_name() {
-        let witnesses = variant_witnesses();
-
-        // (a) Every witness's variant_name appears in KNOWN_WIRE_VARIANTS.
-        for w in &witnesses {
-            let tag = w.variant_name();
-            assert!(
-                KNOWN_WIRE_VARIANTS.contains(&tag),
-                "{tag} reported by variant_name but absent from KNOWN_WIRE_VARIANTS",
-            );
-        }
-
-        // (b) Counts agree — a stale entry in either side fails here.
-        assert_eq!(
-            witnesses.len(),
-            KNOWN_WIRE_VARIANTS.len(),
-            "witness count ({}) ≠ KNOWN_WIRE_VARIANTS count ({})",
-            witnesses.len(),
-            KNOWN_WIRE_VARIANTS.len(),
-        );
-
-        // (c) Set equality across both surfaces; catches duplicates and reorderings that (b) would
-        // silently accept.
-        let from_witness: BTreeSet<&str> =
-            witnesses.iter().map(WireDiagnostic::variant_name).collect();
-        let from_const: BTreeSet<&str> = KNOWN_WIRE_VARIANTS.iter().copied().collect();
-        assert_eq!(
-            from_witness, from_const,
-            "set mismatch — variants in one source missing from the other",
-        );
-        assert_eq!(
-            from_const.len(),
-            KNOWN_WIRE_VARIANTS.len(),
-            "duplicate entry in KNOWN_WIRE_VARIANTS",
-        );
+        let lines = stream_lines();
+        let tags: Vec<&str> = lines
+            .iter()
+            .map(|line| {
+                let wire: WireDiagnostic =
+                    serde_json::from_value(line.clone()).expect("the line parses");
+                let tag = line["diag"].as_str().expect("a line names its tag");
+                assert_eq!(wire.variant_name(), tag);
+                tag
+            })
+            .collect();
+        assert_eq!(tags, KNOWN_WIRE_VARIANTS);
     }
 }

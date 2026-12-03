@@ -439,6 +439,7 @@ mod tests {
         WireDetachReason, WireDiagnostic, WireFsEvent, WireOverflowScope, WireTime,
         WireWatchFailure,
     };
+    use crate::testkit::stream_lines;
     use std::time::UNIX_EPOCH;
 
     /// The renderer's row shape: timestamp first, variant second, fields after, newline last. Pin
@@ -601,178 +602,17 @@ mod tests {
         assert!(!s.contains("scope=global/"), "global must NOT carry a trailing id: {s:?}");
     }
 
-    /// Cross-variant coverage: every variant on the [`super::super::wire::KNOWN_WIRE_VARIANTS`] list
-    /// renders to a non-empty line that contains its tag. Catches a missing `write_fields` arm before
-    /// the operator hits it. Uses the same witness fixture the wire round-trip test consumes —
-    /// duplicating would invite drift.
+    /// Every line the stream carries renders as one: its time, then its tag, newline-terminated.
     #[test]
     fn every_variant_renders_a_nonempty_line_with_its_tag() {
-        // The wire test fixture lives in wire's test module; we can't reach it cross-module, so we
-        // exercise the KNOWN_WIRE_VARIANTS surface here via the JSON wire round trip — every
-        // wire-variant witness round-trips, and the renderer reads back the structural shape. Reach
-        // the wire-side test seam through serde directly.
-        //
-        // For each variant tag, synthesize the minimum-field JSON shape and feed it through
-        // deserialize → render. A wire variant whose JSON shape doesn't round-trip would already
-        // fail the wire's own round-trip test; this guard reports any render-side regression
-        // separately.
-        let timestamp = serde_json::to_value(WireTime::from(UNIX_EPOCH)).unwrap();
-        for tag in crate::ipc::wire::KNOWN_WIRE_VARIANTS {
-            let value = synthesize_min_value(tag, &timestamp);
-            let wire: WireDiagnostic = serde_json::from_value(value).unwrap_or_else(|e| {
-                panic!("failed to deserialize witness for tag {tag}: {e}");
-            });
-            let mut line = String::new();
-            render(&mut line, &wire, Styler::Plain);
-            assert!(line.contains(tag), "render line missing tag {tag}: {line:?}");
-            assert!(line.ends_with('\n'), "no trailing LF for tag {tag}");
-            assert!(
-                line.starts_with("1970-01-01T00:00:00Z  "),
-                "leading timestamp absent for tag {tag}: {line:?}",
-            );
-        }
-    }
-
-    /// Minimum-field JSON value for one variant tag. Constructs the smallest acceptable payload so
-    /// [`WireDiagnostic::deserialize`] succeeds; any new variant added without a paired arm here
-    /// fails [`every_variant_renders_a_nonempty_line_with_its_tag`] loudly.
-    fn synthesize_min_value(tag: &str, at: &serde_json::Value) -> serde_json::Value {
-        use serde_json::json;
-        let id = json!(1);
-        let global_scope = json!({ "scope": "global" });
-        let pressure = json!({ "kind": "pressure", "errno": 24 });
-        match tag {
-            "stale_probe_response" => {
-                json!({"diag": tag, "at": at, "owner": id, "correlation": 1})
-            }
-            "stale_timer" => json!({"diag": tag, "at": at, "id": 1}),
-            "effect_complete_outside_awaiting" => json!({
-                "diag": tag, "at": at, "sub": id, "profile": id, "minted_by": null,
-            }),
-            "effect_complete_for_unknown_sub" | "detach_unknown_sub" => {
-                json!({"diag": tag, "at": at, "sub": id})
-            }
-            "config_diff_unknown_sub" | "config_diff_rebind_fallback_attach" => {
-                json!({"diag": tag, "at": at, "name": "x"})
-            }
-            "probe_vanished" => {
-                json!({"diag": tag, "at": at, "profile": id})
-            }
-            "probe_failed" => {
-                json!({"diag": tag, "at": at, "profile": id, "errno": 0})
-            }
-            "event_class_dropped" | "event_outside_proof_object" => {
-                json!({"diag": tag, "at": at, "resource": id, "event": "content_changed", "profile": id})
-            }
-            "event_on_unwatched_resource" | "event_no_consumer" | "attach_resource_stale" => {
-                json!({"diag": tag, "at": at, "resource": id})
-            }
-            "watch_op_rejected" => {
-                json!({"diag": tag, "at": at, "resource": id, "failure": pressure})
-            }
-            "bound_not_as_read" => json!({"diag": tag, "at": at, "profile": id, "resource": id}),
-            "pending_path_probe_vanished" => {
-                json!({"diag": tag, "at": at, "profile": id, "prefix": id})
-            }
-            "pending_path_probe_failed" => {
-                json!({"diag": tag, "at": at, "profile": id, "prefix": id, "errno": 0})
-            }
-            "pending_path_awaiting_segment" => {
-                json!({"diag": tag, "at": at, "profile": id, "prefix": id, "segment": "x"})
-            }
-            "pending_path_unwatchable" => json!({
-                "diag": tag, "at": at, "profile": id, "prefix": id, "segment": "x", "kind": "special",
-            }),
-            "pending_path_retries_exhausted" => {
-                json!({"diag": tag, "at": at, "profile": id, "prefix": id, "retries": 3, "errno": 24})
-            }
-            "pending_path_materialized" => {
-                json!({"diag": tag, "at": at, "profile": id, "anchor": id})
-            }
-            "reap_pending_cancelled" => json!({"diag": tag, "at": at, "profile": id}),
-            "profile_reaped" => {
-                json!({"diag": tag, "at": at, "profile": id, "via": "immediate"})
-            }
-            // `recovery: Some(..)` so the optional field renders (a channel-less park omits it).
-            "profile_parked" => {
-                json!({"diag": tag, "at": at, "profile": id, "recovery": id})
-            }
-            "profile_claim_purged" => json!({
-                "diag": tag, "at": at, "profile": id, "claim": "anchor",
-                "resource": id, "failure": pressure,
-            }),
-            "attach_path_invalid" => {
-                json!({"diag": tag, "at": at, "path": "/x", "hint": "h"})
-            }
-            "anchor_kind_mismatch" => json!({
-                "diag": tag, "at": at, "profile": id,
-                "prior_kind": "dir", "response_kind": "file",
-            }),
-            "splice_crossed_uncovered" => json!({
-                "diag": tag, "at": at, "profile": id, "target": id,
-                "cause": "target_outside_anchor_subtree",
-            }),
-            "event_absorbed_by_fire_tail" => json!({
-                "diag": tag, "at": at, "profile": id, "resource": id,
-                "event": "content_changed",
-            }),
-            "quiescence_ceiling_unreadable" => json!({
-                "diag": tag, "at": at, "profile": id,
-                "first_unread": "/x",
-            }),
-            "quiescence_unreadable" => json!({
-                "diag": tag, "at": at, "profile": id,
-                "unread": "/x",
-            }),
-            "quiescence_ceiling_forced_despite_change" => {
-                json!({"diag": tag, "at": at, "profile": id})
-            }
-            "change_outside_event_mask" => json!({
-                "diag": tag, "at": at, "profile": id,
-                "retries": 3,
-            }),
-            "sensor_overflow" => json!({"diag": tag, "at": at, "scope": global_scope}),
-            "sub_attached" => json!({
-                "diag": tag, "at": at, "sub": id, "name": "x", "minted_by": null,
-            }),
-            "sub_fired" => json!({
-                "diag": tag, "at": at, "sub": id, "profile": id, "count": 1, "minted_by": null,
-            }),
-            "quiescence_absorbed" => json!({"diag": tag, "at": at, "profile": id}),
-            "absorb_armed" => {
-                json!({"diag": tag, "at": at, "profile": id, "mode": "consume_on_first"})
-            }
-            "sub_detached" => json!({
-                "diag": tag, "at": at, "sub": id, "profile": id, "reason": "ipc_disabled",
-                "minted_by": null,
-            }),
-            "sub_rebound" => json!({"diag": tag, "at": at, "sub": id, "minted_by": null}),
-            "rebind_unknown_sub" => json!({"diag": tag, "at": at, "sub": id}),
-            "discovery_minted" => json!({
-                "diag": tag, "at": at, "template": id, "path": "/x", "kind": "dir",
-                "entry": "appeared",
-            }),
-            "discovery_unsupported_anchor_kind" => json!({
-                "diag": tag, "at": at, "template": id, "path": "/x", "kind": "symlink",
-            }),
-            "discovery_fanout_threshold" => json!({
-                "diag": tag, "at": at, "template": id, "count": 1024,
-            }),
-            "discovery_sub_reaped" => json!({
-                "diag": tag, "at": at, "template": id, "sub": id, "path": "/x",
-            }),
-            "discovery_denied" => json!({
-                "diag": tag, "at": at, "template": id, "path": "/x",
-            }),
-            "invalid_burst_transition" => json!({
-                "diag": tag, "at": at, "profile": id,
-                "helper": "transition_to_verifying", "observed": "idle",
-            }),
-            "walker_contract_violated" => {
-                json!({"diag": tag, "at": at, "owner": id})
-            }
-            "_missed" => json!({"diag": tag, "at": at, "count": 1}),
-            other => panic!("synthesize_min_value: unknown tag {other}"),
+        for line in stream_lines() {
+            let wire: WireDiagnostic =
+                serde_json::from_value(line).expect("a line of the stream parses");
+            let mut rendered = String::new();
+            render(&mut rendered, &wire, Styler::Plain);
+            let head = format!("1970-01-01T00:00:00Z  {}", wire.variant_name());
+            assert!(rendered.starts_with(&head), "{rendered:?}");
+            assert!(rendered.ends_with('\n'), "{rendered:?}");
         }
     }
 

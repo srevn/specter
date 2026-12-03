@@ -3,12 +3,20 @@
 
 pub mod world;
 
+use serde_json::{Value, json};
+use slotmap::KeyData;
 use specter_config::Config;
 use specter_core::testkit::{dir_snap, proven};
-use specter_core::{ClassSet, EntryKind, FsEvent, Input, SubId};
+use specter_core::{
+    AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DetachReason, Diagnostic,
+    EntryKind, FsEvent, Input, MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, TimerId,
+    UnwatchableKind, WatchFailure,
+};
 use specter_engine::Engine;
 use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -113,4 +121,387 @@ pub fn mint<const N: usize>(engine: &mut Engine, matches: [&str; N]) -> [SubId; 
             .find_by_name(&format!("disc@/srv/{name}"))
             .expect("the pass mints every match")
     })
+}
+
+/// One diagnostic of each variant the engine says, in the order its type declares them, beside the
+/// line the wire carries for it, said at the epoch.
+///
+/// The fields a line holds of one type hold distinct values, so a projection that swaps two of them
+/// makes another line.
+#[must_use]
+pub fn diagnostic_lines() -> Vec<(Diagnostic, Value)> {
+    let path = |p: &str| -> Arc<Path> { Arc::from(Path::new(p)) };
+    [
+        (
+            Diagnostic::StaleProbeResponse {
+                owner: key(1),
+                correlation: ProbeCorrelation::from(7),
+            },
+            json!({"diag": "stale_probe_response", "owner": id(1), "correlation": 7}),
+        ),
+        (Diagnostic::StaleTimer { id: TimerId::from(9) }, json!({"diag": "stale_timer", "id": 9})),
+        (
+            Diagnostic::EffectCompleteOutsideAwaiting {
+                sub: key(11),
+                profile: key(22),
+                correlation: CorrelationId::from(41),
+                minted_by: Some(key(12)),
+            },
+            json!({
+                "diag": "effect_complete_outside_awaiting",
+                "sub": id(11), "profile": id(22), "minted_by": id(12),
+            }),
+        ),
+        (
+            Diagnostic::EffectCompleteForUnknownSub { sub: key(13) },
+            json!({"diag": "effect_complete_for_unknown_sub", "sub": id(13)}),
+        ),
+        (
+            Diagnostic::DetachUnknownSub { sub: key(17) },
+            json!({"diag": "detach_unknown_sub", "sub": id(17)}),
+        ),
+        (
+            Diagnostic::ConfigDiffUnknownSub { name: "foo".into() },
+            json!({"diag": "config_diff_unknown_sub", "name": "foo"}),
+        ),
+        (
+            Diagnostic::ConfigDiffRebindFallbackAttach { name: "baz".into() },
+            json!({"diag": "config_diff_rebind_fallback_attach", "name": "baz"}),
+        ),
+        (
+            Diagnostic::ProbeVanished { profile: key(31) },
+            json!({"diag": "probe_vanished", "profile": id(31)}),
+        ),
+        (
+            Diagnostic::ProbeFailed {
+                profile: key(32),
+                failure: ProbeFailure::Denied { errno: 13 },
+            },
+            json!({"diag": "probe_failed", "profile": id(32), "errno": 13}),
+        ),
+        (
+            Diagnostic::EventClassDropped {
+                resource: key(40),
+                event: FsEvent::Changed(ClassSet::CONTENT),
+                profile: key(41),
+            },
+            json!({
+                "diag": "event_class_dropped",
+                "resource": id(40), "event": "content_changed", "profile": id(41),
+            }),
+        ),
+        (
+            Diagnostic::EventOutsideProofObject {
+                resource: key(45),
+                event: FsEvent::Changed(ClassSet::STRUCTURE),
+                profile: key(46),
+            },
+            json!({
+                "diag": "event_outside_proof_object",
+                "resource": id(45), "event": "structure_changed", "profile": id(46),
+            }),
+        ),
+        (
+            Diagnostic::EventOnUnwatchedResource { resource: key(42) },
+            json!({"diag": "event_on_unwatched_resource", "resource": id(42)}),
+        ),
+        (
+            Diagnostic::EventNoConsumer { resource: key(43) },
+            json!({"diag": "event_no_consumer", "resource": id(43)}),
+        ),
+        (
+            Diagnostic::WatchOpRejected {
+                resource: key(44),
+                failure: WatchFailure::Pressure { errno: 24 },
+            },
+            json!({
+                "diag": "watch_op_rejected",
+                "resource": id(44), "failure": {"kind": "pressure", "errno": 24},
+            }),
+        ),
+        (
+            Diagnostic::BoundNotAsRead { profile: key(45), resource: key(46) },
+            json!({"diag": "bound_not_as_read", "profile": id(45), "resource": id(46)}),
+        ),
+        (
+            Diagnostic::PendingPathProbeVanished { profile: key(50), prefix: key(51) },
+            json!({"diag": "pending_path_probe_vanished", "profile": id(50), "prefix": id(51)}),
+        ),
+        (
+            Diagnostic::PendingPathProbeFailed {
+                profile: key(52),
+                prefix: key(53),
+                failure: ProbeFailure::Transient { errno: 24 },
+            },
+            json!({
+                "diag": "pending_path_probe_failed",
+                "profile": id(52), "prefix": id(53), "errno": 24,
+            }),
+        ),
+        (
+            Diagnostic::PendingPathAwaitingSegment {
+                profile: key(54),
+                prefix: key(55),
+                segment: "app.log".into(),
+            },
+            json!({
+                "diag": "pending_path_awaiting_segment",
+                "profile": id(54), "prefix": id(55), "segment": "app.log",
+            }),
+        ),
+        (
+            Diagnostic::PendingPathUnwatchable {
+                profile: key(54),
+                prefix: key(55),
+                segment: "app.fifo".into(),
+                kind: UnwatchableKind::Special,
+            },
+            json!({
+                "diag": "pending_path_unwatchable",
+                "profile": id(54), "prefix": id(55), "segment": "app.fifo", "kind": "special",
+            }),
+        ),
+        (
+            Diagnostic::PendingPathRetriesExhausted {
+                profile: key(56),
+                prefix: key(57),
+                retries: 3,
+                errno: 24,
+            },
+            json!({
+                "diag": "pending_path_retries_exhausted",
+                "profile": id(56), "prefix": id(57), "retries": 3, "errno": 24,
+            }),
+        ),
+        (
+            Diagnostic::PendingPathMaterialized { profile: key(58), anchor: key(59) },
+            json!({"diag": "pending_path_materialized", "profile": id(58), "anchor": id(59)}),
+        ),
+        (
+            Diagnostic::ReapPendingCancelled { profile: key(60) },
+            json!({"diag": "reap_pending_cancelled", "profile": id(60)}),
+        ),
+        (
+            Diagnostic::ProfileReaped { profile: key(61), via: ReapTrigger::Immediate },
+            json!({"diag": "profile_reaped", "profile": id(61), "via": "immediate"}),
+        ),
+        (
+            Diagnostic::ProfileParked { profile: key(62), recovery: Some(key(63)) },
+            json!({"diag": "profile_parked", "profile": id(62), "recovery": id(63)}),
+        ),
+        (
+            Diagnostic::ProfileClaimPurged {
+                profile: key(70),
+                claim: ClaimKind::Anchor,
+                resource: key(71),
+                failure: WatchFailure::Unwatchable { errno: 28 },
+            },
+            json!({
+                "diag": "profile_claim_purged",
+                "profile": id(70), "claim": "anchor", "resource": id(71),
+                "failure": {"kind": "resource", "errno": 28},
+            }),
+        ),
+        (
+            Diagnostic::AttachPathInvalid { path: path("/tmp/x"), hint: "relative" },
+            json!({"diag": "attach_path_invalid", "path": "/tmp/x", "hint": "relative"}),
+        ),
+        (
+            Diagnostic::AttachResourceStale { resource: key(90) },
+            json!({"diag": "attach_resource_stale", "resource": id(90)}),
+        ),
+        (
+            Diagnostic::AnchorKindMismatch {
+                profile: key(91),
+                prior_kind: ResourceKind::Dir,
+                response_kind: ResourceKind::File,
+            },
+            json!({
+                "diag": "anchor_kind_mismatch",
+                "profile": id(91), "prior_kind": "dir", "response_kind": "file",
+            }),
+        ),
+        (
+            Diagnostic::SpliceCrossedUncovered {
+                profile: key(92),
+                target: key(93),
+                cause: SpliceFailureCause::TargetOutsideAnchorSubtree,
+            },
+            json!({
+                "diag": "splice_crossed_uncovered",
+                "profile": id(92), "target": id(93), "cause": "target_outside_anchor_subtree",
+            }),
+        ),
+        (
+            Diagnostic::EventAbsorbedByFireTail {
+                profile: key(100),
+                resource: key(101),
+                event: FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA),
+            },
+            json!({
+                "diag": "event_absorbed_by_fire_tail",
+                "profile": id(100), "resource": id(101),
+                "event": "content_changed+metadata_changed",
+            }),
+        ),
+        (
+            Diagnostic::QuiescenceCeilingUnreadable {
+                profile: key(120),
+                first_unread: path("/tmp/x/y"),
+            },
+            json!({
+                "diag": "quiescence_ceiling_unreadable",
+                "profile": id(120), "first_unread": "/tmp/x/y",
+            }),
+        ),
+        (
+            Diagnostic::QuiescenceUnreadable { profile: key(121), unread: path("/tmp/x/z") },
+            json!({"diag": "quiescence_unreadable", "profile": id(121), "unread": "/tmp/x/z"}),
+        ),
+        (
+            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile: key(123) },
+            json!({"diag": "quiescence_ceiling_forced_despite_change", "profile": id(123)}),
+        ),
+        (
+            Diagnostic::ChangeOutsideEventMask { profile: key(125), retries: 4 },
+            json!({"diag": "change_outside_event_mask", "profile": id(125), "retries": 4}),
+        ),
+        (
+            Diagnostic::SensorOverflow { scope: OverflowScope::Global },
+            json!({"diag": "sensor_overflow", "scope": {"scope": "global"}}),
+        ),
+        (
+            Diagnostic::SubAttached { sub: key(150), name: "watch".into(), minted_by: None },
+            json!({"diag": "sub_attached", "sub": id(150), "name": "watch", "minted_by": null}),
+        ),
+        (
+            Diagnostic::SubFired {
+                sub: key(151),
+                profile: key(152),
+                count: 3,
+                minted_by: Some(key(159)),
+            },
+            json!({
+                "diag": "sub_fired",
+                "sub": id(151), "profile": id(152), "count": 3, "minted_by": id(159),
+            }),
+        ),
+        (
+            Diagnostic::QuiescenceAbsorbed { profile: key(157) },
+            json!({"diag": "quiescence_absorbed", "profile": id(157)}),
+        ),
+        (
+            Diagnostic::AbsorbArmed { profile: key(158), mode: AbsorbMode::ConsumeOnFirst },
+            json!({"diag": "absorb_armed", "profile": id(158), "mode": "consume_on_first"}),
+        ),
+        (
+            Diagnostic::SubDetached {
+                sub: key(153),
+                profile: key(154),
+                reason: DetachReason::TemplateDetached,
+                minted_by: Some(key(160)),
+            },
+            json!({
+                "diag": "sub_detached",
+                "sub": id(153), "profile": id(154), "reason": "template_detached",
+                "minted_by": id(160),
+            }),
+        ),
+        (
+            Diagnostic::SubRebound { sub: key(155), minted_by: None },
+            json!({"diag": "sub_rebound", "sub": id(155), "minted_by": null}),
+        ),
+        (
+            Diagnostic::RebindUnknownSub { sub: key(156) },
+            json!({"diag": "rebind_unknown_sub", "sub": id(156)}),
+        ),
+        (
+            Diagnostic::DiscoveryMinted {
+                template: key(190),
+                path: path("/srv/app1/log"),
+                kind: ResourceKind::Dir,
+                entry: MintEntry::Appeared,
+            },
+            json!({
+                "diag": "discovery_minted",
+                "template": id(190), "path": "/srv/app1/log", "kind": "dir", "entry": "appeared",
+            }),
+        ),
+        (
+            Diagnostic::DiscoveryUnsupportedAnchorKind {
+                template: key(194),
+                path: path("/srv/app1/current"),
+                kind: EntryKind::Symlink,
+            },
+            json!({
+                "diag": "discovery_unsupported_anchor_kind",
+                "template": id(194), "path": "/srv/app1/current", "kind": "symlink",
+            }),
+        ),
+        (
+            Diagnostic::DiscoveryFanoutThreshold { template: key(191), count: 1024 },
+            json!({"diag": "discovery_fanout_threshold", "template": id(191), "count": 1024}),
+        ),
+        (
+            Diagnostic::DiscoverySubReaped {
+                template: key(192),
+                sub: key(193),
+                path: path("/srv/app1/log"),
+            },
+            json!({
+                "diag": "discovery_sub_reaped",
+                "template": id(192), "sub": id(193), "path": "/srv/app1/log",
+            }),
+        ),
+        (
+            Diagnostic::DiscoveryDenied { template: key(194), path: path("/srv/lost+found") },
+            json!({"diag": "discovery_denied", "template": id(194), "path": "/srv/lost+found"}),
+        ),
+        (
+            Diagnostic::InvalidBurstTransition {
+                profile: key(180),
+                helper: BurstHelper::TransitionToVerifying,
+                observed: ProfileStateDiscriminant::Idle,
+            },
+            json!({
+                "diag": "invalid_burst_transition",
+                "profile": id(180), "helper": "transition_to_verifying", "observed": "idle",
+            }),
+        ),
+        (
+            Diagnostic::WalkerContractViolated { owner: key(181) },
+            json!({"diag": "walker_contract_violated", "owner": id(181)}),
+        ),
+    ]
+    .into_iter()
+    .map(|(diagnostic, line)| (diagnostic, at_the_epoch(line)))
+    .collect()
+}
+
+/// Every line the stream carries, one of each tag: each diagnostic's, then the fan-out's `_missed`,
+/// which no diagnostic makes.
+#[must_use]
+pub fn stream_lines() -> Vec<Value> {
+    diagnostic_lines()
+        .into_iter()
+        .map(|(_, line)| line)
+        .chain([at_the_epoch(json!({"diag": "_missed", "count": 5}))])
+        .collect()
+}
+
+/// `line`, said at the epoch: a line's time is its fan-out's, not its diagnostic's, so no row of
+/// [`diagnostic_lines`] spells one.
+fn at_the_epoch(mut line: Value) -> Value {
+    line["at"] = json!("1970-01-01T00:00:00Z");
+    line
+}
+
+/// Slot `n`'s first key, of the family its field asks for.
+fn key<K: From<KeyData>>(n: u64) -> K {
+    K::from(KeyData::from_ffi(n))
+}
+
+/// The number the wire carries for slot `n`'s first key.
+fn id(n: u64) -> u64 {
+    KeyData::from_ffi(n).as_ffi()
 }
