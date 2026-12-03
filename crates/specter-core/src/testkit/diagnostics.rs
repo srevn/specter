@@ -1,15 +1,5 @@
-//! Test ergonomics for reading minted ids out of a [`StepOutput`].
-//!
-//! [`crate::Input::AttachSub`] surfaces its minted [`SubId`] through the
-//! [`crate::Diagnostic::SubAttached`] stream in `StepOutput.diagnostics`. The bin's
-//! `reconcile_loader_from_diagnostics` walks the full stream because hot reload can attach many subs
-//! in one [`crate::Input::ConfigDiff`] step; tests typically attach exactly one at a time, so the
-//! "give me the first id" pattern is the natural test-only ergonomic.
-//!
-//! Returning `None` keeps the path-rejection contract observable in tests: an
-//! [`crate::Diagnostic::AttachPathInvalid`] outcome doesn't produce a `SubAttached`, so this helper
-//! returns `None` and the test body can route to the negative-case assertion (or `.expect(...)` when
-//! the test pins the positive case).
+//! The Sub an attach minted, read off a [`StepOutput`]: an [`crate::Input::AttachSub`] answers
+//! through the [`crate::Diagnostic::SubAttached`] it narrates.
 
 use crate::diag::Diagnostic;
 use crate::ids::SubId;
@@ -22,7 +12,7 @@ use crate::output::StepOutput;
 #[must_use]
 pub fn first_attached_sub(out: &StepOutput) -> Option<SubId> {
     out.diagnostics.iter().find_map(|d| match d {
-        Diagnostic::SubAttached { sub, .. } => Some(*sub),
+        Diagnostic::SubAttached { sub, .. } => Some(sub.id),
         _ => None,
     })
 }

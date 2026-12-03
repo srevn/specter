@@ -1,8 +1,4 @@
-//! Engine diagnostics.
-//!
-//! Emitted alongside the dropped/clamped Inputs they explain. Variant set grows phase-by-phase as
-//! new drop paths land. Each variant is light-weight (a few small fields) and carries enough context
-//! to log meaningfully.
+//! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
@@ -122,12 +118,22 @@ pub enum DetachReason {
     TemplateDetached,
 }
 
+/// Who a line about a Sub the engine holds is about, as the step that made the line held it: a reader
+/// after the step cannot ask the registry, which the same step may have taken the Sub out of.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubRef {
+    pub id: SubId,
+    /// The watch's name: a declared Sub's `[[watch]].name`, a minted one's `<template>@<path>`.
+    pub name: CompactString,
+    /// The template that minted it; `None` for a declared Sub.
+    pub minted_by: Option<SubId>,
+}
+
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given dropped Input.
 ///
-/// A line about a Sub the engine holds names the template that minted it (`minted_by`, `None` for a
-/// declared Sub): a reader after the step cannot ask the registry, which the same step may have taken
-/// the Sub out of. A line about a Sub the engine does not hold names none.
+/// A line about a Sub the engine holds carries its [`SubRef`]; a line about one it does not hold, a
+/// bare [`SubId`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Diagnostic {
     /// `ProbeResponse` whose `(owner, correlation)` doesn't match the owner's in-flight `ProbeSlot`
@@ -143,12 +149,7 @@ pub enum Diagnostic {
     /// or the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
     /// command ran — the anchor's watch was refused, and the Profile parked — perhaps to fire again
     /// since. The engine counts it for nothing.
-    EffectCompleteOutsideAwaiting {
-        sub: SubId,
-        profile: ProfileId,
-        correlation: CorrelationId,
-        minted_by: Option<SubId>,
-    },
+    EffectCompleteOutsideAwaiting { sub: SubRef, profile: ProfileId, correlation: CorrelationId },
     /// `EffectComplete` for a Sub not in the registry. Emitted by `on_effect_complete` when the
     /// actuator delivers a completion for a `SubId` already removed from the engine. Distinct from
     /// [`Self::DetachUnknownSub`] (a stale-id detach attempt) — the triggering input is an
@@ -214,8 +215,8 @@ pub enum Diagnostic {
     EventOnUnwatchedResource { resource: ResourceId },
     /// `FsEvent` arrived for a Resource that is genuinely Watched (`watch_demand > 0`) but no Profile
     /// (or descent, or recovery target) consumed it this step — typically a `WatchRootParent`
-    /// reporting a `structure` change for an entry the engine doesn't track. Logged at TRACE: this
-    /// is benign normal-operation noise, not a race or bug.
+    /// reporting a `structure` change for an entry the engine doesn't track: normal operation, not
+    /// a race or a bug.
     EventNoConsumer { resource: ResourceId },
     /// The sensor could not put `resource`'s watch on its name ([`crate::WatchOutcome::Failed`]):
     /// the slot is unbound, and each claim on it but a descendant's purged, each narrated by a
@@ -309,16 +310,13 @@ pub enum Diagnostic {
     /// claim_kind) pair — a single rejection at a multi-claim resource (anchor of P,
     /// watch-root-parent of Q, descent prefix of R) emits three.
     ///
-    /// - [`ClaimKind::Anchor`]: the Profile lost its anchor watch. The engine cancels any in-flight
-    ///   burst probe and finishes the burst to Idle. Recovery is via the `watch_root_parent`'s next
-    ///   `structure` change (if still watched) or operator restart.
+    /// - [`ClaimKind::Anchor`]: the Profile lost its anchor watch, and parks; the
+    ///   [`Self::ProfileParked`] beside it says what tries it again.
     /// - [`ClaimKind::WatchRootParent`]: the Profile loses its parent-edge recovery channel. Anchor
     ///   stays watched (different `resource`); without the parent-edge channel, rename/recreation
     ///   cannot auto-recover — operator restart is required.
-    /// - [`ClaimKind::DescentPrefix`]: the descent is abandoned. The engine cancels any in-flight
-    ///   descent probe and transitions the Profile to Idle. Recovery is operator-driven (re-attach
-    ///   via SIGHUP) or, if a parent ancestor is itself watched, automatic via the next
-    ///   reconciliation.
+    /// - [`ClaimKind::DescentPrefix`]: the descent's probe in flight is cancelled and the Profile
+    ///   parks, as at an anchor.
     ProfileClaimPurged {
         profile: ProfileId,
         claim: ClaimKind,
@@ -399,26 +397,14 @@ pub enum Diagnostic {
     /// is the engine's only "we missed events" signal, so an operator seeing it should tune the load
     /// condition (`max_queued_events` saturation, a slow actuator blocking the watcher's drain).
     SensorOverflow { scope: OverflowScope },
-    /// A Sub has been registered with the engine and assigned `sub`, on every insert — a declared
-    /// Sub's and a minted one's alike.
-    ///
-    /// Pure operator narration: the bin logs it (INFO for a declared Sub, DEBUG for a minted one).
-    /// Hot-reload identity resolution does *not* route through this stream — name → `SubId` is the
-    /// engine's own authoritative `by_name` index, resolved registry-side. Tests read it via
-    /// `testkit::first_attached_sub` to capture the minted id.
-    ///
-    /// `name` carries the Sub's user-facing name verbatim — for a declared Sub the operator's
-    /// `[[watch]].name`; for a minted one the engine's synthesized `<template_name>@<matched_path>`
-    /// shape. `minted_by` distinguishes the two.
-    SubAttached { sub: SubId, name: CompactString, minted_by: Option<SubId> },
+    /// A Sub entered the registry on `profile`, a declared Sub or a minted one: the first line about
+    /// it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
+    SubAttached { sub: SubRef, profile: ProfileId },
     /// A Sub emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` Sub — the diagnostic
     /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. A pass that ran
     /// nothing emits nothing; `count > 0` is structural for every emission of this variant.
-    ///
-    /// The operator-facing lifecycle signal for a fire — increments the per-Sub `fire_count` /
-    /// `last_fired_at` counters.
-    SubFired { sub: SubId, profile: ProfileId, count: u32, minted_by: Option<SubId> },
+    SubFired { sub: SubRef, profile: ProfileId, count: u32 },
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
     /// the Subs' reactions. The fold counterpart of [`Self::SubFired`] — one emission per folded
@@ -451,7 +437,7 @@ pub enum Diagnostic {
     /// - [`Self::SubRebound`] — in-place `modified_params` rebind; the per-Sub history survives, no
     ///   `SubDetached`. The `modified_identity` arm IS a detach + attach and DOES emit `SubDetached`
     ///   with [`DetachReason::ConfigDiffIdentityChanged`].
-    SubDetached { sub: SubId, profile: ProfileId, reason: DetachReason, minted_by: Option<SubId> },
+    SubDetached { sub: SubRef, profile: ProfileId, reason: DetachReason },
     /// A Sub's [`crate::SubParams`] were rebound in place — the `modified_params` arm of
     /// [`crate::SubRegistryDiff`]; what a rebind keeps is [`crate::SubRegistry::rebind`]'s, so the
     /// next fire runs the new program. Symmetric with [`Self::SubAttached`]; pure operator narration.
@@ -459,10 +445,7 @@ pub enum Diagnostic {
     /// A template's rebind reaches every Sub it minted in that one registry edge and makes one line,
     /// naming the template: a count of the Subs it reached would repeat the minted set's size at
     /// that instant, and a line per Sub would be noise at fan-out.
-    ///
-    /// No `name` field: identity is by id, and the rebind invariant guarantees the prior
-    /// `SubAttached`'s name is still in force.
-    SubRebound { sub: SubId, minted_by: Option<SubId> },
+    SubRebound { sub: SubRef },
     /// `rebind_sub_inner` was invoked with a stale [`SubId`]. The invariant is that the dispatcher
     /// resolves names through [`crate::SubRegistry::find_by_name`] in the same step as the rebind,
     /// so a stale id is structurally unexpected: the variant surfaces a routing breach rather than

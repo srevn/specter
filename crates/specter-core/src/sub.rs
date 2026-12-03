@@ -848,9 +848,9 @@ impl SubRegistry {
     /// each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived at
     /// [`SpawnSpec::new`], so there is no recompute here to forget.
     ///
-    /// Returns the params `sub` held; `None` for a stale id.
+    /// Returns `sub`, rebound; `None` for a stale id.
     #[must_use]
-    pub fn rebind(&mut self, sub: SubId, params: SubParams) -> Option<SubParams> {
+    pub fn rebind(&mut self, sub: SubId, params: SubParams) -> Option<&Sub> {
         for &minted in self.by_template.get(&sub).into_iter().flatten() {
             self.subs
                 .get_mut(minted)
@@ -859,8 +859,9 @@ impl SubRegistry {
                 .params_mut()
                 .clone_from(&params);
         }
-        let live = self.subs.get_mut(sub)?.reaction.params_mut();
-        Some(std::mem::replace(live, params))
+        let rebound = self.subs.get_mut(sub)?;
+        *rebound.reaction.params_mut() = params;
+        Some(rebound)
     }
 
     /// The least settle of the Subs on `profile` — the floor its Profile debounces at; `None` for a
@@ -1311,21 +1312,16 @@ mod tests {
 
         let new_program = program_with(Placeholder::Created);
         let new_settle = SETTLE + SETTLE;
-        let prior = reg.rebind(
-            sid,
-            SubParams {
-                settle: new_settle,
-                spawn: SpawnSpec::new(Arc::clone(&new_program), EffectScope::PerStableFile),
-            },
-        );
+        let s = reg
+            .rebind(
+                sid,
+                SubParams {
+                    settle: new_settle,
+                    spawn: SpawnSpec::new(Arc::clone(&new_program), EffectScope::PerStableFile),
+                },
+            )
+            .expect("a live Sub rebinds");
 
-        let prior = prior.expect("a live Sub rebinds");
-        assert_eq!(
-            (prior.settle, prior.spawn.scope()),
-            (SETTLE, EffectScope::SubtreeRoot),
-            "rebind hands back the params it replaced",
-        );
-        let s = reg.get(sid).expect("Sub preserved across rebind");
         let h = s.fire_history().expect("spawn reaction carries history");
         assert_eq!(
             h.last_fired_at,
@@ -1447,7 +1443,7 @@ mod tests {
         let frozen = identity(&reg);
 
         let program = program_with(Placeholder::Created);
-        let prior = reg.rebind(
+        let rebound = reg.rebind(
             disc,
             SubParams {
                 settle: SETTLE * 2,
@@ -1455,7 +1451,7 @@ mod tests {
             },
         );
 
-        assert_eq!(prior.map(|p| p.settle), Some(SETTLE), "what the template stamped comes back");
+        assert!(rebound.is_some_and(Sub::is_template), "the template comes back, rebound");
         let runs = |sid| {
             reg.get(sid)
                 .and_then(Sub::spawn_spec)

@@ -52,7 +52,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DetachReason, Diagnostic, EffectScope,
     EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger,
-    ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
+    ResourceKind, SpliceFailureCause, StateLabel, SubRef, UnwatchableKind, WatchFailure,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -250,7 +250,7 @@ impl WireLine {
 /// A line is plain data, structurally infallible to serialize: [`WireTime`]'s manual `serialize_str`
 /// over an invariant-by-construction RFC 3339 token, the level's word, and the diagnostic flattened
 /// beside them — every [`WireDiagnostic`] variant a struct, as `#[serde(flatten)]` needs, of
-/// [`WireId`]s, `Wire*` enum derives, [`CompactString`]s and [`WirePath`]s as quoted strings, and
+/// [`WireId`]s, `Wire*` derives, [`CompactString`]s and [`WirePath`]s as quoted strings, and
 /// primitives. No field uses a `serialize_with` adapter that could return `Err`. Marks the fan-out
 /// ([`crate::driver::Hub::dispatch_to_subscribers`]), the back-pressure `_missed` marker's flush
 /// (`crate::driver::ipc::conns::ConnState::try_dispatch_diag`) and the client `tail -o json` re-emit
@@ -331,9 +331,9 @@ pub(crate) enum WireDiagnostic {
         id: u64,
     },
     EffectCompleteOutsideAwaiting {
-        sub: WireId,
+        #[serde(flatten)]
+        sub: WireSubRef,
         profile: WireId,
-        minted_by: Option<WireId>,
     },
     EffectCompleteForUnknownSub {
         sub: WireId,
@@ -471,15 +471,15 @@ pub(crate) enum WireDiagnostic {
         scope: WireOverflowScope,
     },
     SubAttached {
-        sub: WireId,
-        name: CompactString,
-        minted_by: Option<WireId>,
+        #[serde(flatten)]
+        sub: WireSubRef,
+        profile: WireId,
     },
     SubFired {
-        sub: WireId,
+        #[serde(flatten)]
+        sub: WireSubRef,
         profile: WireId,
         count: u32,
-        minted_by: Option<WireId>,
     },
     QuiescenceAbsorbed {
         profile: WireId,
@@ -489,14 +489,14 @@ pub(crate) enum WireDiagnostic {
         mode: WireAbsorbMode,
     },
     SubDetached {
-        sub: WireId,
+        #[serde(flatten)]
+        sub: WireSubRef,
         profile: WireId,
         reason: WireDetachReason,
-        minted_by: Option<WireId>,
     },
     SubRebound {
-        sub: WireId,
-        minted_by: Option<WireId>,
+        #[serde(flatten)]
+        sub: WireSubRef,
     },
     RebindUnknownSub {
         sub: WireId,
@@ -554,11 +554,10 @@ impl From<&Diagnostic> for WireDiagnostic {
                 correlation: correlation.as_u64(),
             },
             Diagnostic::StaleTimer { id } => Self::StaleTimer { id: id.as_u64() },
-            Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, minted_by, .. } => {
+            Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, .. } => {
                 Self::EffectCompleteOutsideAwaiting {
-                    sub: WireId::from(*sub),
+                    sub: WireSubRef::from(sub),
                     profile: WireId::from(*profile),
-                    minted_by: minted_by.map(WireId::from),
                 }
             }
             Diagnostic::EffectCompleteForUnknownSub { sub } => {
@@ -715,16 +714,13 @@ impl From<&Diagnostic> for WireDiagnostic {
             Diagnostic::SensorOverflow { scope } => {
                 Self::SensorOverflow { scope: WireOverflowScope::from(*scope) }
             }
-            Diagnostic::SubAttached { sub, name, minted_by } => Self::SubAttached {
-                sub: WireId::from(*sub),
-                name: name.clone(),
-                minted_by: minted_by.map(WireId::from),
-            },
-            Diagnostic::SubFired { sub, profile, count, minted_by } => Self::SubFired {
-                sub: WireId::from(*sub),
+            Diagnostic::SubAttached { sub, profile } => {
+                Self::SubAttached { sub: WireSubRef::from(sub), profile: WireId::from(*profile) }
+            }
+            Diagnostic::SubFired { sub, profile, count } => Self::SubFired {
+                sub: WireSubRef::from(sub),
                 profile: WireId::from(*profile),
                 count: *count,
-                minted_by: minted_by.map(WireId::from),
             },
             Diagnostic::QuiescenceAbsorbed { profile } => {
                 Self::QuiescenceAbsorbed { profile: WireId::from(*profile) }
@@ -733,15 +729,12 @@ impl From<&Diagnostic> for WireDiagnostic {
                 profile: WireId::from(*profile),
                 mode: WireAbsorbMode::from(*mode),
             },
-            Diagnostic::SubDetached { sub, profile, reason, minted_by } => Self::SubDetached {
-                sub: WireId::from(*sub),
+            Diagnostic::SubDetached { sub, profile, reason } => Self::SubDetached {
+                sub: WireSubRef::from(sub),
                 profile: WireId::from(*profile),
                 reason: WireDetachReason::from(*reason),
-                minted_by: minted_by.map(WireId::from),
             },
-            Diagnostic::SubRebound { sub, minted_by } => {
-                Self::SubRebound { sub: WireId::from(*sub), minted_by: minted_by.map(WireId::from) }
-            }
+            Diagnostic::SubRebound { sub } => Self::SubRebound { sub: WireSubRef::from(sub) },
             Diagnostic::RebindUnknownSub { sub } => {
                 Self::RebindUnknownSub { sub: WireId::from(*sub) }
             }
@@ -902,7 +895,7 @@ impl WireDiagnostic {
             | Self::ConfigDiffRebindFallbackAttach { .. }
             | Self::PendingPathMaterialized { .. }
             | Self::ProfileReaped { .. }
-            | Self::SubAttached { minted_by: None, .. }
+            | Self::SubAttached { sub: WireSubRef { minted_by: None, .. }, .. }
             | Self::SubFired { .. }
             | Self::QuiescenceAbsorbed { .. }
             | Self::AbsorbArmed { .. }
@@ -917,7 +910,7 @@ impl WireDiagnostic {
             | Self::BoundNotAsRead { .. }
             | Self::PendingPathAwaitingSegment { .. }
             | Self::ReapPendingCancelled { .. }
-            | Self::SubAttached { minted_by: Some(_), .. }
+            | Self::SubAttached { sub: WireSubRef { minted_by: Some(_), .. }, .. }
             | Self::DiscoveryMinted { .. }
             | Self::DiscoverySubReaped { .. } => WireLevel::Debug,
 
@@ -990,6 +983,25 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "walker_contract_violated",
     "_missed",
 ];
+
+/// Who a line about a watch is about ([`specter_core::SubRef`]), flat on its line: the watch's
+/// number, its name, and a match's template's number.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct WireSubRef {
+    pub(crate) sub: WireId,
+    pub(crate) name: CompactString,
+    pub(crate) minted_by: Option<WireId>,
+}
+
+impl From<&SubRef> for WireSubRef {
+    fn from(sub: &SubRef) -> Self {
+        Self {
+            sub: WireId::from(sub.id),
+            name: sub.name.clone(),
+            minted_by: sub.minted_by.map(WireId::from),
+        }
+    }
+}
 
 /// A fs event on the wire: the word of each class its object changed in, joined by `+` in the order
 /// structure, content, metadata (`content_changed+metadata_changed`), or the word of its departure.
@@ -2067,7 +2079,8 @@ mod tests {
         WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent, WireLevel,
         WireLine, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
         WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind,
-        WireSpliceFailureCause, WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
+        WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTime, WireUnwatchableKind,
+        WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2227,9 +2240,8 @@ mod tests {
     fn a_line_takes_its_level_by_its_fork() {
         let refused = |failure| WireDiagnostic::WatchOpRejected { resource: WireId(1), failure };
         let attached = |minted_by| WireDiagnostic::SubAttached {
-            sub: WireId(1),
-            name: "watch".into(),
-            minted_by,
+            sub: WireSubRef { sub: WireId(1), name: "watch".into(), minted_by },
+            profile: WireId(2),
         };
         for (diag, level) in [
             (refused(WireWatchFailure::Pressure { errno: 24 }), WireLevel::Debug),

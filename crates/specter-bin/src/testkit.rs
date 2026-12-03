@@ -10,8 +10,8 @@ use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DetachReason, Diagnostic,
     EntryKind, FsEvent, Input, MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, TimerId,
-    UnwatchableKind, WatchFailure,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
+    TimerId, UnwatchableKind, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
@@ -168,16 +168,15 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::EffectCompleteOutsideAwaiting {
-                sub: key(11),
+                sub: SubRef { id: key(11), name: "watch@/srv/b".into(), minted_by: Some(key(12)) },
                 profile: key(22),
                 correlation: CorrelationId::from(41),
-                minted_by: Some(key(12)),
             },
             json!({
                 "diag": "effect_complete_outside_awaiting", "level": "warn",
-                "sub": id(11), "profile": id(22), "minted_by": id(12),
+                "sub": id(11), "name": "watch@/srv/b", "minted_by": id(12), "profile": id(22),
             }),
-            "sub=4294967307  profile=4294967318  minted_by=4294967308",
+            "watch=watch@/srv/b  profile=4294967318",
         ),
         (
             Diagnostic::EffectCompleteForUnknownSub { sub: key(13) },
@@ -431,28 +430,27 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::SubAttached {
-                sub: key(150),
-                name: "watch@/srv/a".into(),
-                minted_by: Some(key(161)),
+                sub: SubRef { id: key(150), name: "watch@/srv/a".into(), minted_by: Some(key(161)) },
+                profile: key(163),
             },
             json!({
                 "diag": "sub_attached", "level": "debug",
-                "sub": id(150), "name": "watch@/srv/a", "minted_by": id(161),
+                "sub": id(150), "name": "watch@/srv/a", "minted_by": id(161), "profile": id(163),
             }),
-            "sub=4294967446  name=watch@/srv/a  minted_by=4294967457",
+            "watch=watch@/srv/a  sub=4294967446  profile=4294967459  minted_by=4294967457",
         ),
         (
             Diagnostic::SubFired {
-                sub: key(151),
+                sub: SubRef { id: key(151), name: "watch@/srv/c".into(), minted_by: Some(key(159)) },
                 profile: key(152),
                 count: 3,
-                minted_by: Some(key(159)),
             },
             json!({
                 "diag": "sub_fired", "level": "info",
-                "sub": id(151), "profile": id(152), "count": 3, "minted_by": id(159),
+                "sub": id(151), "name": "watch@/srv/c", "minted_by": id(159), "profile": id(152),
+                "count": 3,
             }),
-            "sub=4294967447  profile=4294967448  count=3  minted_by=4294967455",
+            "watch=watch@/srv/c  profile=4294967448  count=3",
         ),
         (
             Diagnostic::QuiescenceAbsorbed { profile: key(157) },
@@ -466,22 +464,26 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::SubDetached {
-                sub: key(153),
+                sub: SubRef { id: key(153), name: "watch@/srv/d".into(), minted_by: Some(key(160)) },
                 profile: key(154),
                 reason: DetachReason::TemplateDetached,
-                minted_by: Some(key(160)),
             },
             json!({
                 "diag": "sub_detached", "level": "info",
-                "sub": id(153), "profile": id(154), "reason": "template_detached",
-                "minted_by": id(160),
+                "sub": id(153), "name": "watch@/srv/d", "minted_by": id(160), "profile": id(154),
+                "reason": "template_detached",
             }),
-            "sub=4294967449  profile=4294967450  reason=template_detached  minted_by=4294967456",
+            "watch=watch@/srv/d  profile=4294967450  reason=template_detached",
         ),
         (
-            Diagnostic::SubRebound { sub: key(155), minted_by: Some(key(162)) },
-            json!({"diag": "sub_rebound", "level": "info", "sub": id(155), "minted_by": id(162)}),
-            "sub=4294967451  minted_by=4294967458",
+            Diagnostic::SubRebound {
+                sub: SubRef { id: key(155), name: "watch@/srv/e".into(), minted_by: Some(key(162)) },
+            },
+            json!({
+                "diag": "sub_rebound", "level": "info",
+                "sub": id(155), "name": "watch@/srv/e", "minted_by": id(162),
+            }),
+            "watch=watch@/srv/e",
         ),
         (
             Diagnostic::RebindUnknownSub { sub: key(156) },

@@ -18,8 +18,8 @@ use specter_core::{
     EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase,
     PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
     QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason, StepOutput, SubId,
-    SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf, quiescence_verdict,
-    reopens,
+    SubRef, SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf,
+    quiescence_verdict, reopens,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -708,10 +708,9 @@ impl Engine {
         out.diagnostics.push(match self.subs.get(sub) {
             None => Diagnostic::EffectCompleteForUnknownSub { sub },
             Some(held) => Diagnostic::EffectCompleteOutsideAwaiting {
-                sub,
+                sub: SubRef { id: sub, name: held.name.clone(), minted_by: held.minted_by() },
                 profile: key.profile(),
                 correlation,
-                minted_by: held.minted_by(),
             },
         });
     }

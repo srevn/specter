@@ -29,7 +29,7 @@ use specter_core::{
     PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
     ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened, ResourceId,
     ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
-    SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled, WatchOp,
+    SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled, WatchOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -1705,8 +1705,11 @@ fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
     let has_diag = out.diagnostics.iter().any(|d| {
         matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
-                if *s == sid && *p == pid,
+            Diagnostic::EffectCompleteOutsideAwaiting {
+                sub: SubRef { id: s, minted_by: None, .. },
+                profile: p,
+                ..
+            } if *s == sid && *p == pid,
         )
     });
     assert!(has_diag, "EffectComplete::Ok in Idle is a late completion and diagnoses");
@@ -1733,8 +1736,11 @@ fn effect_complete_failed_in_idle_diagnoses_and_keeps_baseline() {
     let has_diag = out.diagnostics.iter().any(|d| {
         matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting { sub: s, profile: p, minted_by: None, .. }
-                if *s == sid && *p == pid,
+            Diagnostic::EffectCompleteOutsideAwaiting {
+                sub: SubRef { id: s, minted_by: None, .. },
+                profile: p,
+                ..
+            } if *s == sid && *p == pid,
         )
     });
     assert!(has_diag, "Failed in Idle diagnoses as late completion");

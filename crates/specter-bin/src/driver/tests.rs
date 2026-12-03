@@ -28,7 +28,8 @@ use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven}
 use specter_core::{
     ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
     ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
-    StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
+    StepOutput, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure, WatchOp,
+    WatchOutcome,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -2619,9 +2620,8 @@ fn missed_marker_carries_the_first_dropped_lines_time() {
     // Dispatch a line said at at_drop — drops (combined would overflow).
     let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
     let diag = Diagnostic::SubAttached {
-        sub: sid,
-        name: CompactString::const_new("build"),
-        minted_by: None,
+        sub: SubRef { id: sid, name: CompactString::const_new("build"), minted_by: None },
+        profile: ProfileId::default(),
     };
     let line = |at: &WireTime| WireLine::new(at.clone(), WireDiagnostic::from(&diag));
     rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop), None);
@@ -3128,9 +3128,8 @@ fn subscribe_ack_precedes_diag_on_wire() {
     // `forward` — production fan-out path sees role=Sub and pushes the diag bytes into write_queue.
     let mut out = StepOutput::default();
     out.diagnostics.push(specter_core::Diagnostic::SubAttached {
-        sub: sid,
-        name: CompactString::const_new("build"),
-        minted_by: None,
+        sub: SubRef { id: sid, name: CompactString::const_new("build"), minted_by: None },
+        profile: ProfileId::default(),
     });
     let _ = rig.driver.forward(out, Instant::now());
 

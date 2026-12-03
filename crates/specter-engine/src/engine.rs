@@ -37,7 +37,7 @@ use specter_core::ResourceKind;
 // Probe + effect correlation.
 use specter_core::{CorrelationId, ProbeCorrelation};
 // Engine step I/O.
-use specter_core::{Diagnostic, FsEvent, Input, Noted, StepOutput};
+use specter_core::{Diagnostic, FsEvent, Input, Noted, StepOutput, SubRef};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -366,13 +366,12 @@ impl Engine {
     }
 
     /// File `sub` and narrate [`Diagnostic::SubAttached`] — the one point a `SubId` enters the
-    /// registry, for either entry, and the line's sole emitter. The line is operator narration:
-    /// identity is resolved engine-side through the registry's `by_name` index, not from it.
+    /// registry, for either entry, and the line's sole emitter.
     fn register_sub(&mut self, sub: Sub, out: &mut StepOutput) {
-        let name = sub.name.clone();
-        let minted_by = sub.minted_by();
-        let sub = self.subs.insert(sub);
-        out.diagnostics.push(Diagnostic::SubAttached { sub, name, minted_by });
+        let (profile, name, minted_by) = (sub.profile(), sub.name.clone(), sub.minted_by());
+        let id = self.subs.insert(sub);
+        out.diagnostics
+            .push(Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile });
     }
 
     /// A Sub joins a Profile that already stood ([`Join`]): a zombie's deferred reap is cancelled,
@@ -516,10 +515,13 @@ impl Engine {
         // insertion order, so emitting in causal order is what makes a reaped Profile read as the
         // consequence of its Sub's detach.
         out.diagnostics.push(Diagnostic::SubDetached {
-            sub,
+            sub: SubRef {
+                id: sub,
+                name: removed.sub.name.clone(),
+                minted_by: removed.sub.minted_by(),
+            },
             profile: profile_id,
             reason,
-            minted_by: removed.sub.minted_by(),
         });
 
         // A template's orphans detach before its own Profile bookkeeping: each minted Sub's detach
@@ -576,13 +578,12 @@ impl Engine {
     /// On a stale [`SubId`] (the dispatcher just resolved it through `find_by_name`, so this is
     /// structurally unexpected), emits [`Diagnostic::RebindUnknownSub`] and changes nothing.
     pub(crate) fn rebind_sub_inner(&mut self, sub: SubId, params: SubParams, out: &mut StepOutput) {
-        if self.subs.rebind(sub, params).is_none() {
+        let Some(rebound) = self.subs.rebind(sub, params) else {
             out.diagnostics.push(Diagnostic::RebindUnknownSub { sub });
             return;
-        }
+        };
         out.diagnostics.push(Diagnostic::SubRebound {
-            sub,
-            minted_by: self.subs.get(sub).and_then(Sub::minted_by),
+            sub: SubRef { id: sub, name: rebound.name.clone(), minted_by: rebound.minted_by() },
         });
     }
 

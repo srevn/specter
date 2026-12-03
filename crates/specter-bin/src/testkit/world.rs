@@ -615,13 +615,11 @@ impl World {
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
         match diagnostic {
-            Diagnostic::SubAttached { sub, name, .. } => {
-                let shown = self.root.shorten(name);
-                self.subs.insert(shown.clone(), *sub);
-                if let Some(profile) = self.engine.subs().get(*sub).map(Sub::profile)
-                    && !self.tracked.iter().any(|tracked| tracked.profile == profile)
-                {
-                    self.tracked.push(Tracked { profile, name: shown, gone: false });
+            Diagnostic::SubAttached { sub, profile } => {
+                let shown = self.root.shorten(&sub.name);
+                self.subs.insert(shown.clone(), sub.id);
+                if !self.tracked.iter().any(|tracked| tracked.profile == *profile) {
+                    self.tracked.push(Tracked { profile: *profile, name: shown, gone: false });
                 }
             }
             Diagnostic::WatchOpRejected { resource, failure } => {

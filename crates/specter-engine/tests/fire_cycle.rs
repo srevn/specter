@@ -24,7 +24,8 @@ use specter_core::{
     FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
-    SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled, WatchFailure,
+    SubAttachRequest, SubId, SubRef, SubtreeScan, Termination, TreeSnapshot, Unsettled,
+    WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -525,10 +526,9 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     );
     assert!(
         late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
-            sub: sid,
+            sub: SubRef { id: sid, name: "test".into(), minted_by: None },
             profile: pid,
             correlation: earlier.correlation,
-            minted_by: None,
         }),
         "the earlier run's completion is narrated, naming its Effect",
     );

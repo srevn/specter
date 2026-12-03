@@ -7,8 +7,8 @@ use specter_core::{
     ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
     DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent,
     Input, MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
-    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRegistryDiff, SubtreeScan,
-    WatchOp,
+    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRef, SubRegistryDiff,
+    SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -241,7 +241,7 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
     assert!(
         out.diagnostics
             .iter()
-            .any(|d| matches!(d, Diagnostic::SubRebound { sub, .. } if *sub == sid_a)),
+            .any(|d| matches!(d, Diagnostic::SubRebound { sub } if sub.id == sid_a)),
         "SubRebound emitted for the rebound SubId; got {:?}",
         out.diagnostics,
     );
@@ -323,7 +323,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
     assert!(
         out.diagnostics
             .iter()
-            .any(|d| matches!(d, Diagnostic::SubRebound { sub, .. } if *sub == sid)),
+            .any(|d| matches!(d, Diagnostic::SubRebound { sub } if sub.id == sid)),
         "SubRebound emitted; got {:?}",
         out.diagnostics,
     );
@@ -599,7 +599,7 @@ fn config_diff_modify_template_cascades_and_remints() {
         out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::ConfigDiffIdentityChanged, .. }
-                if *sub == old_template
+                if sub.id == old_template
         )),
         "old template detaches under the identity-change reason; got {:?}",
         out.diagnostics,
@@ -608,7 +608,7 @@ fn config_diff_modify_template_cascades_and_remints() {
         out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::TemplateDetached, .. }
-                if *sub == old_minted
+                if sub.id == old_minted
         )),
         "minted set cascades with the old template",
     );
@@ -654,9 +654,9 @@ fn config_diff_remove_dynamic_cascades() {
         out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::ConfigDiffRemoved, .. }
-                if *sub == sid
+                if *sub == SubRef { id: sid, name: "disc".into(), minted_by: None }
         )),
-        "template detaches under the reload reason; got {:?}",
+        "template detaches under the reload reason, naming itself; got {:?}",
         out.diagnostics,
     );
     for &mid in minted.values() {
@@ -664,7 +664,7 @@ fn config_diff_remove_dynamic_cascades() {
             out.diagnostics.iter().any(|d| matches!(
                 d,
                 Diagnostic::SubDetached { sub, reason: DetachReason::TemplateDetached, .. }
-                    if *sub == mid
+                    if sub.id == mid
             )),
             "minted Sub {mid:?} cascades under TemplateDetached",
         );
@@ -711,7 +711,9 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let out = e.step(params_edit(edit), t1);
     assert_eq!(
         out.diagnostics.as_slice(),
-        [Diagnostic::SubRebound { sub: template, minted_by: None }],
+        [Diagnostic::SubRebound {
+            sub: SubRef { id: template, name: "disc".into(), minted_by: None },
+        }],
         "one line: nothing detached, reaped or attached",
     );
     assert!(out.watch_ops.is_empty(), "no watch op: {:?}", out.watch_ops);
@@ -787,6 +789,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     let mut apart = watch;
     apart.name = e.subs().get(minted).expect("live").name.clone();
     apart.params.settle = SETTLE / 2;
+    let name = apart.name.clone();
     let out = e.step(params_edit(apart), now);
     assert_eq!(
         e.subs().settle_floor(profile),
@@ -795,7 +798,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     );
     assert_eq!(
         out.diagnostics.as_slice(),
-        [Diagnostic::SubRebound { sub: minted, minted_by: Some(template) }],
+        [Diagnostic::SubRebound { sub: SubRef { id: minted, name, minted_by: Some(template) } }],
         "a match rebound by its own name names its template",
     );
 

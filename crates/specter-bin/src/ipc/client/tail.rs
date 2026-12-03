@@ -165,10 +165,11 @@ fn emit<W: Write>(
 mod tests {
     use super::{should_emit, validate_filter};
     use crate::ipc::protocol::WireId;
-    use crate::ipc::wire::WireDiagnostic;
+    use crate::ipc::wire::{WireDiagnostic, WireSubRef};
 
     fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired { sub: WireId(1), profile: WireId(2), count: 1, minted_by: None }
+        let sub = WireSubRef { sub: WireId(1), name: "build".into(), minted_by: None };
+        WireDiagnostic::SubFired { sub, profile: WireId(2), count: 1 }
     }
 
     fn missed() -> WireDiagnostic {

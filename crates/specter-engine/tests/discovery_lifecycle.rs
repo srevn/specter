@@ -18,8 +18,8 @@ use specter_core::{
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
     FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse,
     Profile, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
-    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TimerKind,
-    WatchOp,
+    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan,
+    TimerKind, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -219,9 +219,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     let attached = out
         .diagnostics
         .iter()
-        .filter(
-            |d| matches!(d, Diagnostic::SubAttached { minted_by, .. } if *minted_by == Some(sid)),
-        )
+        .filter(|d| matches!(d, Diagnostic::SubAttached { sub, .. } if sub.minted_by == Some(sid)))
         .count();
     assert_eq!(attached, 2, "one SubAttached per mint, naming its template");
 
@@ -763,11 +761,10 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached {
-                sub,
+                sub: SubRef { id, minted_by: Some(template), .. },
                 reason: DetachReason::MatchVanished,
-                minted_by: Some(template),
                 ..
-            } if *sub == mid && *template == sid
+            } if *id == mid && *template == sid
         )),
         "the minted Sub's lifecycle signal carries MatchVanished and its template",
     );
@@ -971,7 +968,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
         gone.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::MatchVanished, .. }
-                if *sub == old_mid
+                if sub.id == old_mid
         )),
         "the minted Sub's lifecycle signal carries MatchVanished",
     );
@@ -1052,7 +1049,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
         moved.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::MatchVanished, .. }
-                if *sub == old_mid
+                if sub.id == old_mid
         )),
         "the reap carries MatchVanished",
     );
@@ -1075,7 +1072,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
         gone.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::MatchVanished, .. }
-                if *sub == new_mid
+                if sub.id == new_mid
         )),
         "non-matching rename reaps without minting",
     );
@@ -1205,10 +1202,9 @@ fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
     let (fired, t2) = burst_and_respond(&mut e, minted_pid, x, &grown, t1);
     assert!(
         fired.diagnostics.contains(&Diagnostic::SubFired {
-            sub: mid,
+            sub: SubRef { id: mid, name: "disc@/data/x".into(), minted_by: Some(sid) },
             profile: minted_pid,
             count: 1,
-            minted_by: Some(sid),
         }),
         "the per-file fire names its template; got {:?}",
         fired.diagnostics,
@@ -1219,10 +1215,9 @@ fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
     let late = e.step(completion(), t2);
     assert!(
         late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
-            sub: mid,
+            sub: SubRef { id: mid, name: "disc@/data/x".into(), minted_by: Some(sid) },
             profile: minted_pid,
             correlation: effect.correlation,
-            minted_by: Some(sid),
         }),
         "a late completion names its template; got {:?}",
         late.diagnostics,
@@ -1247,7 +1242,7 @@ fn detach_discovery_template_cascades_to_minted_subs() {
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::SubDetached { sub, reason: DetachReason::IpcDisabled, .. } if *sub == sid
+            Diagnostic::SubDetached { sub, reason: DetachReason::IpcDisabled, .. } if sub.id == sid
         )),
         "template detaches under the caller's reason",
     );
@@ -1256,11 +1251,10 @@ fn detach_discovery_template_cascades_to_minted_subs() {
             out.diagnostics.iter().any(|d| matches!(
                 d,
                 Diagnostic::SubDetached {
-                    sub,
+                    sub: SubRef { id, minted_by: Some(template), .. },
                     reason: DetachReason::TemplateDetached,
-                    minted_by: Some(template),
                     ..
-                } if *sub == mid && *template == sid
+                } if *id == mid && *template == sid
             )),
             "minted Sub {mid:?} cascades under TemplateDetached, naming its template",
         );
@@ -2149,7 +2143,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
         out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::SubDetached { sub, reason: DetachReason::TemplateDetached, .. }
-                if *sub == mid1
+                if sub.id == mid1
         )),
         "detached template's mint cascades; got {:?}",
         out.diagnostics,

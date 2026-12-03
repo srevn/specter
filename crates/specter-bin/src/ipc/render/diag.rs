@@ -31,7 +31,7 @@
 use std::fmt::{self, Display, Write as _};
 
 use crate::ipc::render::style::{self, PadRight, Styler};
-use crate::ipc::wire::{WireDiagnostic, WireLine};
+use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
 
 /// The level column's width, its longest word's.
 const LEVEL_WIDTH: usize = 5;
@@ -92,7 +92,9 @@ fn optional_field(
 /// in [`WireDiagnostic::variant_name`] and the `KNOWN_WIRE_VARIANTS` tag list.
 ///
 /// Field order mirrors the variant's declaration order so the human form and the JSON form present
-/// fields in the same sequence.
+/// fields in the same sequence, but for a line about a watch: it leads with the watch's name, as
+/// `watch=`, and prints the watch's number and its template's on `sub_attached` alone, the line that
+/// pairs them with the name.
 ///
 /// Snake-rename'd wire enum fields render through `Display`; see the per-enum `as_str` impls in
 /// [`super::super::wire`] and [`super::super::protocol`].
@@ -103,10 +105,9 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "correlation", correlation)
         }
         WireDiagnostic::StaleTimer { id } => field(out, sty, "id", id),
-        WireDiagnostic::EffectCompleteOutsideAwaiting { sub, profile, minted_by } => {
-            field(out, sty, "sub", sub.0)?;
-            field(out, sty, "profile", profile.0)?;
-            optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
+        WireDiagnostic::EffectCompleteOutsideAwaiting { sub: WireSubRef { name, .. }, profile } => {
+            field(out, sty, "watch", name)?;
+            field(out, sty, "profile", profile.0)
         }
         WireDiagnostic::EffectCompleteForUnknownSub { sub } => field(out, sty, "sub", sub.0),
         WireDiagnostic::DetachUnknownSub { sub } => field(out, sty, "sub", sub.0),
@@ -221,26 +222,24 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "retries", retries)
         }
         WireDiagnostic::SensorOverflow { scope } => field(out, sty, "scope", scope),
-        WireDiagnostic::SubAttached { sub, name, minted_by } => {
-            field(out, sty, "sub", sub.0)?;
-            field(out, sty, "name", name)?;
-            optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
-        }
-        WireDiagnostic::SubFired { sub, profile, count, minted_by } => {
+        WireDiagnostic::SubAttached { sub: WireSubRef { sub, name, minted_by }, profile } => {
+            field(out, sty, "watch", name)?;
             field(out, sty, "sub", sub.0)?;
             field(out, sty, "profile", profile.0)?;
-            field(out, sty, "count", count)?;
             optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
         }
-        WireDiagnostic::SubDetached { sub, profile, reason, minted_by } => {
-            field(out, sty, "sub", sub.0)?;
+        WireDiagnostic::SubFired { sub: WireSubRef { name, .. }, profile, count } => {
+            field(out, sty, "watch", name)?;
             field(out, sty, "profile", profile.0)?;
-            field(out, sty, "reason", reason)?;
-            optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
+            field(out, sty, "count", count)
         }
-        WireDiagnostic::SubRebound { sub, minted_by } => {
-            field(out, sty, "sub", sub.0)?;
-            optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
+        WireDiagnostic::SubDetached { sub: WireSubRef { name, .. }, profile, reason } => {
+            field(out, sty, "watch", name)?;
+            field(out, sty, "profile", profile.0)?;
+            field(out, sty, "reason", reason)
+        }
+        WireDiagnostic::SubRebound { sub: WireSubRef { name, .. } } => {
+            field(out, sty, "watch", name)
         }
         WireDiagnostic::RebindUnknownSub { sub } => field(out, sty, "sub", sub.0),
         WireDiagnostic::DiscoveryMinted { template, path, kind, entry } => {
@@ -282,7 +281,7 @@ mod tests {
     use super::render;
     use crate::ipc::protocol::WireId;
     use crate::ipc::render::style::{self, Styler};
-    use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireTime};
+    use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireSubRef, WireTime};
     use crate::testkit::{stream_lines, strip_ansi};
     use std::time::UNIX_EPOCH;
 
@@ -303,10 +302,15 @@ mod tests {
     #[test]
     fn a_field_with_no_value_is_left_out() {
         let mut rendered = String::new();
-        let declared =
-            WireDiagnostic::SubAttached { sub: WireId(1), name: "watch".into(), minted_by: None };
+        let declared = WireDiagnostic::SubAttached {
+            sub: WireSubRef { sub: WireId(1), name: "watch".into(), minted_by: None },
+            profile: WireId(2),
+        };
         render(&mut rendered, &WireLine::new(WireTime::from(UNIX_EPOCH), declared), Styler::Plain);
-        assert_eq!(rendered, "1970-01-01T00:00:00Z  info   sub_attached  sub=1  name=watch\n");
+        assert_eq!(
+            rendered,
+            "1970-01-01T00:00:00Z  info   sub_attached  watch=watch  sub=1  profile=2\n"
+        );
     }
 
     /// Under `Styler::Active` a line's level word and its tag wear its level's hue, and a fire's
@@ -316,10 +320,9 @@ mod tests {
     fn a_line_wears_its_levels_hue_and_strips_to_plain() {
         let at = || WireTime::from(UNIX_EPOCH);
         let fired = WireDiagnostic::SubFired {
-            sub: WireId(11),
+            sub: WireSubRef { sub: WireId(11), name: "watch".into(), minted_by: None },
             profile: WireId(22),
             count: 3,
-            minted_by: None,
         };
         let failed = WireDiagnostic::ProbeFailed { profile: WireId(1), errno: 13 };
         let breach = WireDiagnostic::WalkerContractViolated { owner: WireId(1) };

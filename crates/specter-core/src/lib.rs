@@ -31,7 +31,7 @@ pub use burst::{
     PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Reopened, Residual, Run,
     StableReason, TimerKind, Unsettled, Window, quiescence_verdict, reopens,
 };
-pub use diag::{BurstHelper, ClaimKind, DetachReason, Diagnostic, SpliceFailureCause};
+pub use diag::{BurstHelper, ClaimKind, DetachReason, Diagnostic, SpliceFailureCause, SubRef};
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
     Effect, EffectCommon, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError,

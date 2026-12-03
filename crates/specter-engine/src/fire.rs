@@ -8,7 +8,8 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, ProfileId,
-    Reaction, ResourceId, ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, Tree,
+    Reaction, ResourceId, ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRef,
+    Tree,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -165,13 +166,12 @@ impl Engine {
                 }
             };
             if pushed > 0 {
-                self.subs.record_fired(sub_id, pushed, now);
                 out.diagnostics.push(Diagnostic::SubFired {
-                    sub: sub_id,
+                    sub: SubRef { id: sub_id, name: name.clone(), minted_by },
                     profile: profile_id,
                     count: pushed,
-                    minted_by,
                 });
+                self.subs.record_fired(sub_id, pushed, now);
             }
             count = count.saturating_add(pushed);
         }

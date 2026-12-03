@@ -53,7 +53,7 @@ use std::time::Instant;
 use crate::ipc::client::{connect, subscribe};
 use crate::ipc::protocol::WireId;
 use crate::ipc::render::{diag, style};
-use crate::ipc::wire::{WireDiagnostic, WireLine};
+use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
 
 /// Run the `specter wait` stream loop.
 pub(crate) fn run(args: &WaitArgs) -> ExitCode {
@@ -156,10 +156,14 @@ enum Match {
 const fn classify(kind: WaitKind, wire: &WireDiagnostic, target: WireId) -> Match {
     match (kind, wire) {
         (WaitKind::Fire, WireDiagnostic::SubFired { .. }) => Match::Matched,
-        (WaitKind::Detach, WireDiagnostic::SubDetached { sub, .. }) if sub.0 == target.0 => {
+        (WaitKind::Detach, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
+            if sub.0 == target.0 =>
+        {
             Match::Matched
         }
-        (WaitKind::Fire, WireDiagnostic::SubDetached { sub, .. }) if sub.0 == target.0 => {
+        (WaitKind::Fire, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
+            if sub.0 == target.0 =>
+        {
             Match::DetachBeforeFire
         }
         _ => Match::Skip,
@@ -196,22 +200,27 @@ fn emit_matched(client: &ClientArgs, line: &WireLine) -> ExitCode {
 mod tests {
     use super::{Match, classify};
     use crate::ipc::protocol::WireId;
-    use crate::ipc::wire::{WireDetachReason, WireDiagnostic};
+    use crate::ipc::wire::{WireDetachReason, WireDiagnostic, WireSubRef};
     use specter_config::WaitKind;
 
     /// The Sub the daemon resolved the waited watch's name to.
     const TARGET: WireId = WireId(1);
 
+    /// The waited watch, as a line about it names it.
+    fn target() -> WireSubRef {
+        WireSubRef { sub: TARGET, name: "build".into(), minted_by: None }
+    }
+
     fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired { sub: TARGET, profile: WireId(2), count: 1, minted_by: None }
+        WireDiagnostic::SubFired { sub: target(), profile: WireId(2), count: 1 }
     }
 
     fn sub_detached(reason: WireDetachReason) -> WireDiagnostic {
-        WireDiagnostic::SubDetached { sub: TARGET, profile: WireId(2), reason, minted_by: None }
+        WireDiagnostic::SubDetached { sub: target(), profile: WireId(2), reason }
     }
 
     fn sub_rebound() -> WireDiagnostic {
-        WireDiagnostic::SubRebound { sub: TARGET, minted_by: None }
+        WireDiagnostic::SubRebound { sub: target() }
     }
 
     /// `--kind fire` against `SubFired` matches — the happy path.
@@ -254,10 +263,13 @@ mod tests {
     #[test]
     fn classify_skips_a_match_detach_for_both_kinds() {
         let reaped = WireDiagnostic::SubDetached {
-            sub: WireId(7),
+            sub: WireSubRef {
+                sub: WireId(7),
+                name: "build@/srv/a".into(),
+                minted_by: Some(TARGET),
+            },
             profile: WireId(8),
             reason: WireDetachReason::MatchVanished,
-            minted_by: Some(TARGET),
         };
         for kind in [WaitKind::Fire, WaitKind::Detach] {
             assert!(matches!(classify(kind, &reaped, TARGET), Match::Skip));

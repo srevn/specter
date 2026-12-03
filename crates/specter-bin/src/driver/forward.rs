@@ -189,12 +189,12 @@ fn log(wire: &WireDiagnostic) {
 pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
     use Diagnostic as D;
     match d {
-        D::SubAttached { sub, minted_by, .. }
-        | D::SubFired { sub, minted_by, .. }
-        | D::SubDetached { sub, minted_by, .. }
-        | D::SubRebound { sub, minted_by }
-        | D::EffectCompleteOutsideAwaiting { sub, minted_by, .. } => {
-            Some(DiagSub { sub: *sub, minted_by: *minted_by })
+        D::SubAttached { sub, .. }
+        | D::SubFired { sub, .. }
+        | D::SubDetached { sub, .. }
+        | D::SubRebound { sub }
+        | D::EffectCompleteOutsideAwaiting { sub, .. } => {
+            Some(DiagSub { sub: sub.id, minted_by: sub.minted_by })
         }
 
         // A Sub the engine no longer holds names no template.
@@ -262,7 +262,7 @@ mod tests {
     use slotmap::KeyData;
     use specter_core::{
         CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId, StateLabel,
-        SubAttachAnchor, SubId, SubtreeScan, WatchOutcome,
+        SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
@@ -368,40 +368,24 @@ mod tests {
     fn diag_sub_pairs_each_line_with_its_template() {
         let (s, t, p) = (sid(1), sid(2), pid(0xAA));
         let about = |sub, minted_by| Some(DiagSub { sub, minted_by });
-        assert_eq!(
-            diag_sub(&Diagnostic::SubAttached {
-                sub: s,
-                name: CompactString::const_new("t@/srv/a"),
-                minted_by: Some(t),
-            }),
-            about(s, Some(t)),
-        );
-        assert_eq!(
-            diag_sub(&Diagnostic::SubFired { sub: s, profile: p, count: 1, minted_by: Some(t) }),
-            about(s, Some(t)),
-        );
-        assert_eq!(
-            diag_sub(&Diagnostic::SubDetached {
-                sub: s,
+        let held = SubRef { id: s, name: CompactString::const_new("t@/srv/a"), minted_by: Some(t) };
+        for line in [
+            Diagnostic::SubAttached { sub: held.clone(), profile: p },
+            Diagnostic::SubFired { sub: held.clone(), profile: p, count: 1 },
+            Diagnostic::SubDetached {
+                sub: held.clone(),
                 profile: p,
                 reason: DetachReason::TemplateDetached,
-                minted_by: Some(t),
-            }),
-            about(s, Some(t)),
-        );
-        assert_eq!(
-            diag_sub(&Diagnostic::SubRebound { sub: s, minted_by: Some(t) }),
-            about(s, Some(t)),
-        );
-        assert_eq!(
-            diag_sub(&Diagnostic::EffectCompleteOutsideAwaiting {
-                sub: s,
+            },
+            Diagnostic::SubRebound { sub: held.clone() },
+            Diagnostic::EffectCompleteOutsideAwaiting {
+                sub: held,
                 profile: p,
                 correlation: CorrelationId::default(),
-                minted_by: Some(t),
-            }),
-            about(s, Some(t)),
-        );
+            },
+        ] {
+            assert_eq!(diag_sub(&line), about(s, Some(t)), "{line:?}");
+        }
         // A Sub the engine no longer holds names no template.
         for gone in [
             Diagnostic::DetachUnknownSub { sub: s },
