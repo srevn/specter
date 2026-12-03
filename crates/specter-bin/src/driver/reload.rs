@@ -155,7 +155,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         let applied_log = self.apply_log_reload(&new_config);
 
         // Filter the diff against `disabled_runtime` BEFORE the engine sees it: any attach /
-        // re-attach / re-bind / detach for a runtime-disabled Sub is suppressed so the engine stays
+        // re-attach / re-bind / detach for a runtime-disabled Sub is dropped so the engine stays
         // consistent with the operator's "off" preference across the apply.
         let diff = self.compute_watch_diff(&new_config);
         let outcome = if diff.is_empty() {
@@ -327,10 +327,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// The unfiltered diff is the raw `specter_config::diff` output; the filter is the negative side
     /// of the `disabled_runtime ↔ engine` invariant — an attach / re-attach / re-bind / detach for
     /// a runtime-disabled Sub would re-introduce or churn the engine on a Sub the operator has
-    /// suppressed. The four buckets (`added`, `removed`, `modified_identity`, `modified_params`)
-    /// are name-disjoint by construction, so retaining by name on each is exhaustive. Discovery
-    /// templates are ordinary operator-named Subs here, so the runtime-disable override covers them
-    /// uniformly.
+    /// disabled. The four buckets (`added`, `removed`, `modified_identity`, `modified_params`) are
+    /// name-disjoint by construction, so retaining by name on each is exhaustive. Discovery templates
+    /// are ordinary operator-named Subs here, so the runtime-disable override covers them uniformly.
     pub(super) fn compute_watch_diff(&self, new_config: &Config) -> specter_core::SubRegistryDiff {
         let mut diff = specter_config::diff(self.loader.current_config(), new_config);
         let disabled = &self.disabled_runtime;

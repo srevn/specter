@@ -408,8 +408,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// 1. **Clear the override.** [`std::collections::BTreeSet::remove`] returns the membership flag
     ///    atomically with the removal; a `false` return surfaces as [`WireErrorCode::NotDisabled`].
     ///    The override IS cleared before step 2 runs, so even on the [`WireErrorCode::TomlDisabled`]
-    ///    failure path the runtime state is consistent: the operator's "no longer want this
-    ///    suppressed" intent is honoured regardless of whether the TOML can re-attach.
+    ///    failure path the runtime state is consistent: the operator's "no longer want this disabled"
+    ///    intent is honoured regardless of whether the TOML can re-attach.
     /// 2. **Re-attach iff the TOML carries the entry active.**
     ///    [`specter_config::Config::find_active_watch`] returns `None` for both "entry has `enabled =
     ///    false`" AND "entry left the TOML entirely"; both surface the same

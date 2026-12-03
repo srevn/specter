@@ -157,7 +157,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         }
     };
     // Emit the same `disabled_watches` summary as the config-loaded log so an operator booting
-    // Specter with a mostly-disabled config sees *which* entries are suppressed at startup, not just
+    // Specter with a mostly-disabled config sees *which* entries are disabled at startup, not just
     // a watch count that omits them. `discovery` counts the dynamic entries of `watches` — the
     // operator's "how many patterns" view.
     let disabled_watches = initial_config.disabled_names();
