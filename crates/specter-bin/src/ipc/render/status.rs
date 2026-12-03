@@ -11,6 +11,7 @@
 //! subs                12 attached · 1 disabled (toml) · 2 disabled (runtime)
 //! profiles            4 active
 //! discovery           1 template
+//! kernel              205 watches of a share of 16349
 //! config              /etc/specter.toml
 //! socket              /run/user/1000/specter.sock
 //! ```
@@ -63,6 +64,18 @@ pub(crate) fn render(out: &mut String, resp: &StatusResponse, _wide: bool, sty: 
         label_cell(sty, "discovery"),
         counted(resp.discovery_active, "template", "templates"),
     );
+    // The kernel's watches go under `kernel`, as templates under `discovery`: a `watches` label would
+    // count the operator's.
+    let _ = write!(
+        out,
+        "{}{}",
+        label_cell(sty, "kernel"),
+        counted(resp.kernel_watch_held, "watch", "watches"),
+    );
+    if let Some(share) = resp.kernel_watch_share {
+        let _ = write!(out, " of a share of {share}");
+    }
+    out.push('\n');
     // `WirePath: Display` writes its inner UTF-8 / lossy-projected string verbatim — zero-alloc into
     // `out`, no intermediate.
     let _ = writeln!(out, "{}{}", label_cell(sty, "config"), resp.config_path);
@@ -113,6 +126,8 @@ mod tests {
             sub_disabled_runtime: 0,
             profile_active: 0,
             discovery_active: 0,
+            kernel_watch_held: 0,
+            kernel_watch_share: None,
             config_path: WirePath::from(Path::new("/etc/specter.toml")),
             socket_path: WirePath::from(Path::new("/tmp/specter-test.sock")),
         }
@@ -140,6 +155,27 @@ mod tests {
             s.lines().any(|l| l == "discovery           1 template"),
             "one template is counted as one:\n{s}",
         );
+    }
+
+    /// The `kernel` line says how many watches the watcher holds, and of what share where it keeps
+    /// one.
+    #[test]
+    fn render_says_the_kernel_watches_held_of_their_share() {
+        let line = |held, share| {
+            let resp = StatusResponse {
+                kernel_watch_held: held,
+                kernel_watch_share: share,
+                ..fresh_status()
+            };
+            let mut s = String::new();
+            render(&mut s, &resp, false, Styler::Plain);
+            s.lines().find(|l| l.starts_with("kernel")).map(str::to_owned)
+        };
+        assert_eq!(
+            line(205, Some(16_349)).as_deref(),
+            Some("kernel              205 watches of a share of 16349"),
+        );
+        assert_eq!(line(1, None).as_deref(), Some("kernel              1 watch"));
     }
 
     /// Uptime under 24h drops the days segment; ≥1 day shows it. The format is operator-friendly

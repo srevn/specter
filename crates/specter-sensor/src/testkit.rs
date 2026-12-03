@@ -14,7 +14,7 @@
 
 pub mod kernel;
 
-use crate::{FsWatcher, OverflowScope, Prober, WatchFailure, WatcherEvent};
+use crate::{FsWatcher, OverflowScope, Prober, WatchCount, WatchFailure, WatcherEvent};
 use slotmap::SecondaryMap;
 use specter_core::{
     ClassSet, DirMeta, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
@@ -227,6 +227,10 @@ impl FsWatcher for MockFsWatcher {
         !self.owed.is_empty()
     }
 
+    fn count(&self) -> WatchCount {
+        WatchCount { held: self.installed.len(), share: None }
+    }
+
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
         // 1. Drain the readiness substrate to empty. Edge-triggered reactors require this: leaving
         //    residual bytes strands the next event behind a missing not-readable→readable edge.
@@ -285,6 +289,10 @@ impl FsWatcher for PacedMockFsWatcher {
 
     fn owes(&self) -> bool {
         self.0.owes()
+    }
+
+    fn count(&self) -> WatchCount {
+        self.0.count()
     }
 
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {

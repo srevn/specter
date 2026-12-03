@@ -20,7 +20,7 @@
 use crate::bind::{self, Kind, PressureWarning};
 use crate::held::{Held, Notes, Said};
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
+use crate::{FsWatcher, WatchCount, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
 use specter_core::{ClassSet, Departure, EntryStat, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -181,6 +181,10 @@ impl FsWatcher for KqueueWatcher {
     /// A bind touches no descriptor but its own slot's: every event comes from a note.
     fn owes(&self) -> bool {
         false
+    }
+
+    fn count(&self) -> WatchCount {
+        WatchCount { held: self.by_resource.len(), share: Some(self.share) }
     }
 
     /// Reads with `ffi::kevent_drain` (zero `timespec`) until a call returns fewer notes than it

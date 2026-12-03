@@ -2227,6 +2227,10 @@ fn ipc_status_replies_with_projection() {
     let config = Config::from_str("").expect("empty config parses");
     let mut rig = rig_for(config, cfg_path);
     let expected_socket = rig.socket_path.clone();
+    let watched: Arc<Path> = Arc::from(tmp.path());
+    let slot = slotmap::SlotMap::<ResourceId, ()>::with_key().insert(());
+    let placed = rig.driver.reactor.watcher_mut().watch(slot, &watched, ClassSet::STRUCTURE);
+    assert!(matches!(placed, WatchOutcome::Placed(_)), "fixture: the watcher holds one watch");
     let mut client = ipc_connect(&rig);
 
     let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Status);
@@ -2234,6 +2238,11 @@ fn ipc_status_replies_with_projection() {
         ResponsePayload::Status(status) => {
             assert_eq!(status.socket_path, crate::ipc::wire::WirePath::from(&expected_socket));
             assert_eq!(status.sub_total, 0);
+            assert_eq!(
+                (status.kernel_watch_held, status.kernel_watch_share),
+                (1, None),
+                "what the reactor's watcher holds",
+            );
         }
         other => panic!("expected Status, got {other:?}"),
     }

@@ -221,6 +221,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                     &self.disabled_runtime,
                     self.loader.current_config(),
                     &self.config_path,
+                    self.reactor.watcher().count(),
                 );
                 self.respond(token, &ResponsePayload::Status(resp));
                 ControlFlow::Continue(())

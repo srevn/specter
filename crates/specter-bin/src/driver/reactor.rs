@@ -524,6 +524,11 @@ impl<W: FsWatcher> Reactor<W> {
         }
     }
 
+    /// The owned watcher, to read what it holds.
+    pub(super) const fn watcher(&self) -> &W {
+        &self.watcher
+    }
+
     /// The owned watcher, for the driver to apply a step's watch ops on in the thread that steps
     /// their answers ([`super::forward`]). Its drain stays [`Self::poll_and_drain`]'s.
     pub(super) const fn watcher_mut(&mut self) -> &mut W {
@@ -579,6 +584,7 @@ mod tests {
         ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, SubId, WatchFailure, WatchOutcome,
     };
+    use specter_sensor::WatchCount;
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
     use std::os::fd::BorrowedFd;
     use std::path::Path;
@@ -741,6 +747,10 @@ mod tests {
 
         fn owes(&self) -> bool {
             self.inner.owes()
+        }
+
+        fn count(&self) -> WatchCount {
+            self.inner.count()
         }
 
         fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {

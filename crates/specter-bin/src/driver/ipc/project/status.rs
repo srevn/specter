@@ -1,9 +1,13 @@
+//! `specter status` projection — the daemon's uptime and reloads, how many watches, Profiles and
+//! kernel watches it holds, and the paths it is bound to.
+
 use crate::driver::DriverState;
 use crate::ipc::protocol::{StatusResponse, WireLastReload};
 use crate::ipc::wire::{WirePath, WireTime};
 use compact_str::CompactString;
 use specter_config::Config;
 use specter_engine::Engine;
+use specter_sensor::WatchCount;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -18,7 +22,7 @@ use std::path::Path;
 /// shape avoids carrying multiple counts that would skew interpretation at a glance.
 pub(crate) fn status(
     engine: &Engine, ds: &DriverState, disabled_runtime: &BTreeSet<CompactString>, config: &Config,
-    config_path: &Path,
+    config_path: &Path, kernel_watches: WatchCount,
 ) -> StatusResponse {
     StatusResponse {
         uptime_secs: ds.start_instant.elapsed().as_secs(),
@@ -33,6 +37,8 @@ pub(crate) fn status(
         sub_disabled_runtime: disabled_runtime.len(),
         profile_active: engine.profiles().active_count(),
         discovery_active: engine.subs().iter().filter(|(_, s)| s.is_template()).count(),
+        kernel_watch_held: kernel_watches.held,
+        kernel_watch_share: kernel_watches.share,
         config_path: WirePath::from(config_path),
         socket_path: WirePath::from(&ds.socket_path),
     }
@@ -47,10 +53,14 @@ mod tests {
     use compact_str::CompactString;
     use specter_config::Config;
     use specter_engine::Engine;
+    use specter_sensor::WatchCount;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::thread::sleep;
     use std::time::Duration;
+
+    /// What a watcher that holds no watch and keeps no share says.
+    const NONE_HELD: WatchCount = WatchCount { held: 0, share: None };
 
     #[test]
     fn status_empty_engine_zero_counters() {
@@ -59,7 +69,14 @@ mod tests {
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
 
         assert_eq!(r.reload_count, 0);
         assert!(r.last_reload.is_none(), "fresh state has never reloaded ⇒ paired field absent");
@@ -70,6 +87,21 @@ mod tests {
         assert_eq!(r.discovery_active, 0);
         assert_eq!(r.config_path, WirePath::from(Path::new("/etc/specter.toml")));
         assert_eq!(r.socket_path, WirePath::from(Path::new("/tmp/specter-test.sock")));
+    }
+
+    /// The kernel watches the watcher holds are said as it counts them, of the share it keeps to.
+    #[test]
+    fn status_says_what_the_watcher_holds_of_its_share() {
+        let held = WatchCount { held: 205, share: Some(16_349) };
+        let r = status(
+            &Engine::new(),
+            &fresh_state(),
+            &BTreeSet::new(),
+            &Config::from_str("").expect("empty config parses"),
+            &PathBuf::from("/etc/specter.toml"),
+            held,
+        );
+        assert_eq!((r.kernel_watch_held, r.kernel_watch_share), (205, Some(16_349)));
     }
 
     #[test]
@@ -84,7 +116,14 @@ mod tests {
         // `start_instant.elapsed().as_secs()`?", not "is the clock moving?". A boolean witness keeps
         // the test deterministic.
         sleep(Duration::from_millis(5));
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
         // u64 is unsigned; the constraint reduces to "this read didn't panic and we got a number".
         // A regression that swapped `start_instant.elapsed()` for, say, `start_wall.elapsed()` would
         // fail at compile time (different methods).
@@ -99,7 +138,14 @@ mod tests {
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
 
         assert_eq!(r.reload_count, 1);
         // `WireReloadTrigger::from(ReloadTrigger::Sighup) == Sighup` — the projection is the
@@ -117,7 +163,14 @@ mod tests {
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
         let lr = r.last_reload.expect("record_reload populated the pair");
         assert_eq!(lr.via, crate::ipc::wire::WireReloadTrigger::Ipc);
     }
@@ -131,7 +184,14 @@ mod tests {
         disabled.insert(CompactString::const_new("bar"));
         let config = Config::from_str("").expect("empty config parses");
 
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
         assert_eq!(r.sub_disabled_runtime, 2);
     }
 
@@ -142,7 +202,14 @@ mod tests {
         let disabled = BTreeSet::<CompactString>::new();
         let config = config_from_watches(&[("off_one", "/tmp", false), ("on_one", "/tmp", true)]);
 
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
         assert_eq!(r.sub_disabled_toml, 1, "one TOML-disabled watch");
     }
 
@@ -164,6 +231,7 @@ mod tests {
             &BTreeSet::new(),
             &config,
             &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
         );
         assert_eq!(r.discovery_active, 2, "one per template");
         assert_eq!(r.sub_total, 3, "templates count in the registry total too");
@@ -176,7 +244,14 @@ mod tests {
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
-        let r = status(&engine, &ds, &disabled, &config, &PathBuf::from("/etc/specter.toml"));
+        let r = status(
+            &engine,
+            &ds,
+            &disabled,
+            &config,
+            &PathBuf::from("/etc/specter.toml"),
+            NONE_HELD,
+        );
         assert_eq!(r.socket_path, WirePath::from(Path::new("/run/user/1000/custom.sock")));
     }
 }

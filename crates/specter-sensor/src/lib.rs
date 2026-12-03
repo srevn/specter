@@ -210,6 +210,9 @@ pub trait FsWatcher: Send + AsFd {
     /// [`watch`](Self::watch) found of another slot — or records a call read off its queue.
     fn owes(&self) -> bool;
 
+    /// How many kernel watches it holds, and of what share ([`WatchCount`]).
+    fn count(&self) -> WatchCount;
+
     /// Read every record queued on the kqueue or inotify fd, until the kernel has none left
     /// (`EAGAIN`, or a `kevent(2)` that fills less than its buffer), and push the [`WatcherEvent`]s
     /// they make into `out`, with those of the records a call read since the last drain. Returns
@@ -409,6 +412,17 @@ pub struct Descriptors {
     pub found: usize,
     pub left: usize,
     pub share: usize,
+}
+
+/// How many kernel watches a watcher holds, and of what share.
+///
+/// `share` is the most it keeps to where a watch spends a limit the process holds: a kqueue watch
+/// holds a descriptor, past which a slot is refused. An inotify watch spends the kernel's own limit,
+/// of which the watcher keeps no share.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct WatchCount {
+    pub held: usize,
+    pub share: Option<usize>,
 }
 
 impl Descriptors {

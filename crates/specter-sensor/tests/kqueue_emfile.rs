@@ -10,7 +10,7 @@
 use nix::sys::resource::{Resource, setrlimit};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure};
+use specter_sensor::{FsWatcher, KqueueWatcher, WatchCount, WatchFailure};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -64,7 +64,7 @@ fn watch_eventually_returns_emfile_under_low_rlimit() {
 
 /// A watcher keeps to its share: past it a slot that holds no descriptor is refused before anything
 /// is opened, while a slot that holds one is kept, or bound again to another object at its name,
-/// and a slot let go leaves room.
+/// and a slot let go leaves room. It counts what it holds of the share at each turn.
 #[test]
 fn a_watcher_keeps_to_its_share() {
     let tmp = TempDir::new().unwrap();
@@ -82,16 +82,23 @@ fn a_watcher_keeps_to_its_share() {
         assert!(matches!(placed, WatchOutcome::Placed(_)), "{name}: {placed:?}");
     }
 
+    let held = |held| WatchCount { held, share: Some(3) };
+    assert_eq!(w.count(), held(3));
+
     let refused = w.watch(rd, &path("locked"), ClassSet::CONTENT);
     let past_its_share = WatchOutcome::Failed(WatchFailure::Pressure { errno: libc::EMFILE });
     assert_eq!(refused, past_its_share, "a new slot at the share is refused unopened");
+    assert_eq!(w.count(), held(3), "a refused slot holds nothing");
     let kept = w.watch(ra, &path("a"), ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(kept, WatchOutcome::Kept(_)), "a moved mask at the share: {kept:?}");
     fs::rename(path("replacement"), path("b")).unwrap();
     let rebound = w.watch(rb, &path("b"), ClassSet::CONTENT);
     assert!(matches!(rebound, WatchOutcome::Placed(_)), "a rebind at the share: {rebound:?}");
 
+    assert_eq!(w.count(), held(3), "a rebind holds one descriptor once it stands");
+
     w.unwatch(rc);
+    assert_eq!(w.count(), held(2));
     let placed = w.watch(rd, &path("e"), ClassSet::CONTENT);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "room after an unwatch: {placed:?}");
 }

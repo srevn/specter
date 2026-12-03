@@ -45,6 +45,11 @@ pub(super) struct Watches {
 }
 
 impl Watches {
+    /// How many slots hold a watch: one a watch descriptor.
+    pub(super) fn len(&self) -> usize {
+        self.by_resource.len()
+    }
+
     /// The watch `r` holds.
     pub(super) fn get(&self, r: ResourceId) -> Option<&InotifyEntry> {
         self.by_resource.get(r)

@@ -30,7 +30,7 @@ use crate::bind::{self, Kind, PressureWarning};
 use crate::held::{Held, Said};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, WatchFailure, WatchFailureExt, WatcherEvent};
+use crate::{FsWatcher, WatchCount, WatchFailure, WatchFailureExt, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, OverflowScope, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -255,6 +255,10 @@ impl FsWatcher for InotifyWatcher {
     /// for them.
     fn owes(&self) -> bool {
         self.watches.owes() || self.read > 0
+    }
+
+    fn count(&self) -> WatchCount {
+        WatchCount { held: self.watches.len(), share: None }
     }
 
     /// Reads the queue to empty (`InotifyWatcher::read_queue`), then makes one event a slot of every

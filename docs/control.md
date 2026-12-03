@@ -74,6 +74,7 @@ reloads             3 (last 2026-05-26T11:42:08Z via ipc)
 subs                12 attached · 2 disabled (toml) · 1 disabled (runtime)
 profiles            3 active
 discovery           1 template
+kernel              205 watches of a share of 16349
 config              /etc/specter.toml
 socket              /run/user/1000/specter.sock
 ```
@@ -81,7 +82,12 @@ socket              /run/user/1000/specter.sock
 `subs … attached` counts every Sub the daemon holds: each static watch,
 each dynamic watch, and each of its matches. `profiles … active` counts the
 Profiles at work — a burst in flight, or a pending path awaited.
-`discovery` counts the dynamic watches attached.
+`discovery` counts the dynamic watches attached. `kernel` counts the
+kernel watches the daemon holds. On macOS each holds a file descriptor, and
+the share is what the open-file limit leaves them: past it a watch is
+refused, and `show`'s `unwatched` says which watch went without. On Linux
+the line says the count alone: the kernel's `max_user_watches` is the limit
+there.
 
 `-o json` emits the lossless wire shape. `--wide` is accepted and changes
 nothing: `status` has no wider view.

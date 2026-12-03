@@ -8,7 +8,7 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchFailure, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, InotifyWatcher, WatchCount, WatcherEvent};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -144,8 +144,8 @@ fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
     assert!(!w.owes(), "the drain handed it over");
 }
 
-/// A second link to a watched inode is refused, and the inode's watch keeps the mask of the slot
-/// that holds it: the asker's add replaced it, and it is given back.
+/// A second link to a watched inode is refused, holding no watch, and the inode's watch keeps the
+/// mask of the slot that holds it: the asker's add replaced it, and it is given back.
 #[test]
 fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
     let tmp = TempDir::new().unwrap();
@@ -159,6 +159,7 @@ fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
     assert!(matches!(w.watch(ra, &a, both), WatchOutcome::Placed(_)));
     let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST });
     assert_eq!(w.watch(rb, &b, ClassSet::CONTENT), refused);
+    assert_eq!(w.count(), WatchCount { held: 1, share: None }, "one watch, and no share kept");
 
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
     let out = drain_for(&mut w, Duration::from_millis(300));

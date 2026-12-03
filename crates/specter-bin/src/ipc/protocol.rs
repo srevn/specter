@@ -384,6 +384,10 @@ pub(crate) struct StatusResponse {
     pub(crate) profile_active: usize,
     /// Count of templates — the operator's "how many dynamic watches are live" view.
     pub(crate) discovery_active: usize,
+    /// The kernel watches the watcher holds ([`specter_sensor::FsWatcher::count`]).
+    pub(crate) kernel_watch_held: usize,
+    /// The most kernel watches the watcher keeps to; `None` where it keeps no share.
+    pub(crate) kernel_watch_share: Option<usize>,
     /// Currently-loaded config's source path. Every code path through `App::run` resolves one; a
     /// future stdin-TOML / ephemeral-config mode would widen this to `Option<WirePath>` honestly.
     pub(crate) config_path: WirePath,
@@ -1439,6 +1443,8 @@ mod tests {
             sub_disabled_runtime: 0,
             profile_active: 0,
             discovery_active: 0,
+            kernel_watch_held: 0,
+            kernel_watch_share: None,
             config_path: WirePath::from(Path::new("/etc/specter.toml")),
             socket_path: WirePath::from(Path::new("/tmp/specter.sock")),
         }
