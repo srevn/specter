@@ -9,18 +9,20 @@ use specter_config::Config;
 use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectOutcome, EntryKind, Failures, FsEvent, Input, MintEntry,
-    OverflowScope, ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger,
-    ResourceKind, SpliceFailureCause, SubId, SubRef, Termination, TimerId, UnwatchableKind,
-    WatchFailure,
+    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, FsEvent, Input,
+    MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant,
+    ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef, Termination, TimerId,
+    UnwatchableKind, WatchFailure,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
+use specter_engine::testkit::{
+    Verify, attach_discovery, conclude_with, pre_place_dir, seed_to_idle,
+};
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A fresh daemon's driver state; nothing binds its socket path. Only the crate's own tests build
 /// one: its type is crate-private, so the fixture cannot join the public ones below.
@@ -103,6 +105,31 @@ pub fn woken_over_its_baseline() -> (Engine, Config) {
     let _ = engine.step(woken, seeded);
     let _ = conclude_with(&mut engine, profile, || proven(Arc::clone(&tree)), seeded);
     (engine, config)
+}
+
+/// The watch `w` on `/w`, which a file made under it woke and ran: its one command ended as
+/// `outcome`, at the instant returned, a while after the run began.
+#[must_use]
+pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant) {
+    let config = config_from_watches(&[("w", "/w", true)]);
+    let mut engine = Engine::new();
+    let now = Instant::now();
+    let anchor = pre_place_dir(&mut engine, &["w"]);
+    for spec in config.active_watches() {
+        let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
+    }
+    let sub = engine.subs().find_by_name("w").expect("the watch attaches");
+    let profile = engine.subs().get(sub).expect("a live Sub").profile();
+    let seeded = seed_to_idle(&mut engine, profile, &dir_snap(&[]), now);
+    let made = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+    let _ = engine.step(made, seeded);
+    let grown = dir_snap(&[("a", EntryKind::File, 1)]);
+    let Verify { out, at } =
+        conclude_with(&mut engine, profile, || proven(Arc::clone(&grown)), seeded);
+    let effect = out.effects().first().expect("the file runs the watch");
+    let ended = at + Duration::from_secs(1);
+    let _ = engine.step(Input::EffectComplete(EffectCompletion::of(effect, outcome)), ended);
+    (engine, config, ended)
 }
 
 /// Mint a Sub per match the way the daemon does.

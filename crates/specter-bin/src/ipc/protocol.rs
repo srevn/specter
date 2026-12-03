@@ -32,8 +32,8 @@ use specter_core::{ProfileId, ResourceId, SubId};
 
 use super::framing::InfallibleSerialize;
 use super::wire::{
-    WireAbsorbWindow, WireEffectScope, WireMintedAbsorbing, WirePath, WireReactionKind,
-    WireReloadTrigger, WireStateLabel, WireTime,
+    WireAbsorbWindow, WireEffectScope, WireLastRun, WireMintedAbsorbing, WirePath,
+    WireReactionKind, WireReloadTrigger, WireStateLabel, WireTime,
 };
 
 /// Operator-facing wire request — the shape the daemon parses from the socket and the client
@@ -446,6 +446,9 @@ pub(crate) struct ListRow {
     /// Wall-clock projection of the Sub's last Effect emission. `None` for never-fired Subs, `mint`
     /// rows, and non-attached rows.
     pub(crate) last_fired_at: Option<WireTime>,
+    /// How the Sub's last run ended, and when. `None` before a first run has ended, for `mint` rows,
+    /// and for non-attached rows.
+    pub(crate) last_run: Option<WireLastRun>,
     /// Cumulative Effect emissions. `None` for `mint` rows and non-attached rows.
     pub(crate) fire_count: Option<u64>,
     /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the Profile's,
@@ -566,6 +569,8 @@ pub(crate) enum WireReaction {
         program: Vec<String>,
         /// Wall-clock projection of the last Effect emission. `None` until the first fire.
         last_fired_at: Option<WireTime>,
+        /// How the last run ended, and when. `None` until a first run has ended.
+        last_run: Option<WireLastRun>,
         /// Cumulative fires — per-leaf for `PerStableFile`, per-burst for `SubtreeRoot`.
         fire_count: u64,
         /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the
@@ -613,13 +618,15 @@ mod tests {
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireMintedAbsorbing, WirePath,
-        WireReactionKind, WireReloadTrigger, WireStateLabel, WireTime,
+        WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireFailures, WireLastRun,
+        WireMintedAbsorbing, WirePath, WireReactionKind, WireReloadTrigger, WireStateLabel,
+        WireTermination, WireTime,
     };
     use compact_str::CompactString;
     use serde::Deserialize;
     use slotmap::KeyData;
     use specter_core::{ProfileId, ResourceId, SubId};
+    use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -954,6 +961,7 @@ mod tests {
             scope: WireEffectScope::SubtreeRoot,
             program: vec!["[0] exec /bin/true".to_string()],
             last_fired_at: None,
+            last_run: None,
             fire_count: 3,
             dedup_suppressed_count: 1,
             absorb: None,
@@ -1027,6 +1035,48 @@ mod tests {
         assert!(matches!(back.reaction, WireReaction::Mint { minted_live: 2, .. }));
     }
 
+    /// How a watch's last run ended crosses `show`'s strict parse as one nested object: its failures
+    /// flat beside its count where any failed, and absent where none did.
+    #[test]
+    fn a_last_run_crosses_shows_strict_parse_with_and_without_failures() {
+        let at = WireTime::from(UNIX_EPOCH);
+        let commands = NonZeroU32::new(4).expect("four");
+        let failed = WireFailures {
+            failed: NonZeroU32::new(2).expect("two"),
+            last: WireTermination::Exit { code: 1 },
+        };
+        for (failures, json) in [
+            (
+                Some(failed),
+                serde_json::json!({
+                    "at": "1970-01-01T00:00:00Z", "commands": 4,
+                    "failed": 2, "last": {"kind": "exit", "code": 1},
+                }),
+            ),
+            (None, serde_json::json!({"at": "1970-01-01T00:00:00Z", "commands": 4})),
+        ] {
+            let last_run = WireLastRun { at: at.clone(), commands, failures };
+            let details = sample_details(WireReaction::Spawn {
+                scope: WireEffectScope::SubtreeRoot,
+                program: vec![],
+                last_fired_at: None,
+                last_run: Some(last_run.clone()),
+                fire_count: 1,
+                dedup_suppressed_count: 0,
+                absorb: None,
+                absorb_count: 0,
+            });
+            let bytes = serde_json::to_vec(&details).expect("serialize");
+            let value: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+            assert_eq!(value.get("last_run"), Some(&json), "{value}");
+            let back: SubDetails = parse_strict(&bytes).expect("the strict parse takes it");
+            let WireReaction::Spawn { last_run: parsed, .. } = back.reaction else {
+                panic!("a spawn row parses back as one")
+            };
+            assert_eq!(parsed, Some(last_run));
+        }
+    }
+
     /// What scripts read of a `show` and a `list` answer, the oracle's daemon rows among them
     /// (`tests/oracle/daemon.rs Shown`), parsed as they parse it: by key, at the top of the answer
     /// and of each row, past every key they do not read.
@@ -1064,6 +1114,7 @@ mod tests {
                 scope: WireEffectScope::SubtreeRoot,
                 program: vec!["[0] exec /bin/true".to_string()],
                 last_fired_at: None,
+                last_run: None,
                 fire_count: 3,
                 dedup_suppressed_count: 1,
                 absorb: None,
@@ -1091,6 +1142,7 @@ mod tests {
                 state: Some(WireStateLabel::Idle),
                 anchor: anchor(),
                 last_fired_at: None,
+                last_run: None,
                 fire_count: Some(3),
                 dedup_suppressed_count: Some(1),
                 settle_ms: Some(150),
@@ -1128,6 +1180,7 @@ mod tests {
             scope: WireEffectScope::SubtreeRoot,
             program: vec![],
             last_fired_at: None,
+            last_run: None,
             fire_count: 0,
             dedup_suppressed_count: 0,
             absorb: None,

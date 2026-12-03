@@ -36,8 +36,10 @@ pub(super) use status::status;
 
 use std::time::{Duration, Instant};
 
+use specter_core::RunEnd;
+
 use crate::driver::DriverState;
-use crate::ipc::wire::WireTime;
+use crate::ipc::wire::{WireFailures, WireLastRun, WireTime};
 
 /// Project a settle window onto its wire millisecond count. Shared by the `list` row, the `show`
 /// detail block's own `settle_ms`, and the mint payload's `minted_settle_ms`, so the fits-in-u64
@@ -61,4 +63,14 @@ pub(super) fn settle_ms(settle: Duration) -> u64 {
 /// seconds past the epoch); no guard.
 pub(super) fn project_wall(ds: &DriverState, t: Instant) -> WireTime {
     WireTime::from(ds.start_wall + t.saturating_duration_since(ds.start_instant))
+}
+
+/// Project how a Sub's last run ended, at `at` ([`specter_core::FireHistory::last_run`]), onto the
+/// wire: the `list` row's and the `show` detail block's `last_run`.
+pub(super) fn project_last_run(ds: &DriverState, (at, end): (Instant, RunEnd)) -> WireLastRun {
+    WireLastRun {
+        at: project_wall(ds, at),
+        commands: end.commands,
+        failures: end.failures.map(WireFailures::from),
+    }
 }

@@ -2230,6 +2230,18 @@ pub(crate) struct WireAbsorbWindow {
     pub(crate) mode: WireAbsorbMode,
 }
 
+/// How a watch's last run ended, at the instant its last command completed: how many commands it
+/// handed out, and beside them the failures among them, where any failed. A spawn row's `last_run`
+/// on `show` and `list` ([`crate::ipc::protocol::WireReaction::Spawn`],
+/// [`crate::ipc::protocol::ListRow`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireLastRun {
+    pub(crate) at: WireTime,
+    pub(crate) commands: NonZeroU32,
+    #[serde(flatten)]
+    pub(crate) failures: Option<WireFailures>,
+}
+
 /// The live `absorb` windows across a template's matches: how many, and the one that lapses last —
 /// its expiry says when absorbing ends, and its mode is that window's own. A mint row's
 /// `minted_absorbing` ([`crate::ipc::protocol::WireReaction::Mint`]), beside the `minted_live` that

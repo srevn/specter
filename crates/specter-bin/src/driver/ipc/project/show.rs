@@ -22,7 +22,7 @@ use crate::ipc::wire::{
     WireStateLabel,
 };
 
-use super::{program, project_wall, settle_ms};
+use super::{program, project_last_run, project_wall, settle_ms};
 
 /// Resolve `name` and emit the matching [`ShowResponse`] arm.
 ///
@@ -85,6 +85,7 @@ fn project_details(
             scope: WireEffectScope::from(spawn.scope()),
             program: program::render(spawn.program()),
             last_fired_at: history.last_fired_at.map(|t| project_wall(ds, t)),
+            last_run: history.last_run.map(|run| project_last_run(ds, run)),
             fire_count: history.fire_count,
             dedup_suppressed_count: profile.map_or(0, Profile::suppressed_count),
             absorb: profile.and_then(|p| p.absorb_window_if_live(now)).map(|w| wire_window(ds, w)),
@@ -137,15 +138,19 @@ fn wire_window(ds: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
 mod tests {
     use super::{project_wall, show};
     use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction};
-    use crate::ipc::wire::{WireAbsorbMode, WireAbsorbWindow};
+    use crate::ipc::wire::{
+        WireAbsorbMode, WireAbsorbWindow, WireFailures, WireLastRun, WireTermination,
+    };
     use crate::testkit::{
-        EngineGuard, config_from_watches, engine_with, fresh_state, mint, woken_over_its_baseline,
+        EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
+        woken_over_its_baseline,
     };
     use compact_str::CompactString;
     use specter_config::Config;
-    use specter_core::Input;
+    use specter_core::{EffectOutcome, Input, Termination};
     use specter_engine::Engine;
     use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
 
     /// An engine-attached name returns `Active` with a populated `SubDetails`. Anchor is `Some(path)`
@@ -199,6 +204,26 @@ mod tests {
             panic!("a static watch projects Spawn")
         };
         assert_eq!((fire_count, dedup_suppressed_count), (0, 1));
+    }
+
+    /// A watch whose run ended shows when, and how: its commands, how many failed, and how the last
+    /// of those ended.
+    #[test]
+    fn show_says_how_the_last_run_ended() {
+        let (engine, config, at) = ran(EffectOutcome::Failed(Termination::Exit(3)));
+        let guard = EngineGuard::wrap(engine);
+        let ds = fresh_state();
+        let r = show(guard.engine(), &ds, &BTreeSet::new(), &config, "w", Instant::now());
+        let ShowResponse::Active(SubDetails {
+            reaction: WireReaction::Spawn { last_run, .. }, ..
+        }) = r
+        else {
+            panic!("expected a spawn row, got {r:?}")
+        };
+        let last = WireTermination::Exit { code: 3 };
+        let failures = Some(WireFailures { failed: NonZeroU32::MIN, last });
+        let at = project_wall(&ds, at);
+        assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
     }
 
     /// A name in the runtime-disabled set returns `Disabled { Runtime }`. The Sub is not in the

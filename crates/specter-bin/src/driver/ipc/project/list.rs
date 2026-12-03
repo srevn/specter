@@ -17,7 +17,7 @@ use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireId};
 use crate::ipc::wire::{WirePath, WireReactionKind, WireStateLabel};
 
-use super::{project_wall, settle_ms};
+use super::{project_last_run, project_wall, settle_ms};
 
 /// Project the three populations into a [`ListResponse`].
 ///
@@ -71,11 +71,13 @@ fn project_attached(sid: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) ->
     // `None`, attributed by the `reaction` discriminator.
     let history = sub.fire_history();
     let last_fired_at = history.and_then(|h| h.last_fired_at).map(|t| project_wall(ds, t));
+    let last_run = history.and_then(|h| h.last_run).map(|run| project_last_run(ds, run));
     ListRow {
         name: sub.name.to_string(),
         state,
         anchor,
         last_fired_at,
+        last_run,
         fire_count: history.map(|h| h.fire_count),
         dedup_suppressed_count: history.and(profile).map(Profile::suppressed_count),
         settle_ms: Some(settle_ms(sub.settle())),
@@ -95,6 +97,7 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
         state: None,
         anchor: None,
         last_fired_at: None,
+        last_run: None,
         fire_count: None,
         dedup_suppressed_count: None,
         settle_ms: None,
@@ -108,16 +111,19 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
 
 #[cfg(test)]
 mod tests {
-    use super::list;
+    use super::{list, project_wall};
     use crate::ipc::protocol::{DisabledSource, WireId};
-    use crate::ipc::wire::WireReactionKind;
+    use crate::ipc::wire::{WireLastRun, WireReactionKind};
     use crate::testkit::{
-        EngineGuard, config_from_watches, engine_with, fresh_state, mint, woken_over_its_baseline,
+        EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
+        woken_over_its_baseline,
     };
     use compact_str::CompactString;
     use specter_config::Config;
+    use specter_core::EffectOutcome;
     use specter_engine::Engine;
     use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
 
     /// All three sources contribute rows; output is name-keyed and alphabetic.
     #[test]
@@ -208,6 +214,18 @@ mod tests {
         let resp = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
         let row = &resp.rows[0];
         assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
+    }
+
+    /// A watch whose run ended carries on its row when, and how: here all its commands exited Ok.
+    #[test]
+    fn list_row_says_how_the_last_run_ended() {
+        let (engine, config, at) = ran(EffectOutcome::Ok);
+        let guard = EngineGuard::wrap(engine);
+        let ds = fresh_state();
+        let resp = list(guard.engine(), &ds, &BTreeSet::new(), &config);
+        let at = project_wall(&ds, at);
+        let ended = WireLastRun { at, commands: NonZeroU32::MIN, failures: None };
+        assert_eq!(resp.rows[0].last_run, Some(ended));
     }
 
     /// Attached row carries every engine-derived field: state, sub id, profile id, fire counters

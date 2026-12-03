@@ -12,12 +12,15 @@
 //! [`style::OFF`] and the `Unknown` arm is [`style::ERR`]. Under `Styler::Plain` the output is
 //! byte-identical to the pre-color view.
 
-use std::fmt::{Display, Write as _};
+use std::fmt::{self, Display, Write as _};
 
 use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{counted, label_cell};
-use crate::ipc::wire::{WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireReactionKind};
+use crate::ipc::wire::{
+    WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireFailures, WireLastRun, WireReactionKind,
+    WireTermination,
+};
 
 /// Render the response as one operator-readable block into the caller's buffer. `sty` gates ANSI
 /// styling on the resolved stdout stream.
@@ -55,6 +58,7 @@ const LABEL_WIDTH: usize = 16;
 /// settle          500ms
 /// fires           7 (suppressed: 2, absorbed: 1)
 /// last fired      2026-05-23T11:43:00Z
+/// last run        2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
 /// absorbing       until 2026-05-23T11:50:00Z (persist)
 /// sub_id          1234
 /// profile_id      4321
@@ -124,6 +128,7 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
             scope,
             program,
             last_fired_at,
+            last_run,
             fire_count,
             dedup_suppressed_count,
             absorb,
@@ -149,6 +154,22 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
                     let _ = writeln!(out, "{}{}", label_cell(sty, "last fired", LABEL_WIDTH), t);
                 }
                 None => missing_line(out, sty, "last fired"),
+            }
+            match last_run {
+                Some(WireLastRun { at, commands, failures }) => {
+                    let commands = counted(commands.get() as usize, "command", "commands");
+                    let label = label_cell(sty, "last run", LABEL_WIDTH);
+                    let _ = match failures {
+                        Some(WireFailures { failed, last }) => writeln!(
+                            out,
+                            "{label}{at}  {}: {failed} of {commands} ({})",
+                            sty.paint(style::ERR, "failed"),
+                            ending(*last),
+                        ),
+                        None => writeln!(out, "{label}{at}  ok: {commands}"),
+                    };
+                }
+                None => missing_line(out, sty, "last run"),
             }
             if let Some(window) = absorb {
                 absorbing_line(out, sty, "", window);
@@ -220,8 +241,8 @@ fn absorbing_line(out: &mut String, sty: Styler, lead: impl Display, window: &Wi
 }
 
 /// Write a `label   -` line for a value the projection surfaced as `None` — the `-` painted
-/// [`style::MISSING`]. Shared by the three optional `Active` fields (`state` / `anchor` / `last
-/// fired`).
+/// [`style::MISSING`]. Shared by the optional `Active` fields (`state` / `anchor` / `last fired` /
+/// `last run`).
 fn missing_line(out: &mut String, sty: Styler, label: &str) {
     let _ =
         writeln!(out, "{}{}", label_cell(sty, label, LABEL_WIDTH), sty.paint(style::MISSING, "-"));
@@ -235,6 +256,17 @@ const fn effect_scope_str(s: WireEffectScope) -> &'static str {
         WireEffectScope::SubtreeRoot => "subtree-root",
         WireEffectScope::PerStableFile => "per-stable-file",
     }
+}
+
+/// How a command ended, as the `last run` line says it: `exit 1`, `signal 15`, `stopped` or
+/// `internal`. A `tail` field carries the wire's own token (`exit(1)`).
+fn ending(ended: WireTermination) -> impl Display {
+    fmt::from_fn(move |f| match ended {
+        WireTermination::Internal => f.write_str("internal"),
+        WireTermination::Exit { code } => write!(f, "exit {code}"),
+        WireTermination::Signal { signal } => write!(f, "signal {signal}"),
+        WireTermination::Stopped => f.write_str("stopped"),
+    })
 }
 
 /// View-local mode label for the `absorbing until …` line. Hyphenated to match this view's label
@@ -254,9 +286,10 @@ mod tests {
     use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireId, WireReaction};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireMintedAbsorbing, WirePath,
-        WireStateLabel, WireTime,
+        WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireFailures, WireLastRun,
+        WireMintedAbsorbing, WirePath, WireStateLabel, WireTermination, WireTime,
     };
+    use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
     fn details(name: &str, anchor: Option<WirePath>, program: Vec<String>) -> SubDetails {
@@ -283,6 +316,7 @@ mod tests {
                 scope: WireEffectScope::SubtreeRoot,
                 program,
                 last_fired_at: None,
+                last_run: None,
                 fire_count: 0,
                 dedup_suppressed_count: 0,
                 absorb,
@@ -408,6 +442,45 @@ mod tests {
             absorbing(1, 1).is_some_and(|l| l.contains("1 of 1 match, until")),
             "one match is counted as one",
         );
+    }
+
+    /// The `last run` line says when the watch's last run ended and how: how many of its commands
+    /// failed, the last one's ending in prose, or `ok`; and `-` before a first run has ended.
+    #[test]
+    fn show_human_says_how_the_last_run_ended() {
+        let line = |last_run| {
+            let mut d = details("foo", None, vec![]);
+            let WireReaction::Spawn { last_run: shown, .. } = &mut d.reaction else {
+                unreachable!("details builds a spawn row")
+            };
+            *shown = last_run;
+            let mut out = String::new();
+            render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+            out.lines().find(|l| l.starts_with("last run")).map(str::to_owned)
+        };
+        let ended = |commands, failures| {
+            let at = WireTime::from(UNIX_EPOCH);
+            Some(WireLastRun { at, commands: NonZeroU32::new(commands).expect("a run"), failures })
+        };
+        let two = NonZeroU32::new(2).expect("two");
+        for (last, prose) in [
+            (WireTermination::Internal, "internal"),
+            (WireTermination::Exit { code: 1 }, "exit 1"),
+            (WireTermination::Signal { signal: 15 }, "signal 15"),
+            (WireTermination::Stopped, "stopped"),
+        ] {
+            assert_eq!(
+                line(ended(4, Some(WireFailures { failed: two, last }))),
+                Some(format!(
+                    "last run        1970-01-01T00:00:00Z  failed: 2 of 4 commands ({prose})"
+                )),
+            );
+        }
+        assert_eq!(
+            line(ended(1, None)).as_deref(),
+            Some("last run        1970-01-01T00:00:00Z  ok: 1 command"),
+        );
+        assert_eq!(line(None).as_deref(), Some("last run        -"));
     }
 
     /// Anchor-vanish (`None`) renders as `-` rather than an empty-string sentinel — list and show

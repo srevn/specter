@@ -91,9 +91,14 @@ nothing: `status` has no wider view.
 Every attached watch, each match of a dynamic watch as its own
 `<name>@<path>` row, and every runtime-disabled and TOML-disabled watch —
 one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
-`FIRES`, `REACTION`, `DISABLED` columns; `--wide` adds `PROFILE_ID`,
-`SUB_ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the lossless
-`ListRow` shape, where a match's row names its template in `minted_by`.
+`FIRES`, `LAST_RUN`, `REACTION`, `DISABLED` columns; `--wide` adds
+`PROFILE_ID`, `SUB_ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the
+lossless `ListRow` shape, where a match's row names its template in
+`minted_by`.
+
+`LAST_RUN` is how the watch's last run ended: `ok` where every command it
+ran exited 0, `failed` where any failed (`show` says how), and `-` before a
+run has ended.
 
 `DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
 settled as its last successful run left it, so nothing ran. Watches that
@@ -116,8 +121,9 @@ A row's `DISABLED` column distinguishes the two disable sources:
 One watch in detail. Three outcomes:
 
 - `active` — the full `SubDetails` block: state, anchor, last-fired,
-  fire / suppress / absorb counters, any live `absorb` window, scope,
-  action program rendering. For a dynamic watch the block says what each
+  fire / suppress / absorb counters, how the last run ended (`last run
+  <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4 commands`), any live
+  `absorb` window, scope, action program rendering. For a dynamic watch the block says what each
   match runs (`minted settle`, `minted scope`, `minted program`), how many
   matches it holds (`minted live`), and while any of them is absorbing, how
   many and until when (`absorbing  2 of 3 matches, until <T> (persist)`).

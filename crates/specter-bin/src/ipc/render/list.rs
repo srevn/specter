@@ -1,6 +1,6 @@
 //! `specter list -o human` renderer — column-padded table.
 //!
-//! Default columns: `NAME STATE ANCHOR LAST_FIRED FIRES REACTION DISABLED`. `--wide` adds:
+//! Default columns: `NAME STATE ANCHOR LAST_FIRED FIRES LAST_RUN REACTION DISABLED`. `--wide` adds:
 //! `PROFILE_ID SUB_ID DEDUP_SUPPRESSED SETTLE`.
 //!
 //! `&[Column]` of `fn` pointers is the dispatch — no trait, no generics, no `Box`. Adding a column
@@ -101,6 +101,7 @@ const DEFAULT_COLUMNS: &[Column] = &[
     Column { header: "ANCHOR", render: col_anchor },
     Column { header: "LAST_FIRED", render: col_last_fired },
     Column { header: "FIRES", render: col_fires },
+    Column { header: "LAST_RUN", render: col_last_run },
     Column { header: "REACTION", render: col_reaction },
     Column { header: "DISABLED", render: col_disabled },
 ];
@@ -111,6 +112,7 @@ const ALL_COLUMNS: &[Column] = &[
     Column { header: "ANCHOR", render: col_anchor },
     Column { header: "LAST_FIRED", render: col_last_fired },
     Column { header: "FIRES", render: col_fires },
+    Column { header: "LAST_RUN", render: col_last_run },
     Column { header: "REACTION", render: col_reaction },
     Column { header: "DISABLED", render: col_disabled },
     Column { header: "PROFILE_ID", render: col_profile_id },
@@ -154,7 +156,8 @@ fn write_row(out: &mut String, grid: &[Vec<Cell>], widths: &[usize], row_idx: us
 
 // --- Per-column renderers. Each returns a [`Cell`]; `-` (painted [`style::MISSING`]) is the
 // operator-visible "missing" marker shared with `show`'s vocabulary. `state` carries its phase hue,
-// `disabled` is [`style::OFF`], the ids are [`style::SECONDARY`]; every other value is unstyled data.
+// `disabled` is [`style::OFF`], a failed last run [`style::ERR`], the ids are [`style::SECONDARY`];
+// every other value is unstyled data.
 
 fn col_name(row: &ListRow) -> Cell {
     Cell::data(row.name.clone())
@@ -174,6 +177,14 @@ fn col_last_fired(row: &ListRow) -> Cell {
 
 fn col_fires(row: &ListRow) -> Cell {
     present_or_missing(row.fire_count, |n| Cell::data(n.to_string()))
+}
+
+/// `ok`, or `failed`, painted [`style::ERR`], where a command of the watch's last run failed.
+fn col_last_run(row: &ListRow) -> Cell {
+    present_or_missing(row.last_run.as_ref(), |run| match run.failures {
+        Some(_) => Cell::styled("failed".to_string(), style::ERR),
+        None => Cell::data("ok".to_string()),
+    })
 }
 
 /// `spawn` / `mint` — attributes the fire-stat `-`s on a template row (a `mint` never fires), so
@@ -207,8 +218,13 @@ mod tests {
     use super::render;
     use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{WirePath, WireReactionKind, WireStateLabel};
+    use crate::ipc::wire::{
+        WireFailures, WireLastRun, WirePath, WireReactionKind, WireStateLabel, WireTermination,
+        WireTime,
+    };
+    use std::num::NonZeroU32;
     use std::path::Path;
+    use std::time::UNIX_EPOCH;
 
     fn attached_row(name: &str) -> ListRow {
         ListRow {
@@ -216,6 +232,7 @@ mod tests {
             state: Some(WireStateLabel::Idle),
             anchor: Some(WirePath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
+            last_run: None,
             fire_count: Some(0),
             dedup_suppressed_count: Some(0),
             settle_ms: Some(500),
@@ -234,6 +251,7 @@ mod tests {
             state: Some(WireStateLabel::Idle),
             anchor: Some(WirePath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
+            last_run: None,
             fire_count: None,
             dedup_suppressed_count: None,
             settle_ms: Some(150),
@@ -251,6 +269,7 @@ mod tests {
             state: None,
             anchor: None,
             last_fired_at: None,
+            last_run: None,
             fire_count: None,
             dedup_suppressed_count: None,
             settle_ms: None,
@@ -275,14 +294,17 @@ mod tests {
         assert_eq!(buf, "no watches declared\n", "wide mode also surfaces the no-watches signal");
     }
 
-    /// Default columns include NAME / STATE / ANCHOR / LAST_FIRED / FIRES / REACTION / DISABLED,
-    /// and NOT the four wide-only columns (PROFILE_ID / SUB_ID / DEDUP_SUPPRESSED / SETTLE).
+    /// Default columns include NAME / STATE / ANCHOR / LAST_FIRED / FIRES / LAST_RUN / REACTION /
+    /// DISABLED, and NOT the four wide-only columns (PROFILE_ID / SUB_ID / DEDUP_SUPPRESSED /
+    /// SETTLE).
     #[test]
     fn list_table_default_columns_excludes_wide_only() {
         let resp = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
         render(&mut out, &resp, false, Styler::Plain);
-        for label in ["NAME", "STATE", "ANCHOR", "LAST_FIRED", "FIRES", "REACTION", "DISABLED"] {
+        for label in
+            ["NAME", "STATE", "ANCHOR", "LAST_FIRED", "FIRES", "LAST_RUN", "REACTION", "DISABLED"]
+        {
             assert!(out.contains(label), "missing column {label}: {out}");
         }
         for wide in ["PROFILE_ID", "SUB_ID", "DEDUP_SUPPRESSED", "SETTLE"] {
@@ -340,10 +362,10 @@ mod tests {
         let header = lines.next().expect("header line");
         let separator = lines.next().expect("separator line");
         let dash_count = separator.chars().filter(|c| *c == '─').count();
-        // NAME (4) + STATE (5) + ANCHOR (6) + LAST_FIRED (10) + FIRES (5) + REACTION (8) + DISABLED
-        // (8) = 46 — header widths bound the separator from below.
+        // NAME (4) + STATE (5) + ANCHOR (6) + LAST_FIRED (10) + FIRES (5) + LAST_RUN (8) + REACTION
+        // (8) + DISABLED (8) = 54 — header widths bound the separator from below.
         assert!(
-            dash_count >= 46,
+            dash_count >= 54,
             "separator must repeat per-column-width; got {dash_count} dashes from {separator:?}",
         );
         assert!(
@@ -351,6 +373,36 @@ mod tests {
             "separator must not be empty (regression guard against `repeat(0)`)",
         );
         assert!(header.contains("NAME"), "header line carries column labels: {header:?}");
+    }
+
+    /// `LAST_RUN` says how each watch's last run ended: `ok`, `failed` where a command failed, and
+    /// `-` before a first run has ended.
+    #[test]
+    fn list_table_says_how_each_last_run_ended() {
+        let ended = |failures| {
+            let at = WireTime::from(UNIX_EPOCH);
+            Some(WireLastRun { at, commands: NonZeroU32::MIN, failures })
+        };
+        let failed =
+            WireFailures { failed: NonZeroU32::MIN, last: WireTermination::Exit { code: 3 } };
+        let resp = ListResponse {
+            rows: vec![
+                ListRow { last_run: ended(None), ..attached_row("clean") },
+                ListRow { last_run: ended(Some(failed)), ..attached_row("failing") },
+                attached_row("fresh"),
+            ],
+        };
+        let mut out = String::new();
+        render(&mut out, &resp, false, Styler::Plain);
+        let column = out.lines().next().and_then(|header| header.find("LAST_RUN")).expect("header");
+        let cell = |name: &str| {
+            let row = out.lines().find(|line| line.starts_with(name)).expect("the watch's row");
+            row[column..].split_whitespace().next().map(str::to_owned)
+        };
+        assert_eq!(
+            [cell("clean"), cell("failing"), cell("fresh")],
+            [Some("ok".into()), Some("failed".into()), Some("-".into())],
+        );
     }
 
     /// Disabled-source labels render verbatim — `runtime` / `toml` match the `DisabledSource`
