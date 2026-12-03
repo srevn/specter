@@ -120,10 +120,11 @@ A row's `DISABLED` column distinguishes the two disable sources:
 
 One watch in detail. Three outcomes:
 
-- `active` — the full `SubDetails` block: state, anchor, last-fired,
-  fire / suppress / absorb counters, how the last run ended (`last run
-  <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4 commands`), any live
-  `absorb` window, scope, action program rendering. For a dynamic watch the block says what each
+- `active` — the full `SubDetails` block: state and what the watch waits
+  for (below), anchor, last-fired, fire / suppress / absorb counters, how
+  the last run ended (`last run <when>  failed: 2 of 4 commands (exit 1)`,
+  or `ok: 4 commands`), any live `absorb` window, scope, action program
+  rendering. For a dynamic watch the block says what each
   match runs (`minted settle`, `minted scope`, `minted program`), how many
   matches it holds (`minted live`), and while any of them is absorbing, how
   many and until when (`absorbing  2 of 3 matches, until <T> (persist)`).
@@ -132,6 +133,22 @@ One watch in detail. Three outcomes:
   knows what to do next.
 - `unknown` — no `[[watch]]` block and no runtime disable record. A match's
   own name answers `unknown` too: `list` shows the matches.
+
+Beside its state, the block says the one wait that governs it: how long
+the tree has been quiet, of the settle it waits for (`quiet 37s of 2m`),
+or when it next reads, where a read could not be taken (`reads again in
+19s`); how long a read has run (`reading for 3s`); which nested watches
+hold its run back (`held by inner`, one removed while its commands run
+said so); how many of its run's commands have ended (`2 of 5 commands
+ended`); where a parked watch resumes (`resumes at a change in /srv`); and
+which name a pending watch waits for (`waiting for incoming under
+/srv/data`), and what holds that name where no watch can be put on it.
+Before its run it also says when the deadline falls, what last restarted
+the quiet — a change that was reported, or one a read found that nothing
+reported — and where, and each directory it cannot read. An idle watch
+whose last read could not be taken names what it left: that is read at
+the next change. Watches that share a path, a scan, `events` and
+`max_settle` share one quiet window and one run, so each shows both.
 
 ### `disable <name>`
 

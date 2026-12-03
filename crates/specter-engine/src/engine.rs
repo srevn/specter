@@ -24,8 +24,8 @@ use specter_core::{ProfileId, ResourceId, SubId, TimerId};
 use specter_core::{Tree, TreePath};
 // Profile state machine.
 use specter_core::{
-    AnchorClaim, BurstFinish, DescentEntry, DescentState, DescentWitness, DetachLifecycle,
-    DetachReason, Profile, ProfileMap, ProfileState, ReapTrigger, TimerKind,
+    AnchorClaim, BurstFinish, Deadline, DescentEntry, DescentState, DescentWitness,
+    DetachLifecycle, DetachReason, Profile, ProfileMap, ProfileState, ReapTrigger, TimerKind,
 };
 // Registries.
 use specter_core::{
@@ -480,7 +480,8 @@ impl Engine {
     /// ([`BurstFinish::Reap`]). Read where a timer or a window is armed, so a Sub that joins, leaves
     /// or is rebound moves the next one and leaves an armed one as it is. `None` for a stale id; a
     /// live Profile with neither is a breach of the attach and detach edges, loud in debug.
-    pub(crate) fn settle_floor(&self, profile_id: ProfileId) -> Option<Duration> {
+    #[must_use]
+    pub fn settle_floor(&self, profile_id: ProfileId) -> Option<Duration> {
         let p = self.profiles.get(profile_id)?;
         if let Some(BurstFinish::Reap { settle }) = p.state().burst_finish() {
             return Some(settle);
@@ -770,6 +771,22 @@ impl Engine {
     #[must_use]
     pub const fn subs(&self) -> &SubRegistry {
         &self.subs
+    }
+
+    /// When `profile_id`'s burst reaches its deadline; `None` where none is armed: no burst before
+    /// its fire, or one whose deadline is reached.
+    #[must_use]
+    pub fn burst_deadline(&self, profile_id: ProfileId) -> Option<Instant> {
+        match self.profiles.get(profile_id)?.pre_fire_burst()?.deadline {
+            Deadline::Armed(timer) => self.timers.due(timer),
+            Deadline::Reached => None,
+        }
+    }
+
+    /// The Profiles that hold `profile_id`'s fire back: each covered descendant that holds its
+    /// covering ancestors ([`Profile::holds_ancestors`]), asked fresh at each call.
+    pub fn holders(&self, profile_id: ProfileId) -> impl Iterator<Item = ProfileId> {
+        crate::coverage::holding_descendants(&self.tree, &self.profiles, profile_id, PathBuf::new())
     }
 
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's

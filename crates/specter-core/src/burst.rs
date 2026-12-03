@@ -539,6 +539,8 @@ pub struct Residual {
 /// would end the share early; one delivered once the share has ended finds none.
 #[derive(Debug)]
 pub struct Run {
+    /// How many Effects the fire emitted, the shares that have ended among them.
+    len: NonZeroU32,
     sub_runs: SmallVec<[SubRun; 2]>,
 }
 
@@ -573,13 +575,29 @@ impl Run {
     /// emitted none.
     #[must_use]
     pub fn new(sub_runs: SmallVec<[SubRun; 2]>) -> Option<Self> {
-        (!sub_runs.is_empty()).then_some(Self { sub_runs })
+        let len = sub_runs
+            .iter()
+            .map(|sub_run| sub_run.len)
+            .reduce(|len, more| len.saturating_add(more.get()))?;
+        Some(Self { len, sub_runs })
+    }
+
+    /// How many Effects the fire emitted.
+    #[must_use]
+    pub const fn len(&self) -> NonZeroU32 {
+        self.len
     }
 
     /// How many of the run's Effects have not completed.
     #[must_use]
     pub fn outstanding(&self) -> u32 {
         self.sub_runs.iter().map(|sub_run| sub_run.outstanding.get()).sum()
+    }
+
+    /// The Subs whose shares are in flight, as their fire captured them: a Sub the registry no longer
+    /// holds among them.
+    pub fn subs(&self) -> impl Iterator<Item = &SubRef> {
+        self.sub_runs.iter().map(|sub_run| &sub_run.sub)
     }
 
     /// Counts the completion of the Effect minted `correlation`, which failed as `failure` says or
@@ -1635,11 +1653,13 @@ mod tests {
     /// which hands the Sub over with how its commands ended: how many there were, how many failed,
     /// and how the last of those ended. The share leaves, and the run ends with its last. A
     /// completion no share holds — minted before the run's first or past its last, or one of a share
-    /// that has ended — counts nothing.
+    /// that has ended — counts nothing. A run is born holding every share's Effects.
     #[test]
     fn a_run_counts_each_subs_share_to_its_end() {
-        let shares = smallvec![share(1, 5, 3), share(2, 8, 1)];
-        let mut post = awaiting_post(Run::new(shares).expect("a run holds a share"));
+        let run = Run::new(smallvec![share(1, 5, 3), share(2, 8, 1)]).expect("a run holds a share");
+        assert_eq!((run.len(), run.outstanding()), (nz(4), 4));
+        assert_eq!(run.subs().collect::<Vec<_>>(), [&sub_ref(1), &sub_ref(2)]);
+        let mut post = awaiting_post(run);
         let mut complete = |n, failed: Option<Termination>| {
             let failure = failed.map(|ended| (ended, Owed::Whole));
             post.note_effect_completion(CorrelationId::from(n), failure)

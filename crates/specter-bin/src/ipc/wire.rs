@@ -53,7 +53,7 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
     DetachReason, Diagnostic, EffectOutcome, EffectScope, EntryKind, Failures, FsEvent, MintEntry,
     OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
-    SpliceFailureCause, StateLabel, SubRef, Termination, UnwatchableKind, WatchFailure,
+    SpliceFailureCause, StateLabel, SubRef, Termination, Unsettled, UnwatchableKind, WatchFailure,
 };
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -1970,9 +1970,8 @@ impl std::fmt::Display for WireProfileStateDiscriminant {
     }
 }
 
-/// Operator-display phase. Mirrors `specter_core::StateLabel`'s nine phases verbatim; landing here
-/// keeps the wire projection layer cohesive even though `StateLabel` is not currently referenced by
-/// [`Diagnostic`].
+/// Operator-display phase. Mirrors `specter_core::StateLabel`'s eight phases verbatim: `list`'s
+/// `STATE`, and the tag of `show`'s state (`crate::ipc::protocol::WireState`).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WireStateLabel {
@@ -2255,6 +2254,120 @@ pub(crate) struct WireMintedAbsorbing {
     pub(crate) last: WireAbsorbWindow,
 }
 
+/// What last asked a burst for quiet ([`Unsettled`]): an event, or a read that found a change no
+/// event announced.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireUnsettled {
+    Event,
+    Surprise,
+}
+
+impl From<Unsettled> for WireUnsettled {
+    fn from(u: Unsettled) -> Self {
+        match u {
+            Unsettled::Event => Self::Event,
+            Unsettled::Surprise => Self::Surprise,
+        }
+    }
+}
+
+impl WireUnsettled {
+    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
+    const ALL: [Self; 2] = [Self::Event, Self::Surprise];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Event => "event",
+            Self::Surprise => "surprise",
+        }
+    }
+}
+
+// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
+// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
+const _: () = {
+    const fn all_complete(v: WireUnsettled) -> WireUnsettled {
+        match v {
+            WireUnsettled::Event => WireUnsettled::ALL[0],
+            WireUnsettled::Surprise => WireUnsettled::ALL[1],
+        }
+    }
+    const _: fn(WireUnsettled) -> WireUnsettled = all_complete;
+};
+
+impl std::fmt::Display for WireUnsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// So many, the first few named: how many there are, and the first [`Self::FIRST`] of them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireSome<T> {
+    pub(crate) count: usize,
+    pub(crate) first: Vec<T>,
+}
+
+impl<T> WireSome<T> {
+    /// How many are named.
+    const FIRST: usize = 3;
+
+    /// `items`, counted, the first [`Self::FIRST`] of them named by `name`: the rest are only
+    /// counted, so naming costs no more for a million than for three.
+    pub(crate) fn of<U>(items: impl IntoIterator<Item = U>, name: impl FnMut(U) -> T) -> Self {
+        let mut items = items.into_iter();
+        let first: Vec<T> = items.by_ref().take(Self::FIRST).map(name).collect();
+        Self { count: first.len() + items.count(), first }
+    }
+
+    /// How many it counts beyond those it names.
+    pub(crate) const fn unnamed(&self) -> usize {
+        self.count.saturating_sub(self.first.len())
+    }
+}
+
+/// Paths owed a read, or the whole tree ([`specter_core::Owed`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub(crate) enum WireOwed {
+    Whole,
+    Paths {
+        #[serde(flatten)]
+        paths: WireSome<WirePath>,
+    },
+}
+
+/// When a burst's window last opened, by what, and at which entry ([`specter_core::Opened`]), counted
+/// back from the answer's instant.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireOpened {
+    pub(crate) quiet_ms: u64,
+    pub(crate) opened_by: WireUnsettled,
+    pub(crate) opened_path: Option<WirePath>,
+}
+
+/// What a burst before its run holds, whatever its phase: its window, the settle the window opens
+/// for, its deadline, `0` once reached, and the directories it had cause to read and could not.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireBurst {
+    /// `None` where nothing has asked the burst for quiet.
+    #[serde(flatten)]
+    pub(crate) opened: Option<WireOpened>,
+    pub(crate) window_ms: u64,
+    pub(crate) deadline_in_ms: u64,
+    pub(crate) unread: WireSome<WirePath>,
+}
+
+/// A watch that holds an outer one's run back, by name: one the daemon holds, or one removed while
+/// its commands run.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireHolder {
+    Watch(CompactString),
+    Removed(CompactString),
+}
+
 /// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The enum lives here to keep every
 /// wire shape (core- or bin-sourced) declared in one module; the `From` projection lives at the
 /// source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
@@ -2316,8 +2429,8 @@ mod tests {
         WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic, WireEffectOutcome,
         WireEffectScope, WireEntryKind, WireFsEvent, WireLevel, WireLine, WireMintEntry,
         WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
-        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSpliceFailureCause,
-        WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnwatchableKind,
+        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome, WireSpliceFailureCause,
+        WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
         WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
@@ -2328,7 +2441,7 @@ mod tests {
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
         DetachReason, EffectOutcome, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
         ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
-        StateLabel, Termination, UnwatchableKind, WatchFailure,
+        StateLabel, Termination, Unsettled, UnwatchableKind, WatchFailure,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2700,6 +2813,7 @@ mod tests {
             WireStateLabel::ALL,
         );
         onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
+        onto([Unsettled::Event, Unsettled::Surprise], WireUnsettled::ALL);
         onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
         // Four words carry a payload and have no `ALL`: each is spelled whole.
         onto(
@@ -2808,6 +2922,20 @@ mod tests {
     #[test]
     fn wire_state_label_round_trips_every_variant() {
         assert_snake_round_trip(&WireStateLabel::ALL, WireStateLabel::as_str);
+    }
+
+    /// So many are counted, and the first three named: the rest are counted unnamed.
+    #[test]
+    fn some_names_the_first_three_of_what_it_counts() {
+        let five = WireSome::of(1..=5, |n: u32| n * 10);
+        assert_eq!(five, WireSome { count: 5, first: vec![10, 20, 30] });
+        assert_eq!(five.unnamed(), 2);
+        assert_eq!(WireSome::of(1..=2, |n: u32| n).unnamed(), 0);
+    }
+
+    #[test]
+    fn wire_unsettled_round_trips_every_variant() {
+        assert_snake_round_trip(&WireUnsettled::ALL, WireUnsettled::as_str);
     }
 
     #[test]

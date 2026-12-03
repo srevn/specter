@@ -13,13 +13,17 @@
 //! byte-identical to the pre-color view.
 
 use std::fmt::{self, Display, Write as _};
+use std::time::Duration;
 
-use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction};
+use specter_config::DisplayDuration;
+
+use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction, WireState};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{counted, label_cell};
 use crate::ipc::wire::{
-    WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireFailures, WireLastRun, WireReactionKind,
-    WireTermination,
+    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireEffectScope, WireFailures, WireHolder,
+    WireLastRun, WireOwed, WirePath, WireReactionKind, WireSome, WireStateLabel, WireTermination,
+    WireUnsettled, WireUnwatchableKind,
 };
 
 /// Render the response as one operator-readable block into the caller's buffer. `sty` gates ANSI
@@ -51,11 +55,14 @@ const LABEL_WIDTH: usize = 16;
 /// ```text
 /// foo
 /// ────────────────────────────────────────
-/// state           idle
+/// state           batching   quiet 37s of 2m
+///                 deadline in 41m 12s
+/// last            an event announced a change
+///                 /etc/specter/conf.d/a.toml
 /// anchor          /etc/specter
 /// reaction        spawn
 /// scope           subtree-root
-/// settle          500ms
+/// settle          2m
 /// fires           7 (suppressed: 2, absorbed: 1)
 /// last fired      2026-05-23T11:43:00Z
 /// last run        2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
@@ -68,9 +75,10 @@ const LABEL_WIDTH: usize = 16;
 ///   [1] exec /bin/notify (timeout 4h)  ok→escape fail→terminate
 /// ```
 ///
-/// A `mint` reaction (discovery template) swaps the spawn-only lines for the template's knobs — no
-/// `fires` / `last fired` (a template never fires, so there are no counters to report), and every
-/// minted-Sub value labelled as such:
+/// The `state` line says the one wait that governs the state ([`state_lines`]). A `mint` reaction
+/// (discovery template) swaps the spawn-only lines for the template's knobs — no `fires` / `last
+/// fired` (a template never fires, so there are no counters to report), and every minted-Sub value
+/// labelled as such:
 ///
 /// ```text
 /// disc
@@ -93,20 +101,7 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
     out.reserve(512);
     let _ = writeln!(out, "{}", sty.paint(style::LABEL, d.name.as_str()));
     let _ = writeln!(out, "{}", sty.paint(style::DELIM, Rule(d.name.len().max(40))));
-    // `state: None` mirrors `anchor: None` / `last fired`'s absent arm: the projection surfaces a
-    // missing Profile lookup rather than panicking the daemon. `-` (painted [`style::MISSING`]) is
-    // the operator-visible "missing" marker shared with `list`'s `col_state`.
-    match d.state {
-        Some(s) => {
-            let _ = writeln!(
-                out,
-                "{}{}",
-                label_cell(sty, "state", LABEL_WIDTH),
-                sty.paint(style::state(s), s),
-            );
-        }
-        None => missing_line(out, sty, "state"),
-    }
+    state_lines(out, d.state.as_ref(), sty);
     match d.anchor.as_ref() {
         Some(p) => {
             let _ = writeln!(out, "{}{}", label_cell(sty, "anchor", LABEL_WIDTH), p);
@@ -140,7 +135,12 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
                 label_cell(sty, "scope", LABEL_WIDTH),
                 effect_scope_str(*scope),
             );
-            let _ = writeln!(out, "{}{}ms", label_cell(sty, "settle", LABEL_WIDTH), d.settle_ms);
+            let _ = writeln!(
+                out,
+                "{}{}",
+                label_cell(sty, "settle", LABEL_WIDTH),
+                configured(d.settle_ms),
+            );
             let _ = writeln!(
                 out,
                 "{}{} (suppressed: {}, absorbed: {})",
@@ -183,13 +183,18 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
             minted_live,
             minted_absorbing,
         } => {
-            let _ = writeln!(out, "{}{}ms", label_cell(sty, "settle", LABEL_WIDTH), d.settle_ms);
+            let _ = writeln!(
+                out,
+                "{}{}",
+                label_cell(sty, "settle", LABEL_WIDTH),
+                configured(d.settle_ms),
+            );
             let _ = writeln!(out, "{}{}", label_cell(sty, "minted live", LABEL_WIDTH), minted_live);
             let _ = writeln!(
                 out,
-                "{}{}ms",
+                "{}{}",
                 label_cell(sty, "minted settle", LABEL_WIDTH),
-                minted_settle_ms,
+                configured(*minted_settle_ms),
             );
             let _ = writeln!(
                 out,
@@ -226,6 +231,160 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
     for line in program {
         let _ = writeln!(out, "  {line}");
     }
+}
+
+/// Write the `state` line, the one wait that governs the state beside its label, and, under a burst
+/// before its run, what else bounds the wait: its deadline, what last opened its window, and the
+/// directories it cannot read. A missing state — the projection surfaces a gone Profile rather than
+/// panicking the daemon — is `-`, as `list`'s `STATE` has it.
+fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
+    let Some(state) = state else {
+        return missing_line(out, sty, "state");
+    };
+    let label = WireStateLabel::from(state);
+    let _ = write!(
+        out,
+        "{}{}",
+        label_cell(sty, "state", LABEL_WIDTH),
+        sty.paint(style::state(label), label),
+    );
+    match state {
+        WireState::Idle { left_unread: None } | WireState::Parked { resumes_at: None } => {
+            out.push('\n');
+        }
+        WireState::Idle { left_unread: Some(WireOwed::Whole) } => {
+            reason(out, "the whole tree left unread: read at the next change");
+        }
+        WireState::Idle { left_unread: Some(WireOwed::Paths { paths }) } => {
+            let count = counted(paths.count, "path", "paths");
+            reason(out, format_args!("{count} left unread: read at the next change"));
+            path_lines(out, &paths.first, paths.unnamed());
+        }
+        WireState::Parked { resumes_at: Some(parent) } => {
+            reason(out, format_args!("resumes at a change in {parent}"));
+        }
+        WireState::Pending { awaits, under, unwatchable } => {
+            reason(out, format_args!("waiting for {awaits} under {under}"));
+            if let Some(kind) = unwatchable {
+                continued(out, format_args!("{} holds the name", unwatchable_kind(*kind)));
+            }
+        }
+        // The window governs a read due by its close; a read held past it, or a burst no window
+        // holds, waits on the read alone.
+        WireState::Batching { burst, reads_in_ms } => {
+            match &burst.opened {
+                Some(opened) if opened.quiet_ms.saturating_add(*reads_in_ms) <= burst.window_ms => {
+                    let (quiet, of) = (measured(opened.quiet_ms), configured(burst.window_ms));
+                    reason(out, format_args!("quiet {quiet} of {of}"));
+                }
+                _ => reason(out, format_args!("reads again in {}", measured(*reads_in_ms))),
+            }
+            burst_lines(out, sty, burst);
+        }
+        WireState::Verifying { burst, read_ms } => {
+            reason(out, format_args!("reading for {}", measured(*read_ms)));
+            burst_lines(out, sty, burst);
+        }
+        WireState::Draining { burst, held_by } => {
+            if held_by.count == 0 {
+                reason(out, "waits for a nested watch to settle");
+            } else {
+                reason(out, format_args!("held by {}", holders(held_by)));
+            }
+            burst_lines(out, sty, burst);
+        }
+        WireState::Awaiting { commands, ended } => {
+            let commands = counted(commands.get() as usize, "command", "commands");
+            reason(out, format_args!("{ended} of {commands} ended"));
+        }
+        WireState::Rebasing { read_ms } => {
+            reason(out, format_args!("reading for {}", measured(*read_ms)));
+        }
+    }
+}
+
+/// End the `state` line with what the state waits for.
+fn reason(out: &mut String, text: impl Display) {
+    let _ = writeln!(out, "   {text}");
+}
+
+/// A line under the one before it, in the value column.
+fn continued(out: &mut String, text: impl Display) {
+    let _ = writeln!(out, "{:LABEL_WIDTH$}{text}", "");
+}
+
+/// What a burst before its run waits on besides the state's own wait: its deadline, what last opened
+/// its window, and the directories it had cause to read and could not.
+fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
+    match burst.deadline_in_ms {
+        0 => continued(out, "deadline reached"),
+        ms => continued(out, format_args!("deadline in {}", measured(ms))),
+    }
+    if let Some(opened) = &burst.opened {
+        let what = match (opened.opened_by, &opened.opened_path) {
+            (WireUnsettled::Event, Some(_)) => "an event announced a change",
+            (WireUnsettled::Surprise, Some(_)) => "a read found a change no event announced",
+            (WireUnsettled::Event, None) => "changes were announced",
+            (WireUnsettled::Surprise, None) => "what an earlier read left is read again",
+        };
+        let _ = writeln!(out, "{}{what}", label_cell(sty, "last", LABEL_WIDTH));
+        if let Some(path) = &opened.opened_path {
+            continued(out, path);
+        }
+    }
+    if let [first, rest @ ..] = &burst.unread.first[..] {
+        let _ = writeln!(out, "{}{first}", label_cell(sty, "cannot read", LABEL_WIDTH));
+        path_lines(out, rest, burst.unread.unnamed());
+    }
+}
+
+/// Each of `paths` on a line of its own in the value column, then how many more there are.
+fn path_lines(out: &mut String, paths: &[WirePath], unnamed: usize) {
+    for path in paths {
+        continued(out, path);
+    }
+    if unnamed > 0 {
+        continued(out, format_args!("and {unnamed} more"));
+    }
+}
+
+/// The watches `held_by` names, a removed one said so, then how many more it counts.
+fn holders(held_by: &WireSome<WireHolder>) -> impl Display + '_ {
+    fmt::from_fn(move |f| {
+        for (i, holder) in held_by.first.iter().enumerate() {
+            let sep = if i == 0 { "" } else { ", " };
+            match holder {
+                WireHolder::Watch(name) => write!(f, "{sep}{name}")?,
+                WireHolder::Removed(name) => {
+                    write!(f, "{sep}{name} (removed; its commands still run)")?;
+                }
+            }
+        }
+        match held_by.unnamed() {
+            0 => Ok(()),
+            unnamed => write!(f, " and {unnamed} more"),
+        }
+    })
+}
+
+/// What holds a pending watch's name that no watch is put on.
+const fn unwatchable_kind(kind: WireUnwatchableKind) -> &'static str {
+    match kind {
+        WireUnwatchableKind::Symlink => "a symlink",
+        WireUnwatchableKind::Special => "a special file",
+    }
+}
+
+/// `ms`, a duration a `[[watch]]` set, in the grammar it is set in, exactly.
+const fn configured(ms: u64) -> DisplayDuration {
+    DisplayDuration(Duration::from_millis(ms))
+}
+
+/// `ms`, a time the daemon measured, in the grammar a `[[watch]]` takes: milliseconds under a second,
+/// whole seconds from one.
+const fn measured(ms: u64) -> DisplayDuration {
+    let duration = Duration::from_millis(ms);
+    DisplayDuration(if ms < 1_000 { duration } else { Duration::from_secs(duration.as_secs()) })
 }
 
 /// Write the `absorbing` line for a live window — the projection drops an inert one: `lead` (a mint
@@ -283,11 +442,14 @@ const fn absorb_mode_str(m: WireAbsorbMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireId, WireReaction};
+    use crate::ipc::protocol::{
+        DisabledSource, ShowResponse, SubDetails, WireId, WireReaction, WireState,
+    };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireFailures, WireLastRun,
-        WireMintedAbsorbing, WirePath, WireStateLabel, WireTermination, WireTime,
+        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireEffectScope, WireFailures, WireHolder,
+        WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireSome,
+        WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
     };
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
@@ -308,7 +470,7 @@ mod tests {
             name: name.to_string(),
             sub: WireId(1),
             profile: WireId(2),
-            state: Some(WireStateLabel::Idle),
+            state: Some(WireState::Idle { left_unread: None }),
             anchor,
             settle_ms: 500,
             minted_by: None,
@@ -332,7 +494,7 @@ mod tests {
             name: name.to_string(),
             sub: WireId(1),
             profile: WireId(2),
-            state: Some(WireStateLabel::Idle),
+            state: Some(WireState::Idle { left_unread: None }),
             anchor: None,
             settle_ms: 150,
             minted_by: None,
@@ -359,7 +521,7 @@ mod tests {
             ],
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
         assert!(out.contains("program (2 ops):"), "program header missing: {out}");
         assert!(
             out.contains("\n  [0] exec /bin/build"),
@@ -385,7 +547,7 @@ mod tests {
             vec!["[0] exec /bin/rotate  ok→escape fail→terminate".to_string()],
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
         assert!(
             out.lines().any(|l| l.starts_with("reaction") && l.ends_with("mint")),
             "mint arm carries the reaction line: {out}",
@@ -431,7 +593,7 @@ mod tests {
                 },
             });
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
             out.lines().find(|l| l.starts_with("absorbing")).map(str::to_owned)
         };
         assert_eq!(
@@ -455,7 +617,7 @@ mod tests {
             };
             *shown = last_run;
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
             out.lines().find(|l| l.starts_with("last run")).map(str::to_owned)
         };
         let ended = |commands, failures| {
@@ -483,13 +645,189 @@ mod tests {
         assert_eq!(line(None).as_deref(), Some("last run        -"));
     }
 
+    /// The `state` line says the one wait that governs the state, and under a burst before its run
+    /// its deadline, what last opened its window and what it cannot read: a window open with the
+    /// read due by its close says the quiet, and a read held past the close, or a burst no window
+    /// holds, says the read. Each duration is in the grammar a `[[watch]]` takes, a measured one in
+    /// whole seconds from one.
+    #[test]
+    fn show_human_says_what_each_state_waits_for() {
+        let path = |p: &str| WirePath::from(std::path::Path::new(p));
+        let some = |count, first: &[&str]| WireSome {
+            count,
+            first: first.iter().map(|p| path(p)).collect(),
+        };
+        let opened = |quiet_ms, opened_by, opened_path: Option<&str>| {
+            Some(WireOpened { quiet_ms, opened_by, opened_path: opened_path.map(path) })
+        };
+        let burst = |opened, window_ms, deadline_in_ms, unread| WireBurst {
+            opened,
+            window_ms,
+            deadline_in_ms,
+            unread,
+        };
+        let lines = |state| {
+            let mut d = details("foo", None, vec![]);
+            d.state = Some(state);
+            let mut out = String::new();
+            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            let block: Vec<&str> =
+                out.lines().skip(2).take_while(|line| !line.starts_with("anchor")).collect();
+            block.join("\n")
+        };
+        let rows = [
+            (WireState::Idle { left_unread: None }, "state           idle"),
+            (
+                WireState::Idle { left_unread: Some(WireOwed::Whole) },
+                "state           idle   the whole tree left unread: read at the next change",
+            ),
+            (
+                WireState::Idle {
+                    left_unread: Some(WireOwed::Paths {
+                        paths: some(5, &["/w/a", "/w/b", "/w/c"]),
+                    }),
+                },
+                "state           idle   5 paths left unread: read at the next change\n\
+                 \x20               /w/a\n\
+                 \x20               /w/b\n\
+                 \x20               /w/c\n\
+                 \x20               and 2 more",
+            ),
+            (WireState::Parked { resumes_at: None }, "state           parked"),
+            (
+                WireState::Parked { resumes_at: Some(path("/srv")) },
+                "state           parked   resumes at a change in /srv",
+            ),
+            (
+                WireState::Pending {
+                    awaits: "incoming".into(),
+                    under: path("/srv/data"),
+                    unwatchable: Some(WireUnwatchableKind::Symlink),
+                },
+                "state           pending   waiting for incoming under /srv/data\n\
+                 \x20               a symlink holds the name",
+            ),
+            (
+                WireState::Batching {
+                    burst: burst(
+                        opened(37_123, WireUnsettled::Event, Some("/srv/media/new")),
+                        120_000,
+                        2_472_345,
+                        some(0, &[]),
+                    ),
+                    reads_in_ms: 82_877,
+                },
+                "state           batching   quiet 37s of 2m\n\
+                 \x20               deadline in 41m 12s\n\
+                 last            an event announced a change\n\
+                 \x20               /srv/media/new",
+            ),
+            (
+                WireState::Batching {
+                    burst: burst(
+                        opened(150, WireUnsettled::Surprise, None),
+                        200,
+                        0,
+                        some(4, &["/w/p"]),
+                    ),
+                    reads_in_ms: 190,
+                },
+                "state           batching   reads again in 190ms\n\
+                 \x20               deadline reached\n\
+                 last            what an earlier read left is read again\n\
+                 cannot read     /w/p\n\
+                 \x20               and 3 more",
+            ),
+            (
+                WireState::Batching {
+                    burst: burst(None, 200, 5_000, some(0, &[])),
+                    reads_in_ms: 0,
+                },
+                "state           batching   reads again in 0s\n\
+                 \x20               deadline in 5s",
+            ),
+            (
+                WireState::Verifying {
+                    burst: burst(
+                        opened(300, WireUnsettled::Surprise, Some("/w/a")),
+                        200,
+                        9_000,
+                        some(0, &[]),
+                    ),
+                    read_ms: 3_456,
+                },
+                "state           verifying   reading for 3s\n\
+                 \x20               deadline in 9s\n\
+                 last            a read found a change no event announced\n\
+                 \x20               /w/a",
+            ),
+            (
+                WireState::Draining {
+                    burst: burst(opened(300, WireUnsettled::Event, None), 200, 9_000, some(0, &[])),
+                    held_by: WireSome {
+                        count: 1000,
+                        first: vec![
+                            WireHolder::Watch("a".into()),
+                            WireHolder::Removed("old".into()),
+                            WireHolder::Watch("c".into()),
+                        ],
+                    },
+                },
+                "state           draining   held by a, old (removed; its commands still run), \
+                 c and 997 more\n\
+                 \x20               deadline in 9s\n\
+                 last            changes were announced",
+            ),
+            (
+                WireState::Draining {
+                    burst: burst(None, 200, 9_000, some(0, &[])),
+                    held_by: WireSome { count: 0, first: vec![] },
+                },
+                "state           draining   waits for a nested watch to settle\n\
+                 \x20               deadline in 9s",
+            ),
+            (
+                WireState::Awaiting { commands: NonZeroU32::new(5).expect("five"), ended: 2 },
+                "state           awaiting   2 of 5 commands ended",
+            ),
+            (
+                WireState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
+                "state           awaiting   0 of 1 command ended",
+            ),
+            (WireState::Rebasing { read_ms: 12 }, "state           rebasing   reading for 12ms"),
+        ];
+        for (state, expected) in rows {
+            assert_eq!(lines(state), expected);
+        }
+    }
+
+    /// A settle is printed in the grammar it is set in, exactly: the watch's own and the one its
+    /// matches take.
+    #[test]
+    fn show_human_prints_a_settle_as_it_is_set() {
+        let line = |d: SubDetails, label: &str| {
+            let mut out = String::new();
+            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            out.lines().find(|line| line.starts_with(label)).map(str::to_owned)
+        };
+        let mut spawn = details("foo", None, vec![]);
+        spawn.settle_ms = 120_000;
+        assert_eq!(line(spawn, "settle").as_deref(), Some("settle          2m"));
+        let mut mint = mint_details("disc", vec![]);
+        let WireReaction::Mint { minted_settle_ms, .. } = &mut mint.reaction else {
+            unreachable!("mint_details builds a mint row")
+        };
+        *minted_settle_ms = 1_500;
+        assert_eq!(line(mint, "minted settle").as_deref(), Some("minted settle   1s 500ms"));
+    }
+
     /// Anchor-vanish (`None`) renders as `-` rather than an empty-string sentinel — list and show
     /// carry the same `Option<WirePath>` semantics on the wire.
     #[test]
     fn show_human_active_anchor_none_renders_dash() {
         let d = details("foo", None, vec![]);
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
         let anchor_line =
             out.lines().find(|l| l.starts_with("anchor")).expect("anchor line present");
         assert!(anchor_line.contains('-'), "anchor=None must render as '-': {anchor_line:?}");
@@ -503,7 +841,7 @@ mod tests {
         let mut d = details("foo", None, vec![]);
         d.state = None;
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
         let state_line = out.lines().find(|l| l.starts_with("state")).expect("state line present");
         assert!(state_line.contains('-'), "state=None must render as '-': {state_line:?}");
     }
@@ -525,7 +863,7 @@ mod tests {
             4,
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(d), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
         let absorbing = out
             .lines()
             .find(|l| l.starts_with("absorbing"))
@@ -557,7 +895,7 @@ mod tests {
             0,
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(with), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(with)), Styler::Plain);
         assert!(
             out.lines().any(|l| l.starts_with("absorbing") && l.contains("(persist)")),
             "PersistUntil renders the bare `persist` label: {out}",
@@ -565,7 +903,7 @@ mod tests {
 
         let without = details("foo", None, vec![]);
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(without), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(without)), Styler::Plain);
         assert!(
             !out.lines().any(|l| l.starts_with("absorbing")),
             "None window omits the absorbing line entirely: {out}",
@@ -608,15 +946,15 @@ mod tests {
     fn show_active_strips_to_plain_across_arms() {
         use crate::testkit::strip_ansi;
 
-        let active_arm = ShowResponse::Active(details(
+        let active_arm = ShowResponse::Active(Box::new(details(
             "foo",
             Some(WirePath::from(std::path::Path::new("/etc/specter"))),
             vec!["[0] exec /bin/build  ok→#1 fail→terminate".to_string()],
-        ));
-        let mint_arm = ShowResponse::Active(mint_details(
+        )));
+        let mint_arm = ShowResponse::Active(Box::new(mint_details(
             "disc",
             vec!["[0] exec /bin/rotate  ok→escape fail→terminate".to_string()],
-        ));
+        )));
         let disabled_arm =
             ShowResponse::Disabled { name: "paused".into(), source: DisabledSource::Runtime };
         let unknown_arm = ShowResponse::Unknown { name: "ghost".into() };

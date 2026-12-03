@@ -41,12 +41,10 @@ use specter_core::RunEnd;
 use crate::driver::DriverState;
 use crate::ipc::wire::{WireFailures, WireLastRun, WireTime};
 
-/// Project a settle window onto its wire millisecond count. Shared by the `list` row, the `show`
-/// detail block's own `settle_ms`, and the mint payload's `minted_settle_ms`, so the fits-in-u64
-/// expectation is stated once.
-pub(super) fn settle_ms(settle: Duration) -> u64 {
-    u64::try_from(settle.as_millis())
-        .expect("Duration::as_millis fits u64 for any operator-meaningful settle window")
+/// Project a duration onto the wire's milliseconds: a settle, or how long a state has waited or has
+/// left to wait. Saturates past `u64::MAX` milliseconds, longer than any daemon runs.
+pub(super) fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Project an engine-monotonic [`Instant`] onto the wire's wall clock through the driver's startup

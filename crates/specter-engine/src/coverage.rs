@@ -18,8 +18,9 @@
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
 //! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`has_holding_descendant`]
 //! on **every natural fire**, not only the rarer `finish_burst_to_idle` Draining sweep). Engine
-//! callers pass `Engine.coverage_scratch`; tests hold a local. The same economy drives the walk
-//! shape: the upward-walking queries collect the target's segment chain once and classify every
+//! callers pass `Engine.coverage_scratch`, but `show`'s, which holds the engine shared and is not
+//! hot, a fresh one ([`crate::Engine::holders`]); tests hold a local. The same economy drives the
+//! walk shape: the upward-walking queries collect the target's segment chain once and classify every
 //! candidate Profile against its suffix ([`classify_chain`]), rather than re-walking target → anchor
 //! per candidate.
 
@@ -319,10 +320,10 @@ pub(crate) fn covering_profiles(
 /// A derived, never-cached query over the *transitive nearest-covering-ancestor chain* — **not**
 /// the raw Tree subtree and **not** a single direct [`covers`] test (`covers` is not transitive: an
 /// intermediate broader Profile keeps a deeper one on `ancestor`'s chain even where `ancestor`'s
-/// own `max_depth`/`pattern` would exclude it). Evaluated fresh at each of its two consult points —
-/// the `Engine::conclude` Draining gate and the `finish_burst_to_idle` Draining sweep, which ask
-/// for a first ([`has_holding_descendant`]) — never accumulated, so no mid-burst topology move can
-/// desynchronise it.
+/// own `max_depth`/`pattern` would exclude it). Evaluated fresh at each consult point — the
+/// `Engine::conclude` Draining gate and the `finish_burst_to_idle` Draining sweep, which ask for a
+/// first ([`has_holding_descendant`]), and `show`'s [`crate::Engine::holders`] — never accumulated,
+/// so no mid-burst topology move can desynchronise it.
 ///
 /// **Profile-major scan, never subtree-major.** Iterates the Profile map directly
 /// ([`ProfileMap::iter`]), keeps each candidate that holds, then tests **strict** Tree-descendancy

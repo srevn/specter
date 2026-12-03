@@ -1834,6 +1834,12 @@ impl Profile {
         self.state.take_burst_residual()
     }
 
+    /// What owes a fresh read before the next fire — see the field doc.
+    #[must_use]
+    pub const fn standing_obligation(&self) -> &Owed {
+        &self.standing_obligation
+    }
+
     /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth
     /// (`start_standard_burst`, `start_seed_burst`, a restart), whose burst owes it. Draining into
     /// a Seed is a semantic feature, not defensive padding: what was parked is the witnessed-activity

@@ -84,6 +84,12 @@ impl TimerHeap {
         id
     }
 
+    /// When the timer `id` falls, while the heap holds it: a scan, for a reader no hot path holds.
+    #[must_use]
+    pub fn due(&self, id: TimerId) -> Option<Instant> {
+        self.inner.iter().find(|entry| entry.0.id == id).map(|entry| entry.0.deadline)
+    }
+
     #[must_use]
     pub fn peek_top(&self) -> Option<&TimerEntry> {
         self.inner.peek().map(|r| &r.0)

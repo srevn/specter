@@ -17,7 +17,7 @@ use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireId};
 use crate::ipc::wire::{WirePath, WireReactionKind, WireStateLabel};
 
-use super::{project_last_run, project_wall, settle_ms};
+use super::{millis, project_last_run, project_wall};
 
 /// Project the three populations into a [`ListResponse`].
 ///
@@ -80,7 +80,7 @@ fn project_attached(sid: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) ->
         last_run,
         fire_count: history.map(|h| h.fire_count),
         dedup_suppressed_count: history.and(profile).map(Profile::suppressed_count),
-        settle_ms: Some(settle_ms(sub.settle())),
+        settle_ms: Some(millis(sub.settle())),
         reaction: Some(WireReactionKind::from(sub.reaction())),
         disabled: None,
         sub: Some(WireId::from(sid)),
