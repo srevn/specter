@@ -628,22 +628,26 @@ impl Engine {
 
     /// Dispatch a [`specter_core::Input::EffectComplete`].
     ///
-    /// The Profile is resolved from the completion's key ([`EffectKey::profile`] is O(1)); the Sub
-    /// registry is consulted only for the late-completion diagnostic.
+    /// The Profile is resolved from the completion's key ([`EffectKey::profile`] is O(1)), never
+    /// from the Sub registry, which keeps how a Sub's share ended and names a completion no run
+    /// awaits.
     ///
-    /// What a completion its run counts failed joins what the run failed
-    /// ([`specter_core::PostFireBurst::failed`]), over which the baseline does not move: nothing
-    /// where its Effect exited Ok, the whole subtree where a subtree Effect failed, and a failed
-    /// per-file Effect's file, the path of the slot its key names.
+    /// A failed completion goes down with how it ended, and what it was handed, which joins what
+    /// the run failed ([`specter_core::PostFireBurst::failed`]) where its run counts it, the baseline
+    /// moving over none of it: the whole subtree where a subtree Effect failed, and a failed per-file
+    /// Effect's file, the path of the slot its key names.
     ///
-    /// The awaited run owns its count and its zero-edge
-    /// ([`specter_core::Profile::note_effect_completion`]); this routes the verdict:
-    /// - `LastReached` ⇒ a zombie's ([`BurstFinish::Reap`]) finishes its burst; any other moves the
-    ///   baseline over the run's input, but for what failed ([`Engine::rebase_baseline`]), so a
-    ///   rebase that cannot read leaves that input consumed. Then the run's one read is sent at once
-    ///   ([`Engine::rebase_walk`], [`Engine::transition_to_rebasing`]) — probe-first, no driving FS
-    ///   event to debounce — or, where the run left nothing to read, the burst ends at `now`
-    ///   ([`Engine::restart_or_finish`]), restarting on what its residual names.
+    /// The awaited run owns its count and its zero-edges
+    /// ([`specter_core::Profile::note_effect_completion`]); this routes the verdict, matched by
+    /// value:
+    /// - `SubRunEnded` ⇒ the Sub's share ended ([`Engine::end_sub_run`]); the run awaits the rest.
+    /// - `LastReached` ⇒ the share ended, then a zombie's ([`BurstFinish::Reap`]) burst finishes;
+    ///   any other moves the baseline over the run's input, but for what failed
+    ///   ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that input consumed.
+    ///   Then the run's one read is sent at once ([`Engine::rebase_walk`],
+    ///   [`Engine::transition_to_rebasing`]) — probe-first, no driving FS event to debounce — or,
+    ///   where the run left nothing to read, the burst ends at `now` ([`Engine::restart_or_finish`]),
+    ///   restarting on what its residual names.
     /// - `Decremented` ⇒ stay Awaiting.
     /// - `Unawaited`, or no Profile ⇒ a completion no run awaits: `EffectCompleteForUnknownSub` /
     ///   `EffectCompleteOutsideAwaiting`.
@@ -656,33 +660,38 @@ impl Engine {
         // but the Profile is still alive and waiting for its run to drain — the run would never end
         // were the completion dropped here.
         let profile_id = key.profile();
-        let failed = match (outcome, key) {
-            (EffectOutcome::Ok, _) => Owed::default(),
-            (EffectOutcome::Failed(_), EffectKey::Subtree { .. }) => Owed::Whole,
+        let failure = match (outcome, key) {
+            (EffectOutcome::Ok, _) => None,
+            (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => Some((ended, Owed::Whole)),
             // A slot another watch's release reaped while the run was in flight resolves no path:
             // the whole subtree, so the baseline moves less, never more.
-            (EffectOutcome::Failed(_), EffectKey::PerFile { resource, .. }) => self
-                .tree
-                .path_of(resource)
-                .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
+            (EffectOutcome::Failed(ended), EffectKey::PerFile { resource, .. }) => Some((
+                ended,
+                self.tree
+                    .path_of(resource)
+                    .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
+            )),
         };
         let Some(profile) = self.profiles.get_mut(profile_id) else {
             self.diagnose_late_completion(key, correlation, out);
             return;
         };
-        match profile.note_effect_completion(correlation, failed) {
+        match profile.note_effect_completion(correlation, failure) {
             AwaitVerdict::Decremented => {}
+            AwaitVerdict::SubRunEnded(sub, end) => self.end_sub_run(&sub, end, now),
             // No Subs left to rebase for; finish_burst_to_idle runs the burst-end Draining-sweep
             // reconfirm then the deferred reap (a direct reap_profile would skip the sweep).
-            AwaitVerdict::LastReached
+            AwaitVerdict::LastReached(sub, end)
                 if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
             {
+                self.end_sub_run(&sub, end, now);
                 self.finish_burst_to_idle(profile_id, out);
             }
             // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
             // and the baseline moves to it here, once: a run that left nothing to read ends on this
             // move, the residual's paths holding their fire-time state there.
-            AwaitVerdict::LastReached => {
+            AwaitVerdict::LastReached(sub, end) => {
+                self.end_sub_run(&sub, end, now);
                 self.rebase_baseline(profile_id);
                 match self.rebase_walk(profile_id) {
                     Some((target, obligation)) => {

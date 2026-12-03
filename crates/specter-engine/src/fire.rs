@@ -8,8 +8,8 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, ProfileId,
-    Reaction, ResourceId, ResourceKind, Run, StableReason, StepOutput, SubId, SubParams, SubRef,
-    Tree,
+    Reaction, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId, SubParams,
+    SubRef, SubRun, Tree,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -84,10 +84,11 @@ impl Engine {
     /// through one `Arc`; every Effect carries `forced`. A burst on its way out
     /// ([`BurstFinish::Reap`]) runs nothing: its Subs are gone.
     ///
-    /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none.
-    /// Each Sub that ran is counted ([`specter_core::SubRegistry::record_fired`]) and narrated once
-    /// ([`Diagnostic::SubFired`], counting a per-file Sub's files), so the wire stream stays linear
-    /// in Subs.
+    /// Returns the [`Run`] of the Effects it appended to `out`, a share for each Sub that ran, or
+    /// `None` where it appended none. Each Sub that ran is counted
+    /// ([`specter_core::SubRegistry::record_fired`]) and narrated once ([`Diagnostic::SubFired`],
+    /// counting a per-file Sub's files), so the wire stream stays linear in Subs; its share ends at
+    /// [`Self::end_sub_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
         &mut self, profile_id: ProfileId, forced: bool, now: Instant, out: &mut StepOutput,
@@ -107,10 +108,7 @@ impl Engine {
         // A copy of the registry's own list, inline-2 as its storage: the loop borrows `self.subs`
         // again, `&mut` to count each run.
         let sub_ids: SmallVec<[SubId; 2]> = self.subs.at(profile_id).into();
-        // Each Effect this fire emits takes the next correlation: its run is the `count` that follow
-        // from here.
-        let first = self.effect_correlations.upcoming();
-        let mut count: u32 = 0;
+        let mut sub_runs: SmallVec<[SubRun; 2]> = SmallVec::new();
         for sub_id in sub_ids {
             let Some((name, spec, minted_by)) =
                 self.subs.get(sub_id).and_then(|sub| match sub.reaction() {
@@ -130,6 +128,9 @@ impl Engine {
                 );
                 continue;
             };
+            // Each Effect of this Sub takes the next correlation: its share is the `pushed` that
+            // follow from here.
+            let first = self.effect_correlations.upcoming();
             let effect_common = |correlation| EffectCommon {
                 sub: sub_id,
                 profile: profile_id,
@@ -165,22 +166,30 @@ impl Engine {
                     files
                 }
             };
-            if pushed > 0 {
-                out.diagnostics.push(Diagnostic::SubFired {
-                    sub: SubRef { id: sub_id, name: name.clone(), minted_by },
-                    profile: profile_id,
-                    count: pushed,
-                });
-                self.subs.record_fired(sub_id, pushed, now);
-            }
-            count = count.saturating_add(pushed);
+            debug_assert_eq!(
+                self.effect_correlations.upcoming().as_u64() - first.as_u64(),
+                u64::from(pushed),
+                "every correlation a fire mints is one of its Sub's Effects",
+            );
+            let Some(len) = NonZeroU32::new(pushed) else {
+                continue;
+            };
+            let sub = SubRef { id: sub_id, name: name.clone(), minted_by };
+            out.diagnostics.push(Diagnostic::SubFired {
+                sub: sub.clone(),
+                profile: profile_id,
+                count: pushed,
+            });
+            self.subs.record_fired(sub_id, pushed, now);
+            sub_runs.push(SubRun::new(sub, first, len));
         }
-        debug_assert_eq!(
-            self.effect_correlations.upcoming().as_u64() - first.as_u64(),
-            u64::from(count),
-            "every correlation a fire mints is one of its Effects",
-        );
-        NonZeroU32::new(count).map(|len| Run::new(first, len))
+        Run::new(sub_runs)
+    }
+
+    /// `sub`'s share of its Profile's run ended as `end`, at `now`: the Sub keeps it
+    /// ([`specter_core::SubRegistry::record_ended`]).
+    pub(crate) fn end_sub_run(&mut self, sub: &SubRef, end: RunEnd, now: Instant) {
+        self.subs.record_ended(sub.id, end, now);
     }
 
     /// Move `profile_id`'s baseline to its view, but for what its live burst keeps

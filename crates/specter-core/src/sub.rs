@@ -11,6 +11,7 @@
 //!
 //! v1 surface is argv-only — no shell variant.
 
+use crate::burst::RunEnd;
 use crate::ids::{ProfileId, ResourceId, SubId};
 use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
@@ -119,8 +120,9 @@ impl MintSpec {
 ///
 /// Lives on the `Spawn` reaction variant, not in [`SubParams`]: params are what an edit replaces
 /// and a template stamps onto each Sub it mints, while each Sub keeps its own history through both
-/// — state and spec must not share a struct. Written only through [`SubRegistry::record_fired`] (the
-/// registry holds the sole `&mut Sub`); its lifetime *is* the slotmap entry's.
+/// — state and spec must not share a struct. Written only through [`SubRegistry::record_fired`] and
+/// [`SubRegistry::record_ended`] (the registry holds the sole `&mut Sub`); its lifetime *is* the
+/// slotmap entry's.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FireHistory {
     /// Engine instant of this Sub's last Effect emission; `None` until the first. Rendered by the
@@ -129,6 +131,10 @@ pub struct FireHistory {
     /// Cumulative Effect emissions across this Sub's lifetime — `SubtreeRoot` increments by 1 per
     /// fire, `PerStableFile` by the per-file count of the emission pass. Saturating.
     pub fire_count: u64,
+    /// How this Sub's last run ended, at the engine instant its last command completed; `None` until
+    /// a first run has ended. A run its Profile's park dropped mid-way ends nowhere, so it can be
+    /// older than [`Self::last_fired_at`] with no run in flight.
+    pub last_run: Option<(Instant, RunEnd)>,
 }
 
 /// How a terminus entered a template's match set — what a mint's Seed owes, and what
@@ -829,6 +835,14 @@ impl SubRegistry {
         if let Some(h) = self.spawn_history_mut(sub, "record_fired") {
             h.fire_count = h.fire_count.saturating_add(u64::from(count));
             h.last_fired_at = Some(now);
+        }
+    }
+
+    /// Record that `sub`'s run ended as `end` at `now`: [`FireHistory::last_run`]. A stale `SubId`
+    /// is a silent no-op, as at [`Self::record_fired`]: a Sub detached mid-run keeps no history.
+    pub fn record_ended(&mut self, sub: SubId, end: RunEnd, now: Instant) {
+        if let Some(h) = self.spawn_history_mut(sub, "record_ended") {
+            h.last_run = Some((now, end));
         }
     }
 

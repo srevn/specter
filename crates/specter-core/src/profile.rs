@@ -10,6 +10,7 @@ use crate::burst::{
     Residual, TimerKind,
 };
 use crate::diff::Diff;
+use crate::effect::Termination;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
 use crate::resource::ResourceKind;
@@ -267,10 +268,10 @@ impl ProfileState {
     /// [`Self::timer_token`].
     #[must_use]
     pub fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failed: Owed,
+        &mut self, correlation: CorrelationId, failure: Option<(Termination, Owed)>,
     ) -> AwaitVerdict {
         match self {
-            Self::Active(burst, _) => burst.note_effect_completion(correlation, failed),
+            Self::Active(burst, _) => burst.note_effect_completion(correlation, failure),
             Self::Idle | Self::Parked | Self::Pending(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -1794,14 +1795,14 @@ impl Profile {
         self.state.clear_active_reap()
     }
 
-    /// Count the completion of the Effect minted `correlation`, which failed over `failed`, toward
-    /// the run the Profile awaits — pure delegation through the state machine to the
-    /// [`PostFireBurst`] whose [`crate::Run`] is the count's one writer.
+    /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
+    /// exited Ok, toward the run the Profile awaits — pure delegation through the state machine to
+    /// the [`PostFireBurst`] whose [`crate::Run`] is the count's one writer.
     #[must_use]
     pub fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failed: Owed,
+        &mut self, correlation: CorrelationId, failure: Option<(Termination, Owed)>,
     ) -> AwaitVerdict {
-        self.state.note_effect_completion(correlation, failed)
+        self.state.note_effect_completion(correlation, failure)
     }
 
     /// Park what the live burst owes a read in the standing obligation, unioned onto what is already
@@ -2727,10 +2728,14 @@ mod tests {
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
         ActiveBurst, AwaitVerdict, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, TimerKind, Unsettled,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, SubRun, TimerKind,
+        Unsettled,
     };
-    use crate::ids::{CorrelationId, ProbeCorrelation, TimerId};
+    use crate::diag::SubRef;
+    use crate::ids::{CorrelationId, ProbeCorrelation, SubId, TimerId};
     use crate::op::ProofObligation;
+    use slotmap::KeyData;
+    use smallvec::smallvec;
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -2738,9 +2743,13 @@ mod tests {
         TimerId::from(n)
     }
 
-    /// The run of `len` Effects whose correlations follow on from `first`.
+    /// The run of `len` Effects whose correlations follow on from `first`, all one Sub's.
     fn run(first: u64, len: u32) -> Run {
-        Run::new(CorrelationId::from(first), NonZeroU32::new(len).expect("a run holds an Effect"))
+        let sub =
+            SubRef { id: SubId::from(KeyData::from_ffi(1)), name: "w".into(), minted_by: None };
+        let len = NonZeroU32::new(len).expect("a share holds an Effect");
+        let share = SubRun::new(sub, CorrelationId::from(first), len);
+        Run::new(smallvec![share]).expect("a run holds a share")
     }
 
     /// A rebase in flight that no test answers: its slot empty, whole at a root none resolves.
@@ -3078,18 +3087,18 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
-        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Unawaited);
+        assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Unawaited);
         p.transition_state(pending(r));
-        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Unawaited);
+        assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Unawaited);
         p.transition_state(active_prefire());
-        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Unawaited);
+        assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Unawaited);
 
         p.transition_state(ProfileState::Active(
             ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 2)))),
             BurstFinish::ReturnToIdle,
         ));
-        assert_eq!(p.note_effect_completion(c(1), Owed::default()), AwaitVerdict::Decremented);
-        assert_eq!(p.note_effect_completion(c(2), Owed::default()), AwaitVerdict::LastReached);
+        assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Decremented);
+        assert!(matches!(p.note_effect_completion(c(2), None), AwaitVerdict::LastReached(..)));
     }
 
     fn rebasing_post(named: Named) -> PostFireBurst {

@@ -21,19 +21,20 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
     DirMeta, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
-    FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
+    Failures, FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
-    SubAttachRequest, SubId, SubRef, SubtreeScan, Termination, TreeSnapshot, Unsettled,
-    WatchFailure,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, RunEnd, StepOutput, Sub,
+    SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, Termination, TreeSnapshot,
+    Unsettled, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    Verify, anchor_dir, answer_walk, attach_structure_only, complete_effect_to_rebasing,
-    conclude_with, descent_advance, drain_due, first_probe_correlation, pid_of,
-    rebase_post_fire_to_idle, seed_to_idle,
+    Verify, anchor_dir, answer_walk, attach_request, attach_structure_only,
+    complete_effect_to_rebasing, conclude_with, descent_advance, drain_due,
+    first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -582,12 +583,11 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     );
 }
 
+/// A per-file run counts its two files' completions alike, a failure first, then routes on at its
+/// last: and the Sub keeps how its run ended there — two commands, one failed, as it ended — and
+/// not at the failure.
 #[test]
 fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
-    // Per-stable-file Sub on /src; baseline = empty. FsEvent batch creates 2 files (driven via the
-    // test by injecting a snapshot with 2 leaves). Standard burst → 2 PerFile Effects emitted;
-    // Awaiting outstanding=2. Inject one EffectComplete::Ok then one EffectComplete::Failed; the
-    // counter decrements uniformly to 0; transition to Rebasing.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -603,7 +603,8 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         EffectScope::PerStableFile,
         ClassSet::CONTENT,
     );
-    let (_sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+    let (sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+    let last_run = |e: &Engine| e.subs().get(sid).and_then(Sub::fire_history)?.last_run;
 
     // Standard burst with two files in the response.
     let snap_with_files = dir_snap(&[("a.txt", EntryKind::File, 1), ("b.txt", EntryKind::File, 2)]);
@@ -618,9 +619,10 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let effect_a = &stable_out.effects()[0];
     let effect_b = &stable_out.effects()[1];
 
-    // First completion: Ok → outstanding=1.
+    // First completion: Failed → outstanding=1, the run's end not yet the Sub's.
+    let failed = Termination::Exit(1);
     e.step(
-        Input::EffectComplete(EffectCompletion::of(effect_a, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::of(effect_a, EffectOutcome::Failed(failed))),
         seed_done + Duration::from_millis(20),
     );
     let phase = match e.profiles().get(pid).unwrap().state() {
@@ -628,18 +630,19 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         _ => panic!(),
     };
     assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1));
+    assert_eq!(last_run(&e), None, "a run ends at its last completion, not at a failure");
 
-    // Second completion: Failed → outstanding=0 → LastReached. The last completion goes probe-first
-    // to Rebasing directly (the Failed outcome decrements the counter uniformly, same as Ok), with
+    // Second completion: Ok → outstanding=0 → LastReached. The last completion goes probe-first to
+    // Rebasing directly (the Ok outcome decrements the counter uniformly, as the failure did), with
     // the rebase probe already in flight in this step's output.
     let second_complete_at = seed_done + Duration::from_millis(30);
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(
-            effect_b,
-            EffectOutcome::Failed(Termination::Exit(1)),
-        )),
+        Input::EffectComplete(EffectCompletion::of(effect_b, EffectOutcome::Ok)),
         second_complete_at,
     );
+    let failures = Some(Failures { count: NonZeroU32::MIN, last: failed });
+    let end = RunEnd { commands: NonZeroU32::new(2).expect("two files"), failures };
+    assert_eq!(last_run(&e), Some((second_complete_at, end)));
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
@@ -649,6 +652,46 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         first_probe_correlation(&rebase_out).is_some(),
         "rebase probe emitted probe-first on the last EffectComplete"
     );
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// Two watches of one tree each hold their share of its run: the first share to end is its Sub's to
+/// keep while the other's command still runs, and the run's last completion ends the other's.
+#[test]
+fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
+    let mut e = Engine::new();
+    let r = anchor_dir(&mut e, "src");
+    let now = Instant::now();
+    let (a, pid, _) = attach_request(&mut e, subtree_request("a", r), now);
+    let (b, pid_b, _) = attach_request(&mut e, subtree_request("b", r), now);
+    assert_eq!(pid_b, pid, "both watches share one Profile");
+    let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
+    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let fired = drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
+    let [effect_a, effect_b] = [a, b].map(|sub| {
+        fired.effects().iter().find(|effect| effect.sub == sub).expect("each watch is handed one")
+    });
+    let last_run = |e: &Engine, sub| e.subs().get(sub).and_then(Sub::fire_history)?.last_run;
+
+    let first_at = seed_done + Duration::from_millis(20);
+    let ended = EffectOutcome::Failed(Termination::Exit(3));
+    let _ = e.step(Input::EffectComplete(EffectCompletion::of(effect_a, ended)), first_at);
+    let failures = Some(Failures { count: NonZeroU32::MIN, last: Termination::Exit(3) });
+    let a_end = RunEnd { commands: NonZeroU32::MIN, failures };
+    assert_eq!(last_run(&e, a), Some((first_at, a_end)), "a's share ended at its own command");
+    assert_eq!(last_run(&e, b), None, "b's command still runs");
+    assert!(matches!(
+        e.profiles().get(pid).unwrap().state(),
+        ProfileState::Active(ActiveBurst::PostFire(post), _)
+            if matches!(&post.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
+    ));
+
+    let last_at = first_at + Duration::from_millis(10);
+    let _ =
+        e.step(Input::EffectComplete(EffectCompletion::of(effect_b, EffectOutcome::Ok)), last_at);
+    let b_end = RunEnd { commands: NonZeroU32::MIN, failures: None };
+    assert_eq!(last_run(&e, b), Some((last_at, b_end)));
+    assert_eq!(last_run(&e, a), Some((first_at, a_end)), "the run's end leaves a's as it was");
     let _ = e.cancel_all_in_flight_probes();
 }
 

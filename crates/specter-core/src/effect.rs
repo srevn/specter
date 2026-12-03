@@ -208,9 +208,9 @@ impl EffectKey {
 
 /// Terminal outcome of an Effect's plan at the engine boundary.
 ///
-/// The engine discriminates only `Ok` vs `Failed`: what a failed Effect was handed stays out of the
-/// baseline ([`crate::PostFireBurst::failed`]). The [`Termination`] payload is diagnostic (logging);
-/// it is not a routing input.
+/// The engine routes on `Ok` against `Failed` alone: what a failed Effect was handed stays out of
+/// the baseline ([`crate::PostFireBurst::failed`]). The [`Termination`] payload says how it failed,
+/// which its Sub's share of the run keeps ([`crate::Failures::last`]); it routes nothing.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EffectOutcome {
     Ok,
