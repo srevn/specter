@@ -119,9 +119,9 @@ impl SubtreeScan {
     }
 
     /// The classes a subtree's proof object holds: the `Subtree` arm of
-    /// [`ScanConfig::quiescence_witness_classes`], for a holder of the knobs alone.
+    /// [`ScanConfig::proof_classes`].
     #[must_use]
-    pub const fn quiescence_witness_classes(&self) -> ClassSet {
+    pub const fn proof_classes(&self) -> ClassSet {
         ClassSet::SUBTREE_CHANGES
     }
 }
@@ -198,9 +198,9 @@ impl From<SubtreeScan> for ScanConfig {
 ///
 /// Every consumer goes through the named predicates ([`Self::accepts`], [`Self::accepts_structural`],
 /// [`Self::accepts_kinded`], [`Self::descends_into`], [`Self::exclude_globs`],
-/// [`Self::quiescence_witness_classes`], [`Self::denial`], [`Self::match_chain`]) or the hash; no
-/// consumer destructures the variants — shape dispatch lives entirely in this module, so a new shape
-/// is a compile error here and nowhere else.
+/// [`Self::proof_classes`], [`Self::denial`], [`Self::match_chain`]) or the hash; no consumer
+/// destructures the variants — shape dispatch lives entirely in this module, so a new shape is a
+/// compile error here and nowhere else.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
@@ -386,9 +386,9 @@ impl ScanConfig {
     /// — every mask would read as missing it. Such a shape needs an explicit fold at the projection
     /// instead.
     #[must_use]
-    pub const fn quiescence_witness_classes(&self) -> ClassSet {
+    pub const fn proof_classes(&self) -> ClassSet {
         match self {
-            Self::Subtree(scan) => scan.quiescence_witness_classes(),
+            Self::Subtree(scan) => scan.proof_classes(),
             Self::MatchChain(_) => ClassSet::MEMBERSHIP_CHANGES,
         }
     }

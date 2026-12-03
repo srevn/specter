@@ -1636,14 +1636,14 @@ impl Profile {
     }
 
     /// True iff the events mask announces every class the shape's proof object holds
-    /// ([`ScanConfig::quiescence_witness_classes`]): a watch speaks for each entry it is on. Where
-    /// it does not, no watch speaks for the whole subtree — every leaf, without `content`; every
-    /// listing, without `structure` — and every closing read reads it whole. The composition of the
-    /// two frozen identity halves; it holds no shape knowledge itself. Not `const`: reads the shape
-    /// through [`Self::config`]'s `Arc` deref.
+    /// ([`ScanConfig::proof_classes`]): a watch speaks for each entry it is on. Where it does not,
+    /// no watch speaks for the whole subtree — every leaf, without `content`; every listing, without
+    /// `structure` — and every closing read reads it whole. The composition of the two frozen
+    /// identity halves; it holds no shape knowledge itself. Not `const`: reads the shape through
+    /// [`Self::config`]'s `Arc` deref.
     #[must_use]
     pub fn events_witness_quiescence(&self) -> bool {
-        self.events().contains(self.config().quiescence_witness_classes())
+        self.events().contains(self.config().proof_classes())
     }
 
     /// The substitution-side projection of `ScanConfig.exclude` (source strings, builder-canonical

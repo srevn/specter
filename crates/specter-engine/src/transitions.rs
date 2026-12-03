@@ -501,7 +501,7 @@ impl Engine {
             &committed.answer,
             [covers, &pre.named],
             &pre.owed,
-            p.config().quiescence_witness_classes(),
+            p.config().proof_classes(),
         )
     }
 
