@@ -1685,19 +1685,21 @@ fn timer_expired_stale_id_emits_diagnostic() {
 // The engine does not return to Idle after firing Effects: the burst stays `Active(Awaiting)` until
 // each completion reports back, and the post-Effect rebase happens in `PostFirePhase::Rebasing` as
 // a phase of the same burst. `EffectComplete` arrivals route by phase: Awaiting decrements /
-// transitions; non-Awaiting emits `EffectCompleteOutsideAwaiting`.
+// transitions; non-Awaiting emits `EffectCompleteUnawaited`.
 
 #[test]
-fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
+fn effect_complete_ok_in_idle_is_said_unawaited() {
     // The burst stays Active(Awaiting) until its completions arrive: a completion landing in Idle
     // is one no run awaits (a refused anchor watch parked the Profile mid-run) — emit
-    // `EffectCompleteOutsideAwaiting` and drop without state change.
+    // `EffectCompleteUnawaited`, with its Effect and how its command ended, and drop without state
+    // change.
     let (mut e, pid, sid, _root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
+    let correlation = CorrelationId::from(7);
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
             key: EffectKey::Subtree { sub: sid, profile: pid },
-            correlation: CorrelationId::default(),
+            correlation,
             outcome: EffectOutcome::Ok,
         }),
         Instant::now(),
@@ -1705,23 +1707,24 @@ fn effect_complete_ok_in_idle_diagnoses_outside_awaiting() {
     let has_diag = out.diagnostics.iter().any(|d| {
         matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting {
+            Diagnostic::EffectCompleteUnawaited {
                 sub: SubRef { id: s, minted_by: None, .. },
                 profile: p,
-                ..
-            } if *s == sid && *p == pid,
+                correlation: c,
+                outcome: EffectOutcome::Ok,
+            } if *s == sid && *p == pid && *c == correlation,
         )
     });
-    assert!(has_diag, "EffectComplete::Ok in Idle is a late completion and diagnoses");
+    assert!(has_diag, "EffectComplete::Ok in Idle is one no run awaits, and is said");
     // No probe emitted — the Profile stays Idle.
     assert!(out.probe_ops().is_empty());
     assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle));
 }
 
 #[test]
-fn effect_complete_failed_in_idle_diagnoses_and_keeps_baseline() {
-    // In Idle a Failed completion is "late" (the engine isn't tracking it): it diagnoses with
-    // EffectCompleteOutsideAwaiting and leaves the baseline as it is.
+fn effect_complete_failed_in_idle_is_said_unawaited_and_keeps_baseline() {
+    // In Idle a Failed completion is one no run awaits (the engine isn't tracking it): it is said,
+    // EffectCompleteUnawaited with how its command failed, and leaves the baseline as it is.
     let (mut e, pid, sid, _root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     let pre_baseline = matches!(e.profiles.get(pid).unwrap().baseline(), Baseline::Snapshot(_));
@@ -1736,14 +1739,15 @@ fn effect_complete_failed_in_idle_diagnoses_and_keeps_baseline() {
     let has_diag = out.diagnostics.iter().any(|d| {
         matches!(
             d,
-            Diagnostic::EffectCompleteOutsideAwaiting {
+            Diagnostic::EffectCompleteUnawaited {
                 sub: SubRef { id: s, minted_by: None, .. },
                 profile: p,
+                outcome: EffectOutcome::Failed(Termination::Exit(1)),
                 ..
             } if *s == sid && *p == pid,
         )
     });
-    assert!(has_diag, "Failed in Idle diagnoses as late completion");
+    assert!(has_diag, "Failed in Idle is said unawaited, with how its command failed");
     assert!(out.effects().is_empty());
     assert!(out.probe_ops().is_empty());
     assert_eq!(

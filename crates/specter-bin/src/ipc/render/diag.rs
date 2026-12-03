@@ -105,11 +105,22 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "correlation", correlation)
         }
         WireDiagnostic::StaleTimer { id } => field(out, sty, "id", id),
-        WireDiagnostic::EffectCompleteOutsideAwaiting { sub: WireSubRef { name, .. }, profile } => {
+        WireDiagnostic::EffectCompleteUnawaited {
+            sub: WireSubRef { name, .. },
+            profile,
+            correlation,
+            outcome,
+        } => {
             field(out, sty, "watch", name)?;
-            field(out, sty, "profile", profile.0)
+            field(out, sty, "profile", profile.0)?;
+            field(out, sty, "correlation", correlation)?;
+            field(out, sty, "outcome", outcome)
         }
-        WireDiagnostic::EffectCompleteForUnknownSub { sub } => field(out, sty, "sub", sub.0),
+        WireDiagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome } => {
+            field(out, sty, "sub", sub.0)?;
+            field(out, sty, "correlation", correlation)?;
+            field(out, sty, "outcome", outcome)
+        }
         WireDiagnostic::DetachUnknownSub { sub } => field(out, sty, "sub", sub.0),
         WireDiagnostic::ConfigDiffUnknownSub { name }
         | WireDiagnostic::ConfigDiffRebindFallbackAttach { name } => field(out, sty, "name", name),

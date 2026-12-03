@@ -1183,7 +1183,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
 /// A minted Sub's per-file fire, and a completion of its Effect the engine no longer awaits, each
 /// name the template that minted it.
 #[test]
-fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
+fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
     let mut e = Engine::new();
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
@@ -1214,12 +1214,13 @@ fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
     let _ = e.step(completion(), t2);
     let late = e.step(completion(), t2);
     assert!(
-        late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
+        late.diagnostics.contains(&Diagnostic::EffectCompleteUnawaited {
             sub: SubRef { id: mid, name: "disc@/data/x".into(), minted_by: Some(sid) },
             profile: minted_pid,
             correlation: effect.correlation,
+            outcome: EffectOutcome::Ok,
         }),
-        "a late completion names its template; got {:?}",
+        "an unawaited completion names its template; got {:?}",
         late.diagnostics,
     );
 }

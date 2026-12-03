@@ -319,8 +319,8 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one found by a listing (`enumerated`) starts from what it finds, one that appeared under watch (`appeared`) runs. |
 | `discovery_sub_reaped` | debug | A match left a dynamic watch, and its watch went with it. |
 | `discovery_unsupported_anchor_kind` | warn | A dynamic watch's match at `path` is neither a file nor a directory, and holds no watch. Said once a dynamic watch. |
-| `effect_complete_for_unknown_sub` | warn | A command ended for a watch the daemon no longer holds. |
-| `effect_complete_outside_awaiting` | warn | A command ended that no run awaits: its watch stopped waiting while it ran (its path's watch was refused, and the watch parked), and may have run again since. |
+| `effect_complete_for_unknown_sub` | warn | A command ended (`outcome`) that no run awaits, for a watch the daemon no longer holds. `correlation` is the number it was handed as `SPECTER_CORRELATION`. |
+| `effect_complete_unawaited` | warn | A command ended (`outcome`) that no run awaits: its watch stopped waiting while it ran (its path's watch was refused, and the watch parked), and may have run again since. `correlation` is the number it was handed as `SPECTER_CORRELATION`. |
 | `event_absorbed_by_fire_tail` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. |
 | `event_class_dropped` | trace | A change in a class the watch's `events` does not hear; ignored. |
 | `event_no_consumer` | trace | A change at a watched entry no watch needs; ignored. |

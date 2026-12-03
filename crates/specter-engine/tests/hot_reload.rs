@@ -8,7 +8,7 @@ use specter_core::{
     DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent,
     Input, MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
     SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRef, SubRegistryDiff,
-    SubtreeScan, WatchOp,
+    SubtreeScan, Termination, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -433,19 +433,23 @@ fn effect_complete_after_detach_drops_silently() {
     diff.removed.push(CompactString::from("A"));
     e.step(Input::ConfigDiff(diff), post_seed);
 
-    // Inject EffectComplete for the now-removed Sub.
+    // Inject EffectComplete for the now-removed Sub: its line says its Effect and how it ended.
+    let (correlation, outcome) =
+        (CorrelationId::from(7), EffectOutcome::Failed(Termination::Exit(2)));
     let out = e.step(
         Input::EffectComplete(EffectCompletion {
             key: EffectKey::Subtree { sub: sid, profile: pid },
-            correlation: CorrelationId::default(),
-            outcome: EffectOutcome::Ok,
+            correlation,
+            outcome,
         }),
         post_seed,
     );
 
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EffectCompleteForUnknownSub { .. }))
-    );
+    assert!(out.diagnostics.contains(&Diagnostic::EffectCompleteForUnknownSub {
+        sub: sid,
+        correlation,
+        outcome,
+    }));
     // No Probe re-emitted (no reseed).
     let new_probes =
         out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();

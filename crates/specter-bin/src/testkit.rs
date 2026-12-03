@@ -9,9 +9,10 @@ use specter_config::Config;
 use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EntryKind, Failures, FsEvent, Input, MintEntry, OverflowScope,
-    ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
-    SpliceFailureCause, SubId, SubRef, Termination, TimerId, UnwatchableKind, WatchFailure,
+    DetachReason, Diagnostic, EffectOutcome, EntryKind, Failures, FsEvent, Input, MintEntry,
+    OverflowScope, ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger,
+    ResourceKind, SpliceFailureCause, SubId, SubRef, Termination, TimerId, UnwatchableKind,
+    WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
@@ -168,21 +169,30 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "id=9",
         ),
         (
-            Diagnostic::EffectCompleteOutsideAwaiting {
+            Diagnostic::EffectCompleteUnawaited {
                 sub: SubRef { id: key(11), name: "watch@/srv/b".into(), minted_by: Some(key(12)) },
                 profile: key(22),
                 correlation: CorrelationId::from(41),
+                outcome: EffectOutcome::Failed(Termination::Exit(3)),
             },
             json!({
-                "diag": "effect_complete_outside_awaiting", "level": "warn",
+                "diag": "effect_complete_unawaited", "level": "warn",
                 "sub": id(11), "name": "watch@/srv/b", "minted_by": id(12), "profile": id(22),
+                "correlation": 41, "outcome": {"kind": "exit", "code": 3},
             }),
-            "watch=watch@/srv/b  profile=4294967318",
+            "watch=watch@/srv/b  profile=4294967318  correlation=41  outcome=exit(3)",
         ),
         (
-            Diagnostic::EffectCompleteForUnknownSub { sub: key(13) },
-            json!({"diag": "effect_complete_for_unknown_sub", "level": "warn", "sub": id(13)}),
-            "sub=4294967309",
+            Diagnostic::EffectCompleteForUnknownSub {
+                sub: key(13),
+                correlation: CorrelationId::from(42),
+                outcome: EffectOutcome::Ok,
+            },
+            json!({
+                "diag": "effect_complete_for_unknown_sub", "level": "warn",
+                "sub": id(13), "correlation": 42, "outcome": {"kind": "ok"},
+            }),
+            "sub=4294967309  correlation=42  outcome=ok",
         ),
         (
             Diagnostic::DetachUnknownSub { sub: key(17) },

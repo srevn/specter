@@ -13,10 +13,10 @@ use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, CorrelationId, Deadline, Denial,
-    DescentEntry, DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey,
-    EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase,
-    PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
+    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, Deadline, Denial, DescentEntry,
+    DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey, EffectOutcome,
+    FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase, PreFirePhase,
+    ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
     QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason, StepOutput, SubId,
     SubRef, SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf,
     quiescence_verdict, reopens,
@@ -649,8 +649,7 @@ impl Engine {
     ///   where the run left nothing to read, the burst ends at `now` ([`Engine::restart_or_finish`]),
     ///   restarting on what its residual names.
     /// - `Decremented` ⇒ stay Awaiting.
-    /// - `Unawaited`, or no Profile ⇒ a completion no run awaits: `EffectCompleteForUnknownSub` /
-    ///   `EffectCompleteOutsideAwaiting`.
+    /// - `Unawaited`, or no Profile ⇒ a completion no run awaits ([`Engine::narrate_unawaited`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
@@ -673,7 +672,7 @@ impl Engine {
             )),
         };
         let Some(profile) = self.profiles.get_mut(profile_id) else {
-            self.diagnose_late_completion(key, correlation, out);
+            self.narrate_unawaited(completion, out);
             return;
         };
         match profile.note_effect_completion(correlation, failure) {
@@ -704,23 +703,24 @@ impl Engine {
             }
             // An Effect no run awaits: an earlier run's, its burst parked mid-run, the Profile
             // perhaps having fired again since.
-            AwaitVerdict::Unawaited => self.diagnose_late_completion(key, correlation, out),
+            AwaitVerdict::Unawaited => self.narrate_unawaited(completion, out),
         }
     }
 
-    /// Diagnostic for a completion no run awaits. Unknown Sub (detached + reaped) → Sub-keyed
-    /// [`Diagnostic::EffectCompleteForUnknownSub`]; still-registered → Profile-keyed
-    /// [`Diagnostic::EffectCompleteOutsideAwaiting`], naming the Effect.
-    fn diagnose_late_completion(
-        &self, key: EffectKey, correlation: CorrelationId, out: &mut StepOutput,
-    ) {
+    /// A completion no run awaits, said with its Effect and how its command ended, which nothing
+    /// else says: by the Sub the registry holds ([`Diagnostic::EffectCompleteUnawaited`]), or by
+    /// its number where the registry no longer holds it
+    /// ([`Diagnostic::EffectCompleteForUnknownSub`]).
+    fn narrate_unawaited(&self, completion: EffectCompletion, out: &mut StepOutput) {
+        let EffectCompletion { key, correlation, outcome } = completion;
         let sub = key.sub();
         out.diagnostics.push(match self.subs.get(sub) {
-            None => Diagnostic::EffectCompleteForUnknownSub { sub },
-            Some(held) => Diagnostic::EffectCompleteOutsideAwaiting {
+            None => Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome },
+            Some(held) => Diagnostic::EffectCompleteUnawaited {
                 sub: SubRef { id: sub, name: held.name.clone(), minted_by: held.minted_by() },
                 profile: key.profile(),
                 correlation,
+                outcome,
             },
         });
     }

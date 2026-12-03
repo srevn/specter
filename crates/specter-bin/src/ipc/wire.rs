@@ -51,9 +51,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectScope, EntryKind, Failures, FsEvent, MintEntry, OverflowScope,
-    ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel,
-    SubRef, Termination, UnwatchableKind, WatchFailure,
+    DetachReason, Diagnostic, EffectOutcome, EffectScope, EntryKind, Failures, FsEvent, MintEntry,
+    OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
+    SpliceFailureCause, StateLabel, SubRef, Termination, UnwatchableKind, WatchFailure,
 };
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -332,13 +332,17 @@ pub(crate) enum WireDiagnostic {
     StaleTimer {
         id: u64,
     },
-    EffectCompleteOutsideAwaiting {
+    EffectCompleteUnawaited {
         #[serde(flatten)]
         sub: WireSubRef,
         profile: WireId,
+        correlation: u64,
+        outcome: WireEffectOutcome,
     },
     EffectCompleteForUnknownSub {
         sub: WireId,
+        correlation: u64,
+        outcome: WireEffectOutcome,
     },
     DetachUnknownSub {
         sub: WireId,
@@ -566,14 +570,20 @@ impl From<&Diagnostic> for WireDiagnostic {
                 correlation: correlation.as_u64(),
             },
             Diagnostic::StaleTimer { id } => Self::StaleTimer { id: id.as_u64() },
-            Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, .. } => {
-                Self::EffectCompleteOutsideAwaiting {
+            Diagnostic::EffectCompleteUnawaited { sub, profile, correlation, outcome } => {
+                Self::EffectCompleteUnawaited {
                     sub: WireSubRef::from(sub),
                     profile: WireId::from(*profile),
+                    correlation: correlation.as_u64(),
+                    outcome: WireEffectOutcome::from(*outcome),
                 }
             }
-            Diagnostic::EffectCompleteForUnknownSub { sub } => {
-                Self::EffectCompleteForUnknownSub { sub: WireId::from(*sub) }
+            Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome } => {
+                Self::EffectCompleteForUnknownSub {
+                    sub: WireId::from(*sub),
+                    correlation: correlation.as_u64(),
+                    outcome: WireEffectOutcome::from(*outcome),
+                }
             }
             Diagnostic::DetachUnknownSub { sub } => {
                 Self::DetachUnknownSub { sub: WireId::from(*sub) }
@@ -813,7 +823,7 @@ impl WireDiagnostic {
         match self {
             Self::StaleProbeResponse { .. } => "stale_probe_response",
             Self::StaleTimer { .. } => "stale_timer",
-            Self::EffectCompleteOutsideAwaiting { .. } => "effect_complete_outside_awaiting",
+            Self::EffectCompleteUnawaited { .. } => "effect_complete_unawaited",
             Self::EffectCompleteForUnknownSub { .. } => "effect_complete_for_unknown_sub",
             Self::DetachUnknownSub { .. } => "detach_unknown_sub",
             Self::ConfigDiffUnknownSub { .. } => "config_diff_unknown_sub",
@@ -888,7 +898,7 @@ impl WireDiagnostic {
             // command failed, an overflow, a race the daemon recovered from, lines a slow reader
             // lost.
             Self::StaleTimer { .. }
-            | Self::EffectCompleteOutsideAwaiting { .. }
+            | Self::EffectCompleteUnawaited { .. }
             | Self::EffectCompleteForUnknownSub { .. }
             | Self::DetachUnknownSub { .. }
             | Self::ProbeVanished { .. }
@@ -969,7 +979,7 @@ impl WireDiagnostic {
 pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "stale_probe_response",
     "stale_timer",
-    "effect_complete_outside_awaiting",
+    "effect_complete_unawaited",
     "effect_complete_for_unknown_sub",
     "detach_unknown_sub",
     "config_diff_unknown_sub",
@@ -1256,6 +1266,33 @@ impl std::fmt::Display for WireTermination {
             Self::Exit { code } => write!(f, "exit({code})"),
             Self::Signal { signal } => write!(f, "signal({signal})"),
             Self::Stopped => f.write_str("stopped"),
+        }
+    }
+}
+
+/// How a command ended, on the wire: `ok`, or as it failed, in [`WireTermination`]'s own word.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum WireEffectOutcome {
+    Ok,
+    #[serde(untagged)]
+    Failed(WireTermination),
+}
+
+impl From<EffectOutcome> for WireEffectOutcome {
+    fn from(o: EffectOutcome) -> Self {
+        match o {
+            EffectOutcome::Ok => Self::Ok,
+            EffectOutcome::Failed(ended) => Self::Failed(WireTermination::from(ended)),
+        }
+    }
+}
+
+impl std::fmt::Display for WireEffectOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok => f.write_str("ok"),
+            Self::Failed(ended) => ended.fmt(f),
         }
     }
 }
@@ -2264,11 +2301,12 @@ impl std::fmt::Display for WireReloadTrigger {
 mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireDeparture,
-        WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic, WireEffectScope,
-        WireEntryKind, WireFsEvent, WireLevel, WireLine, WireMintEntry, WireOverflowScope,
-        WirePath, WireProfileStateDiscriminant, WireReactionKind, WireReapTrigger,
-        WireReloadTrigger, WireResourceKind, WireSpliceFailureCause, WireStateLabel, WireSubRef,
-        WireTermination, WireTime, WireUnwatchableKind, WireWatchFailure,
+        WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic, WireEffectOutcome,
+        WireEffectScope, WireEntryKind, WireFsEvent, WireLevel, WireLine, WireMintEntry,
+        WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
+        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSpliceFailureCause,
+        WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnwatchableKind,
+        WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2276,7 +2314,7 @@ mod tests {
     use slotmap::KeyData;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-        DetachReason, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
+        DetachReason, EffectOutcome, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
         ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
         StateLabel, Termination, UnwatchableKind, WatchFailure,
     };
@@ -2396,9 +2434,9 @@ mod tests {
     }
 
     /// How a command ended crosses the wire as a tagged word, one token on a line and an object in
-    /// JSON, and comes back as itself.
+    /// JSON, and comes back as itself: a failure as its termination's word, success as `ok`.
     #[test]
-    fn a_termination_crosses_the_wire_as_its_tagged_word() {
+    fn an_ending_crosses_the_wire_as_its_tagged_word() {
         for (ended, token, json) in [
             (WireTermination::Internal, "internal", r#"{"kind":"internal"}"#),
             (WireTermination::Exit { code: 3 }, "exit(3)", r#"{"kind":"exit","code":3}"#),
@@ -2413,6 +2451,16 @@ mod tests {
             assert_eq!(serde_json::to_string(&ended).expect("serialize"), json);
             let back: WireTermination = serde_json::from_str(json).expect("deserialize");
             assert_eq!(back, ended);
+        }
+        let exited = WireEffectOutcome::Failed(WireTermination::Exit { code: 3 });
+        for (outcome, token, json) in [
+            (WireEffectOutcome::Ok, "ok", r#"{"kind":"ok"}"#),
+            (exited, "exit(3)", r#"{"kind":"exit","code":3}"#),
+        ] {
+            assert_eq!(outcome.to_string(), token);
+            assert_eq!(serde_json::to_string(&outcome).expect("serialize"), json);
+            let back: WireEffectOutcome = serde_json::from_str(json).expect("deserialize");
+            assert_eq!(back, outcome);
         }
     }
 
@@ -2641,7 +2689,11 @@ mod tests {
         );
         onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
         onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
-        // Three words carry a payload and have no `ALL`: each is spelled whole.
+        // Four words carry a payload and have no `ALL`: each is spelled whole.
+        onto(
+            [EffectOutcome::Ok, EffectOutcome::Failed(Termination::Exit(3))],
+            [WireEffectOutcome::Ok, WireEffectOutcome::Failed(WireTermination::Exit { code: 3 })],
+        );
         onto(
             [
                 Termination::Internal,

@@ -526,10 +526,11 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
         "run 2 still awaits its own Effect",
     );
     assert!(
-        late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
+        late.diagnostics.contains(&Diagnostic::EffectCompleteUnawaited {
             sub: SubRef { id: sid, name: "test".into(), minted_by: None },
             profile: pid,
             correlation: earlier.correlation,
+            outcome: EffectOutcome::Ok,
         }),
         "the earlier run's completion is narrated, naming its Effect",
     );

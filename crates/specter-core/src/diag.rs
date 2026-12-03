@@ -1,6 +1,7 @@
 //! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
 use crate::burst::Failures;
+use crate::effect::EffectOutcome;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
@@ -147,16 +148,21 @@ pub enum Diagnostic {
     /// already drops these silently; the variant is the defense-in-depth signal for a direct
     /// `step(Input::TimerExpired)` call from a misbehaving caller.
     StaleTimer { id: TimerId },
-    /// An `EffectComplete` no run awaits: the Profile is not in [`crate::PostFirePhase::Awaiting`],
-    /// or the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
-    /// command ran — the anchor's watch was refused, and the Profile parked — perhaps to fire again
-    /// since. The engine counts it for nothing.
-    EffectCompleteOutsideAwaiting { sub: SubRef, profile: ProfileId, correlation: CorrelationId },
-    /// `EffectComplete` for a Sub not in the registry. Emitted by `on_effect_complete` when the
-    /// actuator delivers a completion for a `SubId` already removed from the engine. Distinct from
-    /// [`Self::DetachUnknownSub`] (a stale-id detach attempt) — the triggering input is an
-    /// `EffectComplete`, not a detach request.
-    EffectCompleteForUnknownSub { sub: SubId },
+    /// An `EffectComplete` no run awaits, and how its command ended: the Profile is not in
+    /// [`crate::PostFirePhase::Awaiting`], or the run it awaits did not emit the Effect `correlation`
+    /// names. Its burst ended while the command ran — the anchor's watch was refused, and the Profile
+    /// parked — perhaps to fire again since. The engine counts it for nothing, so this line is the
+    /// one place its command's `outcome` is said.
+    EffectCompleteUnawaited {
+        sub: SubRef,
+        profile: ProfileId,
+        correlation: CorrelationId,
+        outcome: EffectOutcome,
+    },
+    /// An `EffectComplete` no run awaits for a Sub the registry no longer holds, and how its command
+    /// ended. Distinct from [`Self::DetachUnknownSub`] (a stale-id detach attempt) — the triggering
+    /// input is an `EffectComplete`, not a detach request.
+    EffectCompleteForUnknownSub { sub: SubId, correlation: CorrelationId, outcome: EffectOutcome },
     /// [`crate::Input::DetachSub`] targeted a `SubId` not in the registry — an external caller
     /// submitted a stale id. Hot reload does not reach here: `Input::ConfigDiff` resolves operator
     /// names to ids through the registry's own `by_name` index, so an unresolved `removed` name

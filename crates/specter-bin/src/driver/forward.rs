@@ -194,14 +194,16 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::RunFailed { sub, .. }
         | D::SubDetached { sub, .. }
         | D::SubRebound { sub }
-        | D::EffectCompleteOutsideAwaiting { sub, .. } => {
+        | D::EffectCompleteUnawaited { sub, .. } => {
             Some(DiagSub { sub: sub.id, minted_by: sub.minted_by })
         }
 
         // A Sub the engine no longer holds names no template.
         D::DetachUnknownSub { sub }
         | D::RebindUnknownSub { sub }
-        | D::EffectCompleteForUnknownSub { sub } => Some(DiagSub { sub: *sub, minted_by: None }),
+        | D::EffectCompleteForUnknownSub { sub, .. } => {
+            Some(DiagSub { sub: *sub, minted_by: None })
+        }
 
         // A reap is about the match, and so the template that minted it.
         D::DiscoverySubReaped { template, sub, .. } => {
@@ -262,8 +264,9 @@ mod tests {
     use compact_str::CompactString;
     use slotmap::KeyData;
     use specter_core::{
-        CorrelationId, DetachReason, Diagnostic, Failures, ProbeCorrelation, ProfileId, StateLabel,
-        SubAttachAnchor, SubId, SubRef, SubtreeScan, Termination, WatchOutcome,
+        CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, ProbeCorrelation,
+        ProfileId, StateLabel, SubAttachAnchor, SubId, SubRef, SubtreeScan, Termination,
+        WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
@@ -386,10 +389,11 @@ mod tests {
                 reason: DetachReason::TemplateDetached,
             },
             Diagnostic::SubRebound { sub: held.clone() },
-            Diagnostic::EffectCompleteOutsideAwaiting {
+            Diagnostic::EffectCompleteUnawaited {
                 sub: held,
                 profile: p,
                 correlation: CorrelationId::default(),
+                outcome: EffectOutcome::Ok,
             },
         ] {
             assert_eq!(diag_sub(&line), about(s, Some(t)), "{line:?}");
@@ -398,7 +402,11 @@ mod tests {
         for gone in [
             Diagnostic::DetachUnknownSub { sub: s },
             Diagnostic::RebindUnknownSub { sub: s },
-            Diagnostic::EffectCompleteForUnknownSub { sub: s },
+            Diagnostic::EffectCompleteForUnknownSub {
+                sub: s,
+                correlation: CorrelationId::default(),
+                outcome: EffectOutcome::Ok,
+            },
         ] {
             assert_eq!(diag_sub(&gone), about(s, None), "{gone:?}");
         }
