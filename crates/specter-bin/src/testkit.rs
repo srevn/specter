@@ -392,9 +392,9 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             json!({
                 "diag": "profile_claim_purged", "level": "warn",
                 "profile": id(70), "claim": "anchor", "resource": id(71),
-                "failure": {"kind": "resource", "errno": 28},
+                "failure": {"kind": "unwatchable", "errno": 28},
             }),
-            "profile=4294967366  claim=anchor  resource=4294967367  failure=resource(errno=28)",
+            "profile=4294967366  claim=anchor  resource=4294967367  failure=unwatchable(errno=28)",
         ),
         (
             Diagnostic::AttachPathInvalid { path: path("/tmp/x"), hint: "relative" },

@@ -889,7 +889,7 @@ impl WireDiagnostic {
             | Self::ProbeVanished { .. }
             | Self::ProbeFailed { .. }
             | Self::EventOnUnwatchedResource { .. }
-            | Self::WatchOpRejected { failure: WireWatchFailure::Resource { .. }, .. }
+            | Self::WatchOpRejected { failure: WireWatchFailure::Unwatchable { .. }, .. }
             | Self::PendingPathProbeVanished { .. }
             | Self::PendingPathProbeFailed { .. }
             | Self::PendingPathUnwatchable { .. }
@@ -1234,11 +1234,12 @@ impl std::fmt::Display for WireOverflowScope {
     }
 }
 
+/// What a watch's install met ([`WatchFailure`]), on the wire: its class, and the errno beside it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum WireWatchFailure {
     Pressure { errno: i32 },
-    Resource { errno: i32 },
+    Unwatchable { errno: i32 },
     Invariant { errno: i32 },
 }
 
@@ -1246,20 +1247,19 @@ impl From<WatchFailure> for WireWatchFailure {
     fn from(f: WatchFailure) -> Self {
         match f {
             WatchFailure::Pressure { errno } => Self::Pressure { errno },
-            WatchFailure::Unwatchable { errno } => Self::Resource { errno },
+            WatchFailure::Unwatchable { errno } => Self::Unwatchable { errno },
             WatchFailure::Invariant { errno } => Self::Invariant { errno },
         }
     }
 }
 
 impl std::fmt::Display for WireWatchFailure {
-    /// Operator-visible label — `<class>(errno=<n>)` so the failure class and the raw kernel errno
-    /// read together. Operators chasing kernel-pressure incidents see the errno without consulting
-    /// `errno.h` separately. Mirrors [`WireTime`] / [`WirePath`]'s `Display`-as-projection precedent.
+    /// One token, as a line's field takes it: `pressure(errno=24)`, `unwatchable(errno=13)`,
+    /// `invariant(errno=9)`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Pressure { errno } => write!(f, "pressure(errno={errno})"),
-            Self::Resource { errno } => write!(f, "resource(errno={errno})"),
+            Self::Unwatchable { errno } => write!(f, "unwatchable(errno={errno})"),
             Self::Invariant { errno } => write!(f, "invariant(errno={errno})"),
         }
     }
@@ -2617,7 +2617,10 @@ mod tests {
     #[test]
     fn wire_watch_failure_display_includes_errno() {
         assert_eq!(WireWatchFailure::Pressure { errno: 24 }.to_string(), "pressure(errno=24)");
-        assert_eq!(WireWatchFailure::Resource { errno: 28 }.to_string(), "resource(errno=28)");
+        assert_eq!(
+            WireWatchFailure::Unwatchable { errno: 28 }.to_string(),
+            "unwatchable(errno=28)"
+        );
         assert_eq!(WireWatchFailure::Invariant { errno: 22 }.to_string(), "invariant(errno=22)");
     }
 
@@ -2722,7 +2725,7 @@ mod tests {
         };
         for (diag, level) in [
             (refused(WireWatchFailure::Pressure { errno: 24 }), WireLevel::Debug),
-            (refused(WireWatchFailure::Resource { errno: 13 }), WireLevel::Warn),
+            (refused(WireWatchFailure::Unwatchable { errno: 13 }), WireLevel::Warn),
             (refused(WireWatchFailure::Invariant { errno: 9 }), WireLevel::Error),
             (attached(None), WireLevel::Info),
             (attached(Some(WireId(2))), WireLevel::Debug),
@@ -2965,7 +2968,7 @@ mod tests {
             ],
             [
                 WireWatchFailure::Pressure { errno: 24 },
-                WireWatchFailure::Resource { errno: 13 },
+                WireWatchFailure::Unwatchable { errno: 13 },
                 WireWatchFailure::Invariant { errno: 9 },
             ],
         );
