@@ -487,7 +487,7 @@ impl Engine {
                 }
                 // Dir or still-unclassified ⇒ the kind-agnostic Subtree walk; the walker returns
                 // `Vanished` on a kind mismatch and the engine recovers via descent. The proof
-                // obligation is copied here, never for a File anchor.
+                // obligation's chains are shared with the phase that holds them, not copied.
                 _ => {
                     let scan_config = Arc::clone(p.config_shared());
                     let captured_with = p.config_hash();
