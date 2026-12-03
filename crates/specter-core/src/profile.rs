@@ -478,6 +478,17 @@ pub enum StateLabel {
     Rebasing,
 }
 
+/// Why a descent began ([`DescentState::entry`]); its witness starts from it ([`DescentState::new`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DescentEntry {
+    /// A watch attached through a path the tree does not hold.
+    Attach,
+    /// The anchor was seen to go.
+    Loss,
+    /// A parked watch tries its anchor again.
+    Park,
+}
+
 /// What a descent has observed of its anchor's appearance ([`DescentState::witness`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DescentWitness {
@@ -524,6 +535,8 @@ pub struct DescentState {
     /// [`Self::arm_probe`] (mint), [`Self::probe_correlation`] (read), [`Self::disarm_probe`]
     /// (consume). It cannot be cloned, so it is consumed where it lives.
     probe: ProbeSlot,
+    /// Why the descent began, which its terminus says beside the witness.
+    entry: DescentEntry,
     /// What the descent has observed of its anchor's appearance — the latch its terminus reads into
     /// the Seed's witness. It moves on the probes' own observations alone, toward
     /// [`DescentWitness::Appeared`], and never back: rewinds and forward advances mutate the sibling
@@ -535,10 +548,6 @@ pub struct DescentState {
     /// outside the Sub's scope — moving it on one would measure against absence an anchor that sat
     /// unchanged on disk the whole time, and run on all it holds. Such events drive re-probes
     /// (mechanism); the probes' own observations move the witness (verdict).
-    ///
-    /// An explicit field, not inferred: `watch_root_parent.is_some()` happens to distinguish
-    /// re-entered from attach-time descents today, but that is incidental — the latch states the
-    /// semantics.
     witness: DescentWitness,
     /// Epoch debt: a signal (a `structure` change at the prefix, or a sensor overflow) arrived while
     /// this descent's probe was in flight. "In flight" at the engine means only that the response
@@ -605,18 +614,24 @@ impl DescentState {
     /// correlation. The engine's refcount setup runs around this constructor (the contribution at
     /// `current_prefix` is installed by `claim_watch` separately).
     ///
-    /// `witness` is the latch's birth value — what the entry itself observed (see the engine's entry
-    /// sites for each one's).
+    /// `entry` is why the descent begins, and its witness starts from it: a loss is the absence half
+    /// of an appearance; an attach has seen nothing, so an anchor its first probe finds may have
+    /// been there all along; and a park's trigger may be churn outside its scope, or no observation
+    /// at all.
     #[must_use]
     pub const fn new(
         current_prefix: ResourceId, remaining_components: DescentRemaining, probe: ProbeSlot,
-        witness: DescentWitness,
+        entry: DescentEntry,
     ) -> Self {
         Self {
             current_prefix,
             remaining_components,
             probe,
-            witness,
+            entry,
+            witness: match entry {
+                DescentEntry::Loss => DescentWitness::Appeared,
+                DescentEntry::Attach | DescentEntry::Park => DescentWitness::Unobserved,
+            },
             reprobe_owed: false,
             signal_retries: None,
         }
@@ -641,6 +656,12 @@ impl DescentState {
     /// the prefix's segment via [`DescentRemaining::prepend`]).
     pub const fn remaining_components_mut(&mut self) -> &mut DescentRemaining {
         &mut self.remaining_components
+    }
+
+    /// Why the descent began.
+    #[must_use]
+    pub const fn entry(&self) -> DescentEntry {
+        self.entry
     }
 
     /// What the descent has observed of its anchor's appearance — see the field doc.
@@ -2131,7 +2152,7 @@ impl ProfileMap {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnchorClassification, Baseline, ClassSet, DescentRemaining, DescentState, DescentWitness,
+        AnchorClassification, Baseline, ClassSet, DescentEntry, DescentRemaining, DescentState,
         Profile, ProfileIdentity, ProfileMap, ProfileState, ScanConfig,
     };
     use crate::fs_id::FsIdentity;
@@ -2396,7 +2417,7 @@ mod tests {
             r,
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         ));
         let _prior = profiles.transition_state(pid, pending).expect("known id transitions");
         assert_eq!(profiles.active_count(), 1, "Pending Profile is counted by active_count");
@@ -2785,7 +2806,7 @@ mod tests {
             ResourceId::default(),
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         ));
         for k in [TimerKind::Settle, TimerKind::BurstDeadline] {
             assert!(s.timer_token(k).is_none());
@@ -2830,7 +2851,7 @@ mod tests {
                 r,
                 DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
                 ProbeSlot::empty(),
-                DescentWitness::Unobserved,
+                DescentEntry::Attach,
             )),
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(unit_pre(
@@ -2924,7 +2945,7 @@ mod tests {
             r,
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         );
         let pending = ProfileState::Pending(descent);
         assert!(pending.descent_state().is_some());
@@ -2947,7 +2968,7 @@ mod tests {
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
                 .expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         ));
 
         {
@@ -2979,7 +3000,7 @@ mod tests {
                 r,
                 DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
                 ProbeSlot::armed(c),
-                DescentWitness::Unobserved,
+                DescentEntry::Attach,
             ))
         };
 
@@ -2997,7 +3018,7 @@ mod tests {
             r,
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         ));
         assert_eq!(idle_pending.probe_correlation(), None);
         assert_eq!(idle_pending.take_probe(), None);
@@ -3026,7 +3047,7 @@ mod tests {
             r,
             DescentRemaining::from_vec(vec![CompactString::from("seg")]).expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         ))
     }
 
@@ -3607,7 +3628,7 @@ mod tests {
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
                 .expect("non-empty"),
             ProbeSlot::empty(),
-            DescentWitness::Unobserved,
+            DescentEntry::Attach,
         )));
         p.descent_state_mut()
             .expect("Pending carries descent")

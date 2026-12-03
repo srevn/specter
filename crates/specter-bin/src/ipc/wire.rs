@@ -50,9 +50,10 @@ use compact_str::CompactString;
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
-    AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DetachReason, Diagnostic, EffectScope,
-    EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger,
-    ResourceKind, SpliceFailureCause, StateLabel, SubRef, UnwatchableKind, WatchFailure,
+    AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
+    DetachReason, Diagnostic, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
+    ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel,
+    SubRef, UnwatchableKind, WatchFailure,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -407,6 +408,8 @@ pub(crate) enum WireDiagnostic {
     PendingPathMaterialized {
         profile: WireId,
         anchor: WireId,
+        entry: WireDescentEntry,
+        witness: WireDescentWitness,
     },
     ReapPendingCancelled {
         profile: WireId,
@@ -643,10 +646,12 @@ impl From<&Diagnostic> for WireDiagnostic {
                     errno: *errno,
                 }
             }
-            Diagnostic::PendingPathMaterialized { profile, anchor } => {
+            Diagnostic::PendingPathMaterialized { profile, anchor, entry, witness } => {
                 Self::PendingPathMaterialized {
                     profile: WireId::from(*profile),
                     anchor: WireId::from(*anchor),
+                    entry: WireDescentEntry::from(*entry),
+                    witness: WireDescentWitness::from(*witness),
                 }
             }
             Diagnostic::ReapPendingCancelled { profile } => {
@@ -849,7 +854,10 @@ impl WireDiagnostic {
     /// How loud this line is: the one judgment the daemon's log takes it at, and `tail` prints and
     /// paints. A refused watch is as loud as its failure's class: want of a resource is its watcher's
     /// to warn of, once, so each refusal for it is a debug line. An attach a template minted is one
-    /// a match, many a pass, where a declared watch's is one a `[[watch]]` block.
+    /// a match, many a pass, where a declared watch's is one a `[[watch]]` block. A descent's
+    /// terminus is as loud as what it ends: an attach that found its path there, as each watch's
+    /// does at a start, is a debug line; a path that appeared and a park that lifted are a watch's
+    /// life.
     pub(crate) const fn level(&self) -> WireLevel {
         match self {
             // A violated invariant of the daemon's own.
@@ -893,7 +901,11 @@ impl WireDiagnostic {
             // A watch's life: attached, fired, folded, rebound, detached, its anchor found.
             Self::ConfigDiffUnknownSub { .. }
             | Self::ConfigDiffRebindFallbackAttach { .. }
-            | Self::PendingPathMaterialized { .. }
+            | Self::PendingPathMaterialized {
+                entry: WireDescentEntry::Loss | WireDescentEntry::Park,
+                ..
+            }
+            | Self::PendingPathMaterialized { witness: WireDescentWitness::Appeared, .. }
             | Self::ProfileReaped { .. }
             | Self::SubAttached { sub: WireSubRef { minted_by: None, .. }, .. }
             | Self::SubFired { .. }
@@ -909,6 +921,11 @@ impl WireDiagnostic {
             | Self::WatchOpRejected { failure: WireWatchFailure::Pressure { .. }, .. }
             | Self::BoundNotAsRead { .. }
             | Self::PendingPathAwaitingSegment { .. }
+            | Self::PendingPathMaterialized {
+                entry: WireDescentEntry::Attach,
+                witness: WireDescentWitness::Unobserved | WireDescentWitness::Absent,
+                ..
+            }
             | Self::ReapPendingCancelled { .. }
             | Self::SubAttached { sub: WireSubRef { minted_by: Some(_), .. }, .. }
             | Self::DiscoveryMinted { .. }
@@ -1385,6 +1402,110 @@ impl std::fmt::Display for WireUnwatchableKind {
 }
 
 impl std::fmt::Display for WireResourceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Mirror of [`specter_core::DescentEntry`], the `entry` of
+/// [`WireDiagnostic::PendingPathMaterialized`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireDescentEntry {
+    Attach,
+    Loss,
+    Park,
+}
+
+impl From<DescentEntry> for WireDescentEntry {
+    fn from(e: DescentEntry) -> Self {
+        match e {
+            DescentEntry::Attach => Self::Attach,
+            DescentEntry::Loss => Self::Loss,
+            DescentEntry::Park => Self::Park,
+        }
+    }
+}
+
+impl WireDescentEntry {
+    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
+    const ALL: [Self; 3] = [Self::Attach, Self::Loss, Self::Park];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Attach => "attach",
+            Self::Loss => "loss",
+            Self::Park => "park",
+        }
+    }
+}
+
+// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
+// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
+const _: () = {
+    const fn all_complete(v: WireDescentEntry) -> WireDescentEntry {
+        match v {
+            WireDescentEntry::Attach => WireDescentEntry::ALL[0],
+            WireDescentEntry::Loss => WireDescentEntry::ALL[1],
+            WireDescentEntry::Park => WireDescentEntry::ALL[2],
+        }
+    }
+    const _: fn(WireDescentEntry) -> WireDescentEntry = all_complete;
+};
+
+impl std::fmt::Display for WireDescentEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Mirror of [`specter_core::DescentWitness`], the `witness` of
+/// [`WireDiagnostic::PendingPathMaterialized`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireDescentWitness {
+    Unobserved,
+    Absent,
+    Appeared,
+}
+
+impl From<DescentWitness> for WireDescentWitness {
+    fn from(w: DescentWitness) -> Self {
+        match w {
+            DescentWitness::Unobserved => Self::Unobserved,
+            DescentWitness::Absent => Self::Absent,
+            DescentWitness::Appeared => Self::Appeared,
+        }
+    }
+}
+
+impl WireDescentWitness {
+    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
+    const ALL: [Self; 3] = [Self::Unobserved, Self::Absent, Self::Appeared];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unobserved => "unobserved",
+            Self::Absent => "absent",
+            Self::Appeared => "appeared",
+        }
+    }
+}
+
+// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
+// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
+const _: () = {
+    const fn all_complete(v: WireDescentWitness) -> WireDescentWitness {
+        match v {
+            WireDescentWitness::Unobserved => WireDescentWitness::ALL[0],
+            WireDescentWitness::Absent => WireDescentWitness::ALL[1],
+            WireDescentWitness::Appeared => WireDescentWitness::ALL[2],
+        }
+    }
+    const _: fn(WireDescentWitness) -> WireDescentWitness = all_complete;
+};
+
+impl std::fmt::Display for WireDescentWitness {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -2076,20 +2197,21 @@ impl std::fmt::Display for WireReloadTrigger {
 mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireDeparture,
-        WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent, WireLevel,
-        WireLine, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
-        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind,
-        WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTime, WireUnwatchableKind,
-        WireWatchFailure,
+        WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic, WireEffectScope,
+        WireEntryKind, WireFsEvent, WireLevel, WireLine, WireMintEntry, WireOverflowScope,
+        WirePath, WireProfileStateDiscriminant, WireReactionKind, WireReapTrigger,
+        WireReloadTrigger, WireResourceKind, WireSpliceFailureCause, WireStateLabel, WireSubRef,
+        WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
     use serde_json::Value;
     use slotmap::KeyData;
     use specter_core::{
-        AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DetachReason, EffectScope,
-        EntryKind, FsEvent, MintEntry, OverflowScope, ProfileStateDiscriminant, ReapTrigger,
-        ResourceId, ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WatchFailure,
+        AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
+        DetachReason, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
+        ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
+        StateLabel, UnwatchableKind, WatchFailure,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2235,10 +2357,17 @@ mod tests {
     }
 
     /// A line is as loud as its diagnostic's fork, where the table holds one of each: a refused watch
-    /// by its failure's class, an attach by whether a template minted it.
+    /// by its failure's class, an attach by whether a template minted it, a descent's terminus by
+    /// why the descent began and what it saw.
     #[test]
     fn a_line_takes_its_level_by_its_fork() {
         let refused = |failure| WireDiagnostic::WatchOpRejected { resource: WireId(1), failure };
+        let found = |entry, witness| WireDiagnostic::PendingPathMaterialized {
+            profile: WireId(1),
+            anchor: WireId(2),
+            entry,
+            witness,
+        };
         let attached = |minted_by| WireDiagnostic::SubAttached {
             sub: WireSubRef { sub: WireId(1), name: "watch".into(), minted_by },
             profile: WireId(2),
@@ -2249,6 +2378,10 @@ mod tests {
             (refused(WireWatchFailure::Invariant { errno: 9 }), WireLevel::Error),
             (attached(None), WireLevel::Info),
             (attached(Some(WireId(2))), WireLevel::Debug),
+            (found(WireDescentEntry::Attach, WireDescentWitness::Unobserved), WireLevel::Debug),
+            (found(WireDescentEntry::Attach, WireDescentWitness::Appeared), WireLevel::Info),
+            (found(WireDescentEntry::Loss, WireDescentWitness::Appeared), WireLevel::Info),
+            (found(WireDescentEntry::Park, WireDescentWitness::Unobserved), WireLevel::Info),
         ] {
             assert_eq!(diag.level(), level, "{diag:?}");
         }
@@ -2354,6 +2487,11 @@ mod tests {
         );
         onto([UnwatchableKind::Symlink, UnwatchableKind::Special], WireUnwatchableKind::ALL);
         onto([MintEntry::Enumerated, MintEntry::Appeared], WireMintEntry::ALL);
+        onto([DescentEntry::Attach, DescentEntry::Loss, DescentEntry::Park], WireDescentEntry::ALL);
+        onto(
+            [DescentWitness::Unobserved, DescentWitness::Absent, DescentWitness::Appeared],
+            WireDescentWitness::ALL,
+        );
         onto(
             [ClaimKind::Anchor, ClaimKind::WatchRootParent, ClaimKind::DescentPrefix],
             WireClaimKind::ALL,
@@ -2461,6 +2599,16 @@ mod tests {
     #[test]
     fn wire_mint_entry_round_trips_every_variant() {
         assert_snake_round_trip(&WireMintEntry::ALL, WireMintEntry::as_str);
+    }
+
+    #[test]
+    fn wire_descent_entry_round_trips_every_variant() {
+        assert_snake_round_trip(&WireDescentEntry::ALL, WireDescentEntry::as_str);
+    }
+
+    #[test]
+    fn wire_descent_witness_round_trips_every_variant() {
+        assert_snake_round_trip(&WireDescentWitness::ALL, WireDescentWitness::as_str);
     }
 
     #[test]

@@ -328,7 +328,7 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
 | `invalid_burst_transition` | warn | A daemon fault in a watch's states, caught and refused. Report it. |
 | `pending_path_awaiting_segment` | debug | A watch waiting for its path back sees `prefix` but not yet `segment`; it waits for a change there. |
-| `pending_path_materialized` | info | A watch's path is there, at a start or after it went away: the watch reads its tree, and, where the path came back, runs. |
+| `pending_path_materialized` | info, debug where an attach found its path there | A watch's path is there: found at an attach (`entry=attach`, `witness=unobserved`), made or come back after it was seen gone (`witness=appeared`), or found again by a parked watch (`entry=park`). The watch reads its tree, and, where the path appeared, runs. |
 | `pending_path_probe_failed` | warn | A watch waiting for its path could not read `prefix` (`errno`); it waits for a change there. |
 | `pending_path_probe_vanished` | warn | A watch waiting for its path found `prefix` gone and waits one level up; `profile_parked` follows where none is left. |
 | `pending_path_retries_exhausted` | warn | A watch waiting for its path could not read `prefix` for want of descriptors or memory, `retries` times; it waits for a change there or an overflow. |

@@ -163,9 +163,11 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "retries", retries)?;
             field(out, sty, "errno", errno)
         }
-        WireDiagnostic::PendingPathMaterialized { profile, anchor } => {
+        WireDiagnostic::PendingPathMaterialized { profile, anchor, entry, witness } => {
             field(out, sty, "profile", profile.0)?;
-            field(out, sty, "anchor", anchor.0)
+            field(out, sty, "anchor", anchor.0)?;
+            field(out, sty, "entry", entry)?;
+            field(out, sty, "witness", witness)
         }
         WireDiagnostic::ReapPendingCancelled { profile }
         | WireDiagnostic::QuiescenceAbsorbed { profile } => field(out, sty, "profile", profile.0),

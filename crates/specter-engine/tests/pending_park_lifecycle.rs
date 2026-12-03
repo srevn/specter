@@ -7,9 +7,9 @@
 
 use specter_core::testkit::{MockSensor, dir_snap};
 use specter_core::{
-    AnchorClaim, ClassSet, Diagnostic, EntryKind, FsEvent, Input, OverflowScope, ProbeFailure,
-    ProbeOutcome, ProbeResponse, ProfileState, StateLabel, SubAttachAnchor, SubtreeScan,
-    WatchFailure, WatchOp,
+    AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent, Input,
+    OverflowScope, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel,
+    SubAttachAnchor, SubtreeScan, WatchFailure, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -90,10 +90,20 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         "event at the parked anchor re-enters recovery descent",
     );
 
-    // The descent finds the anchor present — the terminus re-installs the claim and opens a cold
-    // (unwitnessed-recovery) Seed, its read in flight.
+    // The descent finds the anchor present — the terminus re-installs the claim, says the park
+    // lifted, and opens a cold (unwitnessed-recovery) Seed, its read in flight.
     let out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), t3 + SETTLE);
     let fired = out.effects().len();
+    assert!(
+        out.diagnostics.contains(&Diagnostic::PendingPathMaterialized {
+            profile: pid_p,
+            anchor: log,
+            entry: DescentEntry::Park,
+            witness: DescentWitness::Unobserved,
+        }),
+        "the terminus says a park lifted: {:?}",
+        out.diagnostics,
+    );
 
     let p = e.profiles().get(pid_p).unwrap();
     assert_eq!(

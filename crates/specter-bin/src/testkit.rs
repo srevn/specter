@@ -8,10 +8,10 @@ use slotmap::KeyData;
 use specter_config::Config;
 use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
-    AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DetachReason, Diagnostic,
-    EntryKind, FsEvent, Input, MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
-    TimerId, UnwatchableKind, WatchFailure,
+    AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
+    DetachReason, Diagnostic, EntryKind, FsEvent, Input, MintEntry, OverflowScope,
+    ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
+    SpliceFailureCause, SubId, SubRef, TimerId, UnwatchableKind, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
@@ -317,9 +317,17 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967352  prefix=4294967353  retries=3  errno=24",
         ),
         (
-            Diagnostic::PendingPathMaterialized { profile: key(58), anchor: key(59) },
-            json!({"diag": "pending_path_materialized", "level": "info", "profile": id(58), "anchor": id(59)}),
-            "profile=4294967354  anchor=4294967355",
+            Diagnostic::PendingPathMaterialized {
+                profile: key(58),
+                anchor: key(59),
+                entry: DescentEntry::Park,
+                witness: DescentWitness::Unobserved,
+            },
+            json!({
+                "diag": "pending_path_materialized", "level": "info",
+                "profile": id(58), "anchor": id(59), "entry": "park", "witness": "unobserved",
+            }),
+            "profile=4294967354  anchor=4294967355  entry=park  witness=unobserved",
         ),
         (
             Diagnostic::ReapPendingCancelled { profile: key(60) },

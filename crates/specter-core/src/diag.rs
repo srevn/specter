@@ -3,7 +3,7 @@
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
-use crate::profile::{AbsorbMode, ProfileStateDiscriminant};
+use crate::profile::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
 use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::snapshot::EntryKind;
 use crate::sub::MintEntry;
@@ -271,17 +271,20 @@ pub enum Diagnostic {
     /// [`Self::PendingPathProbeFailed`]. `retries` is the budget spent; `errno` the last transient
     /// errno (always a `Transient` class — `Denied` failures never retry).
     PendingPathRetriesExhausted { profile: ProfileId, prefix: ResourceId, retries: u8, errno: i32 },
-    /// A pending-path descent reached its terminus: the awaited anchor materialized on disk, so the
-    /// Profile left [`crate::ProfileState::Pending`] for `Idle → Active(Seed)` to establish a
-    /// baseline. `anchor` is the now-live anchor slot. This is the single *positive* signal in the
-    /// descent lifecycle — every other Pending narration (`PendingPathProbeVanished` / `…ProbeFailed`
-    /// / `…AwaitingSegment` / `…RetriesExhausted`) reports a stall or a retreat, so without it an
-    /// operator tailing after an anchor loss sees the failure chain and then, on recovery, silence.
-    /// Covers all three descent entries (attach-time, observed-loss recovery, park recovery) — the
-    /// terminus is blind to which drove it. A witnessed descent additionally owes a fire that
-    /// surfaces as a later [`Self::SubFired`]; an unwitnessed one pins its baseline silently, so
-    /// this is the only mark it leaves.
-    PendingPathMaterialized { profile: ProfileId, anchor: ResourceId },
+    /// A pending-path descent reached its terminus: the awaited anchor is on disk, and the Profile
+    /// leaves [`crate::ProfileState::Pending`] to seed at it. `anchor` is the now-live anchor slot,
+    /// `entry` why the descent began, and `witness` what it saw of the anchor's appearance — never
+    /// [`DescentWitness::Absent`], which the terminus's own finding completes.
+    ///
+    /// The one positive line of the descent lifecycle, every other Pending line a stall or a retreat.
+    /// A descent that saw its anchor appear owes a fire, a later [`Self::SubFired`]; any other pins
+    /// its baseline silently, so this is the only mark it leaves.
+    PendingPathMaterialized {
+        profile: ProfileId,
+        anchor: ResourceId,
+        entry: DescentEntry,
+        witness: DescentWitness,
+    },
     /// A Profile's active burst carried [`crate::BurstFinish::Reap`] (the last Sub had detached
     /// mid-burst), then a fresh `attach_sub` arrived at the same `(resource, config_hash)` before
     /// the burst completed — the directive is flipped back to [`crate::BurstFinish::ReturnToIdle`]

@@ -19,7 +19,7 @@
 //!   is exactly an armed `DescentState.probe` slot — one slot per descent, so two simultaneous
 //!   descent probes are unconstructable.
 //!
-//! **Three entries, one machine.** Descent is entered from:
+//! **Three entries, one machine** ([`specter_core::DescentEntry`]). Descent is entered from:
 //! - **Attach time** (`materialize_path_or_pending` → Pending): the requested path has scaffold
 //!   segments — the anchor doesn't exist yet. Unwitnessed: no kernel signal stands behind the entry,
 //!   so an anchor the entry probe finds pins silently (restart-safe doctrine).
@@ -75,9 +75,9 @@ use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
-    ClassSet, ContribKey, DescentRemaining, DescentState, DescentWitness, Diagnostic, EntryKind,
-    FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, ProfileId, ProfileState, ResourceId, ResourceKind,
-    ResourceRole, StepOutput, TreePath,
+    ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
+    EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, ProfileId, ProfileState, ResourceId,
+    ResourceKind, ResourceRole, StepOutput, TreePath,
 };
 use std::time::Instant;
 
@@ -242,15 +242,10 @@ impl crate::Engine {
     /// `Pending`, bumps the prefix's `STRUCTURE` `watch_demand` contribution, and emits the descent
     /// probe — the four-step Idle → Pending entry sequence as a single helper.
     ///
-    /// `witness` is the latch's birth value: [`DescentWitness::Appeared`] when the entry itself was
-    /// driven by an observed anchor loss (the loss signal is the absence half of the witness;
-    /// materialization supplies the presence half), [`DescentWitness::Unobserved`] when no first-hand
-    /// observation vouches for the anchor having been absent — the attach-time entry (no observation
-    /// at all) and the event-scan recovery (whose entry event can be sibling churn at the parent,
-    /// out of the Sub's scope). After entry the latch moves only on the descent's own probe
-    /// observations ([`DescentState::note_observed_absent`] /
-    /// [`DescentState::note_observed_present`]) and its prefix's departure, which is one
-    /// ([`Self::on_descent_departure`]).
+    /// `entry` is why it begins, which sets the witness latch's birth value ([`DescentState::new`]).
+    /// After entry the latch moves only on the descent's own probe observations
+    /// ([`DescentState::note_observed_absent`] / [`DescentState::note_observed_present`]) and its
+    /// prefix's departure, which is one ([`Self::on_descent_departure`]).
     ///
     /// **Ordering: mint → state-flip → claim_watch → emit.** The mint runs *first* so the `Pending`
     /// state is constructed with its probe slot already armed — phase-without-correlation cannot
@@ -258,13 +253,14 @@ impl crate::Engine {
     /// The claim's place between them is free: the contribution is attributed by its explicit
     /// [`ContribKey`], not by the Profile's state.
     ///
-    /// **Pre-conditions.** Profile must be `Idle` (a fresh attach) or `Parked` (a recovery re-entry),
-    /// and must not hold the anchor claim — a claim-Held Profile entering descent would breach the
-    /// reap trichotomy and `materialize_anchor`'s precondition at the terminus (the recovery arms
-    /// select on `Parked`, whose coherence assert pins `AnchorClaim::None`, so the claim assert below
-    /// is the tripwire for a future mis-routed caller). The debug_asserts catch both. ("No in-flight
-    /// probe" is implied, not separately asserted: neither `Idle` nor `Parked` carries a
-    /// `DescentState`, so the Profile structurally has no probe slot.)
+    /// **Pre-conditions.** Profile must be `Parked` for a park's descent and `Idle` for any other
+    /// (an attach's, or a loss's once finalized), and must not hold the anchor claim — a claim-Held
+    /// Profile entering descent would breach the reap trichotomy and `materialize_anchor`'s
+    /// precondition at the terminus (the recovery arms select on `Parked`, whose coherence assert
+    /// pins `AnchorClaim::None`, so the claim assert below is the tripwire for a future mis-routed
+    /// caller). The debug_asserts catch both. ("No in-flight probe" is implied, not separately
+    /// asserted: neither `Idle` nor `Parked` carries a `DescentState`, so the Profile structurally
+    /// has no probe slot.)
     ///
     /// **Recovery-overlap invariant.** When called from `start_pending_recovery`, the Profile already
     /// holds a `+1 STRUCTURE` contribution on the parent via `Profile.watch_root_parent` (set at
@@ -275,17 +271,16 @@ impl crate::Engine {
     /// short-circuits when the cache already names the parent).
     pub(crate) fn enter_pending_descent(
         &mut self, profile_id: ProfileId, prefix: ResourceId, remaining: DescentRemaining,
-        witness: DescentWitness, out: &mut StepOutput,
+        entry: DescentEntry, out: &mut StepOutput,
     ) {
         debug_assert!(
-            self.profiles
-                .get(profile_id)
-                .is_some_and(|p| matches!(p.state(), ProfileState::Idle | ProfileState::Parked)),
-            "enter_pending_descent: Profile must be Idle or Parked before \
-             entering descent; caller must release prior state first. ('No \
-             in-flight probe' is not a separate condition — neither variant \
-             carries a `DescentState`, so the Profile structurally has no \
-             probe slot.) (profile = {profile_id:?})",
+            self.profiles.get(profile_id).is_some_and(|p| matches!(
+                (entry, p.state()),
+                (DescentEntry::Park, ProfileState::Parked)
+                    | (DescentEntry::Attach | DescentEntry::Loss, ProfileState::Idle)
+            )),
+            "enter_pending_descent: a park's descent begins Parked, any other Idle \
+             (entry = {entry:?}, profile = {profile_id:?})",
         );
         debug_assert!(
             self.profiles
@@ -313,7 +308,7 @@ impl crate::Engine {
                 prefix,
                 remaining,
                 ProbeSlot::armed(correlation),
-                witness,
+                entry,
             )),
         );
 
@@ -567,16 +562,16 @@ impl crate::Engine {
     /// has just resolved its last remaining segment as `new_resource`.
     ///
     /// Sequence:
-    /// 1. Read the witnessed-appearance latch into the tail's [`SeedWitness`] — before step 2's
-    ///    `Pending → Idle` flip destroys the [`DescentState`] carrying it (the descent's probe slot
-    ///    is already disarmed at this depth, so the drop is tripwire-safe). A witnessed descent owes
-    ///    its terminus Seed the appearance; an unwitnessed one (every segment found on first
-    ///    observation — no absence half was ever observed) stays cold: attach-over-existing pins
-    ///    silently, the restart-safe doctrine.
+    /// 1. Read the descent's entry and its witness latch — before step 2's `Pending → Idle` flip
+    ///    destroys the [`DescentState`] carrying them (the descent's probe slot is already disarmed
+    ///    at this depth, so the drop is tripwire-safe). The latch is the tail's [`SeedWitness`]: a
+    ///    witnessed descent owes its terminus Seed the appearance; an unwitnessed one (every segment
+    ///    found on first observation — no absence half was ever observed) stays cold:
+    ///    attach-over-existing pins silently, the restart-safe doctrine.
     /// 2. Transition the Profile via [`specter_core::Profile::materialize_anchor`] — atomic `Pending
     ///    → Idle`, kind pin.
-    /// 3. Narrate [`Diagnostic::PendingPathMaterialized`] before the Seed, so the stream reads
-    ///    recovery-complete → baseline-established in order.
+    /// 3. Narrate [`Diagnostic::PendingPathMaterialized`] before the Seed, so the stream says the
+    ///    anchor live before its baseline.
     /// 4. Seed at the anchor ([`Self::seed_at_anchor`]): its claim and its parent's, then the Seed
     ///    — the tail an immediate attach runs too.
     /// 5. Release the descent's prefix claim, last. At the terminus the prefix is the anchor's
@@ -600,7 +595,7 @@ impl crate::Engine {
                  at the terminus — dispatch_descent_ok proved it"
             );
         };
-        let witness = SeedWitness::from(descent.witness());
+        let (entry, witness) = (descent.entry(), descent.witness());
 
         // Through the ProfileMap chokepoint: the bundled `Pending → (Idle, classified)` write is a
         // carrier-count edge (`Pending` counted, `Idle` not) the wrapper reconciles.
@@ -613,16 +608,14 @@ impl crate::Engine {
             "descent anchor materialization: Profile.resource diverges from descent anchor",
         );
 
-        // The terminus is the descent lifecycle's single positive narration: the awaited anchor is
-        // now live and the Profile is leaving Pending. Unconditional across all three descent entries
-        // (attach / observed-loss / park recovery) — an unwitnessed cold descent pins its baseline
-        // without a `SubFired`, so this is the only mark it leaves.
         out.diagnostics.push(Diagnostic::PendingPathMaterialized {
             profile: profile_id,
             anchor: new_resource,
+            entry,
+            witness,
         });
 
-        self.seed_at_anchor(profile_id, witness, now, out);
+        self.seed_at_anchor(profile_id, SeedWitness::from(witness), now, out);
 
         release_watch(&mut self.tree, prefix, ContribKey::ProfileDescent(profile_id), out);
     }
@@ -939,11 +932,11 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::testkit::{MockSensor, dir_snap, single_exec_program};
     use specter_core::{
-        ActionProgram, AnchorClaim, ClassSet, ContribKey, Departure, DescentState, DescentWitness,
-        Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
-        ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId,
-        ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
-        UnwatchableKind,
+        ActionProgram, AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState,
+        DescentWitness, Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input,
+        ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity,
+        ReapTrigger, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest,
+        SubtreeScan, UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1036,14 +1029,15 @@ mod tests {
             out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
             "a Seed reads at its birth (materialization)",
         );
-        // The terminus narrates its single positive signal: the awaited anchor is now live.
+        // The terminus says the anchor live, and that an attach found it there.
         let bar = e.tree().lookup(Some(foo), "bar").expect("bar materialized");
         assert!(
-            out.diagnostics.iter().any(|d| matches!(
-                d,
-                Diagnostic::PendingPathMaterialized { profile, anchor }
-                    if *profile == pid && *anchor == bar
-            )),
+            out.diagnostics.contains(&Diagnostic::PendingPathMaterialized {
+                profile: pid,
+                anchor: bar,
+                entry: DescentEntry::Attach,
+                witness: DescentWitness::Unobserved,
+            }),
             "descent terminus emits PendingPathMaterialized for the live anchor: {:?}",
             out.diagnostics,
         );

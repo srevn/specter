@@ -48,9 +48,9 @@ pub use output::{ProbeOps, SortedEffects, StepOutput, StepOutputParts};
 pub use pattern::{PatternError, PatternSpec};
 pub use probe::ProbeSlot;
 pub use profile::{
-    AbsorbMode, AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentRemaining, DescentState,
-    DescentWitness, DetachLifecycle, Profile, ProfileMap, ProfileState, ProfileStateDiscriminant,
-    ReapTrigger, StateLabel,
+    AbsorbMode, AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentEntry, DescentRemaining,
+    DescentState, DescentWitness, DetachLifecycle, Profile, ProfileMap, ProfileState,
+    ProfileStateDiscriminant, ReapTrigger, StateLabel,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole, UnwatchableKind};

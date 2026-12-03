@@ -24,8 +24,8 @@ use specter_core::{ProfileId, ResourceId, SubId, TimerId};
 use specter_core::{Tree, TreePath};
 // Profile state machine.
 use specter_core::{
-    AnchorClaim, BurstFinish, DescentState, DescentWitness, DetachLifecycle, DetachReason, Profile,
-    ProfileMap, ProfileState, ReapTrigger, TimerKind,
+    AnchorClaim, BurstFinish, DescentEntry, DescentState, DescentWitness, DetachLifecycle,
+    DetachReason, Profile, ProfileMap, ProfileState, ReapTrigger, TimerKind,
 };
 // Registries.
 use specter_core::{
@@ -257,7 +257,7 @@ impl Engine {
                         profile_id,
                         prefix,
                         remaining,
-                        DescentWitness::Unobserved,
+                        DescentEntry::Attach,
                         out,
                     );
                 }

@@ -14,7 +14,7 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, CorrelationId, Deadline, Denial,
-    DescentRemaining, DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectKey,
+    DescentEntry, DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey,
     EffectOutcome, FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase,
     PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
     QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason, StepOutput, SubId,
@@ -211,20 +211,19 @@ impl Engine {
         let Some(parent) = p.watch_root_parent().or_else(|| self.tree.parent(p.resource())) else {
             return;
         };
-        self.enter_anchor_recovery_descent(profile_id, parent, DescentWitness::Unobserved, out);
+        self.enter_anchor_recovery_descent(profile_id, parent, DescentEntry::Park, out);
     }
 
     /// Shared single-segment descent entry for anchor recovery: the anchor's segment becomes the
     /// sole remaining component and `parent` the descent prefix. Both recovery producers funnel here
     /// — the park exit ([`Self::start_pending_recovery`]: parent / anchor-slot event, overflow,
     /// re-attach — unwitnessed) and the observed-loss wrapper
-    /// ([`Self::finalize_anchor_lost_and_descend`], witnessed) — differing only in the latch's birth
-    /// value.
+    /// ([`Self::finalize_anchor_lost_and_descend`], witnessed) — differing only in their entry.
     ///
     /// The early returns are structural no-recovery cases, not races: a reaped Profile has nothing
     /// to recover, and an anchor with no segment name (the FS root) has no parent to descend from.
     fn enter_anchor_recovery_descent(
-        &mut self, profile_id: ProfileId, parent: ResourceId, witness: DescentWitness,
+        &mut self, profile_id: ProfileId, parent: ResourceId, entry: DescentEntry,
         out: &mut StepOutput,
     ) {
         let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
@@ -237,7 +236,7 @@ impl Engine {
         // structurally `Some`. `expect` documents the contract.
         let remaining = DescentRemaining::from_vec(vec![anchor_name])
             .expect("anchor recovery descent: single-segment remaining is non-empty");
-        self.enter_pending_descent(profile_id, parent, remaining, witness, out);
+        self.enter_pending_descent(profile_id, parent, remaining, entry, out);
     }
 
     /// Dispatch a [`ProbeResponse`]. Every probe — `Pending` descent, `Active(PreFire(Verifying))`,
@@ -1093,7 +1092,7 @@ impl Engine {
             self.park_profile(profile_id, ParkNarration::Operational, out);
             return;
         };
-        self.enter_anchor_recovery_descent(profile_id, parent, DescentWitness::Appeared, out);
+        self.enter_anchor_recovery_descent(profile_id, parent, DescentEntry::Loss, out);
     }
 
     /// Unhealable-loss terminal: [`Self::finalize_anchor_lost`], then park. The wrapper for the loss
