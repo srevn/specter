@@ -336,11 +336,18 @@ impl ClassSet {
     /// read whole at every close ([`crate::Profile::events_witness_quiescence`]).
     ///
     /// **Kernel-event-vocabulary assumption.** An in-place write is announced only where the kernel
-    /// surfaces it as a `content` event at the write boundary (`NOTE_WRITE` / `NOTE_EXTEND` on
-    /// kqueue, `IN_MODIFY` / `IN_CLOSE_WRITE` on inotify). `mmap`-driven writes via dirty-page
-    /// flushes, async-I/O completions, and `splice(2)` zero-copy paths may not satisfy this on every
-    /// supported platform; what such a writer moves is still found by a read, as a change nothing
-    /// announced.
+    /// surfaces it as a `content` event (`NOTE_WRITE` / `NOTE_EXTEND` on kqueue, `IN_MODIFY` /
+    /// `IN_CLOSE_WRITE` on inotify). A store through a shared mapping raises none of its own. On
+    /// kqueue it is told when its pages are written back — at `msync`, or by the pager — which is
+    /// also when the file's stamps move (`bsd/vfs/kpi_vfs.c VNOP_PAGEOUT`). On inotify the stamps
+    /// move at the store's write fault (`mm/memory.c fault_dirty_shared_page`, or the file system's
+    /// own `page_mkwrite`), and its one record is `IN_CLOSE_WRITE` when the file's last reference
+    /// goes (`fs/file_table.c __fput`), which the mapping holds: at the close, at the `munmap` where
+    /// the descriptor closed first, at the writer's exit, or when a process it left behind lets go
+    /// — so a command's own such write in a file a process it left holds past its exit is told after
+    /// the run, and run on. Async-I/O completions and `splice(2)` zero-copy paths may not satisfy
+    /// this on every supported platform; what such a writer moves is still found by a read, as a
+    /// change nothing announced.
     ///
     /// **A read compares lstat identity, not bytes**: a walk's `leaf_hash` folds `(kind, size, mtime,
     /// fs_id)`, so a same-size in-place write landing inside one mtime-granularity window is
