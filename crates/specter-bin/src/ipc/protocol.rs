@@ -612,15 +612,16 @@ impl From<&WireReaction> for WireReactionKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisabledSource, ResponsePayload, StatusResponse, SubDetails, WireErrorCode, WireId,
-        WireLastReload, WireReaction, WireRequest,
+        DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
+        SubDetails, WireErrorCode, WireId, WireLastReload, WireReaction, WireRequest,
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireEffectScope, WireMintedAbsorbing, WirePath,
-        WireReactionKind, WireReloadTrigger, WireTime,
+        WireReactionKind, WireReloadTrigger, WireStateLabel, WireTime,
     };
     use compact_str::CompactString;
+    use serde::Deserialize;
     use slotmap::KeyData;
     use specter_core::{ProfileId, ResourceId, SubId};
     use std::path::Path;
@@ -1028,6 +1029,97 @@ mod tests {
         let bytes = serde_json::to_vec(&mint).expect("serialize");
         let back: SubDetails = parse_strict(&bytes).expect("flattened mint round-trips");
         assert!(matches!(back.reaction, WireReaction::Mint { minted_live: 2, .. }));
+    }
+
+    /// What scripts read of a `show` and a `list` answer, the oracle's daemon rows among them
+    /// (`tests/oracle/daemon.rs Shown`), parsed as they parse it: by key, at the top of the answer
+    /// and of each row, past every key they do not read.
+    #[test]
+    fn show_and_list_hold_the_keys_their_readers_read() {
+        #[derive(Debug, Deserialize, PartialEq, Eq)]
+        struct Shown {
+            name: String,
+            sub: u64,
+            anchor: String,
+            state: String,
+            fire_count: u64,
+            dedup_suppressed_count: u64,
+            program: Vec<String>,
+        }
+        #[derive(Debug, Deserialize, PartialEq, Eq)]
+        struct Listed {
+            rows: Vec<Row>,
+        }
+        #[derive(Debug, Deserialize, PartialEq, Eq)]
+        struct Row {
+            name: String,
+            sub: u64,
+            anchor: String,
+            state: String,
+            fire_count: u64,
+            dedup_suppressed_count: u64,
+        }
+
+        let anchor = || Some(WirePath::from(Path::new("/srv/app")));
+        let show = ResponsePayload::Show(ShowResponse::Active(SubDetails {
+            state: Some(WireStateLabel::Idle),
+            anchor: anchor(),
+            ..sample_details(WireReaction::Spawn {
+                scope: WireEffectScope::SubtreeRoot,
+                program: vec!["[0] exec /bin/true".to_string()],
+                last_fired_at: None,
+                fire_count: 3,
+                dedup_suppressed_count: 1,
+                absorb: None,
+                absorb_count: 0,
+            })
+        }));
+        let shown: Shown = serde_json::from_slice(&serde_json::to_vec(&show).expect("serialize"))
+            .expect("a script reads the show answer");
+        assert_eq!(
+            shown,
+            Shown {
+                name: "foo".to_string(),
+                sub: 1,
+                anchor: "/srv/app".to_string(),
+                state: "idle".to_string(),
+                fire_count: 3,
+                dedup_suppressed_count: 1,
+                program: vec!["[0] exec /bin/true".to_string()],
+            },
+        );
+
+        let list = ResponsePayload::List(ListResponse {
+            rows: vec![ListRow {
+                name: "foo".to_string(),
+                state: Some(WireStateLabel::Idle),
+                anchor: anchor(),
+                last_fired_at: None,
+                fire_count: Some(3),
+                dedup_suppressed_count: Some(1),
+                settle_ms: Some(150),
+                reaction: Some(WireReactionKind::Spawn),
+                disabled: None,
+                sub: Some(WireId(1)),
+                profile: Some(WireId(2)),
+                minted_by: None,
+            }],
+        });
+        let listed: Listed = serde_json::from_slice(&serde_json::to_vec(&list).expect("serialize"))
+            .expect("a script reads the list answer");
+        assert_eq!(
+            listed,
+            Listed {
+                rows: vec![Row {
+                    name: "foo".to_string(),
+                    sub: 1,
+                    anchor: "/srv/app".to_string(),
+                    state: "idle".to_string(),
+                    fire_count: 3,
+                    dedup_suppressed_count: 1,
+                }],
+            },
+        );
     }
 
     /// A cross-variant stray key — a `mint` payload key on a `spawn` row — fails the strict boundary
