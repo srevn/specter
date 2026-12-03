@@ -191,6 +191,7 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
     match d {
         D::SubAttached { sub, .. }
         | D::SubFired { sub, .. }
+        | D::RunFailed { sub, .. }
         | D::SubDetached { sub, .. }
         | D::SubRebound { sub }
         | D::EffectCompleteOutsideAwaiting { sub, .. } => {
@@ -261,13 +262,14 @@ mod tests {
     use compact_str::CompactString;
     use slotmap::KeyData;
     use specter_core::{
-        CorrelationId, DetachReason, Diagnostic, ProbeCorrelation, ProfileId, StateLabel,
-        SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchOutcome,
+        CorrelationId, DetachReason, Diagnostic, Failures, ProbeCorrelation, ProfileId, StateLabel,
+        SubAttachAnchor, SubId, SubRef, SubtreeScan, Termination, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
     use specter_sensor::testkit::MockFsWatcher;
     use std::fmt::Debug;
+    use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -372,6 +374,12 @@ mod tests {
         for line in [
             Diagnostic::SubAttached { sub: held.clone(), profile: p },
             Diagnostic::SubFired { sub: held.clone(), profile: p, count: 1 },
+            Diagnostic::RunFailed {
+                sub: held.clone(),
+                profile: p,
+                commands: NonZeroU32::MIN,
+                failures: Failures { count: NonZeroU32::MIN, last: Termination::Exit(1) },
+            },
             Diagnostic::SubDetached {
                 sub: held.clone(),
                 profile: p,

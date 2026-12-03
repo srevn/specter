@@ -1,5 +1,5 @@
-//! What a concluded burst does: it runs where its view differs from its baseline, and pins where it
-//! starts no run.
+//! What a concluded burst does: it runs where its view differs from its baseline, each Sub's share
+//! of the run said as it starts and kept as it ends, and pins where it starts no run.
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, lookup_descendant};
@@ -186,10 +186,23 @@ impl Engine {
         Run::new(sub_runs)
     }
 
-    /// `sub`'s share of its Profile's run ended as `end`, at `now`: the Sub keeps it
-    /// ([`specter_core::SubRegistry::record_ended`]).
-    pub(crate) fn end_sub_run(&mut self, sub: &SubRef, end: RunEnd, now: Instant) {
+    /// `sub`'s share of `profile_id`'s run ended as `end`, at `now`: the Sub keeps it
+    /// ([`specter_core::SubRegistry::record_ended`]), and a share in which a command failed is a
+    /// line, [`Diagnostic::RunFailed`], naming the watch as the fire captured it — the registry may
+    /// no longer hold a watch removed while its commands ran.
+    pub(crate) fn end_sub_run(
+        &mut self, profile_id: ProfileId, sub: SubRef, end: RunEnd, now: Instant,
+        out: &mut StepOutput,
+    ) {
         self.subs.record_ended(sub.id, end, now);
+        if let Some(failures) = end.failures {
+            out.diagnostics.push(Diagnostic::RunFailed {
+                sub,
+                profile: profile_id,
+                commands: end.commands,
+                failures,
+            });
+        }
     }
 
     /// Move `profile_id`'s baseline to its view, but for what its live burst keeps

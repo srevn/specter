@@ -678,20 +678,22 @@ impl Engine {
         };
         match profile.note_effect_completion(correlation, failure) {
             AwaitVerdict::Decremented => {}
-            AwaitVerdict::SubRunEnded(sub, end) => self.end_sub_run(&sub, end, now),
+            AwaitVerdict::SubRunEnded(sub, end) => {
+                self.end_sub_run(profile_id, sub, end, now, out);
+            }
             // No Subs left to rebase for; finish_burst_to_idle runs the burst-end Draining-sweep
             // reconfirm then the deferred reap (a direct reap_profile would skip the sweep).
             AwaitVerdict::LastReached(sub, end)
                 if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
             {
-                self.end_sub_run(&sub, end, now);
+                self.end_sub_run(profile_id, sub, end, now, out);
                 self.finish_burst_to_idle(profile_id, out);
             }
             // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
             // and the baseline moves to it here, once: a run that left nothing to read ends on this
             // move, the residual's paths holding their fire-time state there.
             AwaitVerdict::LastReached(sub, end) => {
-                self.end_sub_run(&sub, end, now);
+                self.end_sub_run(profile_id, sub, end, now, out);
                 self.rebase_baseline(profile_id);
                 match self.rebase_walk(profile_id) {
                     Some((target, obligation)) => {

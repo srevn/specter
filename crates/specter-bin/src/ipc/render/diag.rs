@@ -31,7 +31,7 @@
 use std::fmt::{self, Display, Write as _};
 
 use crate::ipc::render::style::{self, PadRight, Styler};
-use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
+use crate::ipc::wire::{WireDiagnostic, WireFailures, WireLine, WireSubRef};
 
 /// The level column's width, its longest word's.
 const LEVEL_WIDTH: usize = 5;
@@ -234,6 +234,18 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "watch", name)?;
             field(out, sty, "profile", profile.0)?;
             field(out, sty, "count", count)
+        }
+        WireDiagnostic::RunFailed {
+            sub: WireSubRef { name, .. },
+            profile,
+            commands,
+            failures: WireFailures { failed, last },
+        } => {
+            field(out, sty, "watch", name)?;
+            field(out, sty, "profile", profile.0)?;
+            field(out, sty, "commands", commands)?;
+            field(out, sty, "failed", failed)?;
+            field(out, sty, "last", last)
         }
         WireDiagnostic::SubDetached { sub: WireSubRef { name, .. }, profile, reason } => {
             field(out, sty, "watch", name)?;

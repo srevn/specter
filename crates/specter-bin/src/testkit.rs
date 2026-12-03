@@ -9,13 +9,14 @@ use specter_config::Config;
 use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EntryKind, FsEvent, Input, MintEntry, OverflowScope,
+    DetachReason, Diagnostic, EntryKind, Failures, FsEvent, Input, MintEntry, OverflowScope,
     ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
-    SpliceFailureCause, SubId, SubRef, TimerId, UnwatchableKind, WatchFailure,
+    SpliceFailureCause, SubId, SubRef, Termination, TimerId, UnwatchableKind, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{attach_discovery, conclude_with, pre_place_dir, seed_to_idle};
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -459,6 +460,23 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 "count": 3,
             }),
             "watch=watch@/srv/c  profile=4294967448  count=3",
+        ),
+        (
+            Diagnostic::RunFailed {
+                sub: SubRef { id: key(164), name: "watch@/srv/d".into(), minted_by: Some(key(165)) },
+                profile: key(166),
+                commands: NonZeroU32::new(4).expect("four"),
+                failures: Failures {
+                    count: NonZeroU32::new(2).expect("two"),
+                    last: Termination::Exit(1),
+                },
+            },
+            json!({
+                "diag": "run_failed", "level": "warn",
+                "sub": id(164), "name": "watch@/srv/d", "minted_by": id(165), "profile": id(166),
+                "commands": 4, "failed": 2, "last": {"kind": "exit", "code": 1},
+            }),
+            "watch=watch@/srv/d  profile=4294967462  commands=4  failed=2  last=exit(1)",
         ),
         (
             Diagnostic::QuiescenceAbsorbed { profile: key(157) },

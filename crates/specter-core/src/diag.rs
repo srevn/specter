@@ -1,5 +1,6 @@
 //! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
+use crate::burst::Failures;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
@@ -8,6 +9,7 @@ use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::snapshot::EntryKind;
 use crate::sub::MintEntry;
 use compact_str::CompactString;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -408,6 +410,10 @@ pub enum Diagnostic {
     /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. A pass that ran
     /// nothing emits nothing; `count > 0` is structural for every emission of this variant.
     SubFired { sub: SubRef, profile: ProfileId, count: u32 },
+    /// A Sub's share of a run ended with `failures.count` of its `commands` failed, the last of them
+    /// as `failures.last` says. Said once a share, at its last completion, which need not be a
+    /// failure's; a share whose commands all exited Ok says nothing.
+    RunFailed { sub: SubRef, profile: ProfileId, commands: NonZeroU32, failures: Failures },
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
     /// the Subs' reactions. The fold counterpart of [`Self::SubFired`] — one emission per folded

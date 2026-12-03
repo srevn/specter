@@ -621,9 +621,13 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 
     // First completion: Failed → outstanding=1, the run's end not yet the Sub's.
     let failed = Termination::Exit(1);
-    e.step(
+    let first_out = e.step(
         Input::EffectComplete(EffectCompletion::of(effect_a, EffectOutcome::Failed(failed))),
         seed_done + Duration::from_millis(20),
+    );
+    assert!(
+        !first_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::RunFailed { .. })),
+        "a failure is said with its run's end, not before",
     );
     let phase = match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
@@ -640,9 +644,18 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         Input::EffectComplete(EffectCompletion::of(effect_b, EffectOutcome::Ok)),
         second_complete_at,
     );
-    let failures = Some(Failures { count: NonZeroU32::MIN, last: failed });
-    let end = RunEnd { commands: NonZeroU32::new(2).expect("two files"), failures };
+    let failures = Failures { count: NonZeroU32::MIN, last: failed };
+    let commands = NonZeroU32::new(2).expect("two files");
+    let end = RunEnd { commands, failures: Some(failures) };
     assert_eq!(last_run(&e), Some((second_complete_at, end)));
+    let lines: Vec<&Diagnostic> = rebase_out
+        .diagnostics
+        .iter()
+        .filter(|d| matches!(d, Diagnostic::RunFailed { .. }))
+        .collect();
+    let fmt = SubRef { id: sid, name: "fmt".into(), minted_by: None };
+    let line = Diagnostic::RunFailed { sub: fmt, profile: pid, commands, failures };
+    assert_eq!(lines, [&line], "one line for the run, whose last command exited Ok");
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
@@ -675,9 +688,13 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
 
     let first_at = seed_done + Duration::from_millis(20);
     let ended = EffectOutcome::Failed(Termination::Exit(3));
-    let _ = e.step(Input::EffectComplete(EffectCompletion::of(effect_a, ended)), first_at);
-    let failures = Some(Failures { count: NonZeroU32::MIN, last: Termination::Exit(3) });
-    let a_end = RunEnd { commands: NonZeroU32::MIN, failures };
+    let first = e.step(Input::EffectComplete(EffectCompletion::of(effect_a, ended)), first_at);
+    let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit(3) };
+    let a_end = RunEnd { commands: NonZeroU32::MIN, failures: Some(failures) };
+    let a_ref = SubRef { id: a, name: "a".into(), minted_by: None };
+    let line =
+        Diagnostic::RunFailed { sub: a_ref, profile: pid, commands: NonZeroU32::MIN, failures };
+    assert_eq!(first.diagnostics[..], [line], "a's run is said while b's command runs");
     assert_eq!(last_run(&e, a), Some((first_at, a_end)), "a's share ended at its own command");
     assert_eq!(last_run(&e, b), None, "b's command still runs");
     assert!(matches!(
@@ -687,8 +704,12 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
     ));
 
     let last_at = first_at + Duration::from_millis(10);
-    let _ =
+    let last =
         e.step(Input::EffectComplete(EffectCompletion::of(effect_b, EffectOutcome::Ok)), last_at);
+    assert!(
+        !last.diagnostics.iter().any(|d| matches!(d, Diagnostic::RunFailed { .. })),
+        "b's commands all exited Ok: its run says nothing",
+    );
     let b_end = RunEnd { commands: NonZeroU32::MIN, failures: None };
     assert_eq!(last_run(&e, b), Some((last_at, b_end)));
     assert_eq!(last_run(&e, a), Some((first_at, a_end)), "the run's end leaves a's as it was");
@@ -697,10 +718,10 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
 
 #[test]
 fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
-    // Drive to Awaiting; detach the only Sub → reap_pending=true, phase still Awaiting. Inject
-    // EffectComplete::Ok → last completion (LastReached) + BurstFinish::Reap → finish_burst_to_idle
-    // → reap_profile (deferred). Profile gone from registry; ProfileReaped(DeferredFromBurst)
-    // diagnostic.
+    // Drive to Awaiting; detach the only Sub → reap_pending=true, phase still Awaiting. Inject its
+    // EffectComplete, the command stopped → last completion (LastReached) + BurstFinish::Reap →
+    // finish_burst_to_idle → reap_profile (deferred). Profile gone from registry; the run's line
+    // names the detached watch, then ProfileReaped(DeferredFromBurst).
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -727,20 +748,33 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
         seed_done + Duration::from_millis(16),
     );
 
-    // EffectComplete::Ok → LastReached + BurstFinish::Reap → finish_burst_to_idle → reap_profile.
+    // EffectComplete, stopped → LastReached + BurstFinish::Reap → finish_burst_to_idle → reap.
+    let stopped = EffectOutcome::Failed(Termination::Stopped);
     let reap_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::of(effect, stopped)),
         seed_done + Duration::from_millis(20),
     );
-    assert!(
-        reap_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::ProfileReaped {
-                profile,
+    let ends: Vec<&Diagnostic> = reap_out
+        .diagnostics
+        .iter()
+        .filter(|d| matches!(d, Diagnostic::RunFailed { .. } | Diagnostic::ProfileReaped { .. }))
+        .collect();
+    let failures = Failures { count: NonZeroU32::MIN, last: Termination::Stopped };
+    assert_eq!(
+        ends,
+        [
+            &Diagnostic::RunFailed {
+                sub: SubRef { id: sid, name: "test".into(), minted_by: None },
+                profile: pid,
+                commands: NonZeroU32::MIN,
+                failures,
+            },
+            &Diagnostic::ProfileReaped {
+                profile: pid,
                 via: specter_core::ReapTrigger::DeferredFromBurst,
-            } if *profile == pid,
-        )),
-        "ProfileReaped(DeferredFromBurst) diagnostic on reap-during-Awaiting",
+            },
+        ],
+        "the run's line names the watch the registry no longer holds, before the reap",
     );
     assert!(reap_out.probe_ops().is_empty(), "no rebase is sent for a zombie");
     assert!(e.profiles().get(pid).is_none(), "Profile reaped from registry");

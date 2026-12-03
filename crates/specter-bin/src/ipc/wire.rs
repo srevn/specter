@@ -51,10 +51,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
+    DetachReason, Diagnostic, EffectScope, EntryKind, Failures, FsEvent, MintEntry, OverflowScope,
     ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel,
-    SubRef, UnwatchableKind, WatchFailure,
+    SubRef, Termination, UnwatchableKind, WatchFailure,
 };
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -484,6 +485,14 @@ pub(crate) enum WireDiagnostic {
         profile: WireId,
         count: u32,
     },
+    RunFailed {
+        #[serde(flatten)]
+        sub: WireSubRef,
+        profile: WireId,
+        commands: NonZeroU32,
+        #[serde(flatten)]
+        failures: WireFailures,
+    },
     QuiescenceAbsorbed {
         profile: WireId,
     },
@@ -727,6 +736,12 @@ impl From<&Diagnostic> for WireDiagnostic {
                 profile: WireId::from(*profile),
                 count: *count,
             },
+            Diagnostic::RunFailed { sub, profile, commands, failures } => Self::RunFailed {
+                sub: WireSubRef::from(sub),
+                profile: WireId::from(*profile),
+                commands: *commands,
+                failures: WireFailures::from(*failures),
+            },
             Diagnostic::QuiescenceAbsorbed { profile } => {
                 Self::QuiescenceAbsorbed { profile: WireId::from(*profile) }
             }
@@ -835,6 +850,7 @@ impl WireDiagnostic {
             Self::SensorOverflow { .. } => "sensor_overflow",
             Self::SubAttached { .. } => "sub_attached",
             Self::SubFired { .. } => "sub_fired",
+            Self::RunFailed { .. } => "run_failed",
             Self::QuiescenceAbsorbed { .. } => "quiescence_absorbed",
             Self::AbsorbArmed { .. } => "absorb_armed",
             Self::SubDetached { .. } => "sub_detached",
@@ -868,8 +884,9 @@ impl WireDiagnostic {
                 WireLevel::Error
             }
 
-            // An edge met and handled: a read or a watch refused, a watch parked, an overflow, a
-            // race the daemon recovered from, lines a slow reader lost.
+            // An edge met and handled: a read or a watch refused, a watch parked, a run in which a
+            // command failed, an overflow, a race the daemon recovered from, lines a slow reader
+            // lost.
             Self::StaleTimer { .. }
             | Self::EffectCompleteOutsideAwaiting { .. }
             | Self::EffectCompleteForUnknownSub { .. }
@@ -891,6 +908,7 @@ impl WireDiagnostic {
             | Self::QuiescenceCeilingForcedDespiteChange { .. }
             | Self::ChangeOutsideEventMask { .. }
             | Self::SensorOverflow { .. }
+            | Self::RunFailed { .. }
             | Self::RebindUnknownSub { .. }
             | Self::DiscoveryUnsupportedAnchorKind { .. }
             | Self::DiscoveryFanoutThreshold { .. }
@@ -986,6 +1004,7 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "sensor_overflow",
     "sub_attached",
     "sub_fired",
+    "run_failed",
     "quiescence_absorbed",
     "absorb_armed",
     "sub_detached",
@@ -1204,6 +1223,54 @@ impl std::fmt::Display for WireWatchFailure {
             Self::Resource { errno } => write!(f, "resource(errno={errno})"),
             Self::Invariant { errno } => write!(f, "invariant(errno={errno})"),
         }
+    }
+}
+
+/// How a failed command ended, on the wire: the daemon's failure to start or wait on it, its exit
+/// status, the signal that killed it, or the daemon's stop.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum WireTermination {
+    Internal,
+    Exit { code: i32 },
+    Signal { signal: i32 },
+    Stopped,
+}
+
+impl From<Termination> for WireTermination {
+    fn from(t: Termination) -> Self {
+        match t {
+            Termination::Internal => Self::Internal,
+            Termination::Exit(code) => Self::Exit { code },
+            Termination::Signal(signal) => Self::Signal { signal },
+            Termination::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl std::fmt::Display for WireTermination {
+    /// One token, as a line's field takes it: `internal`, `exit(3)`, `signal(15)`, `stopped`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Internal => f.write_str("internal"),
+            Self::Exit { code } => write!(f, "exit({code})"),
+            Self::Signal { signal } => write!(f, "signal({signal})"),
+            Self::Stopped => f.write_str("stopped"),
+        }
+    }
+}
+
+/// How many of a run's commands failed, and how the last of them ended ([`Failures`]), flat on what
+/// carries them.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireFailures {
+    pub(crate) failed: NonZeroU32,
+    pub(crate) last: WireTermination,
+}
+
+impl From<Failures> for WireFailures {
+    fn from(f: Failures) -> Self {
+        Self { failed: f.count, last: WireTermination::from(f.last) }
     }
 }
 
@@ -2201,7 +2268,7 @@ mod tests {
         WireEntryKind, WireFsEvent, WireLevel, WireLine, WireMintEntry, WireOverflowScope,
         WirePath, WireProfileStateDiscriminant, WireReactionKind, WireReapTrigger,
         WireReloadTrigger, WireResourceKind, WireSpliceFailureCause, WireStateLabel, WireSubRef,
-        WireTime, WireUnwatchableKind, WireWatchFailure,
+        WireTermination, WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2211,7 +2278,7 @@ mod tests {
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
         DetachReason, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
         ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
-        StateLabel, UnwatchableKind, WatchFailure,
+        StateLabel, Termination, UnwatchableKind, WatchFailure,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2326,6 +2393,27 @@ mod tests {
         assert_eq!(WireWatchFailure::Pressure { errno: 24 }.to_string(), "pressure(errno=24)");
         assert_eq!(WireWatchFailure::Resource { errno: 28 }.to_string(), "resource(errno=28)");
         assert_eq!(WireWatchFailure::Invariant { errno: 22 }.to_string(), "invariant(errno=22)");
+    }
+
+    /// How a command ended crosses the wire as a tagged word, one token on a line and an object in
+    /// JSON, and comes back as itself.
+    #[test]
+    fn a_termination_crosses_the_wire_as_its_tagged_word() {
+        for (ended, token, json) in [
+            (WireTermination::Internal, "internal", r#"{"kind":"internal"}"#),
+            (WireTermination::Exit { code: 3 }, "exit(3)", r#"{"kind":"exit","code":3}"#),
+            (
+                WireTermination::Signal { signal: 15 },
+                "signal(15)",
+                r#"{"kind":"signal","signal":15}"#,
+            ),
+            (WireTermination::Stopped, "stopped", r#"{"kind":"stopped"}"#),
+        ] {
+            assert_eq!(ended.to_string(), token);
+            assert_eq!(serde_json::to_string(&ended).expect("serialize"), json);
+            let back: WireTermination = serde_json::from_str(json).expect("deserialize");
+            assert_eq!(back, ended);
+        }
     }
 
     /// Each diagnostic crosses the wire as the line the table spells for it, each field under its
@@ -2553,7 +2641,21 @@ mod tests {
         );
         onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
         onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
-        // Two words carry a payload and have no `ALL`: each is spelled whole.
+        // Three words carry a payload and have no `ALL`: each is spelled whole.
+        onto(
+            [
+                Termination::Internal,
+                Termination::Exit(3),
+                Termination::Signal(15),
+                Termination::Stopped,
+            ],
+            [
+                WireTermination::Internal,
+                WireTermination::Exit { code: 3 },
+                WireTermination::Signal { signal: 15 },
+                WireTermination::Stopped,
+            ],
+        );
         onto(
             [
                 WatchFailure::Pressure { errno: 24 },
