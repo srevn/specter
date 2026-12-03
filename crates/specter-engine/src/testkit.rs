@@ -428,8 +428,9 @@ pub fn conclude_with(
 ///
 /// `pid` is already in `Active(PostFire(Rebasing))` with the rebase probe in flight: its run left
 /// something to read ([`complete_effect_to_rebasing`]), so its last completion sent the rebase at
-/// once, with no settle window before it. Answers the in-flight rebase probe with `proven(snap)`;
-/// the response settles → commit + finish (or restart on a non-empty residual).
+/// once, with no settle window before it. Answers the in-flight rebase probe with `proven(snap)`,
+/// which is committed at the walk's root — the anchor, where the run left nothing to read but the
+/// kit's change there; the response settles → commit + finish (or restart on a non-empty residual).
 ///
 /// Returns the finish step output and its instant. **Carve-out:** a test that injects an absorb while
 /// the rebase reads, or answers it unread, composes the finer primitives inline.
