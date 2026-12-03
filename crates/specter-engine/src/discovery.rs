@@ -381,7 +381,7 @@ mod tests {
         let now = dir_snap(&[
             ("c", EntryKind::Symlink, 3),
             ("a", EntryKind::Dir, 1),
-            ("d", EntryKind::Other, 4),
+            ("d", EntryKind::Special, 4),
             ("b.log", EntryKind::File, 2),
         ]);
 

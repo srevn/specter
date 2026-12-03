@@ -257,7 +257,7 @@ impl LeafBody {
         match kind {
             EntryKind::File => Self::File(stamp),
             EntryKind::Symlink => Self::Symlink(stamp),
-            EntryKind::Dir | EntryKind::Other => Self::Special,
+            EntryKind::Dir | EntryKind::Special => Self::Special,
         }
     }
 
@@ -275,7 +275,7 @@ impl LeafBody {
         match self {
             Self::File(_) => EntryKind::File,
             Self::Symlink(_) => EntryKind::Symlink,
-            Self::Special => EntryKind::Other,
+            Self::Special => EntryKind::Special,
         }
     }
 
@@ -375,8 +375,8 @@ impl From<std::fs::FileType> for EntryKind {
 }
 
 /// The leaf-kind decision over just the two booleans it depends on: `is_file` ⇒ `File`; else
-/// `is_symlink` ⇒ `Symlink`; else `Other` (directory / fifo / socket / block / char all map to
-/// `Other`). The signature *structurally* excludes an `is_dir` input, so the "no `is_dir` arm"
+/// `is_symlink` ⇒ `Symlink`; else `Special` (directory / fifo / socket / block / char all map to
+/// `Special`). The signature *structurally* excludes an `is_dir` input, so the "no `is_dir` arm"
 /// guarantee is enforced by the type, not by a comment. `const fn` and fs-free, so it is
 /// unit-testable in `core` without I/O.
 #[must_use]
@@ -386,7 +386,7 @@ const fn entry_kind_from_flags(is_file: bool, is_symlink: bool) -> EntryKind {
     } else if is_symlink {
         EntryKind::Symlink
     } else {
-        EntryKind::Other
+        EntryKind::Special
     }
 }
 

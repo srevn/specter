@@ -152,7 +152,7 @@ impl TryFrom<EntryKind> for ResourceKind {
             EntryKind::File => Ok(Self::File),
             EntryKind::Dir => Ok(Self::Dir),
             EntryKind::Symlink => Err(UnwatchableKind::Symlink),
-            EntryKind::Other => Err(UnwatchableKind::Special),
+            EntryKind::Special => Err(UnwatchableKind::Special),
         }
     }
 }

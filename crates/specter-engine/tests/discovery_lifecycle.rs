@@ -781,12 +781,12 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A `Symlink` / `Other` chain terminus skips the mint wholesale — no Tree slot, no minted Sub, no
-/// mint→reap churn — narrated once per template lifetime while a real-file sibling in the same pass
-/// mints normally; replacing the symlink with a regular file at the same path then mints (the latch
-/// gates only the diagnostic; kind is read fresh off the snapshot each pass) **and fires**: the skip
-/// arm never enters the enumeration's live set, so the replacement is a latched miss — a genuine
-/// witnessed change, not a re-enumeration.
+/// A `Symlink` / `Special` chain terminus skips the mint wholesale — no Tree slot, no minted Sub,
+/// no mint→reap churn — narrated once per template lifetime while a real-file sibling in the same
+/// pass mints normally; replacing the symlink with a regular file at the same path then mints (the
+/// latch gates only the diagnostic; kind is read fresh off the snapshot each pass) **and fires**:
+/// the skip arm never enters the enumeration's live set, so the replacement is a latched miss — a
+/// genuine witnessed change, not a re-enumeration.
 #[test]
 fn unsupported_terminus_skips_mint_and_warns_once() {
     let mut e = Engine::new();
@@ -794,12 +794,12 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*/current", now);
 
-    // `a/current` carries the parameterised kind, `b/current` is a fifo-shaped `Other`, `c/current`
+    // `a/current` carries the parameterised kind, `b/current` is a fifo-shaped `Special`, `c/current`
     // a regular file — the exact shape a symlink-farm pattern matches.
     let chain = |a_kind: EntryKind| {
         dir_snap_nested(&[
             ("a", covered(dir_snap_nested(&[("current", leaf(a_kind, 10))]))),
-            ("b", covered(dir_snap_nested(&[("current", leaf(EntryKind::Other, 11))]))),
+            ("b", covered(dir_snap_nested(&[("current", leaf(EntryKind::Special, 11))]))),
             ("c", covered(dir_snap_nested(&[("current", leaf(EntryKind::File, 12))]))),
         ])
     };

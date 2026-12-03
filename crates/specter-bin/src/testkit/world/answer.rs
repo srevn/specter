@@ -258,7 +258,7 @@ fn kind_of(meta: &fs::Metadata) -> EntryKind {
     } else if kind.is_symlink() {
         EntryKind::Symlink
     } else {
-        EntryKind::Other
+        EntryKind::Special
     }
 }
 
@@ -267,7 +267,7 @@ fn rest(kind: EntryKind, size: u64) -> String {
     match kind {
         EntryKind::File | EntryKind::Dir => format!("={size}"),
         EntryKind::Symlink => "(symlink)".to_owned(),
-        EntryKind::Other => "(special)".to_owned(),
+        EntryKind::Special => "(special)".to_owned(),
     }
 }
 

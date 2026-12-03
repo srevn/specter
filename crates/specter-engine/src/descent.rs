@@ -1211,7 +1211,7 @@ mod tests {
     fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
         for (kind, unwatchable) in [
             (EntryKind::Symlink, UnwatchableKind::Symlink),
-            (EntryKind::Other, UnwatchableKind::Special),
+            (EntryKind::Special, UnwatchableKind::Special),
         ] {
             let (mut e, _sid, pid) = setup_pending_one_level();
             let foo = lookup_foo(&e);
@@ -1277,11 +1277,11 @@ mod tests {
             cfg(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap(&[("p", EntryKind::Other, 5), ("l", EntryKind::Symlink, 6)]),
+            &dir_snap(&[("p", EntryKind::Special, 5), ("l", EntryKind::Symlink, 6)]),
             now,
         );
         for (path, found, named) in [
-            ("/w/p", EntryKind::Other, Some(UnwatchableKind::Special)),
+            ("/w/p", EntryKind::Special, Some(UnwatchableKind::Special)),
             ("/w/l/x", EntryKind::Symlink, None),
         ] {
             let (_, pid, attach) = attach_returning(

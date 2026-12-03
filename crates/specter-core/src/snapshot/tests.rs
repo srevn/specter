@@ -320,7 +320,7 @@ fn leaf_hash_distinguishes_kind() {
 /// Traffic through a FIFO moves its size and mtime and changes nothing in the tree.
 #[test]
 fn a_special_leaf_folds_its_identity_alone() {
-    let fifo = |size, mtime_secs, inode| leaf(EntryKind::Other, size, mtime_secs, inode, 0);
+    let fifo = |size, mtime_secs, inode| leaf(EntryKind::Special, size, mtime_secs, inode, 0);
     assert_eq!(fifo(0, 1, 7), fifo(100, 2, 7), "traffic moves nothing a special leaf holds");
     assert_ne!(fifo(0, 1, 7).leaf_hash(), fifo(0, 1, 8).leaf_hash(), "its identity folds");
     assert_ne!(
@@ -395,9 +395,9 @@ const GOLDEN_LEAF_HASH: u128 = 0x8b04_357b_6b61_4546_6947_f1f3_280d_d31b;
 // ---------------------------------------------------------------------------
 
 /// Pins the leaf-kind decision over its two booleans. `(false, false)` is the load-bearing case: a
-/// directory `FileType` (is_file=false, is_symlink=false) maps to `Other`, never a panic or a stray
+/// directory `FileType` (is_file=false, is_symlink=false) maps to `Special`, never a panic or a stray
 /// kind — fifo/socket/block/char land here too. Leaf construction is never reached for a directory
-/// (the walker never builds a leaf for one), so this documents the degrade-to-Other contract; the
+/// (the walker never builds a leaf for one), so this documents the degrade-to-Special contract; the
 /// `is_dir` arm is structurally absent (the fn cannot observe it). `is_file` dominates — a regular
 /// file via `lstat` is never also a symlink.
 #[test]
@@ -407,8 +407,8 @@ fn entry_kind_from_flags_maps_every_shape() {
     assert_eq!(entry_kind_from_flags(false, true), EntryKind::Symlink);
     assert_eq!(
         entry_kind_from_flags(false, false),
-        EntryKind::Other,
-        "directory / fifo / socket / block / char degrade to Other",
+        EntryKind::Special,
+        "directory / fifo / socket / block / char degrade to Special",
     );
     assert_eq!(entry_kind_from_flags(true, true), EntryKind::File, "is_file dominates is_symlink");
 }
@@ -1399,11 +1399,11 @@ fn diff_tree_same_name_leaf_kind_change_with_inode_collision() {
     let entries =
         |kind| BTreeMap::from_iter([(name("p"), ChildEntry::Leaf(leaf(kind, 0, 1, 100, 0)))]);
     let a = TreeSnapshot::Dir(make_dir(meta(1, 1, 0), 0, entries(EntryKind::File)));
-    let b = TreeSnapshot::Dir(make_dir(meta(2, 1, 0), 0, entries(EntryKind::Other)));
+    let b = TreeSnapshot::Dir(make_dir(meta(2, 1, 0), 0, entries(EntryKind::Special)));
     let d = diff_tree(&a, &b);
     assert!(d.modified.is_empty() && d.renamed.is_empty(), "got {d:?}");
     assert_eq!(d.deleted.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::File]);
-    assert_eq!(d.created.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::Other]);
+    assert_eq!(d.created.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::Special]);
 }
 
 #[test]
@@ -2084,7 +2084,7 @@ fn tree_snapshot_hash_returns_leaf_hash_for_file_variant() {
 // ---------------------------------------------------------------------------
 
 fn arb_kind() -> impl Strategy<Value = EntryKind> {
-    prop_oneof![Just(EntryKind::File), Just(EntryKind::Symlink), Just(EntryKind::Other),]
+    prop_oneof![Just(EntryKind::File), Just(EntryKind::Symlink), Just(EntryKind::Special),]
 }
 
 fn arb_leaf() -> impl Strategy<Value = LeafEntry> {

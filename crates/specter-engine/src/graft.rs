@@ -654,7 +654,7 @@ mod tests {
         let second = graft_response(dir_snap(
             100,
             vec![
-                ("f", leaf(EntryKind::Other, 2)),
+                ("f", leaf(EntryKind::Special, 2)),
                 ("l", leaf(EntryKind::Symlink, 3)),
                 ("r", leaf(EntryKind::File, 4)),
             ],

@@ -17,5 +17,6 @@ pub enum EntryKind {
     File = 0,
     Dir = 1,
     Symlink = 2,
-    Other = 3,
+    /// A FIFO, a socket or a device.
+    Special = 3,
 }

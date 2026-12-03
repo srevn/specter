@@ -1448,7 +1448,7 @@ impl From<EntryKind> for WireEntryKind {
             EntryKind::File => Self::File,
             EntryKind::Dir => Self::Dir,
             EntryKind::Symlink => Self::Symlink,
-            EntryKind::Other => Self::Other,
+            EntryKind::Special => Self::Other,
         }
     }
 }
@@ -2866,7 +2866,7 @@ mod tests {
         onto([ReapTrigger::Immediate, ReapTrigger::DeferredFromBurst], WireReapTrigger::ALL);
         onto([ResourceKind::File, ResourceKind::Dir, ResourceKind::Unknown], WireResourceKind::ALL);
         onto(
-            [EntryKind::File, EntryKind::Dir, EntryKind::Symlink, EntryKind::Other],
+            [EntryKind::File, EntryKind::Dir, EntryKind::Symlink, EntryKind::Special],
             WireEntryKind::ALL,
         );
         onto([UnwatchableKind::Symlink, UnwatchableKind::Special], WireUnwatchableKind::ALL);

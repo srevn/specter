@@ -449,11 +449,12 @@ pub enum Diagnostic {
     /// mint react".
     DiscoveryMinted { template: SubId, path: Arc<Path>, kind: ResourceKind, entry: MintEntry },
     /// `template`'s pass matched a terminus whose kind can never anchor a minted Sub — `Symlink` or
-    /// `Other` (fifo / socket / device) — and skipped the mint wholesale: no Sub attaches, no Profile
-    /// anchors there (the post-graft reconciler's own diff bookkeeping is independent). Minting would
-    /// create a File-kind Sub whose first probe folds `Vanished` (the anchor-file walk accepts only
-    /// regular files), tearing it down and re-minting on the next reconcile — a mint→reap round-trip
-    /// per chain event, forever, precisely on the patterns symlink farms match (`/srv/*/current`).
+    /// `Special` (fifo / socket / device) — and skipped the mint wholesale: no Sub attaches, no
+    /// Profile anchors there (the post-graft reconciler's own diff bookkeeping is independent).
+    /// Minting would create a File-kind Sub whose first probe folds `Vanished` (the anchor-file walk
+    /// accepts only regular files), tearing it down and re-minting on the next reconcile — a
+    /// mint→reap round-trip per chain event, forever, precisely on the patterns symlink farms match
+    /// (`/srv/*/current`).
     ///
     /// Once per template lifetime ([`crate::SubRegistry::narrate_once`]): later unsupported matches
     /// under the same template skip silently. Only this line is once — the terminus kind is read
