@@ -1,11 +1,9 @@
-//! `specter show <name>` projection — four-way discrimination across engine-attached,
-//! runtime-disabled, TOML-disabled, and Unknown.
+//! `specter show <name>` projection — the block of a watch the engine holds, with what its state
+//! waits for, or why the name holds none: runtime-disabled, TOML-disabled, or Unknown.
 //!
-//! An `Active` answer names a watch the engine holds, which `disable` admits as well
-//! ([`crate::driver::ipc`]), so an operator who can `show foo` can also `disable foo`. Minted Subs
-//! are addressed through `list -o json`, not `show`: a synthesised name resolves through
-//! `SubRegistry::find_by_name` to a live id, but a local guard at the lookup site returns `Unknown`
-//! for any minted Sub. The verb's contract lives at its own callsite, not inside the index.
+//! An `Active` answer names any watch the engine holds by the name `list` gives it, a match of a
+//! dynamic watch among them; `disable` and `absorb` take a watch's own name alone
+//! ([`crate::driver::ipc`]).
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -32,11 +30,8 @@ use super::{millis, program, project_last_run, project_wall};
 /// Resolve `name` and emit the matching [`ShowResponse`] arm.
 ///
 /// Resolution is total:
-/// 1. `engine.subs().find_by_name(name)` resolves to a Sub. If a request declared it (no `minted_by`,
-///    templates included) → `Active`; if a template minted it → `Unknown` (the verb's contract:
-///    minted Subs are reached through `list`, not `show`). A minted-Sub hit short-circuits to
-///    `Unknown` rather than falling through, because by the `@`-byte reservation a synthesised name
-///    never appears in `disabled_runtime` or `config.watches`.
+/// 1. `engine.subs().find_by_name(name)` resolves to a Sub — a declared watch, a template, or a match
+///    one minted → `Active`.
 /// 2. `disabled_runtime.contains(name)?`  → `Disabled { Runtime }`
 /// 3. `config.watches[*].name == name && !enabled` → `Disabled { Toml }`
 /// 4. otherwise → `Unknown`
@@ -49,10 +44,7 @@ pub(crate) fn show(
             .subs()
             .get(sid)
             .expect("by_name resolves to live SubId — registry lockstep invariant");
-        if sub.minted_by().is_none() {
-            return ShowResponse::Active(Box::new(project_details(sid, sub, engine, ds, now)));
-        }
-        return ShowResponse::Unknown { name: name.to_string() };
+        return ShowResponse::Active(Box::new(project_details(sid, sub, engine, ds, now)));
     }
 
     if disabled_runtime.contains(name) {
@@ -241,7 +233,7 @@ fn wire_window(ds: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
 #[cfg(test)]
 mod tests {
     use super::{project_wall, show};
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireReaction, WireState};
+    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireId, WireReaction, WireState};
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun,
         WireOpened, WireOwed, WirePath, WireSome, WireTermination, WireUnsettled,
@@ -773,14 +765,13 @@ mod tests {
         );
     }
 
-    /// A minted Sub's synthesised name resolves through `SubRegistry::find_by_name` to a live id,
-    /// but the verb's local guard maps its `minted_by` back to `Unknown` — preserving the operator
-    /// contract that minted Subs are addressed through `list`, not `show`.
+    /// A match of a dynamic watch is shown as any watch is, by the name `list` gives it: its own
+    /// state, its own run, and the dynamic watch that minted it.
     #[test]
-    fn show_minted_sub_name_resolves_unknown() {
+    fn show_answers_a_match_as_any_watch() {
         let mut engine = Engine::new();
         let [minted] = mint(&mut engine, ["a"]);
-        let name = engine.subs().get(minted).expect("live").name.to_string();
+        let template = engine.subs().find_by_name("disc").expect("the dynamic watch");
         let guard = EngineGuard::wrap(engine);
 
         let r = show(
@@ -788,18 +779,22 @@ mod tests {
             &fresh_state(),
             &BTreeSet::new(),
             &Config::from_str("").expect("empty"),
-            &name,
+            "disc@/srv/a",
             Instant::now(),
         );
-        match r {
-            ShowResponse::Unknown { name: unknown } => assert_eq!(unknown, name),
-            other => panic!("expected Unknown for a minted Sub's name, got {other:?}"),
-        }
+        let ShowResponse::Active(d) = r else { panic!("expected Active, got {r:?}") };
+        assert_eq!((d.sub, d.minted_by), (WireId::from(minted), Some(WireId::from(template))));
+        assert!(
+            matches!(d.state, Some(WireState::Verifying { .. })),
+            "its own Seed reads: {:?}",
+            d.state,
+        );
+        assert!(matches!(d.reaction, WireReaction::Spawn { .. }), "it runs the template's actions");
     }
 
     /// A discovery **template** is operator-declared (no `minted_by`), so `show` resolves it `Active`
-    /// like any static watch — only the minted set maps to `Unknown`. The fixture goes through the
-    /// real config lowering: a glob-bearing path lowers to a template.
+    /// like any static watch, with what its matches take. The fixture goes through the real config
+    /// lowering: a glob-bearing path lowers to a template.
     #[test]
     fn show_discovery_template_returns_active() {
         let tmp = tempfile::TempDir::new().unwrap();

@@ -21,7 +21,7 @@ A dynamic watch — a `path` holding a glob, see
 [configuration.md](configuration.md#dynamic-watches) — holds one watch per
 match, each listed as `<name>@<path>`. The verbs take the dynamic watch's own
 name and reach every match it holds when they are asked. A match's own name
-is refused by `disable` and `absorb`, unknown to `show`, and taken by `wait`.
+is refused by `disable` and `absorb`, and taken by `show` and `wait`.
 On the wire the dynamic watch's Sub is its *template*, and each match's Sub
 is *minted* by it: a match's `sub_attached` carries its template's number in
 `minted_by`, as each of its lines does under `-o json`.
@@ -128,11 +128,13 @@ One watch in detail. Three outcomes:
   match runs (`minted settle`, `minted scope`, `minted program`), how many
   matches it holds (`minted live`), and while any of them is absorbing, how
   many and until when (`absorbing  2 of 3 matches, until <T> (persist)`).
+  A match's own name shows the match, as any watch, with the dynamic
+  watch's number beside it (`minted_by`).
 - `disabled` — the watch is operator-declared but not attached; the
   response carries the `source` (`runtime` / `toml`) so the operator
   knows what to do next.
-- `unknown` — no `[[watch]]` block and no runtime disable record. A match's
-  own name answers `unknown` too: `list` shows the matches.
+- `unknown` — no `[[watch]]` block, no runtime disable record, and no match
+  of that name.
 
 Beside its state, the block says the one wait that governs it: how long
 the tree has been quiet, of the settle it waits for (`quiet 37s of 2m`),

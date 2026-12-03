@@ -138,10 +138,11 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   (`discovery_sub_reaped`); one replaced at its path keeps its watch, as a
   static watch keeps its own across a replace. Past 1000 matches the watch
   warns, once (`discovery_fanout_threshold`).
-- **The control surface** lists each match as `<name>@<path>`. `disable`,
-  `absorb` and `show` take the watch's own name and reach every match it
-  holds; a match's own name is refused (`minted_sub_no_op`), or unknown to
-  `show`. See [control.md](control.md).
+- **The control surface** lists each match as `<name>@<path>`. `disable` and
+  `absorb` take the watch's own name and reach every match it holds; a
+  match's own name is refused (`minted_sub_no_op`). `show` takes either:
+  the watch's own name, or a match's, which shows the match. See
+  [control.md](control.md).
 - **An edit** of `actions` or `settle` — or of `scope` with `events` written
   out — applies in place, to every match. An edit of the pattern, a scan
   knob, `events`, `max_settle`, or `scope` with `events` omitted (the
