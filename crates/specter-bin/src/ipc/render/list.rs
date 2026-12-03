@@ -375,7 +375,7 @@ mod tests {
     /// SGR bytes a paint adds).
     #[test]
     fn list_active_preserves_column_geometry() {
-        use crate::ipc::render::style::strip_ansi;
+        use crate::testkit::strip_ansi;
 
         let resp = ListResponse {
             rows: vec![

@@ -278,33 +278,13 @@ const fn auto_precedence(
     }
 }
 
-/// Strip ANSI SGR sequences (`ESC [ … m`) so a styled render can be compared against its plain twin.
-/// Test-only, shared across the renderer test modules: stripping an `Active` render must reproduce
-/// the `Plain` bytes exactly (color is purely additive). No test-dep.
-#[cfg(test)]
-pub(crate) fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c2 in chars.by_ref() {
-                if c2 == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         ColorWhen, PadRight, Rule, Severity, Stream, Style, Styler, WireStateLabel,
-        auto_precedence, resolve, severity_style, state, strip_ansi,
+        auto_precedence, resolve, severity_style, state,
     };
+    use crate::testkit::strip_ansi;
 
     /// `Always` / `Never` are unconditional regardless of stream; `resolve` collapses them to
     /// `Active` / `Plain` without consulting the environment. (`Auto` is environment/TTY-dependent,

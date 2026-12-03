@@ -533,7 +533,7 @@ mod tests {
     /// Active table, the `disabled` keyword, the `unknown` report).
     #[test]
     fn show_active_strips_to_plain_across_arms() {
-        use crate::ipc::render::style::strip_ansi;
+        use crate::testkit::strip_ansi;
 
         let active_arm = ShowResponse::Active(details(
             "foo",

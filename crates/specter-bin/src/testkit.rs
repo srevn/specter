@@ -123,6 +123,26 @@ pub fn mint<const N: usize>(engine: &mut Engine, matches: [&str; N]) -> [SubId; 
     })
 }
 
+/// `s` with every ANSI SGR sequence (`ESC [ … m`) taken out: what a styled render reads as once its
+/// paint is gone, to be compared with the plain render.
+#[must_use]
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c2 in chars.by_ref() {
+                if c2 == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// One diagnostic of each variant the engine says, in the order its type declares them, beside the
 /// line the wire carries for it, said at the epoch.
 ///

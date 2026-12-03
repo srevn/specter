@@ -686,7 +686,8 @@ mod tests {
     /// the `Plain` line byte-for-byte (color is purely additive).
     #[test]
     fn active_colors_tag_by_severity_and_strips_to_plain() {
-        use crate::ipc::render::style::{Severity, severity_style, strip_ansi};
+        use crate::ipc::render::style::{Severity, severity_style};
+        use crate::testkit::strip_ansi;
 
         let fired = WireDiagnostic::SubFired {
             at: WireTime::from(UNIX_EPOCH),

@@ -186,7 +186,7 @@ mod tests {
     /// rule are painted).
     #[test]
     fn status_active_strips_to_plain() {
-        use crate::ipc::render::style::strip_ansi;
+        use crate::testkit::strip_ansi;
 
         let resp = fresh_status();
         let mut active = String::new();
