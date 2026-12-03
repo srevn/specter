@@ -1,6 +1,6 @@
 //! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
-use crate::burst::Failures;
+use crate::burst::{Failures, Unsettled};
 use crate::effect::EffectOutcome;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
@@ -130,6 +130,14 @@ pub struct SubRef {
     pub name: CompactString,
     /// The template that minted it; `None` for a declared Sub.
     pub minted_by: Option<SubId>,
+}
+
+/// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
+/// window, and at which entry — the `by` and the `path` of its [`crate::Opened`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Forced {
+    pub by: Unsettled,
+    pub path: Option<Arc<Path>>,
 }
 
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
@@ -413,8 +421,10 @@ pub enum Diagnostic {
     SubAttached { sub: SubRef, profile: ProfileId },
     /// A Sub emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` Sub — the diagnostic
-    /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N.
-    SubFired { sub: SubRef, profile: ProfileId, count: NonZeroU32 },
+    /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. `forced` is what
+    /// the burst's deadline cut short where it forced the run; a forced conclusion that runs nothing
+    /// — a view its baseline holds, a fold — says nothing of its deadline.
+    SubFired { sub: SubRef, profile: ProfileId, count: NonZeroU32, forced: Option<Forced> },
     /// A Sub's share of a run ended with `failures.count` of its `commands` failed, the last of them
     /// as `failures.last` says. Said once a share, at its last completion, which need not be a
     /// failure's; a share whose commands all exited Ok says nothing.

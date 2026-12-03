@@ -7,7 +7,7 @@ use crate::path::empty_path;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, ProfileId,
+    BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, Forced, ProfileId,
     Reaction, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId, SubParams,
     SubRef, SubRun, Tree,
 };
@@ -65,7 +65,7 @@ impl Engine {
             self.transition_to_draining(profile_id, out);
             return;
         } else {
-            self.emit(profile_id, matches!(reason, StableReason::Forced(_)), now, out)
+            self.emit(profile_id, reason, now, out)
         };
         self.discharge(profile_id, reason);
         match run {
@@ -81,8 +81,9 @@ impl Engine {
     /// ([`specter_core::Profile::net_diff`]), by its scope: a subtree Sub one Effect at the anchor,
     /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
     /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
-    /// through one `Arc`; every Effect carries `forced`. A burst on its way out
-    /// ([`BurstFinish::Reap`]) runs nothing: its Subs are gone.
+    /// through one `Arc`. Where the deadline forced the conclusion (`reason`), every Effect is told
+    /// so, and each Sub's line says what the deadline cut short ([`Forced`]). A burst on its way
+    /// out ([`BurstFinish::Reap`]) runs nothing: its Subs are gone.
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, a share for each Sub that ran, or
     /// `None` where it appended none. Each Sub that ran is counted
@@ -91,12 +92,21 @@ impl Engine {
     /// [`Self::end_sub_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
-        &mut self, profile_id: ProfileId, forced: bool, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
         let p = self.profiles.get(profile_id)?;
         if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
             return None;
         }
+        // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
+        // fire transition drops only after this: its entry is read off the same window.
+        let forced = match reason {
+            StableReason::Natural => None,
+            StableReason::Forced(by) => {
+                let path = p.pre_fire_burst().and_then(|pre| pre.opened.as_ref()?.path.clone());
+                Some(Forced { by, path })
+            }
+        };
         let resource = p.resource();
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
@@ -136,7 +146,7 @@ impl Engine {
                 profile: profile_id,
                 anchor: resource,
                 correlation,
-                forced,
+                forced: forced.is_some(),
                 sub_name: name.clone(),
                 program: Arc::clone(spec.program()),
                 anchor_path: Arc::clone(&anchor_path),
@@ -179,6 +189,7 @@ impl Engine {
                 sub: sub.clone(),
                 profile: profile_id,
                 count: len,
+                forced: forced.clone(),
             });
             self.subs.record_fired(sub_id, len, now);
             sub_runs.push(SubRun::new(sub, first, len));

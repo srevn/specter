@@ -8,9 +8,9 @@
 
 use specter_core::testkit::{anchor_ok, dir_snap, empty_program, file_leaf};
 use specter_core::{
-    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, FsEvent, Input,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
-    Sub, SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind,
+    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, Forced,
+    FsEvent, Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind,
+    ResourceRole, Sub, SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -185,7 +185,8 @@ fn pending_path_witnessed_appearance_fires() {
 
 /// The deadline falls while a witnessed appearance's Seed takes its read at its birth: that read is
 /// a closing read, so its answer is the burst's last, and the run it forces inside the window the
-/// appearance opened is the appearance's — forced, and no change the mask could not see.
+/// appearance opened is the appearance's — forced, and no change the mask could not see. Its line
+/// names no entry: the read, over no view, reopened the window at none.
 #[test]
 fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let mut e = Engine::new();
@@ -230,6 +231,11 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         )),
         "the run is the appearance's, not a change the mask could not see",
     );
+    let fired = out.diagnostics.iter().find_map(|d| match d {
+        Diagnostic::SubFired { forced, .. } => Some(forced),
+        _ => None,
+    });
+    assert_eq!(fired, Some(&Some(Forced { by: Unsettled::Event, path: None })));
 }
 
 /// The W1 wedge, closed: a prefix event that *races* the in-flight descent probe — arriving before

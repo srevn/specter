@@ -241,10 +241,11 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "profile", profile.0)?;
             optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
         }
-        WireDiagnostic::SubFired { sub: WireSubRef { name, .. }, profile, count } => {
+        WireDiagnostic::SubFired { sub: WireSubRef { name, .. }, profile, count, forced } => {
             field(out, sty, "watch", name)?;
             field(out, sty, "profile", profile.0)?;
-            field(out, sty, "count", count)
+            field(out, sty, "count", count)?;
+            optional_field(out, sty, "forced", forced.as_ref())
         }
         WireDiagnostic::RunFailed {
             sub: WireSubRef { name, .. },
@@ -349,6 +350,7 @@ mod tests {
             sub: WireSubRef { sub: WireId(11), name: "watch".into(), minted_by: None },
             profile: WireId(22),
             count: NonZeroU32::new(3).expect("three"),
+            forced: None,
         };
         let failed = WireDiagnostic::ProbeFailed { profile: WireId(1), errno: 13 };
         let breach = WireDiagnostic::WalkerContractViolated { owner: WireId(1) };

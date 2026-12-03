@@ -32,7 +32,9 @@ pub use burst::{
     Residual, Run, RunEnd, StableReason, SubRun, TimerKind, Unsettled, Window, quiescence_verdict,
     reopens,
 };
-pub use diag::{BurstHelper, ClaimKind, DetachReason, Diagnostic, SpliceFailureCause, SubRef};
+pub use diag::{
+    BurstHelper, ClaimKind, DetachReason, Diagnostic, Forced, SpliceFailureCause, SubRef,
+};
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
     Effect, EffectCommon, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError,

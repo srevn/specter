@@ -9,10 +9,10 @@ use specter_config::Config;
 use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, FsEvent, Input,
-    MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant,
-    ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef, Termination, TimerId,
-    UnwatchableKind, WatchFailure,
+    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, Forced,
+    FsEvent, Input, MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
+    Termination, TimerId, Unsettled, UnwatchableKind, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -490,13 +490,17 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 sub: SubRef { id: key(151), name: "watch@/srv/c".into(), minted_by: Some(key(159)) },
                 profile: key(152),
                 count: NonZeroU32::new(3).expect("three"),
+                forced: Some(Forced {
+                    by: Unsettled::Surprise,
+                    path: Some(path("/srv/c/name.part")),
+                }),
             },
             json!({
                 "diag": "sub_fired", "level": "info",
                 "sub": id(151), "name": "watch@/srv/c", "minted_by": id(159), "profile": id(152),
-                "count": 3,
+                "count": 3, "forced": {"by": "surprise", "path": "/srv/c/name.part"},
             }),
-            "watch=watch@/srv/c  profile=4294967448  count=3",
+            "watch=watch@/srv/c  profile=4294967448  count=3  forced=surprise(/srv/c/name.part)",
         ),
         (
             Diagnostic::RunFailed {

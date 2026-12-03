@@ -170,7 +170,7 @@ mod tests {
 
     fn sub_fired() -> WireDiagnostic {
         let sub = WireSubRef { sub: WireId(1), name: "build".into(), minted_by: None };
-        WireDiagnostic::SubFired { sub, profile: WireId(2), count: NonZeroU32::MIN }
+        WireDiagnostic::SubFired { sub, profile: WireId(2), count: NonZeroU32::MIN, forced: None }
     }
 
     fn missed() -> WireDiagnostic {

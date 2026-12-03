@@ -51,8 +51,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectOutcome, EffectScope, EntryKind, Failures, FsEvent, MintEntry,
-    OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
+    DetachReason, Diagnostic, EffectOutcome, EffectScope, EntryKind, Failures, Forced, FsEvent,
+    MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
     SpliceFailureCause, StateLabel, SubRef, Termination, Unsettled, UnwatchableKind, WatchFailure,
 };
 use std::num::NonZeroU32;
@@ -488,6 +488,7 @@ pub(crate) enum WireDiagnostic {
         sub: WireSubRef,
         profile: WireId,
         count: NonZeroU32,
+        forced: Option<WireForced>,
     },
     RunFailed {
         #[serde(flatten)]
@@ -741,10 +742,11 @@ impl From<&Diagnostic> for WireDiagnostic {
             Diagnostic::SubAttached { sub, profile } => {
                 Self::SubAttached { sub: WireSubRef::from(sub), profile: WireId::from(*profile) }
             }
-            Diagnostic::SubFired { sub, profile, count } => Self::SubFired {
+            Diagnostic::SubFired { sub, profile, count, forced } => Self::SubFired {
                 sub: WireSubRef::from(sub),
                 profile: WireId::from(*profile),
                 count: *count,
+                forced: forced.as_ref().map(WireForced::from),
             },
             Diagnostic::RunFailed { sub, profile, commands, failures } => Self::RunFailed {
                 sub: WireSubRef::from(sub),
@@ -2302,6 +2304,31 @@ impl std::fmt::Display for WireUnsettled {
     }
 }
 
+/// What a burst's deadline cut short where it forced the run ([`Forced`]): what last opened the
+/// window, and at which entry.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireForced {
+    pub(crate) by: WireUnsettled,
+    pub(crate) path: Option<WirePath>,
+}
+
+impl From<&Forced> for WireForced {
+    fn from(f: &Forced) -> Self {
+        Self { by: WireUnsettled::from(f.by), path: f.path.as_ref().map(WirePath::from) }
+    }
+}
+
+impl std::fmt::Display for WireForced {
+    /// One token, as a line's field takes it: `event(/srv/a/log)`, or the word alone where no one
+    /// entry opened the window.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.path {
+            Some(path) => write!(f, "{}({path})", self.by),
+            None => self.by.fmt(f),
+        }
+    }
+}
+
 /// So many, the first few named: how many there are, and the first [`Self::FIRST`] of them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireSome<T> {
@@ -2427,8 +2454,8 @@ mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireDeparture,
         WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic, WireEffectOutcome,
-        WireEffectScope, WireEntryKind, WireFsEvent, WireLevel, WireLine, WireMintEntry,
-        WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
+        WireEffectScope, WireEntryKind, WireForced, WireFsEvent, WireLevel, WireLine,
+        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
         WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome, WireSpliceFailureCause,
         WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
         WireWatchFailure,
@@ -2586,6 +2613,30 @@ mod tests {
             assert_eq!(serde_json::to_string(&outcome).expect("serialize"), json);
             let back: WireEffectOutcome = serde_json::from_str(json).expect("deserialize");
             assert_eq!(back, outcome);
+        }
+    }
+
+    /// What a deadline cut short crosses the wire as one token on a line, its entry in parentheses
+    /// where one opened the window, and as an object in JSON, and comes back as itself.
+    #[test]
+    fn a_forced_run_crosses_the_wire_as_its_word_and_entry() {
+        let log = WirePath::from(Path::new("/srv/a/log"));
+        for (forced, token, json) in [
+            (
+                WireForced { by: WireUnsettled::Event, path: Some(log) },
+                "event(/srv/a/log)",
+                r#"{"by":"event","path":"/srv/a/log"}"#,
+            ),
+            (
+                WireForced { by: WireUnsettled::Surprise, path: None },
+                "surprise",
+                r#"{"by":"surprise","path":null}"#,
+            ),
+        ] {
+            assert_eq!(forced.to_string(), token);
+            assert_eq!(serde_json::to_string(&forced).expect("serialize"), json);
+            let back: WireForced = serde_json::from_str(json).expect("deserialize");
+            assert_eq!(back, forced);
         }
     }
 

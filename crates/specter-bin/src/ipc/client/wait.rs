@@ -213,7 +213,12 @@ mod tests {
     }
 
     fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired { sub: target(), profile: WireId(2), count: NonZeroU32::MIN }
+        WireDiagnostic::SubFired {
+            sub: target(),
+            profile: WireId(2),
+            count: NonZeroU32::MIN,
+            forced: None,
+        }
     }
 
     fn sub_detached(reason: WireDetachReason) -> WireDiagnostic {

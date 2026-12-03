@@ -376,7 +376,12 @@ mod tests {
         let held = SubRef { id: s, name: CompactString::const_new("t@/srv/a"), minted_by: Some(t) };
         for line in [
             Diagnostic::SubAttached { sub: held.clone(), profile: p },
-            Diagnostic::SubFired { sub: held.clone(), profile: p, count: NonZeroU32::MIN },
+            Diagnostic::SubFired {
+                sub: held.clone(),
+                profile: p,
+                count: NonZeroU32::MIN,
+                forced: None,
+            },
             Diagnostic::RunFailed {
                 sub: held.clone(),
                 profile: p,

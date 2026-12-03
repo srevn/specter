@@ -24,7 +24,7 @@ use specter_core::{
     ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
     ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
     DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome,
-    EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity, Input, LeafEntry, Named,
+    EffectScope, EntryKind, FS_ROOT_SEGMENT, Forced, FsEvent, FsIdentity, Input, LeafEntry, Named,
     NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
     PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
     ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened, ResourceId,
@@ -4605,6 +4605,16 @@ fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
         "a surprise at the reached deadline ⇒ strong-signal pre-fire ceiling diagnostic; got {:?}",
         s2_out.diagnostics,
     );
+    let fired = s2_out.diagnostics.iter().find_map(|d| match d {
+        Diagnostic::SubFired { forced, .. } => Some(forced),
+        _ => None,
+    });
+    let late: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/late"));
+    assert_eq!(
+        fired,
+        Some(&Some(Forced { by: Unsettled::Surprise, path: Some(late) })),
+        "the fire's line names the entry the surprise showed",
+    );
 }
 
 /// The mask-blindspot upgrade at the pre-fire deadline: a storm under `events = STRUCTURE` no event
@@ -4854,11 +4864,14 @@ fn active_pre_fire_burst(
 /// reopened the window, is narrated only where a surprise reopened it:
 /// - by an event ⇒ no diagnostic from this arm (`forced` is operator-visible on the emitted Effect).
 /// - by a surprise ⇒ exactly one [`Diagnostic::QuiescenceCeilingForcedDespiteChange`].
+///
+/// Either way the fire's line says what the deadline cut short: what reopened the window, and at
+/// which entry. The Seed pins an empty baseline first, so the answer differs from it and runs.
 #[test]
 fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
     for by in [Unsettled::Event, Unsettled::Surprise] {
         let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
-        let _ = e.cancel_all_in_flight_probes();
+        complete_seed_burst(&mut e, pid);
 
         let state = active_pre_fire_burst(
             &mut e,
@@ -4882,12 +4895,23 @@ fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
         let mut out = StepOutput::default();
         e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
             .expect("the view takes the answer");
-        e.walked(pid, Some(Reopened { by, owed: PathSet::new(), path: None }), now);
+        let entry: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/a"));
+        let reopened = Reopened { by, owed: PathSet::new(), path: Some(Arc::clone(&entry)) };
+        e.walked(pid, Some(reopened), now);
         e.dispatch_pre_fire_verdict(pid, &ProofAuthority::Authoritative, now, now, &mut out);
 
         assert!(
-            out.effects().iter().all(|effect| effect.forced),
+            !out.effects().is_empty() && out.effects().iter().all(|effect| effect.forced),
             "{by:?}: the deadline cut the window short, so the run is forced",
+        );
+        let fired = out.diagnostics.iter().find_map(|d| match d {
+            Diagnostic::SubFired { forced, .. } => Some(forced),
+            _ => None,
+        });
+        assert_eq!(
+            fired,
+            Some(&Some(Forced { by, path: Some(entry) })),
+            "{by:?}: the fire's line says what the deadline cut short, and where",
         );
         let ceiling_count = out
             .diagnostics
