@@ -88,11 +88,10 @@ fn listing_of(gone: &Arc<Path>) -> Arc<Path> {
     gone.parent().map_or_else(|| Arc::clone(gone), Arc::from)
 }
 
-/// A set of paths in component order.
+/// A set of paths in component order: chains a walk must read afresh.
 ///
-/// Its paths are the chains a walk must read afresh, and their component-LCA bounds where the walk
-/// may root. `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every
-/// member shares whatever leading components the first and the last share.
+/// `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every member
+/// shares whatever leading components the first and the last share.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PathSet(BTreeSet<Arc<Path>>);
 
@@ -130,20 +129,6 @@ impl PathSet {
     /// Every path, in component order.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
         self.0.iter()
-    }
-
-    /// The component-wise lowest common ancestor: the deepest path every member is at or under, the
-    /// components the first and the last share — so `/a` is never an ancestor of `/ab` — or `None`
-    /// for an empty set. A lone path, the common single-file edit, is its own, returned with no
-    /// allocation.
-    #[must_use]
-    pub fn lca(&self) -> Option<Arc<Path>> {
-        let (first, last) = (self.0.first()?, self.0.last()?);
-        let shared = first.components().zip(last.components()).take_while(|(a, b)| a == b).count();
-        match first.components().count() - shared {
-            0 => Some(Arc::clone(first)),
-            below => first.ancestors().nth(below).map(Arc::from),
-        }
     }
 }
 
@@ -464,7 +449,7 @@ pub struct PostFireBurst {
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
     /// answered — each as the chain a walk reads for it ([`Noted::chain`]); the whole subtree where
     /// an overflow met the run or the anchor left its name. Owed a fold: the rebase reads it
-    /// ([`Self::rebase`]), and the baseline moves over it.
+    /// ([`Self::rebase`]), and the baseline moves over it; a rebase that could not read parks it.
     pub absorbed: Owed,
     /// What the burst it restarts is born from: what the pre-fire burst left unproven, and what is
     /// said past the fire that the command cannot have written — what the fire's own binds found
@@ -485,7 +470,7 @@ pub struct PostFireBurst {
 /// and what it was sent for — so a rebase in flight without its correlation or its root is
 /// unconstructable. An answer that read all it was sent for moves the baseline to `current`, but
 /// for what the run failed and what the residual holds; one that could not commits nothing and parks
-/// the whole subtree. Either ends the burst.
+/// what the run absorbed. Either ends the burst.
 #[derive(Debug)]
 pub enum PostFirePhase {
     Awaiting(Run),
@@ -1098,7 +1083,7 @@ impl PreFireBurst {
     /// - `deadline` — an armed timer lazy-drops by [`ActiveBurst::timer_token`]'s post-fire arm once
     ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
     /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
-    ///   the pre-fire phase. Rebasing always targets the anchor.
+    ///   the pre-fire phase.
     /// - `unread`, `next_read` and `surprised` — the pre-fire reads' own record and pace.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
     ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
@@ -1234,7 +1219,7 @@ impl Residual {
     /// ([`PreFireBurst::new`]): its deadline armed on `deadline`, resting for its first read on the
     /// timer `arm` schedules, and the `absorb` window consulted afresh (`fold_latched`). It is told
     /// what was said, and owes what is owed and `parked` — the caller's drained standing obligation,
-    /// which an unread rebase has just filled with the whole subtree.
+    /// which an unread rebase has just filled with what its run absorbed.
     ///
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
@@ -1285,8 +1270,9 @@ impl ActiveBurst {
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
     ///   burst was told is not the next one's announcement.
-    /// - `PostFire ⇒` the whole subtree, which its rebase was sent to read; its residual stays, for
-    ///   the burst it restarts.
+    /// - `PostFire ⇒` what its run absorbed, taken: the rest its rebase was sent for is read again
+    ///   anyway — what the residual owes by the burst it restarts, what no watch speaks for by every
+    ///   closing read.
     ///
     /// Crate-private: the only legitimate reader is the park edge, which ends the burst at once, so
     /// the emptied store never feeds another read.
@@ -1301,7 +1287,7 @@ impl ActiveBurst {
                 }
                 evidence
             }
-            Self::PostFire(_) => Owed::Whole,
+            Self::PostFire(post) => std::mem::take(&mut post.absorbed),
         }
     }
 
@@ -1398,35 +1384,6 @@ mod tests {
     /// What `set` holds, in its order.
     fn held(set: &PathSet) -> Vec<&Path> {
         set.iter().map(AsRef::as_ref).collect()
-    }
-
-    // `PathSet`'s LCA, where a walk over paths may root, pinned on the type: the engine's
-    // `pre_fire_walk` pins reach it only through a listing.
-
-    #[test]
-    fn path_set_lca_is_component_wise_not_byte_prefix() {
-        // `/w/a` is NOT a prefix of `/w/ab`: a byte-prefix LCA would root the walk at `/w/a` and
-        // clip `/w/ab`. Component-wise, the only shared ancestor is `/w`.
-        let lca = |paths: &[&str]| path_set(paths).lca();
-        assert_eq!(lca(&["/w/a", "/w/ab"]).as_deref(), Some(Path::new("/w")));
-        // A divergent pair reduces to its real ancestor, and a set to its first's and last's.
-        assert_eq!(lca(&["/w/x/a", "/w/y/b"]).as_deref(), Some(Path::new("/w")));
-        assert_eq!(lca(&["/w/a/x", "/w/a/y", "/w/b"]).as_deref(), Some(Path::new("/w")));
-        // A member every other is under is the LCA itself.
-        assert_eq!(lca(&["/w/a/b", "/w"]).as_deref(), Some(Path::new("/w")));
-    }
-
-    #[test]
-    fn path_set_lca_of_one_is_itself_of_none_is_none() {
-        // The dominant single-file-edit case: a lone path is its own LCA, returned without
-        // reallocating — pinned via pointer identity.
-        let only: Arc<Path> = Arc::from(Path::new("/w/deep/file.rs"));
-        let mut set = PathSet::new();
-        set.insert(Arc::clone(&only));
-        let lca = set.lca().expect("non-empty");
-        assert!(Arc::ptr_eq(&lca, &only), "a lone path is returned, not reallocated");
-
-        assert!(PathSet::new().lca().is_none(), "empty ⇒ None");
     }
 
     /// A Standard burst told nothing, resting for its close on `timer`.

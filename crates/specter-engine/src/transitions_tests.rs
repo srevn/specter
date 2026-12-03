@@ -439,7 +439,12 @@ fn a_walk_answered_out_of_contract_is_loud_in_debug_and_parks_what_its_burst_owe
         out.diagnostics,
     );
     let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("a burst restarts");
-    assert!(matches!(pre.owed, Owed::Whole), "it owes what its burst parked: {:?}", pre.owed);
+    let anchor = said.parent().expect("a.rs lies under the anchor");
+    assert!(
+        matches!(&pre.owed, Owed::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])),
+        "it owes what its burst parked, what its run absorbed: {:?}",
+        pre.owed,
+    );
     assert!(pre.named.files.contains(&said), "it is told what was said since the rebase was sent");
 }
 
@@ -3811,16 +3816,16 @@ fn finalize_anchor_lost_was_active_pre_helper_ordering() {
 // ---------- an event while the command runs is the run's ----------
 
 /// An event while the command runs may be the command's own write: it is the run's, narrated and
-/// kept out of the residual, and the rebase reads the whole subtree — the command just mutated the
-/// tree, so an in-place descendant edit need not bump an ancestor mtime, and a chains/mtime skip
-/// would re-clone a stale subtree and certify a false quiet.
+/// kept out of the residual, and the rebase reads its chain afresh, rooted where a closing read would
+/// be — an in-place edit need not move any directory's `lstat`, so off the chain the walker would
+/// stand on the stale listing.
 ///
 /// Sub uses `ClassSet::CONTENT` so the descendant `content` change passes both gates: (1) a per-file
 /// FD is wired up by the standard burst's reconcile (`has_per_file_fds = true`), bumping the leaf's
 /// `watch_demand` past `on_fs_event`'s zero-gate, and (2) the per-Profile class filter admits the
 /// CONTENT-classed event.
 #[test]
-fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
+fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_its_chain() {
     let mut e = Engine::new();
     let root = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(root, ResourceKind::Dir);
@@ -3876,8 +3881,8 @@ fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
     };
     assert!(burst.residual.is_empty(), "the run's, not the residual's: {:?}", burst.residual);
 
-    // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
-    // rebase probe in the same step.
+    // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the rebase probe
+    // in the same step.
     let rebase_out = e.step(
         Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
@@ -3891,16 +3896,15 @@ fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
             ProbeOp::Cancel { .. } => None,
         })
         .expect("Rebase probe minted on EffectComplete (Awaiting → Rebasing)");
+    let (anchor, written) = (e.tree.path_of(root).unwrap(), e.tree.path_of(descendant).unwrap());
     match req {
-        ProbeRequest::Subtree { obligation, .. } => {
-            assert!(
-                matches!(obligation, ProofObligation::WholeSubtree),
-                "rebase probes the whole subtree: no trustworthy prior to \
-                 scope a Chains walk against (the command just mutated \
-                 the tree); got {obligation:?}",
-            );
+        ProbeRequest::Subtree {
+            target_path, obligation: ProofObligation::Chains(chains), ..
+        } => {
+            assert_eq!(*target_path, anchor, "a file's chain roots at its listed directory");
+            assert!(chains.iter().eq([&written]), "it reads the event's chain: {chains:?}");
         }
-        other => panic!("Rebasing on Dir-anchored Profile must emit Subtree probe; got {other:?}"),
+        other => panic!("the rebase reads the chain of what the run absorbed; got {other:?}"),
     }
 
     let burst = match e.profiles.get(pid).unwrap().state() {
@@ -4125,12 +4129,22 @@ fn rebase_authoritative_commits_baseline_and_finishes() {
 
 /// A rebase that could not read names the directory it could not, commits nothing and is not read
 /// again: the view stays the tree the fire was decided on, the baseline where the run's end left
-/// it, and, nothing said since it was sent, the watch rests. The whole subtree is parked: the next
-/// burst's closing read is whole, on a mask that hears both classes.
+/// it, and, nothing said since it was sent, the watch rests. What its run absorbed is parked — the
+/// anchor's listing, said while the command ran, and `a.rs`, which another claim's bind found moved
+/// while the rebase read — and the next burst owes it, its closing read reading those chains.
 #[test]
-fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_the_whole_subtree() {
+fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_what_its_run_absorbed() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
+    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let moved = specter_core::EntryStat::File {
+        fs_id: FsIdentity::synthetic(1, 0),
+        stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
+    };
+    let _ = e.step(
+        MockSensor::watch_response(a, None, specter_core::WatchOutcome::Placed(moved)),
+        now + SETTLE * 3,
+    );
     let (baseline_before, current_before) = (baseline_hash(&e, pid), current_hash(&e, pid));
 
     let out = e.step(
@@ -4159,10 +4173,16 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_the_whole_subt
         .collect();
     assert_eq!(named, [std::path::Path::new("anchor/opaque")], "the directory is named once");
 
-    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let (anchor, file) = (e.tree.path_of(root).unwrap(), e.tree.path_of(a).unwrap());
     let said_at = now + SETTLE * 5;
     let _ =
         e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, said_at);
+    let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("the change opens a burst");
+    assert!(
+        matches!(&pre.owed, Owed::Paths(owed) if owed.iter().eq([&anchor, &file])),
+        "it owes what the rebase parked: {:?}",
+        pre.owed,
+    );
     let close = e.step(
         Input::TimerExpired {
             profile: pid,
@@ -4175,10 +4195,10 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_the_whole_subt
         close.probe_ops().iter().any(|op| matches!(
             op,
             ProbeOp::Probe {
-                request: ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. },
-            }
+                request: ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. },
+            } if chains.iter().eq([&anchor, &file])
         )),
-        "the next burst's closing read reads the parked whole subtree; got {:?}",
+        "the next burst's closing read reads the parked chains; got {:?}",
         close.probe_ops(),
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -4208,9 +4228,10 @@ fn rebase_told_something(
 }
 
 /// A rebase that could not read ends as one that read does: what was said since it was sent restarts
-/// a burst, told what was said and owing the whole subtree the rebase parked.
+/// a burst, told what was said and owing what the rebase parked, what its run absorbed — here the
+/// anchor's listing, which the command wrote.
 #[test]
-fn an_unread_rebase_told_something_restarts_a_burst_owing_the_whole_subtree() {
+fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed() {
     let (e, pid, said, out) = rebase_told_something(unread_rebase_answer());
     assert!(
         out.diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceUnreadable { .. })),
@@ -4218,15 +4239,20 @@ fn an_unread_rebase_told_something_restarts_a_burst_owing_the_whole_subtree() {
         out.diagnostics,
     );
     let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("a burst restarts");
-    assert!(matches!(pre.owed, Owed::Whole), "it owes the parked whole subtree: {:?}", pre.owed);
+    let anchor = said.parent().expect("a.rs lies under the anchor");
+    assert!(
+        matches!(&pre.owed, Owed::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])),
+        "it owes what the rebase parked: {:?}",
+        pre.owed,
+    );
     assert!(pre.named.files.contains(&said), "it is told what was said since the rebase was sent");
 }
 
-/// A rebase that lacked a resource is one that could not read: named once, and the whole subtree
+/// A rebase that lacked a resource is one that could not read: named once, and what its run absorbed
 /// parked for the burst it restarts.
 #[test]
-fn a_rebase_that_lacked_a_resource_parks_the_whole_subtree() {
-    let (e, pid, _said, out) =
+fn a_rebase_that_lacked_a_resource_parks_what_its_run_absorbed() {
+    let (e, pid, said, out) =
         rebase_told_something(ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }));
     assert_eq!(
         out.diagnostics
@@ -4241,7 +4267,182 @@ fn a_rebase_that_lacked_a_resource_parks_the_whole_subtree() {
         out.diagnostics,
     );
     let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("a burst restarts");
-    assert!(matches!(pre.owed, Owed::Whole), "it owes the parked whole subtree: {:?}", pre.owed);
+    let anchor = said.parent().expect("a.rs lies under the anchor");
+    assert!(
+        matches!(&pre.owed, Owed::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])),
+        "it owes what the rebase parked: {:?}",
+        pre.owed,
+    );
+}
+
+/// Drive a watch whose view lists `d/f` to a run that wrote `d/f`, and to the rebase its last
+/// completion sends: rooted at `d`, the deepest directory the view lists on the way to the chain,
+/// reading `d/f` afresh. Returns the engine, the Profile, `d`'s and `d/f`'s paths, and the instant
+/// the rebase was sent.
+fn rebasing_below_the_anchor() -> (
+    Engine,
+    specter_core::ProfileId,
+    std::sync::Arc<std::path::Path>,
+    std::sync::Arc<std::path::Path>,
+    Instant,
+) {
+    let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
+    complete_seed_burst(&mut e, pid);
+    let _ = e
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    let view = dir_snap_nested(&[(
+        "d",
+        covered_at(2, &[("f", specter_core::testkit::leaf(EntryKind::File, 3))]),
+    )]);
+    let read = |e: &mut Engine, at: Instant| {
+        crate::testkit::drain_due(e, at);
+        let correlation = e.pending_probe_for(pid).expect("a walk in flight");
+        e.step(
+            Input::ProbeResponse(ProbeResponse {
+                owner: pid,
+                correlation,
+                outcome: proven(Arc::clone(&view)),
+            }),
+            at,
+        )
+    };
+    let _ = read(&mut e, now + SETTLE);
+    let fired = read(&mut e, now + SETTLE * 2);
+    let d = e.tree.lookup(Some(root), "d").expect("the fire's commit claims d");
+    let f = e.tree.lookup(Some(d), "f").expect("the fire's commit claims d/f");
+    let _ = e.step(
+        Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) },
+        now + SETTLE * 2,
+    );
+    let sent = now + SETTLE * 3;
+    let out = e.step(
+        Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+        sent,
+    );
+    let (d, f) = (e.tree.path_of(d).unwrap(), e.tree.path_of(f).unwrap());
+    assert!(
+        out.probe_ops().iter().any(|op| matches!(
+            op,
+            ProbeOp::Probe {
+                request: ProbeRequest::Subtree {
+                    target_path,
+                    obligation: ProofObligation::Chains(chains),
+                    ..
+                },
+            } if *target_path == d && chains.iter().eq([&f])
+        )),
+        "fixture: the rebase roots at d to read d/f; got {:?}",
+        out.probe_ops(),
+    );
+    (e, pid, d, f, sent)
+}
+
+/// A rebase whose root below the anchor is gone when it reads found a departure, not the anchor's
+/// loss: nothing is narrated or parked, the anchor stands, and the burst it restarts is told the
+/// root's departure, its first read a look at the listing that held it.
+#[test]
+fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
+    let (mut e, pid, d, _f, sent) = rebasing_below_the_anchor();
+    let correlation = e.pending_probe_for(pid).expect("the rebase in flight");
+    let out = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation,
+            outcome: ProbeOutcome::Vanished,
+        }),
+        sent,
+    );
+
+    assert!(
+        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
+        "a root below the anchor gone is no loss; got {:?}",
+        out.diagnostics,
+    );
+    let p = e.profiles.get(pid).unwrap();
+    assert_eq!(p.kind(), Some(ResourceKind::Dir), "the anchor stands");
+    let pre = p.pre_fire_burst().expect("a burst restarts on the departure");
+    assert!(pre.named.gone.contains(&d), "it is told the root left its name");
+    assert!(pre.owed.is_empty(), "nothing is parked: {:?}", pre.owed);
+    assert!(
+        matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Look, .. }),
+        "its first read looks at the listing that held the root; got {:?}",
+        pre.phase,
+    );
+}
+
+/// A rebase whose root below the anchor refuses its own `lstat` could not read: the root is named
+/// unread, no probe failure, the anchor stands, and what its run absorbed is parked.
+#[test]
+fn a_rebase_denied_its_root_below_the_anchor_parks_what_its_run_absorbed() {
+    let (mut e, pid, d, f, sent) = rebasing_below_the_anchor();
+    let correlation = e.pending_probe_for(pid).expect("the rebase in flight");
+    let out = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation,
+            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
+        }),
+        sent,
+    );
+
+    let named: Vec<&std::path::Path> = out
+        .diagnostics
+        .iter()
+        .filter_map(|d| match d {
+            Diagnostic::QuiescenceUnreadable { unread, .. } => Some(&**unread),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [&*d], "the root is named unread, once");
+    assert!(
+        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeFailed { .. })),
+        "a root below the anchor says nothing of the anchor; got {:?}",
+        out.diagnostics,
+    );
+    let p = e.profiles.get_mut(pid).unwrap();
+    assert_eq!(p.kind(), Some(ResourceKind::Dir), "the anchor stands");
+    assert!(matches!(p.state(), ProfileState::Idle), "nothing said since: the watch rests");
+    let parked = p.take_standing_obligation();
+    assert!(
+        matches!(&parked, Owed::Paths(paths) if paths.iter().eq([&f])),
+        "what the run absorbed is parked: {parked:?}",
+    );
+}
+
+/// A zombie's rebase that could not read ends its burst in the reap, though something was said while
+/// it read: no burst restarts on a Profile whose last Sub left.
+#[test]
+fn a_zombies_unread_rebase_ends_in_the_reap() {
+    let (mut e, pid, sid, root, now) = engine_with_attached_sub();
+    let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
+    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let said_at = now + SETTLE * 3 + Duration::from_millis(1);
+    let _ =
+        e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, said_at);
+    let _ = e.step(Input::DetachSub(sid), said_at);
+    assert!(
+        matches!(
+            e.profiles.get(pid).unwrap().state().burst_finish(),
+            Some(BurstFinish::Reap { .. })
+        ),
+        "fixture: detaching the last Sub mid-rebase marks the burst for the reap",
+    );
+
+    let out = e.step(
+        Input::ProbeResponse(ProbeResponse {
+            owner: pid,
+            correlation: rebase_corr,
+            outcome: unread_rebase_answer(),
+        }),
+        said_at + Duration::from_millis(1),
+    );
+
+    assert!(
+        out.diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceUnreadable { .. })),
+        "the directory is named; got {:?}",
+        out.diagnostics,
+    );
+    assert!(e.profiles.get(pid).is_none(), "the zombie is reaped at its burst's end");
 }
 
 /// A rebase is a cut of the post-command tree and proves nothing: on a mask whose events cannot

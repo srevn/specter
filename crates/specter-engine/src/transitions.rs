@@ -327,10 +327,10 @@ impl Engine {
                                 self.dispatch_rebase_unread(profile_id, denied.iter(), now, out);
                             }
                             CertifiedResponse::Vanished => {
-                                self.dispatch_rebase_vanished(profile_id, out);
+                                self.dispatch_rebase_vanished(profile_id, target, now, out);
                             }
                             CertifiedResponse::Failed(failure) => {
-                                self.dispatch_rebase_failed(profile_id, failure, now, out);
+                                self.dispatch_rebase_failed(profile_id, target, failure, now, out);
                             }
                             CertifiedResponse::Degraded => {}
                         }
@@ -1369,9 +1369,9 @@ impl Engine {
     /// directory it had cause to read and could not, named once
     /// ([`Diagnostic::QuiescenceUnreadable`]), and nothing where it lacked a resource. Nothing is
     /// committed, and it is not read again: the view stays the tree the fire was decided on, and
-    /// the baseline where the run's end left it, never moved blind. The whole subtree its read was
-    /// sent for is parked ([`specter_core::Profile::park_burst_evidence`]) for the next burst to
-    /// read, and the burst ends ([`Engine::restart_or_finish`]).
+    /// the baseline where the run's end left it, never moved blind. What its run absorbed is parked
+    /// ([`specter_core::Profile::park_burst_evidence`]) for the next burst to read, and the burst
+    /// ends ([`Engine::restart_or_finish`]).
     fn dispatch_rebase_unread<'a>(
         &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
@@ -1385,34 +1385,69 @@ impl Engine {
         self.restart_or_finish(profile_id, now, out);
     }
 
-    /// (Rebase, Vanished). The anchor's name holds nothing when the rebase reads it — its departure
-    /// while the command ran was the run's ([`Self::depart_anchor`]) — so the anchor is lost now,
-    /// through [`Self::finalize_anchor_lost_and_descend`] as `dispatch_pre_fire_vanished`'s, and
-    /// its return is measured against the baseline the run's end left.
-    fn dispatch_rebase_vanished(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        if self.profiles.get(profile_id).is_none() {
+    /// (Rebase, Vanished) — the walk found nothing at `target`, its root, the post-fire mirror of
+    /// [`Self::dispatch_pre_fire_vanished`].
+    ///
+    /// At the anchor — its departure while the command ran was the run's ([`Self::depart_anchor`])
+    /// — the anchor is lost now, through [`Self::finalize_anchor_lost_and_descend`], and its return
+    /// is measured against the baseline the run's end left.
+    ///
+    /// Below it, the root left its name after the walk was sent: a removal while the command ran
+    /// names the listing that held it, which the walk would have been rooted at or above. That is a
+    /// departure the walk read, noted as one is ([`Self::note`], the residual's) and narrated by
+    /// nothing, and the burst ends ([`Engine::restart_or_finish`]): the one it restarts looks at
+    /// the listing that held the root. Nothing is parked — all the walk was sent for was at or under
+    /// the root, and went with it.
+    fn dispatch_rebase_vanished(
+        &mut self, profile_id: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
+    ) {
+        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
+        };
+        match self.tree.path_of(target) {
+            Some(root) if target != anchor => {
+                self.note(profile_id, &Noted::Gone(root), Said::Own, now, out);
+                self.restart_or_finish(profile_id, now, out);
+            }
+            _ => {
+                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
+                out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
+                self.finalize_anchor_lost_and_descend(profile_id, out);
+            }
         }
-        out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
-        self.finalize_anchor_lost_and_descend(profile_id, out);
     }
 
-    /// (Rebase, Failed). Probe failed at the anchor between fire and rebase — the post-fire mirror
-    /// of [`Self::dispatch_pre_fire_failed`]. `Denied` parks via
-    /// [`Self::finalize_anchor_lost_and_park`] (no descent — the tight-loop rationale on
-    /// `dispatch_pre_fire_failed`). `Transient` is a rebase that read nothing for want of a resource:
-    /// it takes the unread arm with no directory ([`Self::dispatch_rebase_unread`]), as a pre-fire
-    /// walk's takes [`Engine::unwalked`].
+    /// (Rebase, Failed) — the post-fire mirror of [`Self::dispatch_pre_fire_failed`]:
+    ///
+    /// - [`ProbeFailure::Denied`] at the anchor: [`Diagnostic::ProbeFailed`], then
+    ///   [`Self::finalize_anchor_lost_and_park`] (no descent — the tight-loop rationale on
+    ///   `dispatch_pre_fire_failed`).
+    /// - [`ProbeFailure::Denied`] at a root below the anchor, whose own `lstat` a directory above
+    ///   it refused: the answer an unread walk rooted there gives, taken as that answer is
+    ///   ([`Self::dispatch_rebase_unread`], naming the root).
+    /// - [`ProbeFailure::Transient`] — a rebase that read nothing for want of a resource:
+    ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
+    ///   takes [`Engine::unwalked`].
     fn dispatch_rebase_failed(
-        &mut self, profile_id: ProfileId, failure: ProbeFailure, now: Instant, out: &mut StepOutput,
+        &mut self, profile_id: ProfileId, target: ResourceId, failure: ProbeFailure, now: Instant,
+        out: &mut StepOutput,
     ) {
-        if self.profiles.get(profile_id).is_none() {
+        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
             return;
-        }
-        out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-        match failure {
-            ProbeFailure::Denied { .. } => self.finalize_anchor_lost_and_park(profile_id, out),
-            ProbeFailure::Transient { .. } => self.dispatch_rebase_unread(profile_id, [], now, out),
+        };
+        match (failure, self.tree.path_of(target)) {
+            (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
+                self.dispatch_rebase_unread(profile_id, [&root], now, out);
+            }
+            (ProbeFailure::Denied { .. }, _) => {
+                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
+                self.finalize_anchor_lost_and_park(profile_id, out);
+            }
+            (ProbeFailure::Transient { .. }, _) => {
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
+                self.dispatch_rebase_unread(profile_id, [], now, out);
+            }
         }
     }
 

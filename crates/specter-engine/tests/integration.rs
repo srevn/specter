@@ -171,7 +171,7 @@ fn golden_path_full_lifecycle() {
     assert!(!stable_out.effects()[0].forced);
 
     // EffectComplete::Ok drives the burst out of Awaiting and directly into Rebasing (probe-first)
-    // — the WholeSubtree rebase probe is emitted in this very step to capture the post-command tree.
+    // — the rebase probe is emitted in this very step to read what the run left of the tree.
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
 
     // Post-fire rebase (idempotent — same snapshot) → Idle; baseline := current (the post-command

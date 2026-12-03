@@ -1380,9 +1380,9 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // Lifecycle: Idle → content change at root → Active(Verifying) → ProbeResponse::Ok showing
     // `a.rs`, which the baseline lacks (the window reopens; the read a settle on is stable) → one
     // Effect for the SubtreeRoot Sub → Active(Awaiting) → EffectComplete::Ok → Active(Rebasing)
-    // directly (probe-first; the WholeSubtree rebase probe is minted in that step) →
-    // ProbeResponse::Vanished → dispatch_rebase_vanished. The release_descendant_claim wire-up walks
-    // Profile.current and reaps subdir.
+    // directly (probe-first; the rebase probe, rooted at the anchor whose listing the run's change
+    // named, is minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
+    // release_descendant_claim wire-up walks Profile.current and reaps subdir.
     let mut e = Engine::new();
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 
@@ -1406,9 +1406,9 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
             if matches!(post.phase, specter_core::PostFirePhase::Awaiting(_)),
     ));
 
-    // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the WholeSubtree rebase
-    // probe is minted in this very step. Read its correlation straight off the in-flight probe for
-    // the Vanished response below.
+    // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the rebase probe, rooted
+    // at the anchor, is minted in this very step. Read its correlation straight off the in-flight
+    // probe for the Vanished response below.
     let _ = complete_effect_to_rebasing(&mut e, &effect, v.at);
     let rebase_corr = e
         .pending_probe_for(pid)

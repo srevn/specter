@@ -1,4 +1,4 @@
-//! The writers of a burst's phase and variant, and the rule a pre-fire walk's root is chosen by.
+//! The writers of a burst's phase and variant, and the rule a walk's root is chosen by.
 
 use crate::Engine;
 use crate::transitions::{Driven, Said};
@@ -507,9 +507,8 @@ impl Engine {
     /// held what left ([`PreFireBurst::look`]); a closing read, everything the burst was told since
     /// its last walk, all it owes, and what no watch speaks for ([`PreFireBurst::closing_read`],
     /// [`Self::unwatched`]): one value, built once, from which the walk's root and its obligation
-    /// follow ([`pre_fire_walk`]). The walk covers what it takes of `named`
-    /// ([`specter_core::Named::take`]), and what is noted while it runs is named again
-    /// ([`Self::note`]).
+    /// follow ([`walk`]). The walk covers what it takes of `named` ([`specter_core::Named::take`]),
+    /// and what is noted while it runs is named again ([`Self::note`]).
     pub(crate) fn transition_to_verifying(
         &mut self, profile_id: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
     ) {
@@ -536,7 +535,16 @@ impl Engine {
                 Reach::Look => pre.look(),
                 Reach::Close => pre.closing_read(|| self.unwatched(profile_id)),
             };
-            Some(pre_fire_walk(p, read, tree))
+            // A burst names something at its birth or owes the whole subtree, and what it owes only
+            // grows: a read of nothing is a should-never, which degrades to the whole subtree.
+            Some(walk(p, read, tree).unwrap_or_else(|| {
+                debug_assert!(
+                    false,
+                    "transition_to_verifying: nothing to read for Profile {profile_id:?}; \
+                     degrading to the whole subtree",
+                );
+                (p.resource(), ProofObligation::WholeSubtree)
+            }))
         }) else {
             unreachable!(
                 "transition_to_verifying: Profile {profile_id:?} not \
@@ -597,10 +605,11 @@ impl Engine {
         )
     }
 
-    /// The walk `profile_id`'s rebase, sent now, takes: the whole subtree, rooted at the anchor,
-    /// where the run left anything to read ([`specter_core::PostFireBurst::rebase`]); `None` where
-    /// it left nothing. Asked at the run's last completion, where the Profile is past its fire: a
-    /// miss there is a broken state machine, never a run that left nothing to read.
+    /// The walk `profile_id`'s rebase, sent now, takes: what the run left to read
+    /// ([`specter_core::PostFireBurst::rebase`]), rooted as a closing read is ([`walk`]) — at the
+    /// anchor, a run that wrote one file at depth would list every level above it at each exit;
+    /// `None` where it left nothing. Asked at the run's last completion, where the Profile is past
+    /// its fire: a miss there is a broken state machine, never a run that left nothing to read.
     #[must_use]
     pub(crate) fn rebase_walk(
         &self, profile_id: ProfileId,
@@ -612,8 +621,7 @@ impl Engine {
                  completion"
             );
         };
-        let read = post.rebase(|| self.unwatched(profile_id));
-        (!read.is_empty()).then(|| (p.resource(), ProofObligation::WholeSubtree))
+        walk(p, post.rebase(|| self.unwatched(profile_id)), &self.tree)
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
@@ -853,7 +861,7 @@ impl Engine {
     ///
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes ([`specter_core::Residual::into_pre_fire`]): a rebase that could not read has just
-    /// parked the whole subtree. The move is in place — the burst, on either side of the fire,
+    /// parked what its run absorbed. The move is in place — the burst, on either side of the fire,
     /// replaced by a pre-fire one, its [`BurstFinish`] riding across — so no claim is released or
     /// installed, and no `finish_burst_to_idle` sweep releases a draining ancestor the burst holds.
     /// The restart rests for its first read, settle-debounced and deadline-bounded as any burst, so
@@ -953,11 +961,14 @@ fn listed_ancestor(
     slot
 }
 
-/// Where a pre-fire walk sent to read `read` roots, and what it must read afresh there — one value,
-/// so the two cannot diverge:
+/// Where a walk sent to read `read` roots, and what it must read afresh there — one value, so the
+/// two cannot diverge — on either side of the fire; `None` where `read` holds nothing:
 ///
-/// - The whole subtree owed, or no listing to stand on → the anchor, `WholeSubtree`. A file anchor's
-///   view is a leaf: kqueue per-file FDs surface events at the file directly, and the walker's
+/// - The whole subtree owed → the anchor, `WholeSubtree`.
+/// - Nothing to read → `None`, before any listing is asked for: a file anchor's empty read is no
+///   read.
+/// - No listing to stand on → the anchor, `WholeSubtree`. A file anchor's view is a leaf: kqueue
+///   per-file FDs surface events at the file directly, and the walker's
 ///   [`specter_core::ProbeRequest::AnchorFile`] arm lstat's it, the whole of what the anchor is. A
 ///   walk sent over no view — a Seed's, before its first fully read answer — has nothing to root at
 ///   or to skip against, so it reads the whole subtree, and says so.
@@ -967,26 +978,18 @@ fn listed_ancestor(
 ///   hop, and the emission ships the root's own listing as the walk's prior. The LCA is of *paths*,
 ///   so a slot reaped mid-burst cannot collapse the scope below where something was named; the
 ///   descent moves the root only up from it, so no chain is clipped.
-///
-/// One should-never, `debug_assert!`ed: an empty read — a burst names something at its birth or owes
-/// the whole subtree, and what it owes only grows — degrades to the whole subtree.
-pub(crate) fn pre_fire_walk(p: &Profile, read: Owed, tree: &Tree) -> (ResourceId, ProofObligation) {
+pub(crate) fn walk(p: &Profile, read: Owed, tree: &Tree) -> Option<(ResourceId, ProofObligation)> {
     let anchor = p.resource();
-    let (Owed::Paths(paths), Some(listing)) = (read, p.current_dir()) else {
-        return (anchor, ProofObligation::WholeSubtree);
+    let Owed::Paths(paths) = read else {
+        return Some((anchor, ProofObligation::WholeSubtree));
     };
-    let root = paths.lca().map_or(anchor, |lca| listed_ancestor(anchor, listing, &lca, tree));
-    match NonEmptyPathSet::new(paths.into()) {
-        Some(chains) => (root, ProofObligation::Chains(chains)),
-        None => {
-            debug_assert!(
-                false,
-                "pre_fire_walk: nothing to read for anchor {anchor:?} — a burst names something at \
-                 its birth or owes the whole subtree; degrading to the whole subtree",
-            );
-            (anchor, ProofObligation::WholeSubtree)
+    let chains = NonEmptyPathSet::new(paths.into())?;
+    Some(match p.current_dir() {
+        Some(listing) => {
+            (listed_ancestor(anchor, listing, chains.lca(), tree), ProofObligation::Chains(chains))
         }
-    }
+        None => (anchor, ProofObligation::WholeSubtree),
+    })
 }
 
 #[cfg(test)]
@@ -1672,15 +1675,15 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // pre_fire_walk — where a walk over what a closing read reads roots, and what it reads there.
+    // walk — where a walk roots over what it is sent to read, and what it reads afresh there.
     //
     // Paths root at the deepest directory on the way to their component-LCA — of the paths, not of
     // surviving slot ids — that the Profile's `current` lists, descended from the always-live anchor
     // together with the Tree, and are read as chains; a file anchor, or the whole subtree owed, roots
-    // at the anchor and reads it whole.
+    // at the anchor and reads it whole; nothing to read is no walk.
     // ---------------------------------------------------------------------------
 
-    use crate::burst::pre_fire_walk;
+    use crate::burst::walk;
     use specter_core::testkit::path_set;
     use specter_core::{ContribKey, Owed, PathSet, ResourceId};
     use std::num::NonZeroU32;
@@ -1763,7 +1766,7 @@ mod tests {
 
     /// Where a walk over `paths` roots for `pid`.
     fn root_of(e: &Engine, pid: specter_core::ProfileId, paths: PathSet) -> ResourceId {
-        pre_fire_walk(e.profiles.get(pid).unwrap(), Owed::Paths(paths), &e.tree).0
+        walk(e.profiles.get(pid).unwrap(), Owed::Paths(paths), &e.tree).expect("paths to read").0
     }
 
     /// The probe `out` carries — its one `Probe` op.
@@ -1778,18 +1781,17 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "nothing to read")]
-    fn pre_fire_walk_over_no_paths_panics_in_debug() {
-        // No path to read: a should-never — a burst names something at its birth or owes the whole
-        // subtree, and what it owes only grows. `pre_fire_walk` debug-asserts it and in release
-        // degrades to the whole subtree at the anchor.
+    fn walk_over_no_paths_is_no_walk() {
+        // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
+        // takes no read for an empty one either.
         let (e, pid, _root, _a, _b) = engine_with_two_children();
-        let _ = root_of(&e, pid, PathSet::new());
+        assert!(walk(e.profiles.get(pid).unwrap(), Owed::Paths(PathSet::new()), &e.tree).is_none());
+        let (e, pid, _parent, _file_anchor) = engine_with_file_anchor();
+        assert!(walk(e.profiles.get(pid).unwrap(), Owed::Paths(PathSet::new()), &e.tree).is_none());
     }
 
     #[test]
-    fn pre_fire_walk_one_path_at_the_anchor_roots_at_the_anchor() {
+    fn walk_one_path_at_the_anchor_roots_at_the_anchor() {
         // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent never
         // leaves it.
         let (e, pid, root, _a, _b) = engine_with_two_children();
@@ -1797,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_one_deep_path_roots_at_itself() {
+    fn walk_one_deep_path_roots_at_itself() {
         // One path at a deeper directory the listing holds as read: the lone-path LCA is that path,
         // and the descent reaches its slot.
         let (e, pid, _root, a, _b) = engine_with_two_children();
@@ -1805,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_a_lone_file_roots_at_its_parent_dir() {
+    fn walk_a_lone_file_roots_at_its_parent_dir() {
         // The dominant single-file-edit case: the lone path is a File leaf, so its component-LCA is
         // the file itself. The listing holds it as a leaf, not as a directory it read, so the descent
         // stops at the directory that lists it. A walk reads directories — a File-rooted walk is
@@ -1823,14 +1825,14 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_two_siblings_root_at_their_parent() {
+    fn walk_two_siblings_root_at_their_parent() {
         // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
         let (e, pid, root, _a, _b) = engine_with_two_children();
         assert_eq!(root_of(&e, pid, path_set(&["/root/a", "/root/b"])), root);
     }
 
     #[test]
-    fn pre_fire_walk_roots_at_a_shared_intermediate_ancestor() {
+    fn walk_roots_at_a_shared_intermediate_ancestor() {
         // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
         // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read; the
         // descent reaches it — not collapsing to the anchor and not returning either leaf.
@@ -1856,7 +1858,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_a_boundary_roots_at_its_parent_dir() {
+    fn walk_a_boundary_roots_at_its_parent_dir() {
         // max_depth = 2: the walker admits the depth-2 Dir `l2` but does not descend into it, so
         // the listing holds it as a boundary (`Uncovered`); an exempt identity event (`rm` of the
         // dir, observed through co-located demand) can still name it. The descent stops above it,
@@ -1875,7 +1877,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_recursive_false_roots_at_the_anchor() {
+    fn walk_recursive_false_roots_at_the_anchor() {
         // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone, so
         // the descent never leaves the anchor — the wholesale-replace arm that always grafts.
         let (e, pid, root, _slots) = engine_listing(
@@ -1887,7 +1889,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_a_mount_root_roots_at_its_parent_dir() {
+    fn walk_a_mount_root_roots_at_its_parent_dir() {
         // A mount inside a recursive subtree watch. The shape descends into `mnt` (no depth bound)
         // and the engine, whose Tree slots carry no device, watches it, so the mount's own churn
         // names it; but the walker stopped at the device boundary and listed it `Uncovered`. The
@@ -1906,7 +1908,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_an_unlisted_slot_roots_at_the_nearest_listed_dir() {
+    fn walk_an_unlisted_slot_roots_at_the_nearest_listed_dir() {
         // The Tree holds `a/c`, a slot this Profile's listing does not hold — another Profile
         // anchored inside the subtree keeps it alive, and an event there reaches this Profile by
         // scope. The descent stops at `a`, the deepest directory the listing holds on the way: rooted
@@ -1925,7 +1927,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_a_denied_dir_roots_at_its_parent_dir() {
+    fn walk_a_denied_dir_roots_at_its_parent_dir() {
         // The listing holds `a` denied — the walk could not read it — while another Profile anchored
         // beneath it keeps the slots alive and an event there reaches this Profile by scope. The
         // descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no prior to
@@ -1943,7 +1945,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_a_reaped_slot_roots_one_level_up() {
+    fn walk_a_reaped_slot_roots_one_level_up() {
         // The listing still holds `a/gone`, but its slot was reaped, so the Tree names nothing there:
         // the descent stops one level up, at `a` — not at the anchor. The path stays the basis and
         // the stop moves the root only up; silently (no diagnostic — delete-recreate churn would
@@ -1973,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_fire_walk_the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
+    fn walk_the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
         // A file anchor is the whole of what it reads: kqueue per-file FDs surface events at the
         // file directly, and rooting past it would route the probe outside the Profile's coverage.
         // The whole subtree owed reads the anchor whole, whatever paths a directory anchor names,
@@ -1981,17 +1983,26 @@ mod tests {
         let (e, pid, _parent, file_anchor) = engine_with_file_anchor();
         let file = e.profiles.get(pid).unwrap();
         for read in [Owed::Paths(path_set(&["/parentdir/main.rs"])), Owed::Whole] {
-            let walk = pre_fire_walk(file, read, &e.tree);
-            assert!(matches!(walk, (r, ProofObligation::WholeSubtree) if r == file_anchor));
+            assert!(matches!(
+                walk(file, read, &e.tree),
+                Some((r, ProofObligation::WholeSubtree)) if r == file_anchor,
+            ));
         }
 
         let (mut e, pid, root, _a, _b) = engine_with_two_children();
-        let walk = pre_fire_walk(e.profiles.get(pid).unwrap(), Owed::Whole, &e.tree);
-        assert!(matches!(walk, (r, ProofObligation::WholeSubtree) if r == root));
+        assert!(matches!(
+            walk(e.profiles.get(pid).unwrap(), Owed::Whole, &e.tree),
+            Some((r, ProofObligation::WholeSubtree)) if r == root,
+        ));
         let _ = e.profiles.get_mut(pid).unwrap().take_current();
         let paths = Owed::Paths(path_set(&["/root/a"]));
-        let walk = pre_fire_walk(e.profiles.get(pid).unwrap(), paths, &e.tree);
-        assert!(matches!(walk, (r, ProofObligation::WholeSubtree) if r == root), "over no view");
+        assert!(
+            matches!(
+                walk(e.profiles.get(pid).unwrap(), paths, &e.tree),
+                Some((r, ProofObligation::WholeSubtree)) if r == root,
+            ),
+            "over no view",
+        );
     }
 
     /// Build an Engine with a File-anchored Profile under a parent dir. `parent/main.rs` (file) is
@@ -2025,10 +2036,10 @@ mod tests {
     #[test]
     fn transition_to_verifying_on_file_anchor_targets_anchor() {
         // File-anchored Profile: a Standard burst's walk roots at the anchor itself, not the parent
-        // dir. `pre_fire_walk` short-circuits a File-kind anchor before any path-LCA resolution.
-        // This test pins that through the emission path — rooting past the anchor would route the
-        // probe outside the Profile's coverage and (downstream) wholesale-replace `Profile.current`
-        // with a Dir snapshot at the parent.
+        // dir. The walk rule reads a File-kind anchor whole before any path-LCA resolution. This
+        // test pins that through the emission path — rooting past the anchor would route the probe
+        // outside the Profile's coverage and (downstream) wholesale-replace `Profile.current` with
+        // a Dir snapshot at the parent.
         let (mut e, pid, _parent, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let (fp, now) = (rpath(&e, file_anchor), Instant::now());

@@ -39,6 +39,19 @@ impl NonEmptyPathSet {
         self.0.first().expect("a NonEmptyPathSet holds at least one path by construction")
     }
 
+    /// The component-wise lowest common ancestor, where a walk reading the set may root: the deepest
+    /// path every member is at or under, the components the first and the last share — so `/a` is
+    /// never an ancestor of `/ab`. Borrowed from the first path; the empty path where the two share
+    /// no component, as an absolute path and a relative one do.
+    #[must_use]
+    pub fn lca(&self) -> &Path {
+        let (Some(first), Some(last)) = (self.0.first(), self.0.last()) else {
+            unreachable!("a NonEmptyPathSet holds at least one path by construction");
+        };
+        let shared = first.components().zip(last.components()).take_while(|(a, b)| a == b).count();
+        first.ancestors().nth(first.components().count() - shared).unwrap_or_else(|| Path::new(""))
+    }
+
     /// Number of paths. Always `>= 1` by construction; pair with [`Self::is_empty`] to satisfy
     /// clippy's `len_without_is_empty` lint with a structural proof rather than `#[allow]`.
     #[must_use]
@@ -69,11 +82,12 @@ impl NonEmptyPathSet {
 /// What a [`ProbeRequest::Subtree`] walk must read afresh. Any other directory whose `lstat` has
 /// not moved since its earlier listing may stand on that listing unread.
 ///
-/// - [`Self::Chains`] — the root→leaf chains of the paths the burst's events named: off them, the
-///   event stream vouches for what an unmoved directory holds.
+/// - [`Self::Chains`] — the root→leaf chains of the paths the walk was sent for: what events named,
+///   what its burst owes, what no watch speaks for; off them, the event stream vouches for what an
+///   unmoved directory holds.
 /// - [`Self::WholeSubtree`] — every directory, where nothing vouches for an unmoved one: a walk with
-///   no prior to trust, one whose events cannot witness an in-place write (which need not move any
-///   directory's `lstat`), or the rebase of a tree the command just wrote.
+///   no prior to trust or past a loss of events, or one whose events cannot witness an in-place write
+///   (which need not move any directory's `lstat`).
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ProofObligation {
     Chains(NonEmptyPathSet),
@@ -427,11 +441,16 @@ mod non_empty_path_set_tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    /// `new` rejects empty input — the wrapper's load-bearing invariant. The probe choke relies on
-    /// this `None` to degrade to `WholeSubtree`; flipping `new`'s contract would silently emit a
-    /// chain-less `Chains` obligation and the walker would certify Authoritative against a no-op
-    /// proof. Behavioural integration tests cover the downstream effects; this is the focused
-    /// constructor pin, and the pin of the total `first` the invariant buys.
+    fn set(paths: &[&str]) -> NonEmptyPathSet {
+        NonEmptyPathSet::new(paths.iter().map(|p| Arc::from(Path::new(p))).collect())
+            .expect("non-empty")
+    }
+
+    /// `new` rejects empty input — the wrapper's load-bearing invariant. The walk rule reads this
+    /// `None` as nothing to read; flipping `new`'s contract would silently emit a chain-less `Chains`
+    /// obligation and the walker would certify Authoritative against a no-op proof. Behavioural
+    /// integration tests cover the downstream effects; this is the focused constructor pin, and the
+    /// pin of the total `first` the invariant buys.
     #[test]
     fn new_rejects_empty_and_wraps_non_empty() {
         assert!(NonEmptyPathSet::new(BTreeSet::new()).is_none());
@@ -443,13 +462,25 @@ mod non_empty_path_set_tests {
         assert_eq!(wrapped.first().as_ref(), Path::new("/w/a"), "first is the least path");
     }
 
+    /// The LCA, where a walk over the set may root, pinned on the type: the engine's walk rule
+    /// reaches it only through a listing.
+    #[test]
+    fn the_lca_is_component_wise_not_a_byte_prefix() {
+        // `/w/a` is NOT a prefix of `/w/ab`: a byte-prefix LCA would root the walk at `/w/a` and
+        // clip `/w/ab`. Component-wise, the only shared ancestor is `/w`.
+        let lca = |paths: &[&str]| set(paths).lca().to_owned();
+        assert_eq!(lca(&["/w/a", "/w/ab"]), Path::new("/w"));
+        // A divergent pair reduces to its real ancestor, and a set to its first's and last's.
+        assert_eq!(lca(&["/w/x/a", "/w/y/b"]), Path::new("/w"));
+        assert_eq!(lca(&["/w/a/x", "/w/a/y", "/w/b"]), Path::new("/w"));
+        // A member every other is under is the LCA itself, and a lone path is its own.
+        assert_eq!(lca(&["/w/a/b", "/w"]), Path::new("/w"));
+        assert_eq!(lca(&["/w/deep/file.rs"]), Path::new("/w/deep/file.rs"));
+    }
+
     /// A frame holds what lies at or under it by component, whatever sorts beside it by name.
     #[test]
     fn a_frame_holds_the_paths_at_and_under_it_by_component() {
-        let set = |paths: &[&str]| {
-            NonEmptyPathSet::new(paths.iter().map(|p| Arc::from(Path::new(p))).collect())
-                .expect("non-empty")
-        };
         let frame = Path::new("/a");
         assert!(set(&["/a"]).any_at_or_under(frame), "the frame itself");
         assert!(set(&["/a!", "/a/b", "/ab"]).any_at_or_under(frame), "a path under it");

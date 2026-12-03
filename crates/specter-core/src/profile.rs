@@ -3078,10 +3078,9 @@ mod tests {
 
     /// The standing-obligation park edge parks what the live burst owes a read, unioned onto what
     /// is parked: pre-fire, what it was told, what a walk in flight covers and what it owes, taken
-    /// from it; post-fire, the whole subtree its rebase reads, which absorbs every path parked beside
-    /// it, its residual staying for the burst it restarts. The drain
-    /// ([`Profile::take_standing_obligation`]) empties it. Engine integration covers the terminal
-    /// routing; this pins the cat-(b) cascade's own contract.
+    /// from it; post-fire, what its run absorbed, taken, its residual staying for the burst it
+    /// restarts. The drain ([`Profile::take_standing_obligation`]) empties it. Engine integration
+    /// covers the terminal routing; this pins the cat-(b) cascade's own contract.
     #[test]
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
         let mut tree = Tree::new();
@@ -3133,7 +3132,7 @@ mod tests {
             "the drain empties the standing obligation",
         );
 
-        // Post-fire: the whole subtree, absorbing what is parked beside it; the residual stays.
+        // Post-fire: what the run absorbed, beside what is parked already; the residual stays.
         let mut owing = batching_burst(tid(1), tid(2));
         owing.owed = Owed::Paths(path_set(&["/w/c5"]));
         let _ = p.transition_state(ProfileState::Active(
@@ -3143,16 +3142,25 @@ mod tests {
         p.park_burst_evidence();
         let mut residual = Named::default();
         residual.note(Noted::File(at("/w/c2")));
+        let mut post = rebasing_post(residual);
+        post.absorb(&Noted::File(at("/w/c6")));
         let _ = p.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(rebasing_post(residual))),
+            ActiveBurst::PostFire(Box::new(post)),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
         assert!(
-            p.post_fire_burst().is_some_and(|post| !post.residual.is_empty()),
-            "the residual stays for the burst a rebase restarts",
+            p.post_fire_burst()
+                .is_some_and(|post| post.absorbed.is_empty() && !post.residual.is_empty()),
+            "what the run absorbed is taken; the residual stays for the burst a rebase restarts",
         );
-        assert!(matches!(p.take_standing_obligation(), Owed::Whole), "the whole subtree absorbs");
+        let drained = p.take_standing_obligation();
+        assert!(
+            matches!(&drained, Owed::Paths(paths) if held(paths) == [
+                Path::new("/w/c5"), Path::new("/w/c6"),
+            ]),
+            "a rebase that could not read parks what its run absorbed: {drained:?}",
+        );
     }
 
     /// A park on a non-Active state takes nothing — there is no burst, hence no evidence carrier;

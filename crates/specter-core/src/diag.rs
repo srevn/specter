@@ -176,7 +176,7 @@ pub enum Diagnostic {
     ConfigDiffRebindFallbackAttach { name: CompactString },
     /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
     /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
-    /// burst reads the listing that held it.
+    /// burst, or the one a rebase restarts, reads the listing that held it.
     ProbeVanished { profile: ProfileId },
     /// Probe returned [`crate::op::ProbeOutcome::Failed`] where it says something of the Profile:
     /// at its anchor, or for want of a resource. The engine forks on the typed [`ProbeFailure`]:
@@ -184,9 +184,9 @@ pub enum Diagnostic {
     /// pressure) is a walk that read nothing — before a fire the burst reads again a `settle` on
     /// and finishes only once the deadline is reached, so the diagnostic can recur across a burst's
     /// retries, each one an honest signal bounded by the deadline; a rebase is not read again, and
-    /// parks the whole subtree. A pre-fire walk denied its root below the anchor is an unread
-    /// directory ([`Self::QuiescenceUnreadable`]). The operator-visible errno reads off
-    /// `failure.errno()` at the IPC seam.
+    /// parks what its run absorbed. A walk denied its root below the anchor is an unread directory
+    /// ([`Self::QuiescenceUnreadable`]). The operator-visible errno reads off `failure.errno()` at
+    /// the IPC seam.
     ProbeFailed { profile: ProfileId, failure: ProbeFailure },
     /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in no class of
     /// its `events_union` (a departure's class by the slot's kind): the user opted out of the class
@@ -360,7 +360,8 @@ pub enum Diagnostic {
     /// a fire it is named at the first answer that meets it, and again where it joins anew after a
     /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
     /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
-    /// not read again: it commits nothing, and parks the whole subtree for the next burst to read.
+    /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
+    /// read.
     QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path> },
     /// The pre-fire deadline cut short a window a read had reopened — it found a change no event
     /// announced — and the burst concluded on its freshest answer anyway (a bounded terminal, not a

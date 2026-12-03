@@ -909,8 +909,8 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read = post_effect (non-idempotent — the command rewrote the tree, which is now
-    // quiescent at the post-Effect state). The rebase reads it whole: dispatch_rebase_read rebases
-    // baseline := post_effect.
+    // quiescent at the post-Effect state). The rebase reads the anchor's listing the run's change
+    // named: dispatch_rebase_read rebases baseline := post_effect.
     let _ =
         rebase_post_fire_to_idle(&mut e, pid, &post_effect, seed_done + Duration::from_millis(30));
     assert!(

@@ -360,8 +360,8 @@ fn a_create_in_another_branch_before_the_exits_read() {
         "
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
-        5007 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
-        5307 idle
+        5010 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
+        5310 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -442,10 +442,10 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
             4 w idle
             2004 w #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             2506 w2 idle
-            5007 w #2 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
             5008 w2 #1 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
-            5307 w idle
+            5010 w #2 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
             5308 w2 idle
+            5310 w idle
             end w: idle; view = disk; reference = disk
             end w2: idle; view = disk; reference = disk
             ",

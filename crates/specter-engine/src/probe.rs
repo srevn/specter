@@ -497,8 +497,8 @@ impl Engine {
                     // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
                     // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path`
                     // — a refcount bump, not a second tree walk; otherwise resolve the anchor's own
-                    // path. `target` is at-or-under `anchor` — a rebase's is the anchor, a pre-fire
-                    // walk's is `pre_fire_walk`'s resolution — so the walker's
+                    // path. `target` is at-or-under `anchor` — every walk's is the walk rule's
+                    // resolution ([`crate::burst::walk`]) — so the walker's
                     // `strip_prefix(anchor_path)` is total over the subtree it reads.
                     let anchor_path = if target == anchor {
                         Arc::clone(&target_path)
