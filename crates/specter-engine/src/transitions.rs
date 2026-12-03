@@ -264,10 +264,10 @@ impl Engine {
     /// the certifier or the descent dispatcher. A payload shape the route cannot accept (a proof
     /// route receiving the structural `SegmentObserved`, or a descent receiving an `AnchorOk` /
     /// `SubtreeProven` proof) is a walker-contract violation: the parse fails and the arm routes to
-    /// the route-appropriate recovery — the burst recovery finishes the burst to Idle
-    /// (anchor/baseline survive; a walker defect is not an anchor-identity change), the descent
-    /// recovery abandons the descent prefix — each emitting one honest `WalkerContractViolated` and
-    /// self-healing on the next `FsEvent`. The match is total over `ProfileProbeRoute`'s three
+    /// the route-appropriate recovery, each emitting one honest `WalkerContractViolated` — the burst
+    /// recovery parks what the burst owes a read and ends it as a walk that read nothing does (its
+    /// anchor and baseline stay: a walker defect is not an anchor-identity change), the descent
+    /// recovery abandons the descent prefix. The match is total over `ProfileProbeRoute`'s three
     /// variants.
     pub(crate) fn on_probe_response(
         &mut self, response: ProbeResponse, now: Instant, out: &mut StepOutput,
@@ -307,7 +307,7 @@ impl Engine {
                         );
                     }
                     Err(WalkerContractViolation) => {
-                        self.walker_contract_violated_burst(profile_id, out);
+                        self.walker_contract_violated_burst(profile_id, now, out);
                     }
                 }
             }
@@ -336,7 +336,7 @@ impl Engine {
                         }
                     }
                     Err(WalkerContractViolation) => {
-                        self.walker_contract_violated_burst(profile_id, out);
+                        self.walker_contract_violated_burst(profile_id, now, out);
                     }
                 }
             }
@@ -356,13 +356,15 @@ impl Engine {
     /// demux seam; this recovers the burst.
     ///
     /// `debug_assert!` in dev/CI (a production walker never emits this shape), then in release emits
-    /// [`Diagnostic::WalkerContractViolated`] and routes through [`Self::finish_burst_to_idle`] —
-    /// **not** [`Self::finalize_anchor_lost`]: a walker defect is not an anchor-identity change, so
-    /// the anchor watch and the prior baseline / current are preserved. The probe slot was disarmed
-    /// by `take_owner_probe` before dispatch, so `finish_burst_to_idle`'s cancel-first precondition
-    /// holds (this is the tested post-disarm path), and the helper accepts both `PreFire(Verifying)`
-    /// and `PostFire(Rebasing)` carriers. Self-healing: the next `FsEvent` opens a fresh burst.
-    fn walker_contract_violated_burst(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    /// [`Diagnostic::WalkerContractViolated`] and ends the burst as every walk that read nothing
+    /// does: what it owes a read is parked ([`Profile::park_burst_evidence`]), and it restarts or
+    /// finishes ([`Self::restart_or_finish`]). **Not** [`Self::finalize_anchor_lost`]: a walker
+    /// defect is not an anchor-identity change, so the anchor watch, the view and the baseline stay.
+    /// The probe slot was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish`
+    /// asks.
+    fn walker_contract_violated_burst(
+        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+    ) {
         debug_assert!(
             false,
             "walker contract violated: a Verifying/Rebasing (proof) probe received \
@@ -370,7 +372,10 @@ impl Engine {
              quiescence observation (owner = {profile_id:?})",
         );
         out.diagnostics.push(Diagnostic::WalkerContractViolated { owner: profile_id });
-        self.finish_burst_to_idle(profile_id, out);
+        if let Some(p) = self.profiles.get_mut(profile_id) {
+            p.park_burst_evidence();
+        }
+        self.restart_or_finish(profile_id, now, out);
     }
 
     /// Certify a Verifying / Rebasing probe response — the part both routes share, before they part

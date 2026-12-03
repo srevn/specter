@@ -524,9 +524,9 @@ pub enum Diagnostic {
     /// A probe response's payload shape contradicts the route the engine requested: a `Verifying` /
     /// `Rebasing` (proof) probe received the structural `SegmentObserved`, or a `Descent` probe
     /// received an `AnchorOk` / `SubtreeProven` proof. The engine recovers route-appropriately — a
-    /// burst finishes to `Idle` preserving its anchor/baseline (a walker defect is not an
-    /// anchor-identity change), a descent abandons its prefix — and is self-healing (a later
-    /// `FsEvent` re-drives the burst / a fresh descent).
+    /// burst parks what it owes a read and ends as a walk that read nothing does, keeping its anchor
+    /// and baseline (a walker defect is not an anchor-identity change); a descent abandons its
+    /// prefix, and a fresh descent recovers it.
     ///
     /// Distinct from siblings on the same response path:
     /// - [`Self::StaleProbeResponse`] — a *correlation* drift; here the correlation matched (the

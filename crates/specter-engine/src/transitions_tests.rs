@@ -423,41 +423,24 @@ fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
 
 /// Walker contract: a Verifying / Rebasing probe response carries a quiescence observation
 /// (`AnchorOk` / `SubtreeProven` / `Vanished` / `Failed`). A `SegmentObserved` outcome — the
-/// descent-route shape — is a walker-side bug: the request was a `Subtree` quiescence read, not a
-/// structural segment query. `ProofOutcome::try_from` rejects it at the demux seam and the Verifying
-/// arm routes to `walker_contract_violated_burst`, which fires a `debug_assert!` in dev/CI and, in
-/// release, emits `WalkerContractViolated` and finishes the burst to Idle (anchor/baseline
-/// preserved). The test pins the dev/CI panic.
-///
-/// `profile_probe_gate` does not filter on outcome variant (it routes on owner state + correlation),
-/// so this payload-shape violation is the kind the public test surface can synthesise. The
-/// owner-split removed every cross-owner defensive arm at the type level (no `Enumerating` on the
-/// Profile side), so the only surviving runtime guards are these `WalkerContractViolation`
-/// payload-shape parses.
-///
-/// Disabled in release builds via the standard `cfg_attr` discipline, mirroring
-/// `dispatch_descent_with_anchor_outcome_is_walker_contract_violation`.
+/// descent-route shape, which no production walker answers a `Subtree` read with — is rejected at
+/// the demux seam: loud in a debug build, and in a release one the burst ends as a walk that read
+/// nothing does. Here a rebase told a change while it read: what its burst owes a read is parked,
+/// and the burst it restarts owes it, told what was said.
 #[test]
-#[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-#[should_panic(expected = "walker contract violated")]
-fn certify_segment_observed_outcome_is_walker_contract_violation() {
-    let (mut e, pid, _sid, _r, now) = engine_with_attached_sub();
-    // A Seed's read is in flight from its birth.
-    assert_seed_verifying(&e);
-    let correlation = e
-        .pending_probe_for(pid)
-        .expect("cold-Seed Verifying probe in flight from start_seed_burst");
-    // `SegmentObserved` from a quiescence probe is structurally impossible from the production walker
-    // — the Subtree request answers a content proof, not a structural segment query. We synthesise
-    // the breach to exercise the walker-contract debug_assert in `walker_contract_violated_burst`.
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::SegmentObserved { kind: None },
-        }),
-        now,
+#[cfg_attr(debug_assertions, should_panic(expected = "walker contract violated"))]
+fn a_walk_answered_out_of_contract_is_loud_in_debug_and_parks_what_its_burst_owes() {
+    let (e, pid, said, out) = rebase_told_something(ProbeOutcome::SegmentObserved { kind: None });
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::WalkerContractViolated { owner } if *owner == pid)),
+        "the violation is named; got {:?}",
+        out.diagnostics,
     );
+    let pre = e.profiles.get(pid).unwrap().pre_fire_burst().expect("a burst restarts");
+    assert!(matches!(pre.owed, Owed::Whole), "it owes what its burst parked: {:?}", pre.owed);
+    assert!(pre.named.files.contains(&said), "it is told what was said since the rebase was sent");
 }
 
 /// `certify_probe_response`'s inline kind guard: a `Profile.kind = Some(File)` receiving a Dir-shaped
