@@ -435,185 +435,36 @@ mod tests {
     use super::render;
     use crate::ipc::protocol::WireId;
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{
-        WireDetachReason, WireDiagnostic, WireFsEvent, WireOverflowScope, WireTime,
-        WireWatchFailure,
-    };
+    use crate::ipc::wire::{WireDiagnostic, WireTime, WireWatchFailure};
     use crate::testkit::stream_lines;
     use std::time::UNIX_EPOCH;
 
-    /// The renderer's row shape: timestamp first, variant second, fields after, newline last. Pin
-    /// per-Sub event details so the operator-visible fields stay structural — a minted Sub's fire
-    /// names its template.
+    /// Every line the stream carries renders whole as its time, its tag and its fields, each field
+    /// under its own key and in the form `tail` prints it.
     #[test]
-    fn render_sub_fired_carries_timestamp_tag_sub_profile_count() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::SubFired {
-                at: WireTime::from(UNIX_EPOCH),
-                sub: WireId(11),
-                profile: WireId(22),
-                count: 3,
-                minted_by: Some(WireId(33)),
-            },
-            Styler::Plain,
-        );
-        assert!(s.starts_with("1970-01-01T00:00:00Z  sub_fired"), "leading timestamp + tag: {s:?}");
-        assert!(s.contains("  sub=11"), "sub field present: {s:?}");
-        assert!(s.contains("  profile=22"), "profile field present: {s:?}");
-        assert!(s.contains("  count=3"), "count field present: {s:?}");
-        assert!(s.contains("  minted_by=33"), "template present: {s:?}");
-        assert!(s.ends_with('\n'), "newline-terminated: {s:?}");
-    }
-
-    /// `Missed` is the back-pressure marker. Its tag is the underscore-prefixed `_missed` (the only
-    /// variant with an override) — operators reading a `_missed N` line know the daemon dropped
-    /// events upstream.
-    #[test]
-    fn render_missed_marker_is_underscore_prefixed() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::Missed { at: WireTime::from(UNIX_EPOCH), count: 5 },
-            Styler::Plain,
-        );
-        assert!(s.starts_with("1970-01-01T00:00:00Z  _missed"), "leading `_missed` tag: {s:?}");
-        assert!(s.contains("  count=5"), "count field present: {s:?}");
-        assert!(s.ends_with('\n'), "newline-terminated: {s:?}");
-    }
-
-    /// `SubAttached.minted_by = Some(_)` renders an extra `minted_by=N` field; `None` omits it
-    /// entirely. Operators tell a declared Sub from a minted one by the field's presence.
-    #[test]
-    fn render_sub_attached_discovery_field_optional() {
-        let mut static_attach = String::new();
-        render(
-            &mut static_attach,
-            &WireDiagnostic::SubAttached {
-                at: WireTime::from(UNIX_EPOCH),
-                sub: WireId(1),
-                name: "static_watch".into(),
-                minted_by: None,
-            },
-            Styler::Plain,
-        );
-        assert!(static_attach.contains("name=static_watch"));
-        assert!(
-            !static_attach.contains("minted_by"),
-            "None must omit minted_by: {static_attach:?}",
-        );
-
-        let mut minted_attach = String::new();
-        render(
-            &mut minted_attach,
-            &WireDiagnostic::SubAttached {
-                at: WireTime::from(UNIX_EPOCH),
-                sub: WireId(2),
-                name: "t@/tmp/x".into(),
-                minted_by: Some(WireId(99)),
-            },
-            Styler::Plain,
-        );
-        assert!(minted_attach.contains("minted_by=99"));
-    }
-
-    /// `SubDetached.reason` renders through the typed [`WireDetachReason`] label table
-    /// (`config_diff_removed`, `ipc_disabled`, etc.). Mirrors the snake_case serde rename so the
-    /// human form matches the JSON.
-    #[test]
-    fn render_sub_detached_reason_label() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::SubDetached {
-                at: WireTime::from(UNIX_EPOCH),
-                sub: WireId(1),
-                profile: WireId(2),
-                reason: WireDetachReason::IpcDisabled,
-                minted_by: None,
-            },
-            Styler::Plain,
-        );
-        assert!(s.contains("  reason=ipc_disabled"), "got: {s:?}");
-    }
-
-    /// A Profile-keyed variant (`ProfileReaped`) renders without any `sub=` field — operators reading
-    /// a tail know the event is not per-Sub by the absence of the column. Distinct from per-Sub
-    /// variants that always carry `sub=N`.
-    #[test]
-    fn render_profile_keyed_has_no_sub_field() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::ProfileReaped {
-                at: WireTime::from(UNIX_EPOCH),
-                profile: WireId(7),
-                via: crate::ipc::wire::WireReapTrigger::DeferredFromBurst,
-            },
-            Styler::Plain,
-        );
-        assert!(s.contains("  profile=7"));
-        assert!(s.contains("  via=deferred_from_burst"));
-        assert!(!s.contains("sub="), "Profile-keyed variant must not carry a sub field: {s:?}");
-    }
-
-    /// `EventClassDropped` is the canonical multi-field per-Resource variant; its rendered line
-    /// carries resource, event, profile in declaration order with the correct enum label for the
-    /// event.
-    #[test]
-    fn render_event_class_dropped_three_fields_in_order() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::EventClassDropped {
-                at: WireTime::from(UNIX_EPOCH),
-                resource: WireId(100),
-                event: WireFsEvent::Changed(specter_core::ClassSet::METADATA),
-                profile: WireId(200),
-            },
-            Styler::Plain,
-        );
-        // Field order matches declaration order.
-        let idx_resource = s.find("resource=").expect("resource present");
-        let idx_event = s.find("event=").expect("event present");
-        let idx_profile = s.find("profile=").expect("profile present");
-        assert!(
-            idx_resource < idx_event && idx_event < idx_profile,
-            "fields not in declaration order: {s:?}",
-        );
-        assert!(s.contains("event=metadata_changed"), "got: {s:?}");
-    }
-
-    /// `WireOverflowScope::Global` is the bare-tag variant — rendering must emit `scope=global`
-    /// without any `/id` tail.
-    #[test]
-    fn render_sensor_overflow_global_scope_bare() {
-        let mut s = String::new();
-        render(
-            &mut s,
-            &WireDiagnostic::SensorOverflow {
-                at: WireTime::from(UNIX_EPOCH),
-                scope: WireOverflowScope::Global,
-            },
-            Styler::Plain,
-        );
-        assert!(s.contains("  scope=global"), "got: {s:?}");
-        assert!(!s.contains("scope=global/"), "global must NOT carry a trailing id: {s:?}");
-    }
-
-    /// Every line the stream carries renders as one: its time, then its tag, newline-terminated.
-    #[test]
-    fn every_variant_renders_a_nonempty_line_with_its_tag() {
-        for line in stream_lines() {
+    fn each_line_renders_as_its_fields() {
+        for (line, fields) in stream_lines() {
             let wire: WireDiagnostic =
                 serde_json::from_value(line).expect("a line of the stream parses");
             let mut rendered = String::new();
             render(&mut rendered, &wire, Styler::Plain);
-            let head = format!("1970-01-01T00:00:00Z  {}", wire.variant_name());
-            assert!(rendered.starts_with(&head), "{rendered:?}");
-            assert!(rendered.ends_with('\n'), "{rendered:?}");
+            let tag = wire.variant_name();
+            assert_eq!(rendered, format!("1970-01-01T00:00:00Z  {tag}  {fields}\n"));
         }
+    }
+
+    /// A field with no value is left out of the line, where the table's lines each print theirs.
+    #[test]
+    fn a_field_with_no_value_is_left_out() {
+        let mut rendered = String::new();
+        let declared = WireDiagnostic::SubAttached {
+            at: WireTime::from(UNIX_EPOCH),
+            sub: WireId(1),
+            name: "watch".into(),
+            minted_by: None,
+        };
+        render(&mut rendered, &declared, Styler::Plain);
+        assert_eq!(rendered, "1970-01-01T00:00:00Z  sub_attached  sub=1  name=watch\n");
     }
 
     #[test]

@@ -2143,7 +2143,7 @@ mod tests {
     #[test]
     fn a_diagnostic_crosses_the_wire_as_its_line() {
         let at = WireTime::from(UNIX_EPOCH);
-        for (diagnostic, line) in diagnostic_lines() {
+        for (diagnostic, line, _) in diagnostic_lines() {
             let projected = WireDiagnostic::from((&diagnostic, &at));
             assert_eq!(serde_json::to_value(projected).expect("serialize"), line, "{diagnostic:?}");
         }
@@ -2154,7 +2154,7 @@ mod tests {
     /// [`Value`]: a `Value` keeps one of a key written twice, which the typed parse refuses.
     #[test]
     fn wire_diagnostic_round_trips_via_serde() {
-        for line in stream_lines() {
+        for (line, _) in stream_lines() {
             let wire: WireDiagnostic =
                 serde_json::from_value(line.clone()).expect("the line parses");
             let bytes = serde_json::to_string(&wire).expect("serialize");
@@ -2435,7 +2435,7 @@ mod tests {
         let lines = stream_lines();
         let tags: Vec<&str> = lines
             .iter()
-            .map(|line| {
+            .map(|(line, _)| {
                 let wire: WireDiagnostic =
                     serde_json::from_value(line.clone()).expect("the line parses");
                 let tag = line["diag"].as_str().expect("a line names its tag");
