@@ -19,7 +19,9 @@ actions   = [{ exec = ["cargo", "build"] }]
 
 Engine telemetry. Goes to whatever the supervisor (systemd journal, launchd
 `StandardErrorPath`, FreeBSD `daemon(8)`'s `-o` file) captures from stderr,
-or to the explicit file when `destination = "file"`.
+or to the explicit file when `destination = "file"`. A line about a watch
+is the line `specter tail` prints, at its level: [control.md](control.md#lines)
+says what each tag means.
 
 A command's output never reaches it — see
 [Command output](#command-output).

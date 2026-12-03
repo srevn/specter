@@ -215,16 +215,26 @@ after `reload` see the new state.
 
 ### `tail`
 
-Stream every `WireDiagnostic` from the moment the subscription is
-acknowledged. Each line is a JSON object keyed by `diag` (the variant
-tag). Default render is `-o human` (one compact line per event);
-`-o json` emits the raw wire shape.
+Stream every line the daemon writes of its watches, from the moment the
+subscription is acknowledged. A line says when, how loud and what: its
+time, its level (`error`, `warn`, `info`, `debug` or `trace`), its tag,
+and its fields. `tail` shows every level, whatever level the log keeps;
+the daemon's log prints the same line after its own time and level.
+[Lines](#lines) says what each tag means.
+
+```text
+2026-12-03T14:47:21Z  info   sub_fired  sub=4294967297  profile=4294967297  count=1
+```
+
+`-o json` writes each line as one JSON object, its time and level
+first: `{"at":"2026-12-03T14:47:21Z","level":"info","diag":"sub_fired",…}`.
 
 ```sh
 specter tail
 specter tail --filter sub_fired
 specter tail --filter sub_fired --filter sub_detached
 specter tail -o json | jq 'select(.diag == "sub_fired")'
+specter tail -o json | jq 'select(.level == "warn" or .level == "error")'
 ```
 
 `--filter` validates against the closed wire vocabulary at handler
@@ -235,8 +245,10 @@ watch is `wait`'s, and the wire's (see *Subscribe semantics*).
 
 Back-pressure: when a slow reader can't drain fast enough, the daemon
 drops events into a per-conn counter and emits a `_missed` marker on
-the next successful write (`{"diag":"_missed","count":N,"at":"..."}`).
-The marker appears in-order so operators see exactly where the gap is.
+the next successful write
+(`{"at":"...","level":"warn","diag":"_missed","count":N}`), its time the
+first dropped line's. The marker appears in-order so operators see
+exactly where the gap is.
 
 Exit codes:
 - `0` — graceful EOF (daemon shutdown or downstream pipe closed)
@@ -279,6 +291,68 @@ matching event with the human renderer.
 `tail -o json` and the daemon's emission share one source — re-parsing
 the human client's JSON output yields the same in-memory structure the
 daemon serialized.
+
+## Lines
+
+What each line `tail` streams and the daemon logs means, by tag. A line
+about a watch carries the watch's number (`sub`); its `sub_attached`
+line pairs that number with the watch's name. A line about a watched
+tree carries the tree's number (`profile`), which watches on one path
+share when their scan, `events` and `max_settle` agree. Numbers hold
+until the daemon stops.
+
+| Tag | Level | Means |
+|-----|-------|-------|
+| `_missed` | warn | This reader fell behind and lost `count` lines, the first at the marker's time. |
+| `absorb_armed` | info | `absorb` armed a window: the next change (`consume_on_first`), or each change until the window ends (`persist_until`), is taken in without running the watch. |
+| `anchor_kind_mismatch` | error | A read found the watched path a file where the daemon held a directory, or the reverse: a daemon fault, recovered by reading the path afresh. Report it. |
+| `attach_path_invalid` | error | A watch's path is not one the daemon can watch (`hint` says why); the watch is not attached. |
+| `attach_resource_stale` | warn | An attach named an entry the daemon no longer holds; dropped. |
+| `bound_not_as_read` | debug | A watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
+| `change_outside_event_mask` | warn | `max_settle` ended a wait in which `retries` reads in a row each found a change no event announced: the tree changes in a class `events` does not hear, or at a file that holds no watch. |
+| `config_diff_rebind_fallback_attach` | info | A reload changed a watch the daemon did not hold (its attach had failed); it is attached afresh. |
+| `config_diff_unknown_sub` | info | A reload removed a watch the daemon did not hold (its attach had failed); nothing to detach. |
+| `detach_unknown_sub` | warn | A detach named a watch the daemon does not hold; dropped. |
+| `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
+| `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
+| `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one found by a listing (`enumerated`) starts from what it finds, one that appeared under watch (`appeared`) runs. |
+| `discovery_sub_reaped` | debug | A match left a dynamic watch, and its watch went with it. |
+| `discovery_unsupported_anchor_kind` | warn | A dynamic watch's match at `path` is neither a file nor a directory, and holds no watch. Said once a dynamic watch. |
+| `effect_complete_for_unknown_sub` | warn | A command ended for a watch the daemon no longer holds. |
+| `effect_complete_outside_awaiting` | warn | A command ended that no run awaits: its watch stopped waiting while it ran (its path's watch was refused, and the watch parked), and may have run again since. |
+| `event_absorbed_by_fire_tail` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. |
+| `event_class_dropped` | trace | A change in a class the watch's `events` does not hear; ignored. |
+| `event_no_consumer` | trace | A change at a watched entry no watch needs; ignored. |
+| `event_on_unwatched_resource` | warn | A change at an entry just let go; ignored. |
+| `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
+| `invalid_burst_transition` | warn | A daemon fault in a watch's states, caught and refused. Report it. |
+| `pending_path_awaiting_segment` | debug | A watch waiting for its path back sees `prefix` but not yet `segment`; it waits for a change there. |
+| `pending_path_materialized` | info | A watch's path is there, at a start or after it went away: the watch reads its tree, and, where the path came back, runs. |
+| `pending_path_probe_failed` | warn | A watch waiting for its path could not read `prefix` (`errno`); it waits for a change there. |
+| `pending_path_probe_vanished` | warn | A watch waiting for its path found `prefix` gone and waits one level up; `profile_parked` follows where none is left. |
+| `pending_path_retries_exhausted` | warn | A watch waiting for its path could not read `prefix` for want of descriptors or memory, `retries` times; it waits for a change there or an overflow. |
+| `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`); it waits for a file or a directory there. |
+| `probe_failed` | warn | A read of a watch's path failed (`errno`): a path it may not read parks the watch; a want of descriptors or memory reads again a `settle` later. |
+| `probe_vanished` | warn | A watch's path is gone; it waits for the path to come back. |
+| `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), at the parent it watches for the path's return (`watch_root_parent`), or on the way to a path not there yet (`descent_prefix`). |
+| `profile_parked` | warn | A watch stopped: its path's read was denied, its path's watch refused, or its path is gone with no parent to wait on. It starts again at a change in `recovery`, at an overflow, or when attached again. |
+| `profile_reaped` | info | A watched tree was let go, its last watch gone (`via`: at once, or once its run ended). |
+| `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
+| `quiescence_ceiling_forced_despite_change` | warn | `max_settle` ended a wait in which the last read found a change no event announced; the watch settled on that read. |
+| `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
+| `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
+| `reap_pending_cancelled` | debug | A watch attached to a tree being let go; the tree stays. |
+| `rebind_unknown_sub` | warn | A reload changed a watch the daemon does not hold: a daemon fault. Report it. |
+| `sensor_overflow` | warn | The kernel dropped change notices (`scope`): each watch there reads its whole tree again. |
+| `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |
+| `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
+| `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |
+| `sub_attached` | info, debug for a match | A watch was attached (`name`); a dynamic watch's match carries the dynamic watch's number in `minted_by`. |
+| `sub_detached` | info | A watch was detached (`reason`: removed or changed by a reload, disabled, its match gone, its dynamic watch gone). |
+| `sub_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). |
+| `sub_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
+| `walker_contract_violated` | error | A daemon fault in a read's answer, recovered. Report it. |
+| `watch_op_rejected` | debug, warn, error | The kernel refused a watch at `resource` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on (`resource`, warn), or a watcher fault (`invariant`, error). |
 
 ## Error codes
 
