@@ -36,17 +36,12 @@ pub(crate) fn render(out: &mut String, resp: &StatusResponse, _wide: bool, sty: 
     out.reserve(512);
     let _ = writeln!(out, "{}", sty.paint(style::LABEL, "specter status"));
     let _ = writeln!(out, "{}", sty.paint(style::DELIM, Rule(61)));
+    let _ = writeln!(out, "{}{}", label_cell(sty, "uptime"), format_uptime(resp.uptime_secs));
+    let _ = writeln!(out, "{}{}", label_cell(sty, "started"), resp.start_wall);
     let _ = writeln!(
         out,
         "{}{}",
-        label_cell(sty, "uptime", LABEL_WIDTH),
-        format_uptime(resp.uptime_secs),
-    );
-    let _ = writeln!(out, "{}{}", label_cell(sty, "started", LABEL_WIDTH), resp.start_wall);
-    let _ = writeln!(
-        out,
-        "{}{}",
-        label_cell(sty, "reloads", LABEL_WIDTH),
+        label_cell(sty, "reloads"),
         format_reloads(resp.reload_count, resp.last_reload.as_ref()),
     );
     // The `·` separators paint as siblings — counts and trailing text stay unstyled, so the line
@@ -54,33 +49,25 @@ pub(crate) fn render(out: &mut String, resp: &StatusResponse, _wide: bool, sty: 
     let _ = writeln!(
         out,
         "{}{} attached {} {} disabled (toml) {} {} disabled (runtime)",
-        label_cell(sty, "subs", LABEL_WIDTH),
+        label_cell(sty, "subs"),
         resp.sub_total,
         sty.paint(style::DELIM, "·"),
         resp.sub_disabled_toml,
         sty.paint(style::DELIM, "·"),
         resp.sub_disabled_runtime,
     );
-    let _ = writeln!(
-        out,
-        "{}{} active",
-        label_cell(sty, "profiles", LABEL_WIDTH),
-        resp.profile_active,
-    );
+    let _ = writeln!(out, "{}{} active", label_cell(sty, "profiles"), resp.profile_active);
     let _ = writeln!(
         out,
         "{}{}",
-        label_cell(sty, "discovery", LABEL_WIDTH),
+        label_cell(sty, "discovery"),
         counted(resp.discovery_active, "template", "templates"),
     );
     // `WirePath: Display` writes its inner UTF-8 / lossy-projected string verbatim — zero-alloc into
     // `out`, no intermediate.
-    let _ = writeln!(out, "{}{}", label_cell(sty, "config", LABEL_WIDTH), resp.config_path);
-    let _ = writeln!(out, "{}{}", label_cell(sty, "socket", LABEL_WIDTH), resp.socket_path);
+    let _ = writeln!(out, "{}{}", label_cell(sty, "config"), resp.config_path);
+    let _ = writeln!(out, "{}{}", label_cell(sty, "socket"), resp.socket_path);
 }
-
-/// Width of the label column. Padded to align all values vertically.
-const LABEL_WIDTH: usize = 20;
 
 /// Format `uptime_secs` as `D:HH:MM:SS` (days drop if 0). At operator latency the resolution of
 /// "seconds since boot" is already enough; sub-second precision would be noise.

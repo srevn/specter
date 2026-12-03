@@ -30,13 +30,17 @@ pub(crate) mod show;
 pub(crate) mod status;
 pub(crate) mod style;
 
+/// The width of the label column of `status` and `show`: the two key/value screens put their values
+/// on one column.
+const LABEL_WIDTH: usize = 20;
+
 /// A left-aligned label cell painted with [`style::LABEL`] — the shared key-column primitive for
-/// `status` and `show`, where a label is padded to a fixed width and the value follows on the same
+/// `status` and `show`, where a label is padded to [`LABEL_WIDTH`] and the value follows on the same
 /// line. The padding is applied to the plain text ([`PadRight`]) and the paint wraps the padded
 /// result, so column alignment survives styling.
 #[must_use]
-pub(crate) fn label_cell(sty: Styler, label: &str, width: usize) -> impl Display + '_ {
-    sty.paint(style::LABEL, PadRight(label, width))
+pub(crate) fn label_cell(sty: Styler, label: &str) -> impl Display + '_ {
+    sty.paint(style::LABEL, PadRight(label, LABEL_WIDTH))
 }
 
 /// `n`, then the noun for it: `one` for exactly one, `many` otherwise — `1 match`, `3 matches`.
