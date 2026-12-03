@@ -178,9 +178,9 @@ impl Engine {
             out.diagnostics.push(Diagnostic::SubFired {
                 sub: sub.clone(),
                 profile: profile_id,
-                count: pushed,
+                count: len,
             });
-            self.subs.record_fired(sub_id, pushed, now);
+            self.subs.record_fired(sub_id, len, now);
             sub_runs.push(SubRun::new(sub, first, len));
         }
         Run::new(sub_runs)

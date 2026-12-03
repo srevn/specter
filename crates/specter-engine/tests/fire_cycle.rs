@@ -587,9 +587,9 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     );
 }
 
-/// A per-file run counts its two files' completions alike, a failure first, then routes on at its
-/// last: and the Sub keeps how its run ended there — two commands, one failed, as it ended — and
-/// not at the failure.
+/// A per-file run of two files is one line counting both, and counts their completions alike, a
+/// failure first, then routes on at its last: and the Sub keeps how its run ended there — two
+/// commands, one failed, as it ended — and not at the failure.
 #[test]
 fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut e = Engine::new();
@@ -615,6 +615,11 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let stable_out =
         drive_to_awaiting(&mut e, pid, r, &snap_with_files, seed_done + Duration::from_millis(10));
     assert_eq!(stable_out.effects().len(), 2, "two PerStableFile Effects emitted");
+    let counted = stable_out.diagnostics.iter().find_map(|d| match d {
+        Diagnostic::SubFired { count, .. } => Some(count.get()),
+        _ => None,
+    });
+    assert_eq!(counted, Some(2), "the fire's line counts both files");
     let phase = match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!(),

@@ -202,6 +202,7 @@ mod tests {
     use crate::ipc::protocol::WireId;
     use crate::ipc::wire::{WireDetachReason, WireDiagnostic, WireSubRef};
     use specter_config::WaitKind;
+    use std::num::NonZeroU32;
 
     /// The Sub the daemon resolved the waited watch's name to.
     const TARGET: WireId = WireId(1);
@@ -212,7 +213,7 @@ mod tests {
     }
 
     fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired { sub: target(), profile: WireId(2), count: 1 }
+        WireDiagnostic::SubFired { sub: target(), profile: WireId(2), count: NonZeroU32::MIN }
     }
 
     fn sub_detached(reason: WireDetachReason) -> WireDiagnostic {

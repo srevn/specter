@@ -487,7 +487,7 @@ pub(crate) enum WireDiagnostic {
         #[serde(flatten)]
         sub: WireSubRef,
         profile: WireId,
-        count: u32,
+        count: NonZeroU32,
     },
     RunFailed {
         #[serde(flatten)]

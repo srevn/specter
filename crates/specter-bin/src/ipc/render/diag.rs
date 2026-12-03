@@ -308,6 +308,7 @@ mod tests {
     use crate::ipc::render::style::{self, Styler};
     use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireSubRef, WireTime};
     use crate::testkit::{stream_lines, strip_ansi};
+    use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
     /// Every line the stream carries renders whole as its time, its level, its tag and its fields,
@@ -347,7 +348,7 @@ mod tests {
         let fired = WireDiagnostic::SubFired {
             sub: WireSubRef { sub: WireId(11), name: "watch".into(), minted_by: None },
             profile: WireId(22),
-            count: 3,
+            count: NonZeroU32::new(3).expect("three"),
         };
         let failed = WireDiagnostic::ProbeFailed { profile: WireId(1), errno: 13 };
         let breach = WireDiagnostic::WalkerContractViolated { owner: WireId(1) };

@@ -413,9 +413,8 @@ pub enum Diagnostic {
     SubAttached { sub: SubRef, profile: ProfileId },
     /// A Sub emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` Sub — the diagnostic
-    /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. A pass that ran
-    /// nothing emits nothing; `count > 0` is structural for every emission of this variant.
-    SubFired { sub: SubRef, profile: ProfileId, count: u32 },
+    /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N.
+    SubFired { sub: SubRef, profile: ProfileId, count: NonZeroU32 },
     /// A Sub's share of a run ended with `failures.count` of its `commands` failed, the last of them
     /// as `failures.last` says. Said once a share, at its last completion, which need not be a
     /// failure's; a share whose commands all exited Ok says nothing.

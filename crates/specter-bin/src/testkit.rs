@@ -489,7 +489,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::SubFired {
                 sub: SubRef { id: key(151), name: "watch@/srv/c".into(), minted_by: Some(key(159)) },
                 profile: key(152),
-                count: 3,
+                count: NonZeroU32::new(3).expect("three"),
             },
             json!({
                 "diag": "sub_fired", "level": "info",

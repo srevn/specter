@@ -166,10 +166,11 @@ mod tests {
     use super::{should_emit, validate_filter};
     use crate::ipc::protocol::WireId;
     use crate::ipc::wire::{WireDiagnostic, WireSubRef};
+    use std::num::NonZeroU32;
 
     fn sub_fired() -> WireDiagnostic {
         let sub = WireSubRef { sub: WireId(1), name: "build".into(), minted_by: None };
-        WireDiagnostic::SubFired { sub, profile: WireId(2), count: 1 }
+        WireDiagnostic::SubFired { sub, profile: WireId(2), count: NonZeroU32::MIN }
     }
 
     fn missed() -> WireDiagnostic {

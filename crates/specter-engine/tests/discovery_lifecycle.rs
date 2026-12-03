@@ -1204,7 +1204,7 @@ fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
         fired.diagnostics.contains(&Diagnostic::SubFired {
             sub: SubRef { id: mid, name: "disc@/data/x".into(), minted_by: Some(sid) },
             profile: minted_pid,
-            count: 1,
+            count: NonZeroU32::MIN,
         }),
         "the per-file fire names its template; got {:?}",
         fired.diagnostics,

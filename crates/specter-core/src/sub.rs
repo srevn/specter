@@ -20,6 +20,7 @@ use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -828,12 +829,11 @@ impl SubRegistry {
     /// [`FireHistory::last_fired_at`] = `Some(now)`.
     ///
     /// Called at most once per Sub per emission pass. `count` is `1` for a `SubtreeRoot` emission
-    /// and the per-file count for a `PerStableFile` emission (aggregated so `Diagnostic::SubFired`'s
-    /// wire stream isn't amplified by N). A stale `SubId` is a silent no-op — the counter already
-    /// died with the slotmap entry.
-    pub fn record_fired(&mut self, sub: SubId, count: u32, now: Instant) {
+    /// and the per-file count for a `PerStableFile` emission. A stale `SubId` is a silent no-op —
+    /// the counter already died with the slotmap entry.
+    pub fn record_fired(&mut self, sub: SubId, count: NonZeroU32, now: Instant) {
         if let Some(h) = self.spawn_history_mut(sub, "record_fired") {
-            h.fire_count = h.fire_count.saturating_add(u64::from(count));
+            h.fire_count = h.fire_count.saturating_add(u64::from(count.get()));
             h.last_fired_at = Some(now);
         }
     }
@@ -1044,21 +1044,21 @@ mod tests {
         let pid = ProfileId::default();
         let sid = reg.insert(declared(pid, "build"));
         let t0 = Instant::now();
-        reg.record_fired(sid, 1, t0);
+        reg.record_fired(sid, NonZeroU32::MIN, t0);
         let h = reg.get(sid).and_then(Sub::fire_history).expect("Sub alive");
         assert_eq!(h.fire_count, 1, "first fire bumps count by 1");
         assert_eq!(h.last_fired_at, Some(t0), "first fire stamps timestamp");
 
         // A PerStableFile-style aggregation: count=3 adds to the running total, timestamp advances.
         let t1 = t0 + Duration::from_millis(10);
-        reg.record_fired(sid, 3, t1);
+        reg.record_fired(sid, NonZeroU32::new(3).expect("three"), t1);
         let h = reg.get(sid).and_then(Sub::fire_history).expect("Sub alive");
         assert_eq!(h.fire_count, 4, "second fire aggregates: 1 + 3 = 4");
         assert_eq!(h.last_fired_at, Some(t1), "timestamp advances");
 
         // Stale id is a silent no-op.
         let _ = reg.remove(sid).expect("removed");
-        reg.record_fired(sid, 1, t1); // would otherwise panic on missing entry
+        reg.record_fired(sid, NonZeroU32::MIN, t1); // would otherwise panic on missing entry
     }
 
     #[test]
@@ -1322,7 +1322,7 @@ mod tests {
         let pid = ProfileId::default();
         let sid = reg.insert(declared(pid, "build"));
         let fired_at = Instant::now();
-        reg.record_fired(sid, 7, fired_at);
+        reg.record_fired(sid, NonZeroU32::new(7).expect("seven"), fired_at);
 
         let new_program = program_with(Placeholder::Created);
         let new_settle = SETTLE + SETTLE;
@@ -1448,7 +1448,7 @@ mod tests {
         let b = reg.insert(minted(at_b, "disc@/b", disc));
         let beside =
             [reg.insert(minted(at_a, "other@/a", other)), reg.insert(declared(at_a, "op"))];
-        reg.record_fired(a, 1, Instant::now());
+        reg.record_fired(a, NonZeroU32::MIN, Instant::now());
         reg.close_enumeration(disc);
         let identity = |reg: &SubRegistry| {
             let spec = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
