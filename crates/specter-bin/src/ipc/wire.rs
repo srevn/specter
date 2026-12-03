@@ -5,8 +5,13 @@
 //! [`WireDiagnostic`]'s [`From<(&Diagnostic, &WireTime)>`] is an exhaustive `match` — no wildcard,
 //! no fallback. A new [`specter_core::Diagnostic`] variant is a compile error here, and the same
 //! discipline mirrors out across every per-core-type `Wire*` enum: a new core variant fails the
-//! matching `From` arm. Adding a wire variant is a paired edit (declare it, write its `From` arm)
-//! so no schema change can land silently.
+//! matching `From` arm.
+//!
+//! Adding a [`WireDiagnostic`] variant is a paired edit: declare it, write its [`From<(&Diagnostic,
+//! &WireTime)>`] arm, add the matching arm in [`WireDiagnostic::variant_name`], add a tag entry in
+//! [`KNOWN_WIRE_VARIANTS`], and give its line a row in the bin's testkit
+//! (`testkit::diagnostic_lines`). The first three edits are exhaustive `match` arms, so the compiler
+//! refuses the change without them; a drift test fails until the last two are made.
 //!
 //! # Deserialize policy
 //!
@@ -17,31 +22,14 @@
 //! transitively reaches carries both `Serialize` and `Deserialize`; round-trip is structural over
 //! the `#[serde]` tags.
 //!
-//! Adding a [`WireDiagnostic`] variant is a paired edit: declare it, write its [`From<(&Diagnostic,
-//! &WireTime)>`] arm, add the matching arm in [`WireDiagnostic::variant_name`], add a tag entry in
-//! [`KNOWN_WIRE_VARIANTS`], and give its line a row in the bin's testkit
-//! (`testkit::diagnostic_lines`). The first three edits are exhaustive `match` arms, so the compiler
-//! refuses the change without them; a drift test fails until the last two are made.
-//!
 //! # Round-trip completeness
 //!
-//! The field-less projection enums (every `Wire*` carrying a snake_case `as_str` — [`WireFsEvent`],
+//! The field-less projection enums (every `Wire*` carrying a snake_case `as_str` — [`WireDeparture`],
 //! [`WireBurstHelper`], …) each declare a fixed-size `ALL` array of their variants, and the
 //! round-trip tests iterate `ALL` rather than a hand-written variant slice. An adjacent `const`
 //! tripwire keeps `ALL` exhaustive: its match gains one arm per variant, and a newly added variant's
 //! arm indexes one slot past the fixed-size array — a hard `unconditional_panic` compile error —
-//! until `ALL` grows to list it. Coverage therefore cannot silently drop a variant, which a distant
-//! hand-written slice once did.
-//!
-//! `WireTime` owns one second-resolution RFC 3339 UTC renderer: the outgoing path renders through
-//! it and the incoming path admits only a token it reproduces byte-for-byte, so every wire value
-//! holds the one canonical shape by construction in *both* directions. A `SystemTime` outside the
-//! renderable range (pre-epoch, or past the timestamp ceiling) is clamped on the server-side
-//! projection.
-//!
-//! The inner storage is `Arc<str>`. The fan-out path builds one `WireTime` per `StepOutput` and the
-//! `From<(&Diagnostic, &WireTime)>` projection bumps the refcount per diag — the timestamp renders
-//! once per emission regardless of diag count.
+//! until `ALL` grows to list it. Coverage therefore cannot silently drop a variant.
 //!
 //! # Field ordering
 //!
@@ -51,11 +39,9 @@
 //!
 //! # Small-string idiom
 //!
-//! `CompactString` is the wire-uniform small-string idiom across the IPC layer. Request-side fields
-//! ([`crate::ipc::protocol`]'s `WireRequest` Subscribe / Show name) and diag-side fields (the five
-//! name-bearing variants on [`WireDiagnostic`]) both use it, so a hypothetical shared carrier
-//! wouldn't have to pick — and the source-side core enum stores `CompactString` already, so the
-//! projection is a refcount-free SSO-fit clone rather than a fresh `String` allocation per emission.
+//! `CompactString` is the IPC layer's small string, on the request side ([`crate::ipc::protocol`]'s
+//! `WireRequest`) and the diagnostic side alike: the core diagnostic holds one already, so the
+//! projection's clone of a short name allocates nothing.
 //!
 //! # Visibility
 //!
