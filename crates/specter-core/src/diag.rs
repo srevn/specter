@@ -380,35 +380,6 @@ pub enum Diagnostic {
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
     /// read.
     QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path> },
-    /// The pre-fire deadline cut short a window a read had reopened — it found a change no event
-    /// announced — and the burst concluded on its freshest answer anyway (a bounded terminal, not a
-    /// wedge). The distinction is operator-visible only: a run the deadline forced on a window an
-    /// event held open is silent, `forced` riding `Effect.forced`.
-    ///
-    /// Reachable only where the burst owed a proof its events could not witness
-    /// ([`crate::Profile::events_witness_quiescence`] `false`); a conclusion that runs nothing — a
-    /// view equal to its baseline, a burst an `absorb` window folds ([`Self::QuiescenceAbsorbed`])
-    /// — narrates it too, so this is a "concluded despite change" signal, independent of whether an
-    /// Effect fired.
-    ///
-    /// Where at least `CHANGE_OUTSIDE_MASK_RETRY_FLOOR` reads since the last event found such a
-    /// change, the dispatch upgrades to [`Self::ChangeOutsideEventMask`] instead — the streak
-    /// witnesses a mask blindspot, not a slow writer caught by the deadline.
-    QuiescenceCeilingForcedDespiteChange { profile: ProfileId },
-    /// The pre-fire forced terminal's mask-blindspot refinement of
-    /// [`Self::QuiescenceCeilingForcedDespiteChange`], where `retries` consecutive reads found the
-    /// tree moved with **not one mask-admitted event** between them: the commits that reopened the
-    /// window by a surprise since the burst's last event, the forced one among them. Any in-mask
-    /// event resets the count; a transient walker refusal or probe failure observed nothing and holds
-    /// it. Settle windows the events stream swore were quiet kept showing changes no event announced,
-    /// so the proof object is moving via change classes outside the Profile's subscribed `events`
-    /// mask, or on an entry whose watch the kernel refused; the streak is the witness. The canonical
-    /// shape: `events = STRUCTURE` over files written in place (mmap writers, touch storms) — every
-    /// read finds the leaves moved while STRUCTURE stays silent. Where the mask misses a class, the
-    /// remedy is config-side: widen `events` to the classes that actually move the tree.
-    ///
-    /// Emitted **instead of** the generic despite-change diagnostic, at the `BurstDeadline`.
-    ChangeOutsideEventMask { profile: ProfileId, retries: u32 },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
     /// and the watcher surfaced the loss-of-trust signal. Every in-scope Profile reads its subtree
     /// whole again: a burst in flight is kept and owes it — read at once where the burst is still
@@ -437,10 +408,6 @@ pub enum Diagnostic {
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
     /// replication is the whole point. `profile`-scoped, not `sub`-scoped, because a fold is
     /// per-Profile — every Sub on the Profile folds together. Bumps the per-Profile `absorb_count`.
-    ///
-    /// On a transfer longer than `max_settle` the forced ceiling can emit
-    /// [`Self::QuiescenceCeilingForcedDespiteChange`] *alongside* this — both are truthful
-    /// ("committed despite change" + "folded"), not contradictory.
     QuiescenceAbsorbed { profile: ProfileId },
     /// An operator `absorb` armed a window on a Profile ([`crate::Input::ArmAbsorb`]): one line per
     /// Profile it reached, so a `tail` sees each arm, not only the eventual

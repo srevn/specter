@@ -185,8 +185,8 @@ fn pending_path_witnessed_appearance_fires() {
 
 /// The deadline falls while a witnessed appearance's Seed takes its read at its birth: that read is
 /// a closing read, so its answer is the burst's last, and the run it forces inside the window the
-/// appearance opened is the appearance's — forced, and no change the mask could not see. Its line
-/// names no entry: the read, over no view, reopened the window at none.
+/// appearance opened is the appearance's — forced by an event. Its line names no entry: the read,
+/// over no view, reopened the window at none.
 #[test]
 fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let mut e = Engine::new();
@@ -223,14 +223,6 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let out = respond_anchor_file(&mut e, pid, 1, at);
     assert_eq!(out.effects().len(), 1, "the first read's answer is the burst's last");
     assert!(out.effects()[0].forced, "the deadline cut the appearance's window short");
-    assert!(
-        !out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { .. }
-                | Diagnostic::ChangeOutsideEventMask { .. }
-        )),
-        "the run is the appearance's, not a change the mask could not see",
-    );
     let fired = out.diagnostics.iter().find_map(|d| match d {
         Diagnostic::SubFired { forced, .. } => Some(forced),
         _ => None,

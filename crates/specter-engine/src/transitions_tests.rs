@@ -2098,8 +2098,7 @@ fn sensor_overflow_global_idle_reseeds_to_active_seed() {
 }
 
 /// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and its
-/// deadline standing, owes the whole subtree and reads it at once, and its surprises count from the
-/// overflow — what the loss hid is no motion outside the mask.
+/// deadline standing, owes the whole subtree and reads it at once.
 #[test]
 fn sensor_overflow_reseeds_a_settling_burst_in_place() {
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
@@ -2123,7 +2122,6 @@ fn sensor_overflow_reseeds_a_settling_burst_in_place() {
         .get(pid)
         .and_then(specter_core::Profile::pre_fire_burst)
         .expect("still settling");
-    assert_eq!(before.surprised, 1, "fixture: a surprise reopened the window");
     assert_eq!(
         before.opened.as_ref().and_then(|opened| opened.path.clone()),
         e.tree.path_of(root).map(|root| Arc::from(root.join("x"))),
@@ -2139,7 +2137,6 @@ fn sensor_overflow_reseeds_a_settling_burst_in_place() {
         .and_then(specter_core::Profile::pre_fire_burst)
         .expect("the burst is kept");
     assert_eq!((&pre.opened, pre.deadline), (&opened, deadline), "its window and deadline stand");
-    assert_eq!(pre.surprised, 0, "its surprises count from the overflow");
     assert!(matches!(pre.owed, Owed::Whole));
     assert!(
         matches!(
@@ -4506,16 +4503,15 @@ fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
     assert!(out.probe_ops().is_empty(), "no second read: {:?}", out.probe_ops());
 }
 
-/// The strong-signal pre-fire ceiling diagnostic: `QuiescenceCeilingForcedDespiteChange` is written
-/// only where the deadline cut short a window a surprise held open — a read that showed what no event
-/// had said. A run forced on a window an event held open is silent, `Effect.forced` saying it.
+/// A run the deadline forced on a window a surprise held open names, on its fire's line, the entry
+/// the read showed that no event had said.
 ///
 /// Drives a structure-only Profile through read 1 (`draft` first seen, its listing's event announcing
 /// it → Retry), then reaches the `BurstDeadline` mid-Batching, which takes the read at once; read 2
-/// (`late` first seen, announced by nothing) folds to `Stable(Forced(Surprise))` ⇒ the strong-signal
-/// diagnostic emits exactly once alongside the bounded fire.
+/// (`late` first seen, announced by nothing) folds to `Stable(Forced(Surprise))`, and the burst
+/// fires.
 #[test]
-fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
+fn a_run_forced_on_a_surprise_names_its_entry_on_its_fire_line() {
     let mut e = Engine::new();
     let r = e.tree.ensure_root("anchor", ResourceRole::User);
     e.tree.set_kind(r, ResourceKind::Dir);
@@ -4576,8 +4572,7 @@ fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
         .expect("the reached deadline takes the read at once");
 
     // Read 2, at the reached deadline: `late`, first seen and announced by nothing — a surprise holds
-    // the window open ⇒ Stable(Forced(Surprise)), one surprised read, below the floor ⇒
-    // QuiescenceCeilingForcedDespiteChange + fire.
+    // the window open ⇒ Stable(Forced(Surprise)) + fire.
     let b = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
     let s2_out = e.step(
         Input::ProbeResponse(ProbeResponse {
@@ -4591,20 +4586,7 @@ fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
         burst_start + MAX_SETTLE + Duration::from_millis(2),
     );
 
-    assert_eq!(
-        s2_out.effects().len(),
-        1,
-        "Stable(Forced) fires (ceiling bypass) — fire path is the same regardless of diagnostic selection",
-    );
-    assert!(
-        s2_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile }
-                if *profile == pid,
-        )),
-        "a surprise at the reached deadline ⇒ strong-signal pre-fire ceiling diagnostic; got {:?}",
-        s2_out.diagnostics,
-    );
+    assert_eq!(s2_out.effects().len(), 1, "Stable(Forced) fires");
     let fired = s2_out.diagnostics.iter().find_map(|d| match d {
         Diagnostic::SubFired { forced, .. } => Some(forced),
         _ => None,
@@ -4614,226 +4596,6 @@ fn pre_fire_forced_ceiling_after_a_surprise_emits_strong_signal_diagnostic() {
         fired,
         Some(&Some(Forced { by: Unsettled::Surprise, path: Some(late) })),
         "the fire's line names the entry the surprise showed",
-    );
-}
-
-/// The mask-blindspot upgrade at the pre-fire deadline: a storm under `events = STRUCTURE` no event
-/// announces after the first — each read shows `draft` replaced, a change the subscribed class did
-/// not say. Where the forced read is the `CHANGE_OUTSIDE_MASK_RETRY_FLOOR`th surprise since the last
-/// event, itself counted, the run emits `ChangeOutsideEventMask` (carrying the count) **instead of**
-/// the generic `QuiescenceCeilingForcedDespiteChange`; one event before the deadline — at `d`, which
-/// says nothing of `draft` — breaks the streak, and the same storm narrates the generic line. The
-/// bounded fire itself is unchanged.
-#[test]
-fn pre_fire_forced_ceiling_after_event_silent_retry_streak_emits_mask_hint() {
-    let floor = crate::transitions::CHANGE_OUTSIDE_MASK_RETRY_FLOOR;
-    for broken in [false, true] {
-        let mut e = Engine::new();
-        let r = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(r, ResourceKind::Dir);
-        let now = Instant::now();
-        let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-        let with_draft = |draft: Option<u64>| {
-            let d = ("d", covered_at(9, &[]));
-            match draft {
-                Some(inode) => dir_snap_nested(&[
-                    d,
-                    ("draft", specter_core::testkit::leaf(EntryKind::File, inode)),
-                ]),
-                None => dir_snap_nested(&[d]),
-            }
-        };
-        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &with_draft(None), now);
-        let d = e.tree.lookup(Some(r), "d").expect("the Seed's commit claims d");
-        let structure = |at: ResourceId| Input::FsEvent {
-            resource: at,
-            event: FsEvent::Changed(ClassSet::STRUCTURE),
-        };
-
-        let burst_start = seed_done + Duration::from_millis(1);
-        e.step(structure(r), burst_start);
-
-        // One round the event announces plus `floor - 1` surprise rounds: each window's close drives
-        // a walk that shows `draft` under another identity. The first round sees it for the first
-        // time, announced by the anchor's event, and holds the streak; every later one is a surprise
-        // and counts.
-        let mut at = burst_start;
-        for round in 0..floor {
-            at += SETTLE * 2;
-            crate::testkit::drain_due(&mut e, at);
-            let corr = e
-                .pending_probe_for(pid)
-                .expect("settle expiry drives a Verifying probe each round");
-            let out = e.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
-                    correlation: corr,
-                    outcome: proven(with_draft(Some(u64::from(round) + 1))),
-                }),
-                at,
-            );
-            assert!(out.effects().is_empty(), "round {round}: Retry must not fire");
-        }
-        if broken {
-            e.step(structure(d), at + SETTLE);
-        }
-
-        // The deadline mid-Batching: reached, and the burst reads at once.
-        let bd_id = crate::testkit::burst_deadline_id(&e, pid);
-        let bd_out = e.step(
-            Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
-            burst_start + MAX_SETTLE + Duration::from_millis(1),
-        );
-        let corr_forced = bd_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request.correlation()),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("the reached deadline takes the read at once");
-
-        // The forced read still shows `draft` moved (the storm never quiesced): the `floor`th
-        // surprise, or, the streak broken, the first since the event.
-        let s_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr_forced,
-                outcome: proven(with_draft(Some(u64::from(floor) + 2))),
-            }),
-            burst_start + MAX_SETTLE + Duration::from_millis(2),
-        );
-
-        assert_eq!(
-            s_out.effects().len(),
-            1,
-            "broken={broken}: the narration never changes the bounded fire",
-        );
-        let hint = s_out.diagnostics.iter().any(|d| {
-            matches!(
-                d,
-                Diagnostic::ChangeOutsideEventMask { profile, retries }
-                    if *profile == pid && *retries == floor,
-            )
-        });
-        let generic = s_out.diagnostics.iter().any(|d| {
-            matches!(d, Diagnostic::QuiescenceCeilingForcedDespiteChange { profile, .. } if *profile == pid)
-        });
-        assert_eq!(
-            (hint, generic),
-            (!broken, broken),
-            "broken={broken}: a streak at the floor upgrades the generic line to the mask hint, and \
-             an event breaks it; got {:?}",
-            s_out.diagnostics,
-        );
-    }
-}
-
-/// The mask-blindspot streak is disagreement-denominated: a window that observed *nothing* — a
-/// transient probe failure (FD pressure) — holds the streak rather than inflating it. A burst that
-/// suffered `floor` such windows and then one genuine disagreement at the forced ceiling reports
-/// the generic `QuiescenceCeilingForcedDespiteChange`, **not** `ChangeOutsideEventMask`: the story
-/// was pressure, not motion outside the mask. (An answer the walker could not fully read holds it
-/// the same way, through `Engine::unwalked`; this pins the failure arm.)
-#[test]
-fn pre_fire_forced_ceiling_after_transient_windows_keeps_generic_diagnostic() {
-    let floor = crate::transitions::CHANGE_OUTSIDE_MASK_RETRY_FLOOR;
-    let mut e = Engine::new();
-    let r = e.tree.ensure_root("anchor", ResourceRole::User);
-    e.tree.set_kind(r, ResourceKind::Dir);
-    let now = Instant::now();
-    let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-    let baseline = dir_tree_snap(vec![]);
-    let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
-
-    let burst_start = seed_done + Duration::from_millis(1);
-    e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-        burst_start,
-    );
-
-    // Round 0 primes the carrier: one Authoritative sample (`prior = None`: it reopens the window
-    // as an event does — `surprised` stays 0 — and the carrier takes its hash).
-    let mut at = burst_start + SETTLE * 2;
-    crate::testkit::drain_due(&mut e, at);
-    let corr = e.pending_probe_for(pid).expect("first Verifying probe in flight");
-    let primed = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: primed,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        at,
-    );
-
-    // `floor` pressure windows: each verify fails Transient (EMFILE), observing nothing — every
-    // window re-batches, none counts toward the streak.
-    for round in 0..floor {
-        at += SETTLE * 2;
-        crate::testkit::drain_due(&mut e, at);
-        let corr = e
-            .pending_probe_for(pid)
-            .expect("settle expiry re-drives the verify after the Transient re-batch");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
-            }),
-            at,
-        );
-        assert!(out.effects().is_empty(), "round {round}: a failed window must not fire");
-    }
-
-    // The deadline mid-Batching: reached, and the burst reads at once.
-    let bd_id = crate::testkit::burst_deadline_id(&e, pid);
-    let bd_out = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
-        burst_start + MAX_SETTLE + Duration::from_millis(1),
-    );
-    let corr_forced = bd_out
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("the reached deadline takes the read at once");
-
-    // The deadline's sample disagrees with the primed carrier: a surprise holds the window open,
-    // `Forced(Surprise)`, but the pressure windows counted none, so `surprised` is 1, below the
-    // floor: the generic despite-change diagnostic, never the mask hint.
-    let final_sample = dir_tree_snap(vec![("draft", EntryKind::File, 2)]);
-    let s_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr_forced,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: final_sample,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        burst_start + MAX_SETTLE + Duration::from_millis(2),
-    );
-
-    assert_eq!(s_out.effects().len(), 1, "the bounded fire is unchanged");
-    assert!(
-        s_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile }
-                if *profile == pid,
-        )),
-        "a disagreement tailing a pressure streak keeps the generic diagnostic; got {:?}",
-        s_out.diagnostics,
-    );
-    assert!(
-        s_out.diagnostics.iter().all(|d| !matches!(d, Diagnostic::ChangeOutsideEventMask { .. })),
-        "FD pressure must not masquerade as motion outside the event mask; got {:?}",
-        s_out.diagnostics,
     );
 }
 
@@ -4861,14 +4623,11 @@ fn active_pre_fire_burst(
 }
 
 /// `dispatch_pre_fire_verdict` contract — a run the deadline forces, its answer's commit having
-/// reopened the window, is narrated only where a surprise reopened it:
-/// - by an event ⇒ no diagnostic from this arm (`forced` is operator-visible on the emitted Effect).
-/// - by a surprise ⇒ exactly one [`Diagnostic::QuiescenceCeilingForcedDespiteChange`].
-///
-/// Either way the fire's line says what the deadline cut short: what reopened the window, and at
-/// which entry. The Seed pins an empty baseline first, so the answer differs from it and runs.
+/// reopened the window by an event or by a surprise, says on its fire's line what the deadline cut
+/// short: what reopened the window, and at which entry. The Seed pins an empty baseline first, so
+/// the answer differs from it and runs.
 #[test]
-fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
+fn dispatch_pre_fire_verdict_says_on_the_fire_line_what_a_forced_run_cut_short() {
     for by in [Unsettled::Event, Unsettled::Surprise] {
         let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
         complete_seed_burst(&mut e, pid);
@@ -4912,18 +4671,6 @@ fn dispatch_pre_fire_verdict_narrates_a_forced_run_a_surprise_held_open() {
             fired,
             Some(&Some(Forced { by, path: Some(entry) })),
             "{by:?}: the fire's line says what the deadline cut short, and where",
-        );
-        let ceiling_count = out
-            .diagnostics
-            .iter()
-            .filter(|d| matches!(d, Diagnostic::QuiescenceCeilingForcedDespiteChange { .. }))
-            .count();
-        assert_eq!(
-            ceiling_count,
-            usize::from(by == Unsettled::Surprise),
-            "{by:?}: QuiescenceCeilingForcedDespiteChange emits iff a surprise held the window \
-             open; got diagnostics {:?}",
-            out.diagnostics,
         );
         assert!(
             !out.diagnostics

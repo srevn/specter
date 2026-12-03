@@ -460,16 +460,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967417  unread=/tmp/x/z",
         ),
         (
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile: key(123) },
-            json!({"diag": "quiescence_ceiling_forced_despite_change", "level": "warn", "profile": id(123)}),
-            "profile=4294967419",
-        ),
-        (
-            Diagnostic::ChangeOutsideEventMask { profile: key(125), retries: 4 },
-            json!({"diag": "change_outside_event_mask", "level": "warn", "profile": id(125), "retries": 4}),
-            "profile=4294967421  retries=4",
-        ),
-        (
             Diagnostic::SensorOverflow { scope: OverflowScope::Global },
             json!({"diag": "sensor_overflow", "level": "warn", "scope": {"scope": "global"}}),
             "scope=global",

@@ -283,11 +283,10 @@ impl Engine {
     /// `noted` was said, by `said`, while `profile_id`'s burst is in flight.
     ///
     /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
-    /// an event, at its entry, which breaks the surprise streak: the kernel spoke. A walk in flight
-    /// is kept, and its answer meets the window open. A burst resting for its close rests again where
-    /// a look now comes first, and one in `Draining` rests again ([`Self::transition_to_batching`]);
-    /// otherwise a resting burst keeps its timer, which re-arms at its pop where the window's close
-    /// moved.
+    /// an event, at its entry. A walk in flight is kept, and its answer meets the window open. A
+    /// burst resting for its close rests again where a look now comes first, and one in `Draining`
+    /// rests again ([`Self::transition_to_batching`]); otherwise a resting burst keeps its timer,
+    /// which re-arms at its pop where the window's close moved.
     ///
     /// Past its fire what the command may have written is the run's, which absorbs it
     /// ([`specter_core::PostFireBurst::absorb`]) for its rebase to read: an event while the command
@@ -335,7 +334,6 @@ impl Engine {
         pre.named.note(noted.clone());
         pre.opened =
             Some(Opened { at: now, by: Unsettled::Event, path: Some(Arc::clone(noted.path())) });
-        pre.surprised = 0;
         let rests_again = match pre.phase {
             PreFirePhase::Batching { reach: Reach::Close, .. } => pre.rest(settle).0 == Reach::Look,
             PreFirePhase::Draining => true,
@@ -385,9 +383,9 @@ impl Engine {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
     /// every later closing read, with what its commit showed that no event announced; the window
-    /// reopens at `now` where the commit asked, by `reopened` and at its entry — a surprise counts
-    /// toward the streak. A look holds the burst's next read [`LOOK_REST`] times what it cost, from
-    /// its answer; a closing read clears `unread`, so a directory that closes again is named again.
+    /// reopens at `now` where the commit asked, by `reopened` and at its entry. A look holds the
+    /// burst's next read [`LOOK_REST`] times what it cost, from its answer; a closing read clears
+    /// `unread`, so a directory that closes again is named again.
     pub(crate) fn walked(
         &mut self, profile_id: ProfileId, reopened: Option<Reopened>, now: Instant,
     ) {
@@ -412,9 +410,6 @@ impl Engine {
         if let Some(Reopened { by, owed, path }) = reopened {
             pre.owed.owe(owed);
             pre.opened = Some(Opened { at: now, by, path });
-            if matches!(by, Unsettled::Surprise) {
-                pre.surprised = pre.surprised.saturating_add(1);
-            }
         }
     }
 
@@ -479,8 +474,7 @@ impl Engine {
     /// walk in flight may have read before the loss, so its slot is disarmed and what it covered is
     /// told again; no wire `Cancel` goes, for the read sent here supersedes it at the prober, which
     /// holds one expectation per owner. What the burst was told, its window and its deadline stand:
-    /// a loss hides what changed, never when the burst was last asked for quiet. Its surprises count
-    /// from here, for what a loss hid is no motion outside the mask.
+    /// a loss hides what changed, never when the burst was last asked for quiet.
     pub(crate) fn reseed_burst(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
@@ -493,7 +487,6 @@ impl Engine {
                 pre.named.union(std::mem::take(covers));
             }
             pre.owed = Owed::Whole;
-            pre.surprised = 0;
         }
         self.transition_to_verifying(profile_id, Reach::Close, now, out);
     }

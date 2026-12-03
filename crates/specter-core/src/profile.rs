@@ -2745,7 +2745,7 @@ mod tests {
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
-        ActiveBurst, AwaitVerdict, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
+        ActiveBurst, AwaitVerdict, Deadline, Named, Noted, Opened, Owed, PathSet, PostFireBurst,
         PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, SubRun, TimerKind,
         Unsettled,
     };
@@ -3619,10 +3619,10 @@ mod tests {
 
         p.transition_state(active_prefire());
         let pre = p.pre_fire_burst_mut().expect("PreFire carries the payload");
-        pre.surprised = 1;
+        pre.deadline = Deadline::Reached;
         assert_eq!(
-            p.pre_fire_burst_mut().expect("still PreFire").surprised,
-            1,
+            p.pre_fire_burst_mut().expect("still PreFire").deadline,
+            Deadline::Reached,
             "mutation through the projection persists",
         );
     }

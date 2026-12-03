@@ -245,8 +245,6 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::EventAbsorbedByFireTail { .. }
         | D::QuiescenceCeilingUnreadable { .. }
         | D::QuiescenceUnreadable { .. }
-        | D::QuiescenceCeilingForcedDespiteChange { .. }
-        | D::ChangeOutsideEventMask { .. }
         | D::SensorOverflow { .. }
         | D::QuiescenceAbsorbed { .. }
         | D::AbsorbArmed { .. }

@@ -468,13 +468,6 @@ pub(crate) enum WireDiagnostic {
         profile: WireId,
         unread: WirePath,
     },
-    QuiescenceCeilingForcedDespiteChange {
-        profile: WireId,
-    },
-    ChangeOutsideEventMask {
-        profile: WireId,
-        retries: u32,
-    },
     SensorOverflow {
         scope: WireOverflowScope,
     },
@@ -730,12 +723,6 @@ impl From<&Diagnostic> for WireDiagnostic {
                 profile: WireId::from(*profile),
                 unread: WirePath::from(unread),
             },
-            Diagnostic::QuiescenceCeilingForcedDespiteChange { profile } => {
-                Self::QuiescenceCeilingForcedDespiteChange { profile: WireId::from(*profile) }
-            }
-            Diagnostic::ChangeOutsideEventMask { profile, retries } => {
-                Self::ChangeOutsideEventMask { profile: WireId::from(*profile), retries: *retries }
-            }
             Diagnostic::SensorOverflow { scope } => {
                 Self::SensorOverflow { scope: WireOverflowScope::from(*scope) }
             }
@@ -855,10 +842,6 @@ impl WireDiagnostic {
             Self::EventAbsorbedByFireTail { .. } => "event_absorbed_by_fire_tail",
             Self::QuiescenceCeilingUnreadable { .. } => "quiescence_ceiling_unreadable",
             Self::QuiescenceUnreadable { .. } => "quiescence_unreadable",
-            Self::QuiescenceCeilingForcedDespiteChange { .. } => {
-                "quiescence_ceiling_forced_despite_change"
-            }
-            Self::ChangeOutsideEventMask { .. } => "change_outside_event_mask",
             Self::SensorOverflow { .. } => "sensor_overflow",
             Self::SubAttached { .. } => "sub_attached",
             Self::SubFired { .. } => "sub_fired",
@@ -917,8 +900,6 @@ impl WireDiagnostic {
             | Self::SpliceCrossedUncovered { .. }
             | Self::QuiescenceCeilingUnreadable { .. }
             | Self::QuiescenceUnreadable { .. }
-            | Self::QuiescenceCeilingForcedDespiteChange { .. }
-            | Self::ChangeOutsideEventMask { .. }
             | Self::SensorOverflow { .. }
             | Self::RunFailed { .. }
             | Self::RebindUnknownSub { .. }
@@ -1011,8 +992,6 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "event_absorbed_by_fire_tail",
     "quiescence_ceiling_unreadable",
     "quiescence_unreadable",
-    "quiescence_ceiling_forced_despite_change",
-    "change_outside_event_mask",
     "sensor_overflow",
     "sub_attached",
     "sub_fired",

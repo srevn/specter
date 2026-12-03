@@ -17,25 +17,14 @@ use specter_core::{
     DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey, EffectOutcome,
     FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase, PreFirePhase,
     ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StableReason, StepOutput, SubId,
-    SubRef, SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf,
-    quiescence_verdict, reopens,
+    QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StepOutput, SubId, SubRef,
+    SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf, quiescence_verdict,
+    reopens,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Consecutive-surprise floor at which a forced conclusion upgrades from the generic despite-change
-/// diagnostic to [`Diagnostic::ChangeOutsideEventMask`], held against the commits that reopened the
-/// window by a surprise since the burst's last event, the forced one among them. Below the floor
-/// the change keeps its generic story — one or two near-deadline surprises are consistent with a
-/// slow writer the deadline happened to catch mid-flight. At the floor, repeated settle windows that
-/// were each event-silent (any in-mask event zeroes the count) yet each found the tree moved witness
-/// motion the `events` mask structurally cannot see. Three is the smallest count a single write
-/// straddling two adjacent samples cannot produce, and small enough to be reachable within a typical
-/// `settle : max_settle` ratio before the deadline.
-pub(crate) const CHANGE_OUTSIDE_MASK_RETRY_FLOOR: u32 = 3;
 
 impl Engine {
     /// Dispatch an [`FsEvent`] for `resource`.
@@ -1218,10 +1207,7 @@ impl Engine {
     /// read, `sent` then, met ([`quiescence_verdict`]), and act on the verdict:
     ///
     /// - [`QuiescenceVerdict::Stable`] — [`Engine::conclude`] runs or pins over the view the answer
-    ///   was committed to. A run the deadline forced rides `forced` on its Effect, so only a window
-    ///   a surprise held open is narrated: [`Diagnostic::QuiescenceCeilingForcedDespiteChange`], or
-    ///   [`Diagnostic::ChangeOutsideEventMask`] where at least [`CHANGE_OUTSIDE_MASK_RETRY_FLOOR`]
-    ///   commits since the last event reopened it by a surprise.
+    ///   was committed to.
     /// - [`QuiescenceVerdict::Retry`] — the burst rests for its next read, a look or its window's
     ///   close ([`Engine::transition_to_batching`]).
     /// - [`QuiescenceVerdict::Abandon`] — [`Diagnostic::QuiescenceCeilingUnreadable`] names the
@@ -1238,25 +1224,8 @@ impl Engine {
         ) else {
             return;
         };
-        let (verdict, surprised) =
-            (quiescence_verdict(authority, &pre.deadline, pre.window(sent, settle)), pre.surprised);
-        match verdict {
-            QuiescenceVerdict::Stable(reason) => {
-                // Windows the events stream swore were quiet, kept open by reads that each found
-                // the tree moved, are motion outside the `events` mask, not a slow writer the
-                // deadline caught.
-                if reason == StableReason::Forced(Unsettled::Surprise) {
-                    out.diagnostics.push(if surprised >= CHANGE_OUTSIDE_MASK_RETRY_FLOOR {
-                        Diagnostic::ChangeOutsideEventMask {
-                            profile: profile_id,
-                            retries: surprised,
-                        }
-                    } else {
-                        Diagnostic::QuiescenceCeilingForcedDespiteChange { profile: profile_id }
-                    });
-                }
-                self.conclude(profile_id, reason, now, out);
-            }
+        match quiescence_verdict(authority, &pre.deadline, pre.window(sent, settle)) {
+            QuiescenceVerdict::Stable(reason) => self.conclude(profile_id, reason, now, out),
             QuiescenceVerdict::Retry => self.transition_to_batching(profile_id, out),
             QuiescenceVerdict::Abandon { first_unread } => {
                 out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {

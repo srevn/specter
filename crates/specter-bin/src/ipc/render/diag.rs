@@ -227,13 +227,6 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "profile", profile.0)?;
             field(out, sty, "unread", unread)
         }
-        WireDiagnostic::QuiescenceCeilingForcedDespiteChange { profile } => {
-            field(out, sty, "profile", profile.0)
-        }
-        WireDiagnostic::ChangeOutsideEventMask { profile, retries } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "retries", retries)
-        }
         WireDiagnostic::SensorOverflow { scope } => field(out, sty, "scope", scope),
         WireDiagnostic::SubAttached { sub: WireSubRef { sub, name, minted_by }, profile } => {
             field(out, sty, "watch", name)?;

@@ -335,7 +335,6 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `attach_path_invalid` | error | A watch's path is not one the daemon can watch (`hint` says why); the watch is not attached. |
 | `attach_resource_stale` | warn | An attach named an entry the daemon no longer holds; dropped. |
 | `bound_not_as_read` | debug | A watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
-| `change_outside_event_mask` | warn | `max_settle` ended a wait in which `retries` reads in a row each found a change no event announced: the tree changes in a class `events` does not hear, or at a file that holds no watch. |
 | `config_diff_rebind_fallback_attach` | info | A reload changed a watch the daemon did not hold (its attach had failed); it is attached afresh. |
 | `config_diff_unknown_sub` | info | A reload removed a watch the daemon did not hold (its attach had failed); nothing to detach. |
 | `detach_unknown_sub` | warn | A detach named a watch the daemon does not hold; dropped. |
@@ -364,7 +363,6 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `profile_parked` | warn | A watch stopped: its path's read was denied, its path's watch refused, or its path is gone with no parent to wait on. It starts again at a change in `recovery`, at an overflow, or when attached again. |
 | `profile_reaped` | info | A watched tree was let go, its last watch gone (`via`: at once, or once its run ended). |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
-| `quiescence_ceiling_forced_despite_change` | warn | `max_settle` ended a wait in which the last read found a change no event announced; the watch settled on that read. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
 | `reap_pending_cancelled` | debug | A watch attached to a tree being let go; the tree stays. |

@@ -352,9 +352,6 @@ pub struct PreFireBurst {
     /// The earliest instant the burst's next read may start: its birth, a look's rest, counted from
     /// the look's answer, or a `settle` after a walk that could not read.
     pub next_read: Instant,
-    /// The commits that reopened the window by a surprise since the burst last noted an event, read
-    /// at a forced conclusion for its narration.
-    pub surprised: u32,
     /// Frozen "fold instead of fire" decision — see [`FoldLatch`] for the sealed monotone-latch
     /// contract. When set, a would-be-firing verdict is overridden to a silent baseline advance
     /// ([`crate::Diagnostic::QuiescenceAbsorbed`]).
@@ -1080,10 +1077,9 @@ impl PreFireBurst {
     /// ([`Self::rest`], under `settle`), on the timer `arm` schedules at the instant that read is
     /// due; a burst that reads at its birth sends that read over its first rest.
     ///
-    /// Born fresh, always: it may read from its birth (`next_read`), has read nothing unreadable,
-    /// and has been surprised by nothing. Those fields take no parameter precisely because *no*
-    /// construction path may seed them — the no-bypass discipline applied to construction, mirroring
-    /// [`PostFireBurst::new`].
+    /// Born fresh, always: it may read from its birth (`next_read`) and has read nothing unreadable.
+    /// Those fields take no parameter precisely because *no* construction path may seed them — the
+    /// no-bypass discipline applied to construction, mirroring [`PostFireBurst::new`].
     ///
     /// `fold_latched` *is* a parameter — the operator's birth consult
     /// ([`crate::Profile::absorb_window_live`] at the burst's birth instant), a computed construction
@@ -1102,7 +1098,6 @@ impl PreFireBurst {
             unread: PathSet::new(),
             opened,
             next_read: born,
-            surprised: 0,
             fold_latched: FoldLatch::born(fold_latched),
         }
     }
@@ -1190,7 +1185,7 @@ impl PreFireBurst {
     ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
     /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase.
-    /// - `unread`, `next_read` and `surprised` — the pre-fire reads' own record and pace.
+    /// - `unread` and `next_read` — the pre-fire reads' own record and pace.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
     ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
     ///   fail-stopping a routing bug. Post-fire has no latch.
