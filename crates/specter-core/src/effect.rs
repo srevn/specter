@@ -228,8 +228,8 @@ pub enum Termination {
     Exit(i32),
     /// Killed by this signal.
     Signal(i32),
-    /// Told to stop by the daemon, and exited 0: it may have trapped the signal with its work
-    /// unfinished.
+    /// Told to stop by the daemon, however its process then ended: a process that traps the signal
+    /// and exits 0 may have left its work unfinished.
     Stopped,
 }
 

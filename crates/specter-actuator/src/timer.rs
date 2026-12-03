@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(spawner.signals(), [SignalRecord::Term(pid), SignalRecord::Kill(pid)]);
     }
 
-    /// A stage that ends of its SIGTERM is not killed, however long its grace.
+    /// A stage that ends of its SIGTERM is not killed, however long its grace, and ends stopped.
     #[test]
     fn a_stage_that_ends_in_its_grace_is_not_killed() {
         let spawner = MockSpawner::new();
@@ -159,7 +159,7 @@ mod tests {
         let wait = thread::spawn(move || waited.stages[0].wait());
         let timed = Arc::clone(&step);
         in_time(move || run_timer(Duration::from_millis(1), Duration::MAX, &timed, 0));
-        assert_eq!(wait.join().unwrap(), EffectOutcome::Failed(Termination::Signal(15)));
+        assert_eq!(wait.join().unwrap(), EffectOutcome::Failed(Termination::Stopped));
         assert_eq!(spawner.signals(), [SignalRecord::Term(pid)]);
     }
 }

@@ -12,12 +12,12 @@ use std::time::Duration;
 /// One leaf-process specification: a frozen argv, and the deadline its process is stopped at.
 ///
 /// `timeout` counts from the process's start: SIGTERM then, SIGKILL after the actuator's stop grace.
-/// A process the SIGTERM kills ends `Failed(Signal(15))`, one only the SIGKILL kills
-/// `Failed(Signal(9))` ([`crate::Termination::Signal`]). It is never absent: an `exec` that sets
-/// none takes its watch's default where the config lowers it. No cross-field invariant — an empty
-/// argv or a zero timeout is rejected at config validation, not here — so [`Self::new`] is `pub`
-/// for `specter-config` lowering; fields are private only to force the constructor (no struct-literal
-/// or half-built bypass) and keep the representation free behind the accessors.
+/// A process it stops ends `Failed(Stopped)` ([`crate::Termination::Stopped`]), however it then
+/// ended. It is never absent: an `exec` that sets none takes its watch's default where the config
+/// lowers it. No cross-field invariant — an empty argv or a zero timeout is rejected at config
+/// validation, not here — so [`Self::new`] is `pub` for `specter-config` lowering; fields are private
+/// only to force the constructor (no struct-literal or half-built bypass) and keep the representation
+/// free behind the accessors.
 ///
 /// The struct literal is rejected — [`Self::new`] is the only path:
 ///

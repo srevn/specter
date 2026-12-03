@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn shutdown_sigkills_term_resistant_child() {
-    // Child traps SIGTERM (ignores it) and loops forever. Shutdown forces SIGKILL after the 5s grace.
+    // Child traps SIGTERM (ignores it) and loops forever. Shutdown forces SIGKILL after the 5s grace,
+    // and the child, told to stop, ends stopped.
     let mut h = Harness::new(nz(2));
     let dir = tempfile::tempdir().expect("tempdir");
     let cwd = dir.path().to_path_buf();
-    // Trap TERM (no-op) and loop. After SIGKILL it dies signal=9.
+    // Trap TERM (no-op) and loop until the SIGKILL.
     let script = "trap '' TERM; while :; do sleep 0.05; done".to_string();
     h.submit(perfile_effect(1, 1, 1, 1, vec!["/bin/sh".into(), "-c".into(), script], cwd));
     std::thread::sleep(Duration::from_millis(100));
@@ -27,12 +28,9 @@ fn shutdown_sigkills_term_resistant_child() {
     }
     assert_eq!(completions.len(), 1);
     match &completions[0] {
-        Input::EffectComplete(c) => match &c.outcome {
-            EffectOutcome::Failed(Termination::Signal(signal)) => {
-                assert_eq!(*signal, 9, "SIGKILL delivered");
-            }
-            other => panic!("expected Failed{{signal=9}}; got {other:?}"),
-        },
+        Input::EffectComplete(c) => {
+            assert_eq!(c.outcome, EffectOutcome::Failed(Termination::Stopped));
+        }
         other => panic!("expected EffectComplete; got {other:?}"),
     }
     // Within the 5s grace + a bit (CI slack).

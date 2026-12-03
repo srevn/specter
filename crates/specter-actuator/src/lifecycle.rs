@@ -82,9 +82,10 @@ impl Stage {
     }
 
     /// Waits for the stage's process and reaps it — the one reap a stage gets — then ends its life,
-    /// waking whoever waits for the end. A wait that fails or panics ends the stage `Internal`: its
-    /// process may be gone, so nothing is sent to its number after. A stage told to stop has failed
-    /// whatever its process exits with, and one that exits 0 ends `Stopped`.
+    /// waking whoever waits for the end. A stage told to stop ends `Stopped`, however its process
+    /// then ended: of the SIGTERM, trapping it, or killed after its grace. A wait that fails or
+    /// panics ends the stage `Internal`, told to stop or not: its process may be gone, so nothing
+    /// is sent to its number after.
     ///
     /// One caller a stage: its step's wait thread, or whoever could not start the thread that would
     /// have waited on it. A second call breaches that: it asserts in a debug build, and answers
@@ -95,22 +96,20 @@ impl Stage {
             debug_assert!(false, "stage {} was waited on after its end", self.pid);
             return EffectOutcome::Failed(Termination::Internal);
         }
-        let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| self.child.wait())) {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(e)) => {
+        let reaped = std::panic::catch_unwind(AssertUnwindSafe(|| self.child.wait()));
+        let life = std::mem::replace(&mut *self.life(), Life::Ended);
+        self.ended.notify_all();
+        match (reaped, life) {
+            (Ok(Ok(_)), Life::Stopping) => EffectOutcome::Failed(Termination::Stopped),
+            (Ok(Ok(outcome)), _) => outcome,
+            (Ok(Err(e)), _) => {
                 tracing::warn!(pid = self.pid, ?e, "a stage's wait failed; it ends Internal");
                 EffectOutcome::Failed(Termination::Internal)
             }
-            Err(_) => {
+            (Err(_), _) => {
                 tracing::error!(pid = self.pid, "a stage's wait panicked; it ends Internal");
                 EffectOutcome::Failed(Termination::Internal)
             }
-        };
-        let life = std::mem::replace(&mut *self.life(), Life::Ended);
-        self.ended.notify_all();
-        match (life, outcome) {
-            (Life::Stopping, EffectOutcome::Ok) => EffectOutcome::Failed(Termination::Stopped),
-            (_, outcome) => outcome,
         }
     }
 
@@ -144,10 +143,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// A child whose every wait answers at once with what `answer` makes, counting the waits, and
-    /// that nothing may signal.
+    /// A child whose every wait answers at once with what `answer` makes, counting its waits and
+    /// the signals it is sent.
     struct Stub {
         waits: Arc<AtomicU32>,
+        signals: Arc<AtomicU32>,
         answer: fn() -> io::Result<EffectOutcome>,
     }
 
@@ -160,17 +160,20 @@ mod tests {
             (self.answer)()
         }
         fn signal_term(&self) -> io::Result<()> {
-            unreachable!("a stage that ended is sent nothing")
+            self.signals.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }
         fn signal_kill(&self) -> io::Result<()> {
-            unreachable!("a stage that ended is sent nothing")
+            self.signals.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }
     }
 
-    /// A stage over a stub whose waits answer `answer`, and the count of its waits.
-    fn stub(answer: fn() -> io::Result<EffectOutcome>) -> (Stage, Arc<AtomicU32>) {
-        let waits = Arc::new(AtomicU32::new(0));
-        (Stage::new(Box::new(Stub { waits: Arc::clone(&waits), answer })), waits)
+    /// A stage over a stub whose waits answer `answer`, and the counts of its waits and its signals.
+    fn stub(answer: fn() -> io::Result<EffectOutcome>) -> (Stage, Arc<AtomicU32>, Arc<AtomicU32>) {
+        let (waits, signals) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let child = Stub { waits: Arc::clone(&waits), signals: Arc::clone(&signals), answer };
+        (Stage::new(Box::new(child)), waits, signals)
     }
 
     /// Two asks to stop send one SIGTERM, a kill is sent while the stage lives, and nothing is sent
@@ -193,25 +196,34 @@ mod tests {
         assert_eq!(spawner.signals(), sent, "nothing is sent once it has ended");
     }
 
-    /// A stage told to stop that exits 0 has failed, as one that traps the signal and finishes does;
-    /// one never told to stop that exits 0 has not.
+    /// A stage told to stop ends `Stopped`, however its process then ended: trapping the signal and
+    /// exiting 0 or 3, dying of it, or killed after its grace. One never told to stop ends as its
+    /// process did, an outside SIGTERM's death among them.
     #[test]
-    fn a_stage_told_to_stop_that_exits_0_has_failed() {
+    fn a_stage_told_to_stop_ends_stopped_however_its_process_ended() {
+        let endings = [
+            EffectOutcome::Ok,
+            EffectOutcome::Failed(Termination::Exit(3)),
+            EffectOutcome::Failed(Termination::Signal(15)),
+            EffectOutcome::Failed(Termination::Signal(9)),
+        ];
         let spawner = MockSpawner::new();
-        let stages = spawner.stages(2);
-        let (stopped, untold) = (&stages[0], &stages[1]);
-        stopped.stop().unwrap();
-        for stage in [stopped, untold] {
-            spawner.complete(stage.pid(), EffectOutcome::Ok).unwrap();
+        let stages = spawner.stages(endings.len() + 1);
+        let (untold, told) = stages.split_last().expect("stages");
+        for (stage, ending) in told.iter().zip(endings) {
+            stage.stop().unwrap();
+            spawner.complete(stage.pid(), ending).unwrap();
+            assert_eq!(stage.wait(), EffectOutcome::Failed(Termination::Stopped), "{ending:?}");
         }
-        assert_eq!(stopped.wait(), EffectOutcome::Failed(Termination::Stopped));
-        assert_eq!(untold.wait(), EffectOutcome::Ok);
+        let outside = EffectOutcome::Failed(Termination::Signal(15));
+        spawner.complete(untold.pid(), outside).unwrap();
+        assert_eq!(untold.wait(), outside);
     }
 
     /// A stage waited on twice waits on its number once.
     #[test]
     fn a_second_wait_waits_on_nothing() {
-        let (stage, waits) = stub(|| Ok(EffectOutcome::Ok));
+        let (stage, waits, _) = stub(|| Ok(EffectOutcome::Ok));
         assert_eq!(stage.wait(), EffectOutcome::Ok);
         let second = std::panic::catch_unwind(AssertUnwindSafe(|| stage.wait()));
         assert_eq!(waits.load(Ordering::SeqCst), 1, "the second wait waits on nothing");
@@ -222,16 +234,25 @@ mod tests {
         );
     }
 
-    /// A stage whose wait fails, as an `ECHILD` would, or panics ends `Internal` all the same, and
-    /// its life with it: nothing is sent to its number after.
+    /// A stage whose wait fails, as an `ECHILD` would, or panics ends `Internal` all the same, told
+    /// to stop or not, and its life with it: nothing is sent to its number after.
     #[test]
     fn a_stage_whose_wait_fails_or_panics_ends_internal() {
-        let (failing, _) = stub(|| Err(io::Error::from(io::ErrorKind::Other)));
-        let (panicking, _) = stub(|| panic!("a child whose wait panics"));
-        for stage in [failing, panicking] {
-            assert_eq!(stage.wait(), EffectOutcome::Failed(Termination::Internal));
+        let failing: fn() -> io::Result<EffectOutcome> =
+            || Err(io::Error::from(io::ErrorKind::Other));
+        let panicking: fn() -> io::Result<EffectOutcome> = || panic!("a child whose wait panics");
+        for (answer, told) in
+            [(failing, false), (panicking, false), (failing, true), (panicking, true)]
+        {
+            let (stage, _, signals) = stub(answer);
+            if told {
+                stage.stop().unwrap();
+            }
+            assert_eq!(stage.wait(), EffectOutcome::Failed(Termination::Internal), "told: {told}");
+            let sent = signals.load(Ordering::SeqCst);
             stage.stop().unwrap();
             stage.kill().unwrap();
+            assert_eq!(signals.load(Ordering::SeqCst), sent, "nothing is sent once it has ended");
         }
     }
 }
