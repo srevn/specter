@@ -1,7 +1,8 @@
-//! A spawned stage as the pool holds it: its process's life, kept once for all that stop, kill or
-//! wait on it.
+//! A spawned step as the pool holds it: what its lines name it by, and its stages, each process's
+//! life kept once for all that stop, kill or wait on it.
 
 use crate::spawner::Child;
+use compact_str::CompactString;
 use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -11,6 +12,16 @@ use std::time::Duration;
 /// How long a stage told to stop is given to end before it is killed, by its timer and by shutdown
 /// alike.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// A spawned step, shared by the pool, its wait and its timers: its stages, in the pipe's order,
+/// and what each line about it names — its watch, a per-file Effect's file, and its op's place in
+/// the program.
+pub(crate) struct Step {
+    pub(crate) watch: CompactString,
+    pub(crate) file: Option<CompactString>,
+    pub(crate) index: u32,
+    pub(crate) stages: Box<[Stage]>,
+}
 
 /// One process of a step, shared by all that stop, kill or wait on it.
 ///

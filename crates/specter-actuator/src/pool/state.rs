@@ -29,24 +29,23 @@
 
 use super::SubprocessActuator;
 use crate::EffectCompleteSender;
-use crate::lifecycle::Stage;
+use crate::lifecycle::{Stage, Step};
 use crate::permits::{Permit, Permits};
 use crate::pipe;
 use crate::resolve;
 use crate::spawner::Spawner;
-use crate::timer::{self, TimerContext};
+use crate::timer;
 use crate::tmp::DiffTmpFile;
 use crossbeam::channel::Sender;
 use specter_core::program::{BranchTarget, ProgramOp};
-use specter_core::{
-    CorrelationId, Effect, EffectCompletion, EffectKey, EffectOutcome, SubId, Termination,
-};
+use specter_core::{CorrelationId, Effect, EffectCompletion, EffectOutcome, SubId, Termination};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::thread;
 use std::time::SystemTime;
+use tracing::field::display;
 
 /// Why a step could not start. The warn line that synthesises its `Failed` carries it, so an operator
 /// triaging "this predicate took the else-branch unexpectedly" can match it against the cause's own
@@ -87,10 +86,6 @@ struct Plan {
 }
 
 impl Plan {
-    const fn key(&self) -> EffectKey {
-        self.effect.key()
-    }
-
     fn op(&self) -> &ProgramOp {
         &self.effect.program.ops()[self.cursor as usize]
     }
@@ -127,9 +122,9 @@ impl Drop for Unanswered {
     }
 }
 
-/// A plan whose step is running, and the step's stages.
+/// A plan whose step is running, and the step.
 struct Running {
-    stages: Arc<[Stage]>,
+    step: Arc<Step>,
     plan: Plan,
 }
 
@@ -175,7 +170,7 @@ impl<'a> ActuatorState<'a> {
         self.slots
             .values()
             .filter_map(|slot| slot.running.as_ref())
-            .flat_map(|running| &running.stages[..])
+            .flat_map(|running| &running.step.stages[..])
     }
 
     pub(super) fn has_running(&self) -> bool {
@@ -185,7 +180,7 @@ impl<'a> ActuatorState<'a> {
     /// Submit handler: `effect` joins its Sub's slot behind what waits there, then the pump runs. A
     /// Sub with nothing in the pool is given a slot, and its turn in the queue.
     pub(super) fn handle_submit(&mut self, effect: Effect) {
-        tracing::trace!(key = ?effect.key(), "submit");
+        tracing::trace!(watch = %effect.sub_name, file = effect.file().map(display), "submit");
         match self.slots.entry(effect.sub) {
             Entry::Vacant(vacant) => {
                 self.ready_queue.push_back(effect.sub);
@@ -239,17 +234,18 @@ impl<'a> ActuatorState<'a> {
     fn spawn(&mut self, mut plan: Plan) {
         loop {
             match self.spawn_step(&plan) {
-                Ok(stages) => {
+                Ok(step) => {
                     let slot = self
                         .slots
                         .get_mut(&plan.effect.sub)
                         .expect("a plan's slot outlives the plan");
-                    slot.running = Some(Running { stages, plan });
+                    slot.running = Some(Running { step, plan });
                     return;
                 }
                 Err(cause) => tracing::warn!(
-                    key = ?plan.key(),
-                    cursor = plan.cursor,
+                    watch = %plan.effect.sub_name,
+                    file = plan.effect.file().map(display),
+                    step = plan.cursor,
                     ?cause,
                     "synthesised EffectOutcome::Failed (the step could not start); dispatching on its on_failed edge",
                 ),
@@ -334,6 +330,8 @@ impl<'a> ActuatorState<'a> {
             )
             .inspect_err(|e| {
                 tracing::warn!(
+                    watch = %effect.sub_name,
+                    file = effect.file().map(display),
                     correlation = %effect.correlation,
                     ?e,
                     "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
@@ -360,9 +358,9 @@ impl<'a> ActuatorState<'a> {
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
     /// spawns no stage of its step.
-    fn spawn_step(&self, plan: &Plan) -> Result<Arc<[Stage]>, SpawnFailureCause> {
-        let key = plan.key();
-        let cursor = plan.cursor;
+    fn spawn_step(&self, plan: &Plan) -> Result<Arc<Step>, SpawnFailureCause> {
+        let (watch, file, index) =
+            (&plan.effect.sub_name, plan.effect.file().map(display), plan.cursor);
         let now = SystemTime::now();
         let cwd = resolve::compute_cwd(&plan.effect);
         let diff_path = plan.diff.as_ref().map(DiffTmpFile::path);
@@ -381,37 +379,51 @@ impl<'a> ActuatorState<'a> {
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| {
-                tracing::error!(?key, cursor, %e, "resolver error; aborting step");
+                tracing::error!(
+                    %watch,
+                    file,
+                    step = index,
+                    %e,
+                    "resolver error; aborting step"
+                );
                 SpawnFailureCause::Resolver
             })?;
-        let stages: Arc<[Stage]> = self
-            .spawner
-            .spawn(&specs, cwd)
-            .map_err(|e| {
-                tracing::error!(?key, cursor, ?cwd, ?e, "spawn failed");
-                SpawnFailureCause::OsSpawn
-            })?
-            .into_iter()
-            .map(Stage::new)
-            .collect();
+        let children = self.spawner.spawn(&specs, cwd).map_err(|e| {
+            tracing::error!(%watch, file, step = index, ?cwd, ?e, "spawn failed");
+            SpawnFailureCause::OsSpawn
+        })?;
+        let step = Arc::new(Step {
+            watch: watch.clone(),
+            file: plan.effect.file().cloned(),
+            index,
+            stages: children.into_iter().map(Stage::new).collect(),
+        });
 
         // A pipe goes by its last stage's pid, the one a shell's `$!` names.
-        let pid = stages.last().expect("a spawn hands back a process a stage").pid();
+        let pid = step.stages.last().expect("a spawn hands back a process a stage").pid();
         let wait_thread = thread::Builder::new()
             // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid whole.
             .name(format!("act-job-{pid}"))
             .spawn({
-                let (stages, reap_tx) = (Arc::clone(&stages), self.reap_tx.clone());
-                move || wait_step(&stages, key, &reap_tx)
+                let (step, sub, reap_tx) =
+                    (Arc::clone(&step), plan.effect.sub, self.reap_tx.clone());
+                move || wait_step(&step, sub, &reap_tx)
             });
         if let Err(e) = wait_thread {
-            tracing::error!(?key, cursor, pid, ?e, "wait thread spawn failed; killing the step");
-            for stage in stages.iter() {
+            tracing::error!(
+                %watch,
+                file,
+                step = index,
+                pid,
+                ?e,
+                "wait thread spawn failed; killing the step"
+            );
+            for stage in &step.stages {
                 if let Err(e) = stage.kill() {
                     tracing::warn!(pid = stage.pid(), ?e, "SIGKILL of an unwaited step failed");
                 }
             }
-            for stage in stages.iter() {
+            for stage in &step.stages {
                 stage.wait();
             }
             return Err(SpawnFailureCause::WaitThread);
@@ -419,20 +431,33 @@ impl<'a> ActuatorState<'a> {
         // Each timer is armed once the wait thread stands, so a step whose timer cannot be armed is
         // left to that thread: it is killed, and its reap fails it. A deadline is the one bound on
         // a command, and it does not fail open for want of a thread.
-        let armed = execs.iter().enumerate().try_for_each(|(index, exec)| {
-            let ctx = TimerContext { key, cursor, stage: index };
-            timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&stages), ctx)
+        let armed = execs.iter().enumerate().try_for_each(|(stage, exec)| {
+            timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&step), stage)
         });
         if let Err(e) = armed {
-            tracing::error!(?key, cursor, pid, ?e, "timer thread spawn failed; killing the step");
-            for stage in stages.iter() {
+            tracing::error!(
+                %watch,
+                file,
+                step = index,
+                pid,
+                ?e,
+                "timer thread spawn failed; killing the step"
+            );
+            for stage in &step.stages {
                 if let Err(e) = stage.kill() {
                     tracing::warn!(pid = stage.pid(), ?e, "SIGKILL of an untimed step failed");
                 }
             }
         }
-        tracing::debug!(?key, cursor, pid, stages = stages.len(), "spawned step");
-        Ok(stages)
+        tracing::debug!(
+            %watch,
+            file,
+            step = index,
+            pid,
+            stages = step.stages.len(),
+            "spawned step"
+        );
+        Ok(step)
     }
 }
 
@@ -444,10 +469,10 @@ impl Drop for ActuatorState<'_> {
     /// abandoned: its engine sink ends with the state.
     fn drop(&mut self) {
         for slot in self.slots.values_mut() {
-            let Some(Running { stages, plan }) = slot.running.take() else {
+            let Some(Running { step, plan }) = slot.running.take() else {
                 continue;
             };
-            for stage in stages.iter() {
+            for stage in &step.stages {
                 if let Err(e) = stage.stop() {
                     tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGTERM failed");
                 }
@@ -466,18 +491,25 @@ impl Drop for ActuatorState<'_> {
 /// panics, and the catch here holds what is left outside those, a pipe's fold, whose stops call into
 /// the child. The thread holds nothing of the plan: the plan, its diff file with it, stays on the
 /// controller, which ends it, so a panic caught here cannot unlink the file early.
-fn wait_step(stages: &[Stage], key: EffectKey, reap_tx: &Sender<Reaped>) {
-    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(key, stages)))
-        .unwrap_or_else(|_| {
-            tracing::error!(?key, "wait panicked");
+fn wait_step(step: &Step, sub: SubId, reap_tx: &Sender<Reaped>) {
+    let file = step.file.as_ref().map(display);
+    let outcome =
+        std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(step))).unwrap_or_else(|_| {
+            tracing::error!(watch = %step.watch, file, step = step.index, "wait panicked");
             EffectOutcome::Failed(Termination::Internal)
         });
-    if let Err(e) = reap_tx.send(Reaped { sub: key.sub(), outcome }) {
+    if let Err(e) = reap_tx.send(Reaped { sub, outcome }) {
         // The controller has shut down ahead of us (post-shutdown orphan: the run's reap receiver
         // dropped with it; the wait thread is the only `Reaped` writer). The reap is no longer
         // interesting — emit at `debug!` so a future refactor that splits the controller /
         // reap-channel lifetime is observable in operator logs instead of silently swallowed.
-        tracing::debug!(?key, ?e, "reap_tx send after controller exit");
+        tracing::debug!(
+            watch = %step.watch,
+            file,
+            step = step.index,
+            ?e,
+            "reap_tx send after controller exit"
+        );
     }
 }
 

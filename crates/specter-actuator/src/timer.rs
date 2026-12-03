@@ -1,9 +1,11 @@
 //! A stage's deadline, its exec's `timeout`: a thread of its own waits for the stage's end, and where
 //! the deadline comes first sends its process SIGTERM, then SIGKILL a grace later, and logs each.
 //!
-//! The thread shares its step's stages and nothing else — no join handle, no cancellation channel —
-//! and ends with its stage: it waits on the stage's end ([`Stage::ends_within`]), and a stage that
-//! has ended is sent nothing ([`Stage::stop`], [`Stage::kill`]).
+//! The thread shares its step and nothing else — no join handle, no cancellation channel — and ends
+//! with its stage: it waits on the stage's end
+//! ([`Stage::ends_within`](crate::lifecycle::Stage::ends_within)), and a stage that has ended is
+//! sent nothing ([`Stage::stop`](crate::lifecycle::Stage::stop),
+//! [`Stage::kill`](crate::lifecycle::Stage::kill)).
 //!
 //! # Why one thread per stage
 //!
@@ -19,39 +21,31 @@
 //! # Thread name
 //!
 //! `act-tmr-{pid}`, named for the stage it times: Linux keeps 15 bytes of a thread's name, and the
-//! 8-byte prefix leaves a 7-digit pid whole. The key, cursor and stage are in its lines.
+//! 8-byte prefix leaves a 7-digit pid whole. Its lines name the step and the stage.
 
-use crate::lifecycle::Stage;
-use specter_core::EffectKey;
+use crate::lifecycle::Step;
 use std::io;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use tracing::field::display;
 
-/// The stage a timer times — stage `stage` of its step — as its lines say it.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct TimerContext {
-    pub key: EffectKey,
-    pub cursor: u32,
-    pub stage: usize,
-}
-
-/// Arms the timer of stage `ctx.stage` of `stages`: SIGTERM at `deadline`, SIGKILL `grace` later,
-/// unless the stage ends first. An error is the timer thread's, which could not start.
+/// Arms the timer of stage `index` of `step`: SIGTERM at `deadline`, SIGKILL `grace` later, unless
+/// the stage ends first. An error is the timer thread's, which could not start.
 ///
 /// `deadline > Duration::ZERO` is config validation's to uphold (`IssueKind::TimeoutZero`); the
 /// `debug_assert!` catches a regression there.
 pub(crate) fn arm_timer(
-    deadline: Duration, grace: Duration, stages: Arc<[Stage]>, ctx: TimerContext,
+    deadline: Duration, grace: Duration, step: Arc<Step>, index: usize,
 ) -> io::Result<()> {
     debug_assert!(
         deadline > Duration::ZERO,
         "arm_timer requires deadline > 0; config validation must reject zero",
     );
-    let pid = stages[ctx.stage].pid();
+    let pid = step.stages[index].pid();
     thread::Builder::new()
         .name(format!("act-tmr-{pid}"))
-        .spawn(move || run_timer(deadline, grace, &stages[ctx.stage], ctx))
+        .spawn(move || run_timer(deadline, grace, &step, index))
         .map(drop)
 }
 
@@ -61,22 +55,54 @@ pub(crate) fn arm_timer(
 /// fails is a kernel error past the child's own collapse of a group already gone (an `EPERM` from a
 /// group the daemon may not signal), which an operator triaging a stage that outlived its SIGKILL
 /// needs.
-fn run_timer(deadline: Duration, grace: Duration, stage: &Stage, ctx: TimerContext) {
-    let TimerContext { key, cursor, stage: index } = ctx;
-    let pid = stage.pid();
+fn run_timer(deadline: Duration, grace: Duration, step: &Step, index: usize) {
+    let stage = &step.stages[index];
+    let (watch, file, pid) = (&step.watch, step.file.as_ref().map(display), stage.pid());
     if stage.ends_within(deadline) {
         return;
     }
-    tracing::warn!(?key, cursor, stage = index, pid, ?deadline, "timeout elapsed; SIGTERM");
+    tracing::warn!(
+        %watch,
+        file,
+        step = step.index,
+        stage = index,
+        pid,
+        ?deadline,
+        "timeout elapsed; SIGTERM"
+    );
     if let Err(e) = stage.stop() {
-        tracing::warn!(?key, cursor, stage = index, pid, ?e, "timeout's SIGTERM failed");
+        tracing::warn!(
+            %watch,
+            file,
+            step = step.index,
+            stage = index,
+            pid,
+            ?e,
+            "timeout's SIGTERM failed"
+        );
     }
     if stage.ends_within(grace) {
         return;
     }
-    tracing::warn!(?key, cursor, stage = index, pid, ?grace, "grace elapsed; SIGKILL");
+    tracing::warn!(
+        %watch,
+        file,
+        step = step.index,
+        stage = index,
+        pid,
+        ?grace,
+        "grace elapsed; SIGKILL"
+    );
     if let Err(e) = stage.kill() {
-        tracing::warn!(?key, cursor, stage = index, pid, ?e, "timeout's SIGKILL failed");
+        tracing::warn!(
+            %watch,
+            file,
+            step = step.index,
+            stage = index,
+            pid,
+            ?e,
+            "timeout's SIGKILL failed"
+        );
     }
 }
 
@@ -85,35 +111,27 @@ mod tests {
     //! The timer over a stage of the testkit's mock, which records every signal a process is sent.
     //! Each timer runs on a thread of its own and fails its test where it does not return in time.
 
-    use super::{TimerContext, run_timer};
+    use super::run_timer;
     use crate::testkit::{MockSpawner, SignalRecord, in_time};
-    use specter_core::{EffectKey, EffectOutcome, ProfileId, SubId, Termination};
+    use specter_core::{EffectOutcome, Termination};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
-
-    fn ctx() -> TimerContext {
-        TimerContext {
-            key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
-            cursor: 0,
-            stage: 0,
-        }
-    }
 
     /// A timer returns as its stage ends, its deadline and its grace as far as a `Duration` reaches:
     /// no thread outlives its stage asleep, and no deadline is added to an instant.
     #[test]
     fn a_timer_returns_as_its_stage_ends_however_far_its_deadline() {
         let spawner = MockSpawner::new();
-        let stages: Arc<[_]> = spawner.stages(1).into();
-        let timed = Arc::clone(&stages);
+        let step = Arc::new(spawner.step(1));
+        let timed = Arc::clone(&step);
         let returned = thread::spawn(move || {
-            in_time(move || run_timer(Duration::MAX, Duration::MAX, &timed[0], ctx()));
+            in_time(move || run_timer(Duration::MAX, Duration::MAX, &timed, 0));
         });
         // The stage ends once its timer waits on it, as one that ends long before its deadline does.
         thread::sleep(Duration::from_millis(20));
-        spawner.complete(stages[0].pid(), EffectOutcome::Ok).unwrap();
-        stages[0].wait();
+        spawner.complete(step.stages[0].pid(), EffectOutcome::Ok).unwrap();
+        step.stages[0].wait();
         returned.join().expect("the timer returns as its stage ends");
         assert!(spawner.signals().is_empty(), "a stage that ended in time is sent nothing");
     }
@@ -122,11 +140,10 @@ mod tests {
     #[test]
     fn a_stage_past_its_deadline_is_sent_sigterm_then_sigkill_a_grace_later() {
         let spawner = MockSpawner::new();
-        let stages: Arc<[_]> = spawner.stages(1).into();
-        let pid = stages[0].pid();
-        let timed = Arc::clone(&stages);
+        let step = spawner.step(1);
+        let pid = step.stages[0].pid();
         in_time(move || {
-            run_timer(Duration::from_millis(1), Duration::from_millis(1), &timed[0], ctx());
+            run_timer(Duration::from_millis(1), Duration::from_millis(1), &step, 0);
         });
         assert_eq!(spawner.signals(), [SignalRecord::Term(pid), SignalRecord::Kill(pid)]);
     }
@@ -135,13 +152,13 @@ mod tests {
     #[test]
     fn a_stage_that_ends_in_its_grace_is_not_killed() {
         let spawner = MockSpawner::new();
-        let stages: Arc<[_]> = spawner.stages(1).into();
-        let pid = stages[0].pid();
+        let step = Arc::new(spawner.step(1));
+        let pid = step.stages[0].pid();
         spawner.complete_on_signal(pid, EffectOutcome::Failed(Termination::Signal(15)));
-        let waited = Arc::clone(&stages);
-        let wait = thread::spawn(move || waited[0].wait());
-        let timed = Arc::clone(&stages);
-        in_time(move || run_timer(Duration::from_millis(1), Duration::MAX, &timed[0], ctx()));
+        let waited = Arc::clone(&step);
+        let wait = thread::spawn(move || waited.stages[0].wait());
+        let timed = Arc::clone(&step);
+        in_time(move || run_timer(Duration::from_millis(1), Duration::MAX, &timed, 0));
         assert_eq!(wait.join().unwrap(), EffectOutcome::Failed(Termination::Signal(15)));
         assert_eq!(spawner.signals(), [SignalRecord::Term(pid)]);
     }

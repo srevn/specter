@@ -195,6 +195,17 @@ impl MockSpawner {
         let children = self.spawn(&specs, Path::new("/")).expect("the mock spawns");
         children.into_iter().map(crate::lifecycle::Stage::new).collect()
     }
+
+    /// A step of `n` stages, as [`Self::stages`] makes them: the first op of a subtree Effect's
+    /// program.
+    pub(crate) fn step(&self, n: usize) -> crate::lifecycle::Step {
+        crate::lifecycle::Step {
+            watch: "build".into(),
+            file: None,
+            index: 0,
+            stages: self.stages(n).into(),
+        }
+    }
 }
 
 /// An actuator over `concurrency` permits, as [`crate::SubprocessActuator::new`] makes one but for

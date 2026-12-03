@@ -1,28 +1,30 @@
 //! A step's stages, waited on as one job: a lone stage as it ends; a pipe's at once, a thread each,
 //! folded as `set -o pipefail` folds them, each failure stopping the stages upstream of it.
 
-use crate::lifecycle::Stage;
+use crate::lifecycle::Step;
 use crossbeam::channel::unbounded;
-use specter_core::{EffectKey, EffectOutcome, Termination};
+use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::ops::Range;
 use std::thread;
+use tracing::field::display;
 
-/// Waits on a step's stages and answers how the step ended: a lone stage as it ended, a pipe as
-/// [`Pipefail`] folds its stages' reports. Its lines name the step by its `key`.
+/// Waits on `step`'s stages and answers how the step ended: a lone stage as it ended, a pipe as
+/// [`Pipefail`] folds its stages' reports.
 ///
 /// A pipe's stages are waited on at once, a thread each, so a failure is seen when it happens: a
 /// stage upstream of it that blocks without writing (`sleep 60`) would otherwise hold the wait before
 /// the failure was ever read. The stage threads are scoped to the wait, so one that died before it
 /// reported would make the wait itself panic: a stage whose ending is unknown never folds as one
 /// that succeeded.
-pub(crate) fn wait(key: EffectKey, stages: &[Stage]) -> EffectOutcome {
-    if let [lone] = stages {
+pub(crate) fn wait(step: &Step) -> EffectOutcome {
+    if let [lone] = &*step.stages {
         return lone.wait();
     }
+    let file = step.file.as_ref().map(display);
     let (reports, reported) = unbounded();
     thread::scope(|scope| {
-        for (index, stage) in stages.iter().enumerate() {
+        for (index, stage) in step.stages.iter().enumerate() {
             let report = reports.clone();
             let started = thread::Builder::new().name(format!("act-pipe-{index}")).spawn_scoped(
                 scope,
@@ -32,7 +34,7 @@ pub(crate) fn wait(key: EffectKey, stages: &[Stage]) -> EffectOutcome {
                 },
             );
             if let Err(e) = started {
-                return fail_unstarted(key, index, &e, stages);
+                return fail_unstarted(step, index, &e);
             }
         }
         // The stage threads hold the only senders left, so the loop ends with the last report.
@@ -40,8 +42,15 @@ pub(crate) fn wait(key: EffectKey, stages: &[Stage]) -> EffectOutcome {
         let mut pipefail = Pipefail::default();
         for (index, outcome) in &reported {
             for upstream in pipefail.record(index, outcome) {
-                if let Err(e) = stages[upstream].stop() {
-                    tracing::debug!(?key, stage = upstream, ?e, "upstream SIGTERM failed");
+                if let Err(e) = step.stages[upstream].stop() {
+                    tracing::debug!(
+                        watch = %step.watch,
+                        file,
+                        step = step.index,
+                        stage = upstream,
+                        ?e,
+                        "upstream SIGTERM failed"
+                    );
                 }
             }
         }
@@ -88,21 +97,29 @@ impl Pipefail {
 /// Every stage is killed, so each stage thread already started returns, and the stages no thread
 /// waits on are waited on here. The pipe ends `Internal`, as a step does whose own wait thread failed
 /// to start.
-fn fail_unstarted(
-    key: EffectKey, unstarted: usize, err: &io::Error, stages: &[Stage],
-) -> EffectOutcome {
+fn fail_unstarted(step: &Step, unstarted: usize, err: &io::Error) -> EffectOutcome {
+    let file = step.file.as_ref().map(display);
     tracing::error!(
-        ?key,
+        watch = %step.watch,
+        file,
+        step = step.index,
         stage = unstarted,
         ?err,
         "pipe stage thread spawn failed; killing the pipe"
     );
-    for (index, stage) in stages.iter().enumerate() {
+    for (index, stage) in step.stages.iter().enumerate() {
         if let Err(e) = stage.kill() {
-            tracing::debug!(?key, stage = index, ?e, "SIGKILL of an unwaited pipe failed");
+            tracing::debug!(
+                watch = %step.watch,
+                file,
+                step = step.index,
+                stage = index,
+                ?e,
+                "SIGKILL of an unwaited pipe failed"
+            );
         }
     }
-    for stage in &stages[unstarted..] {
+    for stage in &step.stages[unstarted..] {
         stage.wait();
     }
     EffectOutcome::Failed(Termination::Internal)
@@ -115,8 +132,7 @@ mod tests {
 
     use super::Pipefail;
     use crate::testkit::{MockSpawner, SignalRecord, in_time};
-    use specter_core::{EffectKey, EffectOutcome, ProfileId, SubId, Termination};
-    use std::sync::Arc;
+    use specter_core::{EffectOutcome, Termination};
 
     fn failed(ended: Termination) -> EffectOutcome {
         EffectOutcome::Failed(ended)
@@ -168,12 +184,11 @@ mod tests {
     #[test]
     fn all_ok_outcome_is_ok_and_stops_nothing() {
         let spawner = MockSpawner::new();
-        let stages: Arc<[_]> = spawner.stages(3).into();
-        for stage in &*stages {
+        let step = spawner.step(3);
+        for stage in &step.stages {
             spawner.complete(stage.pid(), EffectOutcome::Ok).unwrap();
         }
-        let key = EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() };
-        let outcome = in_time(move || super::wait(key, &stages));
+        let outcome = in_time(move || super::wait(&step));
         assert_eq!(outcome, EffectOutcome::Ok);
         assert!(spawner.signals().is_empty(), "nothing is stopped");
     }
@@ -184,13 +199,12 @@ mod tests {
     #[test]
     fn a_failure_stops_the_live_stages_upstream_of_it() {
         let spawner = MockSpawner::new();
-        let stages: Arc<[_]> = spawner.stages(3).into();
-        let [p0, p1, p2] = [0, 1, 2].map(|index| stages[index].pid());
+        let step = spawner.step(3);
+        let [p0, p1, p2] = [0, 1, 2].map(|index| step.stages[index].pid());
         spawner.complete_on_signal(p0, failed(Termination::Signal(15)));
         spawner.complete_on_signal(p1, failed(Termination::Signal(15)));
         spawner.complete(p2, failed(Termination::Exit(9))).unwrap();
-        let key = EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() };
-        let outcome = in_time(move || super::wait(key, &stages));
+        let outcome = in_time(move || super::wait(&step));
         assert_eq!(outcome, failed(Termination::Exit(9)));
         assert_eq!(
             spawner.signals(),

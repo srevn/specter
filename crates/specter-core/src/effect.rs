@@ -25,8 +25,8 @@ use std::sync::Arc;
 /// to render argv/env/cwd. The fire *shape* — whole-subtree vs per-stable-file — is the
 /// [`EffectTarget`] sum. Every cross-cutting concern ([`key`](Effect::key),
 /// [`sort_key`](Effect::sort_key), [`target_path`](Effect::target_path), [`diff`](Effect::diff),
-/// [`relative`](Effect::relative)) is a derived method, never a stored field, so a stored projection
-/// cannot drift from the shape.
+/// [`file`](Effect::file), [`relative`](Effect::relative)) is a derived method, never a stored field,
+/// so a stored projection cannot drift from the shape.
 ///
 /// `program` / `anchor_path` / `exclude` are `Arc`-shared so the Effects of one emit call reuse one
 /// allocation each.
@@ -155,14 +155,20 @@ impl Effect {
         }
     }
 
-    /// `${specter.relative}` / `SPECTER_RELATIVE_PATH` source: empty for Subtree, the file segment
-    /// for PerFile.
+    /// A per-file Effect's file, its path under the anchor; `None` for a subtree Effect.
+    #[must_use]
+    pub const fn file(&self) -> Option<&CompactString> {
+        match &self.target {
+            EffectTarget::Subtree { .. } => None,
+            EffectTarget::PerFile { segment, .. } => Some(segment),
+        }
+    }
+
+    /// `${specter.relative}` / `SPECTER_RELATIVE_PATH` source: [`Self::file`], empty for a subtree
+    /// Effect.
     #[must_use]
     pub fn relative(&self) -> &str {
-        match &self.target {
-            EffectTarget::Subtree { .. } => "",
-            EffectTarget::PerFile { segment, .. } => segment.as_str(),
-        }
+        self.file().map_or("", CompactString::as_str)
     }
 
     /// Uniform diff access: PerFile always `Some`, Subtree conditional.

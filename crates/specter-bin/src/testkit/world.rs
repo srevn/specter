@@ -445,10 +445,7 @@ impl World {
         if !self.completions.iter().any(|completion| completion.sub == sub && completion.k == k) {
             self.marks.exits.insert((sub.clone(), k), self.clock.now);
         }
-        let file = match &effect.target {
-            EffectTarget::PerFile { segment, .. } => format!(" for {segment}"),
-            EffectTarget::Subtree { .. } => String::new(),
-        };
+        let file = effect.file().map_or_else(String::new, |file| format!(" for {file}"));
         let stopped = match &outcome {
             EffectOutcome::Failed(Termination::Stopped) => ", stopped",
             EffectOutcome::Ok | EffectOutcome::Failed(_) => "",
@@ -583,14 +580,9 @@ impl World {
         let forced = run.iter().any(|effect| effect.forced);
         let did = match &lead.target {
             EffectTarget::Subtree { diff } => Did::Subtree(answer::diff(diff.as_deref())),
-            EffectTarget::PerFile { .. } => Did::PerFile(
-                run.iter()
-                    .filter_map(|effect| match &effect.target {
-                        EffectTarget::PerFile { segment, .. } => Some(segment.clone()),
-                        EffectTarget::Subtree { .. } => None,
-                    })
-                    .collect(),
-            ),
+            EffectTarget::PerFile { .. } => {
+                Did::PerFile(run.iter().filter_map(|effect| effect.file().cloned()).collect())
+            }
         };
         let command = self.commands.get(&(sub.clone(), k)).copied().unwrap_or_default();
         notes.push(format!("{sub} #{k} fires, {command}"));
