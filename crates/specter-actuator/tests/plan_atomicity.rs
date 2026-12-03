@@ -11,7 +11,6 @@
 //! the new plan. This test drives it end-to-end through real subprocesses.
 
 #![cfg(unix)]
-#![allow(clippy::redundant_clone, clippy::similar_names, clippy::useless_conversion)]
 
 mod common;
 
@@ -19,7 +18,7 @@ use common::*;
 use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
 
-/// A 2-step plan_a is in flight; a fresh submit on the same key arrives with plan_b carrying a
+/// A 2-step plan_a is in flight; a fresh submit for the same Sub arrives with plan_b carrying a
 /// different argv. The actuator must finish plan_a (both steps) before plan_b spawns; the marker-file
 /// order on disk witnesses the structural Arc-snapshot freeze.
 ///
@@ -74,7 +73,7 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
         key_seeds.2,
         next_corr(),
         plan_b,
-        cwd.clone(),
+        cwd,
     ));
 
     let completions = h.wait_for_effect_completes(2, Duration::from_secs(10));
@@ -101,17 +100,17 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     let mtime = |p: &std::path::Path| {
         std::fs::metadata(p).expect("marker stat").modified().expect("modified")
     };
-    let plan_a_step0 = mtime(&a0);
-    let plan_a_step1 = mtime(&a1);
-    let plan_b_step0 = mtime(&b0);
+    let running_step0 = mtime(&a0);
+    let running_step1 = mtime(&a1);
+    let pending_step0 = mtime(&b0);
     assert!(
-        plan_a_step0 <= plan_a_step1,
+        running_step0 <= running_step1,
         "plan_a step 0 must precede plan_a step 1 \
-         ({plan_a_step0:?} vs {plan_a_step1:?})",
+         ({running_step0:?} vs {running_step1:?})",
     );
     assert!(
-        plan_a_step1 <= plan_b_step0,
+        running_step1 <= pending_step0,
         "plan_a's full run must precede plan_b — pending never replaces in-flight steps \
-         ({plan_a_step1:?} vs {plan_b_step0:?})",
+         ({running_step1:?} vs {pending_step0:?})",
     );
 }
