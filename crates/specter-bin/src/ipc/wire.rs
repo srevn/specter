@@ -1044,12 +1044,18 @@ pub(crate) enum WireFsEvent {
     Gone(WireDeparture),
 }
 
-/// Each class's wire word, in the order a change of several prints them.
+/// Each class's word, as a `[[watch]]`'s `events` names it, in the order a set of several lists them:
+/// a mask's on `show` ([`WireClassSet`]), and, `_changed` after it, a change's on the stream.
 const CLASS_WORDS: [(ClassSet, &str); 3] = [
-    (ClassSet::STRUCTURE, "structure_changed"),
-    (ClassSet::CONTENT, "content_changed"),
-    (ClassSet::METADATA, "metadata_changed"),
+    (ClassSet::STRUCTURE, "structure"),
+    (ClassSet::CONTENT, "content"),
+    (ClassSet::METADATA, "metadata"),
 ];
+
+/// The class `word` names in [`CLASS_WORDS`].
+fn class_named(word: &str) -> Option<ClassSet> {
+    CLASS_WORDS.iter().find(|(_, known)| *known == word).map(|&(class, _)| class)
+}
 
 impl From<FsEvent> for WireFsEvent {
     fn from(e: FsEvent) -> Self {
@@ -1065,8 +1071,8 @@ impl std::fmt::Display for WireFsEvent {
         match self {
             Self::Changed(classes) => {
                 let mut joiner = "";
-                for (_, word) in CLASS_WORDS.iter().filter(|(class, _)| classes.contains(*class)) {
-                    write!(f, "{joiner}{word}")?;
+                for word in WireClassSet(*classes).words() {
+                    write!(f, "{joiner}{word}_changed")?;
                     joiner = "+";
                 }
                 Ok(())
@@ -1088,10 +1094,9 @@ impl<'de> Deserialize<'de> for WireFsEvent {
         let event = match WireDeparture::ALL.into_iter().find(|d| d.as_str() == raw) {
             Some(departure) => Self::Gone(departure),
             None => Self::Changed(raw.split('+').try_fold(ClassSet::EMPTY, |classes, word| {
-                CLASS_WORDS
-                    .iter()
-                    .find(|(_, known)| *known == word)
-                    .map(|(class, _)| classes | *class)
+                word.strip_suffix("_changed")
+                    .and_then(class_named)
+                    .map(|class| classes | class)
                     .ok_or_else(|| {
                         serde::de::Error::custom(format!("unknown fs event word {word:?}"))
                     })
@@ -1104,6 +1109,49 @@ impl<'de> Deserialize<'de> for WireFsEvent {
             )));
         }
         Ok(event)
+    }
+}
+
+/// A mask on the wire ([`ClassSet`]): its classes' words, as a `[[watch]]`'s `events` lists them
+/// (`["structure", "content"]`).
+///
+/// Both directions are manual and gate one vocabulary, as [`WireFsEvent`]'s do: [`Serialize`] lists
+/// the classes in [`CLASS_WORDS`]' order, and [`Deserialize`] admits a list only in that order, each
+/// class once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WireClassSet(pub(crate) ClassSet);
+
+impl WireClassSet {
+    /// The words of its classes, in order.
+    pub(crate) fn words(self) -> impl Iterator<Item = &'static str> + Clone {
+        CLASS_WORDS
+            .into_iter()
+            .filter(move |&(class, _)| self.0.contains(class))
+            .map(|(_, word)| word)
+    }
+}
+
+impl Serialize for WireClassSet {
+    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.collect_seq(self.words())
+    }
+}
+
+impl<'de> Deserialize<'de> for WireClassSet {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let words = Vec::<String>::deserialize(de)?;
+        let set = Self(words.iter().try_fold(ClassSet::EMPTY, |classes, word| {
+            class_named(word)
+                .map(|class| classes | class)
+                .ok_or_else(|| serde::de::Error::custom(format!("unknown event class {word:?}")))
+        })?);
+        if !set.words().eq(words.iter().map(String::as_str)) {
+            return Err(serde::de::Error::custom(format!(
+                "non-canonical event classes {words:?}: expected {:?}",
+                set.words().collect::<Vec<_>>()
+            )));
+        }
+        Ok(set)
     }
 }
 
@@ -2365,6 +2413,15 @@ pub(crate) struct WireBurst {
     pub(crate) unread: WireSome<WirePath>,
 }
 
+/// What no kernel watch speaks for on a watch's tree ([`specter_engine::Unwatched`]): the classes
+/// of change no event announces at any of its entries, and the entries that hold no kernel watch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireUnwatched {
+    pub(crate) unannounced: WireClassSet,
+    #[serde(flatten)]
+    pub(crate) entries: WireSome<WirePath>,
+}
+
 /// A watch that holds an outer one's run back, by name: one the daemon holds, or one removed while
 /// its commands run.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -2431,13 +2488,13 @@ impl std::fmt::Display for WireReloadTrigger {
 #[cfg(test)]
 mod tests {
     use super::{
-        KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireDeparture,
-        WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic, WireEffectOutcome,
-        WireEffectScope, WireEntryKind, WireForced, WireFsEvent, WireLevel, WireLine,
-        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
-        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome, WireSpliceFailureCause,
-        WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
-        WireWatchFailure,
+        KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireClassSet,
+        WireDeparture, WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic,
+        WireEffectOutcome, WireEffectScope, WireEntryKind, WireForced, WireFsEvent, WireLevel,
+        WireLine, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
+        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome,
+        WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTermination, WireTime,
+        WireUnsettled, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2752,6 +2809,42 @@ mod tests {
         ] {
             let json = format!("\"{token}\"");
             assert!(serde_json::from_str::<WireFsEvent>(&json).is_err(), "{token:?} admitted");
+        }
+    }
+
+    /// A mask crosses the wire as the list of its classes' words, in one order whatever order the
+    /// set was built in, and comes back as the set it projects.
+    #[test]
+    fn a_mask_crosses_the_wire_as_its_words() {
+        let cases = [
+            (ClassSet::EMPTY, serde_json::json!([])),
+            (ClassSet::STRUCTURE, serde_json::json!(["structure"])),
+            (ClassSet::METADATA | ClassSet::CONTENT, serde_json::json!(["content", "metadata"])),
+            (
+                ClassSet::METADATA | ClassSet::STRUCTURE | ClassSet::CONTENT,
+                serde_json::json!(["structure", "content", "metadata"]),
+            ),
+        ];
+        for (classes, words) in cases {
+            let json = serde_json::to_value(WireClassSet(classes)).expect("serialize");
+            assert_eq!(json, words, "{classes:?}");
+            let back: WireClassSet = serde_json::from_value(json).expect("deserialize");
+            assert_eq!(back, WireClassSet(classes), "{classes:?}");
+        }
+    }
+
+    /// A list the projection never makes is refused: the classes out of their order, one twice, a
+    /// word of no class, a change's word.
+    #[test]
+    fn a_mask_off_its_canonical_form_is_refused() {
+        for list in [
+            serde_json::json!(["content", "structure"]),
+            serde_json::json!(["content", "content"]),
+            serde_json::json!(["contents"]),
+            serde_json::json!(["content_changed"]),
+        ] {
+            let refused = serde_json::from_value::<WireClassSet>(list.clone()).is_err();
+            assert!(refused, "{list} admitted");
         }
     }
 

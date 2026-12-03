@@ -11,18 +11,19 @@ use std::time::{Duration, Instant};
 use compact_str::CompactString;
 use specter_config::Config;
 use specter_core::{
-    AbsorbWindow, ActiveBurst, Owed, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileId,
-    ProfileState, Reaction, Sub, SubId, SubParams,
+    AbsorbWindow, ActiveBurst, ClassSet, Owed, PostFirePhase, PreFireBurst, PreFirePhase, Profile,
+    ProfileId, ProfileState, Reaction, Sub, SubId, SubParams,
 };
-use specter_engine::Engine;
+use specter_engine::{Engine, Unwatched};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{
     DisabledSource, ShowResponse, SubDetails, WireId, WireReaction, WireState,
 };
 use crate::ipc::wire::{
-    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireEffectScope, WireHolder, WireMintedAbsorbing,
-    WireOpened, WireOwed, WirePath, WireSome, WireUnsettled, WireUnwatchableKind,
+    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder,
+    WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireSome, WireUnsettled,
+    WireUnwatchableKind, WireUnwatched,
 };
 
 use super::{millis, program, project_last_run, project_wall};
@@ -76,6 +77,9 @@ fn project_details(
     let reaction = match sub.reaction() {
         Reaction::Spawn { params: SubParams { spawn, .. }, history, .. } => WireReaction::Spawn {
             scope: WireEffectScope::from(spawn.scope()),
+            max_settle_ms: profile.map_or(0, |p| millis(p.max_settle())),
+            events: WireClassSet(profile.map_or(ClassSet::EMPTY, Profile::events)),
+            unwatched: unwatched(engine, sub.profile()),
             program: program::render(spawn.program()),
             last_fired_at: history.last_fired_at.map(|t| project_wall(ds, t)),
             last_run: history.last_run.map(|run| project_last_run(ds, run)),
@@ -86,7 +90,9 @@ fn project_details(
         },
         Reaction::Mint { spec, .. } => WireReaction::Mint {
             minted_settle_ms: millis(spec.params().settle),
+            minted_max_settle_ms: millis(spec.identity().max_settle()),
             minted_scope: WireEffectScope::from(spec.params().spawn.scope()),
+            minted_events: WireClassSet(spec.identity().events()),
             minted_program: program::render(spec.params().spawn.program()),
             minted_live: engine.subs().minted(sid).len(),
             minted_absorbing: minted_absorbing(engine, sid, ds, now),
@@ -207,6 +213,16 @@ fn held_by(engine: &Engine, id: ProfileId) -> WireSome<WireHolder> {
     WireSome::of(names, std::convert::identity)
 }
 
+/// What no kernel watch speaks for on `id`'s tree ([`Engine::unwatched`]): the classes no event
+/// announces, and the entries that hold no kernel watch, counted, the first few named.
+fn unwatched(engine: &Engine, id: ProfileId) -> WireUnwatched {
+    let Unwatched { unannounced, entries } = engine.unwatched(id);
+    WireUnwatched {
+        unannounced: WireClassSet(unannounced),
+        entries: WireSome::of(entries, WirePath::from),
+    }
+}
+
 /// How many of `template`'s matches hold a live `absorb` window
 /// ([`specter_core::SubRegistry::firing_profiles`]), and the window that lapses last; `None` while
 /// none does.
@@ -235,9 +251,9 @@ mod tests {
     use super::{project_wall, show};
     use crate::ipc::protocol::{DisabledSource, ShowResponse, WireId, WireReaction, WireState};
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun,
-        WireOpened, WireOwed, WirePath, WireSome, WireTermination, WireUnsettled,
-        WireUnwatchableKind,
+        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireFailures, WireHolder,
+        WireLastRun, WireOpened, WireOwed, WirePath, WireSome, WireTermination, WireUnsettled,
+        WireUnwatchableKind, WireUnwatched,
     };
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
@@ -245,11 +261,11 @@ mod tests {
     };
     use compact_str::CompactString;
     use specter_config::Config;
-    use specter_core::testkit::{dir_snap, dir_snap_nested, proven};
+    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven};
     use specter_core::{
-        ChildEntry, ClassSet, EffectOutcome, EntryKind, FsEvent, FsIdentity, Input, LeafEntry,
-        ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, SubAttachAnchor, SubtreeScan,
-        Termination,
+        ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent, FsIdentity, Input,
+        LeafEntry, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, SubAttachAnchor,
+        SubtreeScan, Termination, WatchFailure, WatchOutcome, WatchResponse,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
@@ -516,6 +532,74 @@ mod tests {
             "its run holds the outer as it runs on",
         );
         let _ = engine.cancel_all_in_flight_probes();
+    }
+
+    /// A watch says what its mask wakes it for and what holds no kernel watch on its tree: on a mask
+    /// that hears both classes, each entry whose watch was refused; on one without `content`, the
+    /// class no event announces at any entry, and still each directory whose watch was refused.
+    #[test]
+    fn show_says_what_a_mask_wakes_for_and_what_holds_no_kernel_watch() {
+        let mut engine = Engine::new();
+        let now = Instant::now();
+        let scan = || SubtreeScan::builder().build();
+        for (name, events, seen, entry) in [
+            ("both", ClassSet::SUBTREE_CHANGES, dir_snap(&[("a", EntryKind::File, 1)]), "a"),
+            ("dirs", ClassSet::STRUCTURE, dir_snap_nested(&[("d", covered_at(7, &[]))]), "d"),
+        ] {
+            let anchor = pre_place_dir(&mut engine, &[name]);
+            let (_, pid, _) = attach_seeded(
+                &mut engine,
+                name,
+                SubAttachAnchor::Resource(anchor),
+                scan(),
+                events,
+                MAX_SETTLE,
+                &seen,
+                now,
+            );
+            let resource = engine.tree().lookup(Some(anchor), entry).expect("the seen entry");
+            let _ = engine.step(
+                Input::WatchResponse(WatchResponse {
+                    resource,
+                    asker: Some(ContribKey::ProfileDescendant(pid)),
+                    outcome: WatchOutcome::Failed(WatchFailure::Pressure { errno: 24 }),
+                }),
+                now,
+            );
+        }
+
+        let empty = Config::from_str("").expect("empty");
+        let mask = |name| match show(&engine, &fresh_state(), &BTreeSet::new(), &empty, name, now) {
+            ShowResponse::Active(d) => match d.reaction {
+                WireReaction::Spawn { max_settle_ms, events, unwatched, .. } => {
+                    (max_settle_ms, events, unwatched)
+                }
+                other @ WireReaction::Mint { .. } => panic!("a watch projects Spawn: {other:?}"),
+            },
+            other => panic!("expected {name} active, got {other:?}"),
+        };
+        let max_settle_ms = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
+        let holds_none = |unannounced, entry| WireUnwatched {
+            unannounced: WireClassSet(unannounced),
+            entries: WireSome { count: 1, first: vec![path(entry)] },
+        };
+        assert_eq!(
+            mask("both"),
+            (
+                max_settle_ms,
+                WireClassSet(ClassSet::SUBTREE_CHANGES),
+                holds_none(ClassSet::EMPTY, "/both/a"),
+            ),
+        );
+        assert_eq!(
+            mask("dirs"),
+            (
+                max_settle_ms,
+                WireClassSet(ClassSet::STRUCTURE),
+                holds_none(ClassSet::CONTENT, "/dirs/d")
+            ),
+            "the class no event announces, and the directory a whole read reads anyway",
+        );
     }
 
     /// An engine-attached name returns `Active` with a populated `SubDetails`. Anchor is `Some(path)`
@@ -814,8 +898,19 @@ mod tests {
                 assert_eq!(d.name, "disc");
                 assert!(d.minted_by.is_none(), "a template is operator-declared, not minted");
                 match d.reaction {
-                    WireReaction::Mint { minted_live, minted_program, .. } => {
+                    WireReaction::Mint {
+                        minted_live,
+                        minted_program,
+                        minted_max_settle_ms,
+                        minted_events,
+                        ..
+                    } => {
                         assert_eq!(minted_live, 0, "nothing minted yet");
+                        assert_eq!(
+                            (minted_max_settle_ms, minted_events),
+                            (3_600_000, WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT)),
+                            "what each match takes, not the template's own walk's",
+                        );
                         assert!(
                             !minted_program.is_empty(),
                             "template's minted program renders ≥1 line",

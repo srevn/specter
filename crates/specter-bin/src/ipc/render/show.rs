@@ -15,14 +15,15 @@ use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
 
 use specter_config::DisplayDuration;
+use specter_core::ClassSet;
 
 use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction, WireState};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
 use crate::ipc::wire::{
-    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireEffectScope, WireFailures, WireHolder,
-    WireLastRun, WireOwed, WirePath, WireReactionKind, WireSome, WireStateLabel, WireTermination,
-    WireUnsettled, WireUnwatchableKind,
+    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
+    WireHolder, WireLastRun, WireOwed, WirePath, WireReactionKind, WireSome, WireStateLabel,
+    WireTermination, WireUnsettled, WireUnwatchableKind,
 };
 
 /// Render the response as one operator-readable block into the caller's buffer. `sty` gates ANSI
@@ -58,6 +59,12 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 /// reaction            spawn
 /// scope               subtree-root
 /// settle              2m
+/// max_settle          1h
+/// events              structure, content
+///                     not woken by: a change to a file's attributes
+/// unwatched           2 entries hold no kernel watch: a change in one alone wakes nothing
+///                     /etc/specter/conf.d/b.toml
+///                     /etc/specter/conf.d/c.toml
 /// fires               7 (suppressed: 2, absorbed: 1)
 /// last fired          2026-05-23T11:43:00Z
 /// last run            2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
@@ -70,10 +77,12 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 ///   [1] exec /bin/notify (timeout 4h)  ok→escape fail→terminate
 /// ```
 ///
-/// The `state` line says the one wait that governs the state ([`state_lines`]). A `mint` reaction
-/// (discovery template) swaps the spawn-only lines for the template's knobs — no `fires` / `last
-/// fired` (a template never fires, so there are no counters to report), and every minted-Sub value
-/// labelled as such:
+/// The `state` line says the one wait that governs the state ([`state_lines`]), and the `events`
+/// line what the mask wakes the watch for ([`events_lines`]); on a mask that leaves a class
+/// unannounced it adds that the watch reads its whole tree each time it settles and after each run.
+/// A `mint` reaction (discovery template) swaps the spawn-only lines for the template's knobs — no
+/// `fires` / `last fired` (a template never fires, so there are no counters to report), and every
+/// minted-Sub value labelled as such:
 ///
 /// ```text
 /// disc
@@ -84,7 +93,10 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 /// settle              150ms
 /// minted live         3
 /// minted settle       500ms
+/// minted max_settle   1h
 /// minted scope        subtree-root
+/// minted events       structure, content
+///                     not woken by: a change to a file's attributes
 /// absorbing           2 of 3 matches, until 2026-05-23T11:50:00Z (persist)
 /// sub_id              1234
 /// profile_id          4321
@@ -111,6 +123,9 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
     let (program, program_header) = match &d.reaction {
         WireReaction::Spawn {
             scope,
+            max_settle_ms,
+            events,
+            unwatched,
             program,
             last_fired_at,
             last_run,
@@ -121,6 +136,22 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
         } => {
             let _ = writeln!(out, "{}{}", label_cell(sty, "scope"), effect_scope_str(*scope));
             let _ = writeln!(out, "{}{}", label_cell(sty, "settle"), configured(d.settle_ms));
+            let _ =
+                writeln!(out, "{}{}", label_cell(sty, "max_settle"), configured(*max_settle_ms));
+            events_lines(out, sty, "events", *events);
+            if !unwatched.unannounced.0.is_empty() {
+                continued(out, "reads its whole tree each time it settles and after each run");
+            }
+            let entries = &unwatched.entries;
+            if entries.count > 0 {
+                let count = counted(entries.count, "entry holds", "entries hold");
+                let _ = writeln!(
+                    out,
+                    "{}{count} no kernel watch: a change in one alone wakes nothing",
+                    label_cell(sty, "unwatched"),
+                );
+                path_lines(out, &entries.first, entries.unnamed());
+            }
             let _ = writeln!(
                 out,
                 "{}{} (suppressed: {}, absorbed: {})",
@@ -158,7 +189,9 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
         }
         WireReaction::Mint {
             minted_settle_ms,
+            minted_max_settle_ms,
             minted_scope,
+            minted_events,
             minted_program,
             minted_live,
             minted_absorbing,
@@ -174,9 +207,16 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
             let _ = writeln!(
                 out,
                 "{}{}",
+                label_cell(sty, "minted max_settle"),
+                configured(*minted_max_settle_ms),
+            );
+            let _ = writeln!(
+                out,
+                "{}{}",
                 label_cell(sty, "minted scope"),
                 effect_scope_str(*minted_scope),
             );
+            events_lines(out, sty, "minted events", *minted_events);
             if let Some(absorbing) = minted_absorbing {
                 let matches = counted(*minted_live, "match", "matches");
                 let lead = format_args!("{} of {matches}, ", absorbing.armed);
@@ -271,6 +311,44 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
             reason(out, format_args!("reading for {}", measured(*read_ms)));
         }
     }
+}
+
+/// The change a mask without each class is not woken by: the one no other class hears. A mask without
+/// `structure` is not woken by a directory renamed or emptied out either, though `content` hears a
+/// file's own removal and rename: a departure is `structure`'s where a directory leaves.
+const NOT_WOKEN_BY: [(ClassSet, &str); 3] = [
+    (ClassSet::STRUCTURE, "an entry created"),
+    (ClassSet::CONTENT, "a write to a file"),
+    (ClassSet::METADATA, "a change to a file's attributes"),
+];
+
+/// Write the `label` line, the classes of `events` as a `[[watch]]` names them, and under it what
+/// the mask is not woken by. An empty mask, which no `[[watch]]` can set, is the projection's word
+/// for a gone Profile: `-`, as its `state` is.
+fn events_lines(out: &mut String, sty: Styler, label: &str, events: WireClassSet) {
+    if events.0.is_empty() {
+        return missing_line(out, sty, label);
+    }
+    let _ = writeln!(out, "{}{}", label_cell(sty, label), listed(events.words()));
+    let unheard = NOT_WOKEN_BY
+        .iter()
+        .filter(move |(class, _)| !events.0.contains(*class))
+        .map(|&(_, change)| change);
+    if unheard.clone().next().is_some() {
+        continued(out, format_args!("not woken by: {}", listed(unheard)));
+    }
+}
+
+/// `items`, joined by commas.
+fn listed<'a>(items: impl Iterator<Item = &'a str> + Clone) -> impl Display {
+    fmt::from_fn(move |f| {
+        let mut joiner = "";
+        for item in items.clone() {
+            write!(f, "{joiner}{item}")?;
+            joiner = ", ";
+        }
+        Ok(())
+    })
 }
 
 /// End the `state` line with what the state waits for.
@@ -416,10 +494,11 @@ mod tests {
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireEffectScope, WireFailures, WireHolder,
-        WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireSome,
-        WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
+        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
+        WireHolder, WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireSome,
+        WireTermination, WireTime, WireUnsettled, WireUnwatchableKind, WireUnwatched,
     };
+    use specter_core::ClassSet;
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
@@ -445,6 +524,12 @@ mod tests {
             minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: WireEffectScope::SubtreeRoot,
+                max_settle_ms: 3_600_000,
+                events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                unwatched: WireUnwatched {
+                    unannounced: WireClassSet(ClassSet::EMPTY),
+                    entries: WireSome { count: 0, first: vec![] },
+                },
                 program,
                 last_fired_at: None,
                 last_run: None,
@@ -469,7 +554,9 @@ mod tests {
             minted_by: None,
             reaction: WireReaction::Mint {
                 minted_settle_ms: 500,
+                minted_max_settle_ms: 3_600_000,
                 minted_scope: WireEffectScope::SubtreeRoot,
+                minted_events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
                 minted_program,
                 minted_live: 3,
                 minted_absorbing: None,
@@ -771,6 +858,110 @@ mod tests {
         for (state, expected) in rows {
             assert_eq!(lines(state), expected);
         }
+    }
+
+    /// A watch's block says its mask in the words a `[[watch]]` takes, the change each class it lacks
+    /// would have woken it for, that it reads its whole tree where a class goes unannounced, and
+    /// the entries that hold no kernel watch, three named; `max_settle` as it is set. An empty mask
+    /// is a gone Profile's: `-`.
+    #[test]
+    fn show_human_says_what_a_mask_wakes_for_and_what_holds_no_kernel_watch() {
+        let path = |p: &str| WirePath::from(std::path::Path::new(p));
+        let lines = |max_settle_ms, events, unannounced, count, first: &[&str]| {
+            let mut d = details("foo", None, vec![]);
+            d.reaction = WireReaction::Spawn {
+                scope: WireEffectScope::SubtreeRoot,
+                max_settle_ms,
+                events: WireClassSet(events),
+                unwatched: WireUnwatched {
+                    unannounced: WireClassSet(unannounced),
+                    entries: WireSome { count, first: first.iter().map(|p| path(p)).collect() },
+                },
+                program: vec![],
+                last_fired_at: None,
+                last_run: None,
+                fire_count: 0,
+                dedup_suppressed_count: 0,
+                absorb: None,
+                absorb_count: 0,
+            };
+            let mut out = String::new();
+            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            let block: Vec<&str> = out
+                .lines()
+                .skip_while(|line| !line.starts_with("max_settle"))
+                .take_while(|line| !line.starts_with("fires"))
+                .collect();
+            block.join("\n")
+        };
+        assert_eq!(
+            lines(3_600_000, ClassSet::SUBTREE_CHANGES, ClassSet::EMPTY, 0, &[]),
+            "max_settle          1h\n\
+             events              structure, content\n\
+             \x20                   not woken by: a change to a file's attributes",
+        );
+        assert_eq!(
+            lines(
+                7_200_000,
+                ClassSet::STRUCTURE,
+                ClassSet::CONTENT,
+                181,
+                &["/w/a", "/w/b", "/w/c"]
+            ),
+            "max_settle          2h\n\
+             events              structure\n\
+             \x20                   not woken by: a write to a file, a change to a file's \
+             attributes\n\
+             \x20                   reads its whole tree each time it settles and after each run\n\
+             unwatched           181 entries hold no kernel watch: a change in one alone wakes \
+             nothing\n\
+             \x20                   /w/a\n\
+             \x20                   /w/b\n\
+             \x20                   /w/c\n\
+             \x20                   and 178 more",
+        );
+        assert_eq!(
+            lines(1_500, ClassSet::DEFAULT_PER_FILE, ClassSet::EMPTY, 1, &["/w/a"],),
+            "max_settle          1s 500ms\n\
+             events              structure, content, metadata\n\
+             unwatched           1 entry holds no kernel watch: a change in one alone wakes \
+             nothing\n\
+             \x20                   /w/a",
+        );
+        assert_eq!(
+            lines(0, ClassSet::EMPTY, ClassSet::EMPTY, 0, &[]),
+            "max_settle          0s\n\
+             events              -",
+        );
+    }
+
+    /// A dynamic watch's block says what each of its matches takes of the mask, as a watch's says
+    /// its own.
+    #[test]
+    fn show_human_mint_says_what_its_matches_wake_for() {
+        let mut d = mint_details("disc", vec![]);
+        let WireReaction::Mint { minted_max_settle_ms, minted_events, .. } = &mut d.reaction else {
+            unreachable!("mint_details builds a mint row")
+        };
+        (*minted_max_settle_ms, *minted_events) = (60_000, WireClassSet(ClassSet::CONTENT));
+        let mut out = String::new();
+        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        let block: Vec<&str> = out
+            .lines()
+            .filter(|line| {
+                line.starts_with("minted max_settle") || line.starts_with("minted events")
+            })
+            .chain(out.lines().filter(|line| line.contains("not woken by")))
+            .collect();
+        assert_eq!(
+            block,
+            [
+                "minted max_settle   1m",
+                "minted events       content",
+                "                    not woken by: an entry created, a change to a file's \
+                 attributes",
+            ],
+        );
     }
 
     /// A settle is printed in the grammar it is set in, exactly: the watch's own and the one its

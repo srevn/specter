@@ -32,9 +32,9 @@ use specter_core::{ProfileId, ResourceId, SubId};
 
 use super::framing::InfallibleSerialize;
 use super::wire::{
-    WireAbsorbWindow, WireBurst, WireEffectScope, WireHolder, WireLastRun, WireMintedAbsorbing,
-    WireOwed, WirePath, WireReactionKind, WireReloadTrigger, WireSome, WireStateLabel, WireTime,
-    WireUnwatchableKind,
+    WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder, WireLastRun,
+    WireMintedAbsorbing, WireOwed, WirePath, WireReactionKind, WireReloadTrigger, WireSome,
+    WireStateLabel, WireTime, WireUnwatchableKind, WireUnwatched,
 };
 use std::num::NonZeroU32;
 
@@ -503,14 +503,14 @@ impl InfallibleSerialize for WireRequest {}
 /// [`ResponsePayload`] is structurally infallible to serialize: the variant payloads are plain-data
 /// structs ([`StatusResponse`], [`ListResponse`], [`ShowResponse`], [`SubDetails`]) whose fields
 /// are primitives, [`String`], [`Option`], [`Vec`], [`WireId`], [`WireTime`] (manual `serialize_str`
-/// over an invariant-by-construction RFC-3339 token), [`WirePath`] (transparent `String`), or other
-/// `Wire*` enums and structs built from them (closed-set derives). [`SubDetails`]'s flattened
-/// [`WireReaction`] and [`WireState`] keep the property: internally-tagged serialization can fail
-/// only for variant payloads that cannot carry an inline tag (newtype/tuple variants), and every
-/// variant of theirs, as of the [`WireOwed`] inside a state, is a struct or a unit. Marks the
-/// daemon-side response paths ([`crate::driver::Hub::enqueue_response`] +
-/// [`crate::driver::Hub::drain_accept`]'s best-effort Busy write to a refused client) safe for the
-/// wrapper.
+/// over an invariant-by-construction RFC-3339 token), [`WirePath`] (transparent `String`),
+/// [`WireClassSet`] (manual `collect_seq` over static words), or other `Wire*` enums and structs
+/// built from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and
+/// [`WireState`] keep the property: internally-tagged serialization can fail only for variant
+/// payloads that cannot carry an inline tag (newtype/tuple variants), and every variant of theirs,
+/// as of the [`WireOwed`] inside a state, is a struct or a unit. Marks the daemon-side response paths
+/// ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s best-effort
+/// Busy write to a refused client) safe for the wrapper.
 impl InfallibleSerialize for ResponsePayload {}
 
 /// `specter show <name>` detail block for an attached Sub.
@@ -625,6 +625,12 @@ pub(crate) enum WireReaction {
     Spawn {
         /// `SpawnSpec.scope` projection.
         scope: WireEffectScope,
+        /// The Profile's `max_settle`, shared by each Sub on it.
+        max_settle_ms: u64,
+        /// The Profile's mask: the classes of change that wake the watch.
+        events: WireClassSet,
+        /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it.
+        unwatched: WireUnwatched,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
         /// (`specter-bin`'s `ipc::project::program`); this field pins only the shape.
         program: Vec<String>,
@@ -649,8 +655,12 @@ pub(crate) enum WireReaction {
         /// Minted Subs' debounce — the template's `settle` knob (the `[[watch]].settle` the operator
         /// declared; the template's own debounce is the top-level `settle_ms`).
         minted_settle_ms: u64,
+        /// Minted Subs' `max_settle`, from the identity each minted Profile is built from.
+        minted_max_settle_ms: u64,
         /// Minted Subs' effect scope.
         minted_scope: WireEffectScope,
+        /// Minted Subs' mask, from the same identity.
+        minted_events: WireClassSet,
         /// Minted Subs' program, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,
         /// The length of the template's minted set (`SubRegistry::minted`) at projection time.
@@ -679,15 +689,15 @@ mod tests {
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireEffectScope, WireFailures, WireHolder,
-        WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireReactionKind,
-        WireReloadTrigger, WireSome, WireStateLabel, WireTermination, WireTime, WireUnsettled,
-        WireUnwatchableKind,
+        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
+        WireHolder, WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath,
+        WireReactionKind, WireReloadTrigger, WireSome, WireStateLabel, WireTermination, WireTime,
+        WireUnsettled, WireUnwatchableKind, WireUnwatched,
     };
     use compact_str::CompactString;
     use serde::Deserialize;
     use slotmap::KeyData;
-    use specter_core::{ProfileId, ResourceId, SubId};
+    use specter_core::{ClassSet, ProfileId, ResourceId, SubId};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -1019,8 +1029,15 @@ mod tests {
     /// pinning that serde's flatten + internal-tag machinery deserializes the shape the daemon emits.
     #[test]
     fn sub_details_flattens_reaction_variants() {
+        let refused = ["/w/d219", "/w/d220", "/w/d221"].map(|p| WirePath::from(Path::new(p)));
         let spawn = sample_details(WireReaction::Spawn {
             scope: WireEffectScope::SubtreeRoot,
+            max_settle_ms: 3_600_000,
+            events: WireClassSet(ClassSet::STRUCTURE),
+            unwatched: WireUnwatched {
+                unannounced: WireClassSet(ClassSet::CONTENT),
+                entries: WireSome { count: 181, first: refused.to_vec() },
+            },
             program: vec!["[0] exec /bin/true".to_string()],
             last_fired_at: None,
             last_run: None,
@@ -1030,6 +1047,19 @@ mod tests {
             absorb_count: 1,
         });
         let json = serde_json::to_value(&spawn).expect("serialize");
+        assert_eq!(
+            (&json["max_settle_ms"], &json["events"], &json["unwatched"]),
+            (
+                &serde_json::json!(3_600_000),
+                &serde_json::json!(["structure"]),
+                &serde_json::json!({
+                    "unannounced": ["content"],
+                    "count": 181,
+                    "first": ["/w/d219", "/w/d220", "/w/d221"],
+                }),
+            ),
+            "the mask's keys sit inline, what no kernel watch speaks for one object: {json}",
+        );
         assert_eq!(
             json.get("reaction").and_then(|v| v.as_str()),
             Some(WireReactionKind::Spawn.as_str()),
@@ -1046,11 +1076,20 @@ mod tests {
         assert!(json.get("minted_live").is_none(), "spawn carries no mint keys: {json}");
         let bytes = serde_json::to_vec(&spawn).expect("serialize");
         let back: SubDetails = parse_strict(&bytes).expect("flattened spawn round-trips");
-        assert!(matches!(back.reaction, WireReaction::Spawn { fire_count: 3, .. }));
+        assert!(matches!(
+            back.reaction,
+            WireReaction::Spawn {
+                fire_count: 3,
+                unwatched: WireUnwatched { entries: WireSome { count: 181, .. }, .. },
+                ..
+            }
+        ));
 
         let mint = sample_details(WireReaction::Mint {
             minted_settle_ms: 500,
+            minted_max_settle_ms: 7_200_000,
             minted_scope: WireEffectScope::PerStableFile,
+            minted_events: WireClassSet(ClassSet::DEFAULT_PER_FILE),
             minted_program: vec!["[0] exec /bin/true".to_string()],
             minted_live: 2,
             minted_absorbing: Some(WireMintedAbsorbing {
@@ -1076,6 +1115,18 @@ mod tests {
             json.get("minted_settle_ms").and_then(serde_json::Value::as_u64),
             Some(500),
             "the template knob lands prefixed beside it: {json}",
+        );
+        assert_eq!(
+            (&json["minted_max_settle_ms"], &json["minted_events"]),
+            (
+                &serde_json::json!(7_200_000),
+                &serde_json::json!(["structure", "content", "metadata"])
+            ),
+            "what the matches take of the mask, prefixed: {json}",
+        );
+        assert!(
+            ["max_settle_ms", "events", "unwatched"].iter().all(|key| json.get(key).is_none()),
+            "a mint row carries no mask of its own walk: {json}",
         );
         assert!(
             ["fire_count", "last_fired_at", "absorb", "absorb_count"]
@@ -1120,6 +1171,9 @@ mod tests {
             let last_run = WireLastRun { at: at.clone(), commands, failures };
             let details = sample_details(WireReaction::Spawn {
                 scope: WireEffectScope::SubtreeRoot,
+                max_settle_ms: 3_600_000,
+                events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                unwatched: nothing_unwatched(),
                 program: vec![],
                 last_fired_at: None,
                 last_run: Some(last_run.clone()),
@@ -1174,6 +1228,9 @@ mod tests {
             anchor: anchor(),
             ..sample_details(WireReaction::Spawn {
                 scope: WireEffectScope::SubtreeRoot,
+                max_settle_ms: 3_600_000,
+                events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                unwatched: nothing_unwatched(),
                 program: vec!["[0] exec /bin/true".to_string()],
                 last_fired_at: None,
                 last_run: None,
@@ -1240,6 +1297,9 @@ mod tests {
     fn sub_details_cross_variant_key_caught_at_boundary() {
         let spawn = sample_details(WireReaction::Spawn {
             scope: WireEffectScope::SubtreeRoot,
+            max_settle_ms: 3_600_000,
+            events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+            unwatched: nothing_unwatched(),
             program: vec![],
             last_fired_at: None,
             last_run: None,
@@ -1283,6 +1343,9 @@ mod tests {
         };
         let spawn = || WireReaction::Spawn {
             scope: WireEffectScope::SubtreeRoot,
+            max_settle_ms: 3_600_000,
+            events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+            unwatched: nothing_unwatched(),
             program: vec![],
             last_fired_at: None,
             last_run: None,
@@ -1350,6 +1413,15 @@ mod tests {
             settle_ms: 150,
             minted_by: None,
             reaction,
+        }
+    }
+
+    /// What no kernel watch speaks for where the mask announces both classes and every entry holds
+    /// one: nothing.
+    fn nothing_unwatched() -> WireUnwatched {
+        WireUnwatched {
+            unannounced: WireClassSet(ClassSet::EMPTY),
+            entries: WireSome { count: 0, first: vec![] },
         }
     }
 

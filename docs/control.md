@@ -121,13 +121,15 @@ A row's `DISABLED` column distinguishes the two disable sources:
 One watch in detail. Three outcomes:
 
 - `active` — the full `SubDetails` block: state and what the watch waits
-  for (below), anchor, last-fired, fire / suppress / absorb counters, how
-  the last run ended (`last run <when>  failed: 2 of 4 commands (exit 1)`,
-  or `ok: 4 commands`), any live `absorb` window, scope, action program
-  rendering. For a dynamic watch the block says what each
-  match runs (`minted settle`, `minted scope`, `minted program`), how many
-  matches it holds (`minted live`), and while any of them is absorbing, how
-  many and until when (`absorbing  2 of 3 matches, until <T> (persist)`).
+  for (below), anchor, scope, `settle`, `max_settle`, what the watch wakes
+  for and what holds no kernel watch (below), last-fired, fire / suppress /
+  absorb counters, how the last run ended (`last run <when>  failed: 2 of 4
+  commands (exit 1)`, or `ok: 4 commands`), any live `absorb` window,
+  action program rendering. For a dynamic watch the block says what each
+  match runs (`minted settle`, `minted max_settle`, `minted scope`, `minted
+  events`, `minted program`), how many matches it holds (`minted live`),
+  and while any of them is absorbing, how many and until when (`absorbing
+  2 of 3 matches, until <T> (persist)`).
   A match's own name shows the match, as any watch, with the dynamic
   watch's number beside it (`minted_by`).
 - `disabled` — the watch is operator-declared but not attached; the
@@ -151,6 +153,17 @@ reported — and where, and each directory it cannot read. An idle watch
 whose last read could not be taken names what it left: that is read at
 the next change. Watches that share a path, a scan, `events` and
 `max_settle` share one quiet window and one run, so each shows both.
+
+`events` lists the watch's classes as its `[[watch]]` names them, and
+under them, for each class it leaves out, the change only that class would
+have woken it for (`not woken by: a write to a file`). Without
+`structure` or `content` the watch also reads its whole tree each time it
+settles and after each run, and the block says so. `unwatched` counts the
+entries that hold no kernel watch — refused at the daemon's limit of
+descriptors or watches, on an entry it may not read, or, on Linux, on a
+second name of a file another name holds — and names the first three: a
+change in one alone wakes nothing, and is found the next time something
+else wakes the watch.
 
 ### `disable <name>`
 
