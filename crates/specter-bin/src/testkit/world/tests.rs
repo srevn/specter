@@ -27,7 +27,7 @@ fn a_change_after_the_drain_is_stepped_an_instant_later() {
         "
         4 idle
         2002 #1 held {log=2} diff m:[log]
-        2304 idle
+        2302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -42,7 +42,7 @@ fn a_change_after_the_drain_is_stepped_an_instant_later() {
             "
             4 idle
             2003 #1 held {log=2} diff m:[log]
-            2305 idle
+            2303 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -85,8 +85,8 @@ fn a_run_exits_with_its_last_command() {
     assert!(trace.iter().any(|line| line.starts_with("2605 change Write")));
 }
 
-/// A command lasting past its deadline, four `max_settle` after it starts, is stopped there: its run
-/// ends at the stop, and fails.
+/// A command lasting past its deadline, four `max_settle` after it starts, is stopped there: its
+/// run ends at the stop, and fails.
 #[test]
 fn a_command_lasting_past_its_deadline_is_stopped_there() {
     Scenario::new()
@@ -100,7 +100,7 @@ fn a_command_lasting_past_its_deadline_is_stopped_there() {
             "
             4 idle
             1504 #1 held {a=1} diff c:[a]
-            9506 idle
+            9504 idle
             end: idle; disk {a=1}; view = disk; reference {}
             ",
         );

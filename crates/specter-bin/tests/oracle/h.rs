@@ -116,9 +116,9 @@ fn h02_a_per_file_globs_match_appearing_after_its_first_pass() {
         1154 w/* idle
         2156 w/*@w/m idle
         4004 w/*@w/m #1 held {a=1} per-file[a]
-        4306 w/*@w/m idle
+        4304 w/*@w/m idle
         7004 w/*@w/m #2 held {a=1 b=1} per-file[b]
-        7306 w/*@w/m idle
+        7304 w/*@w/m idle
         end w/*: idle; view = disk; reference = disk
         end w/*@w/m: idle; view = disk; reference = disk
         ",
@@ -159,7 +159,7 @@ fn h04_a_truncation_inside_the_window_then_a_rewrite() {
             "
             4 idle
             3302 #1 held {f.txt=16 g.log=2} diff m:[f.txt,g.log]
-            3404 idle
+            3402 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -222,7 +222,7 @@ fn h08_an_inner_watchs_first_read_under_an_outer() {
             4 w idle
             1007 in idle
             1009 w #1 held {in/{b=1 x=1}} diff c:[in/x]
-            1311 w idle
+            1309 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",
@@ -248,7 +248,7 @@ fn h08_an_inner_watchs_anchor_appearing_under_an_outer() {
             2104 in #1 held {a=1} diff c:[a]
             4106 in idle
             4108 w #1 held {in/{a=1 out=1}} diff c:[in,in/a,in/out]
-            4410 w idle
+            4408 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",
@@ -272,12 +272,12 @@ fn h12_a_match_minted_onto_a_standing_profile() {
             "
             4 w/* idle
             1104 m #1 held {} diff ∅
-            1116 m idle
+            1114 m idle
             1154 w/* idle
             1256 m idle
             3104 m #2 held {a=1} diff c:[a]
             3104 w/*@w/m #1 held {a=1} diff c:[a]
-            3406 m idle
+            3404 m idle
             end m: idle; view = disk; reference = disk
             end w/*: idle; view = disk; reference = disk
             ",
@@ -316,7 +316,7 @@ fn h13_a_matched_log_appended_at_every_pass() {
         3552 w/*.log idle
         3852 w/*.log idle
         5002 w/*.log@w/app.log #1 held file=32 diff m:[.]
-        5304 w/*.log@w/app.log idle
+        5302 w/*.log@w/app.log idle
         end w/*.log: idle; disk {app.log=32}; view {app.log=30}; reference {app.log=30}
         end w/*.log@w/app.log: idle; view = disk; reference = disk
         ",
@@ -346,11 +346,11 @@ fn h10_a_rotated_log_under_one_watch() {
         "
         4 idle
         1502 #1 held {app.log=11} diff m:[app.log]
-        1804 idle
+        1802 idle
         4004 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-        4306 idle
+        4304 idle
         8702 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
-        9004 idle
+        9002 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -366,16 +366,16 @@ fn h10_a_rotated_log_under_two_watches_of_two_masks() {
             4 per idle
             1502 w #1 held {app.log=11} diff m:[app.log]
             1502 per #1 held {app.log=11} per-file[app.log]
-            1804 w idle
-            1804 per idle
+            1802 w idle
+            1802 per idle
             4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
             4004 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
-            4306 w idle
-            4606 per idle
+            4304 w idle
+            4604 per idle
             8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
             8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
-            9004 w idle
-            9004 per idle
+            9002 w idle
+            9002 per idle
             end w: idle; view = disk; reference = disk
             end per: idle; view = disk; reference = disk
             ",
@@ -395,16 +395,16 @@ fn h10_a_rotated_log_under_two_watches_of_one_mask() {
         4 w2 idle
         1502 w #1 held {app.log=11} diff m:[app.log]
         1502 w2 #1 held {app.log=11} diff m:[app.log]
-        1804 w idle
-        1804 w2 idle
+        1802 w idle
+        1802 w2 idle
         4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
         4004 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
-        4306 w idle
-        4306 w2 idle
+        4304 w idle
+        4304 w2 idle
         8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
         8702 w2 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
-        9004 w idle
-        9004 w2 idle
+        9002 w idle
+        9002 w2 idle
         end w: idle; view = disk; reference = disk
         end w2: idle; view = disk; reference = disk
         ",
@@ -432,12 +432,12 @@ fn h10_a_watched_directory_rebuilt() {
         "
         6 idle
         1504 #1 held {first=0} diff c:[first]
-        1806 idle
+        1804 idle
         4500 pending
         5004 #2 held {} diff d:[first]
-        5306 idle
+        5304 idle
         9504 #3 held {second=0} diff c:[second]
-        9806 idle
+        9804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -455,18 +455,18 @@ fn h10_a_watched_directory_rebuilt_under_an_outer_watch() {
         4 outer idle
         6 inner idle
         1504 inner #1 held {first=0} diff c:[first]
-        1806 inner idle
-        1808 outer #1 held {build/{first=0}} diff c:[build/first]
-        2110 outer idle
+        1804 inner idle
+        1807 outer #1 held {build/{first=0}} diff c:[build/first]
+        2107 outer idle
         4500 inner pending
         5004 inner #2 held {} diff d:[first]
-        5306 inner idle
-        5308 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
-        5610 outer idle
+        5304 inner idle
+        5307 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
+        5607 outer idle
         9504 inner #3 held {second=0} diff c:[second]
-        9806 inner idle
-        9808 outer #3 held {build/{second=0}} diff c:[build/second]
-        10110 outer idle
+        9804 inner idle
+        9807 outer #3 held {build/{second=0}} diff c:[build/second]
+        10107 outer idle
         end inner: idle; view = disk; reference = disk
         end outer: idle; view = disk; reference = disk
         ",
@@ -513,12 +513,12 @@ fn h10_a_watched_path_made_again_under_its_parent_claim() {
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
-        1806 idle
+        1804 idle
         3500 pending
         8004 #2 held {} diff d:[first]
-        8306 idle
+        8304 idle
         10504 #3 held {second=0} diff c:[second]
-        10806 idle
+        10804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -531,12 +531,12 @@ fn h10_a_watched_path_made_again_at_once_its_siblings_removed_first() {
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
-        1806 idle
+        1804 idle
         3500 pending
         6006 #2 held {} diff d:[first]
-        6308 idle
+        6306 idle
         8504 #3 held {second=0} diff c:[second]
-        8806 idle
+        8804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -560,12 +560,12 @@ fn h10_a_watched_path_made_again_at_once_its_anchor_removed_first() {
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
-        1806 idle
+        1804 idle
         3500 pending
         6006 #2 held {} diff d:[first]
-        6308 idle
+        6306 idle
         8504 #3 held {second=0} diff c:[second]
-        8806 idle
+        8804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -577,12 +577,12 @@ fn h10_a_watched_path_made_again_at_once_by_rm_rf() {
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
-        1806 idle
+        1804 idle
         3500 pending
         6006 #2 held {} diff d:[first]
-        6308 idle
+        6306 idle
         8504 #3 held {second=0} diff c:[second]
-        8806 idle
+        8804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -595,12 +595,12 @@ fn h10_a_watched_path_made_again_in_two_steps() {
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
-        1806 idle
+        1804 idle
         3500 pending
         8004 #2 held {} diff d:[first]
-        8306 idle
+        8304 idle
         10504 #3 held {second=0} diff c:[second]
-        10806 idle
+        10804 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -628,13 +628,13 @@ fn h10_an_inner_anchor_replaced_before_the_outer_commits_it() {
             6 inner idle
             1002 inner pending
             2006 inner #1 held {} diff d:[f]
-            2308 inner idle
-            2310 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
-            2612 outer idle
+            2306 inner idle
+            2309 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
+            2609 outer idle
             5004 inner #2 held {g=1} diff c:[g]
-            5306 inner idle
-            5308 outer #2 held {build/{g=1}} diff c:[build/g]
-            5610 outer idle
+            5304 inner idle
+            5307 outer #2 held {build/{g=1}} diff c:[build/g]
+            5607 outer idle
             end inner: idle; view = disk; reference = disk
             end outer: idle; view = disk; reference = disk
             ",
@@ -657,7 +657,7 @@ fn h10_a_renamed_log_whose_writer_goes_on() {
         "
         4 idle
         4002 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
-        4304 idle
+        4302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -673,8 +673,8 @@ fn h10_a_renamed_log_whose_writer_goes_on_under_two_watches() {
             4 w2 idle
             4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4002 w2 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
-            4304 w idle
-            4304 w2 idle
+            4302 w idle
+            4302 w2 idle
             end w: idle; view = disk; reference = disk
             end w2: idle; view = disk; reference = disk
             ",
@@ -696,8 +696,8 @@ fn h10_a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it(
             4 w idle
             4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4002 late #1 held {app.log.1=11} diff r:[app.log>app.log.1]
-            4304 w idle
-            4304 late idle
+            4302 w idle
+            4302 late idle
             end w: idle; view = disk; reference = disk
             end late: idle; view = disk; reference = disk
             ",
@@ -722,7 +722,7 @@ fn a_watched_file_renamed_away_and_back() {
         4 idle
         2502 idle
         6002 #1 held {f=2} diff m:[f]
-        6304 idle
+        6302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -735,7 +735,7 @@ fn a_watched_file_renamed_away_and_back_per_file() {
         4 idle
         2502 idle
         6002 #1 held {f=2} per-file[f]
-        6304 idle
+        6302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -759,9 +759,9 @@ fn a_watched_file_made_again_at_once_per_file() {
         "
         4 idle
         2004 #1 held {f=2} per-file[f]
-        2306 idle
+        2304 idle
         6002 #2 held {f=3} per-file[f]
-        6304 idle
+        6302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -773,9 +773,9 @@ fn a_watched_file_made_again_in_two_drains_per_file() {
         "
         4 idle
         2504 #1 held {f=2} per-file[f]
-        2806 idle
+        2804 idle
         6002 #2 held {f=3} per-file[f]
-        6304 idle
+        6302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -808,7 +808,7 @@ fn a_watched_directory_made_again_at_once_per_file() {
         "4 idle",
         rest,
         "6004 #1 held {d/{x=1}} per-file[d/x]",
-        "6306 idle",
+        "6304 idle",
         "end: idle; view = disk; reference = disk",
     ];
     answer.pins(&pin.join("\n"));
@@ -837,7 +837,7 @@ fn a_watched_directory_made_again_in_two_drains_per_file() {
         4 idle
         2504 idle
         6004 #1 held {d/{x=1}} per-file[d/x]
-        6306 idle
+        6304 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -850,7 +850,7 @@ fn an_overflow_losing_a_change_on_a_watch_that_never_ran() {
         "
         4 idle
         2004 #1 held {x=1} diff c:[x]
-        2306 idle
+        2304 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -867,9 +867,9 @@ fn an_overflow_losing_a_change_on_a_per_file_watch_that_ran() {
             "
             4 idle
             2004 #1 held {prime.txt=1} per-file[prime.txt]
-            2306 idle
+            2304 idle
             6004 #2 held {prime.txt=1 x=1} per-file[x]
-            6306 idle
+            6304 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -893,13 +893,13 @@ fn an_overflow_losing_a_change_under_an_inner_and_an_outer_watch() {
             4 w idle
             6 in idle
             2004 in #1 held {trig=1} diff c:[trig]
-            2306 in idle
-            2308 w #1 held {in/{trig=1}} diff c:[in/trig]
-            2610 w idle
+            2304 in idle
+            2307 w #1 held {in/{trig=1}} diff c:[in/trig]
+            2607 w idle
             6004 in #2 held {trig=1 x=1} diff c:[x]
-            6306 in idle
-            6308 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
-            6610 w idle
+            6304 in idle
+            6307 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
+            6607 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",
@@ -925,7 +925,7 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
             6 in idle
             2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
             2004 in gone
-            2306 w idle
+            2304 w idle
             end w: idle; view = disk; reference = disk
             ",
         );

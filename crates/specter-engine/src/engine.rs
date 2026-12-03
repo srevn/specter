@@ -135,7 +135,7 @@ impl Engine {
                 self.on_timer_expired(profile, kind, id, now, &mut out);
             }
             Input::EffectComplete(completion) => {
-                self.on_effect_complete(completion, &mut out);
+                self.on_effect_complete(completion, now, &mut out);
             }
             Input::WatchResponse(response) => {
                 self.on_watch_response(response, now, &mut out);
@@ -314,7 +314,8 @@ impl Engine {
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
                     let noted = Noted::new(Arc::clone(&path), &event);
-                    if self.drive_burst(profile_id, &noted, Said::Event, now, out) == Driven::Folded
+                    if self.drive_burst(profile_id, &noted, Said::Event, now, out)
+                        == Driven::Absorbed
                     {
                         out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                             profile: profile_id,

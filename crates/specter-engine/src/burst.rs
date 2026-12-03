@@ -282,12 +282,13 @@ impl Engine {
     /// comes first, and one in `Draining` rests again ([`Self::transition_to_batching`]); otherwise
     /// a resting burst keeps its timer, which re-arms at its pop where the window's close moved.
     ///
-    /// Past its fire what the command may have written is the run's, noted nowhere, and its rebase
-    /// reads it: an event while the command runs, and anything another claim's bind found against
-    /// the fire-time view. What the fire's own binds found was answered before the command spawned,
-    /// so the burst it restarts is told it, no window opening: no window crosses a run. Once the
-    /// run is over nothing is the command's, so what an event says is that burst's too, its window
-    /// opening at `now`.
+    /// Past its fire what the command may have written is the run's, which absorbs it
+    /// ([`specter_core::PostFireBurst::absorb`]) for its rebase to read: an event while the command
+    /// runs, and anything another claim's bind found against the fire-time view, until the rebase
+    /// answers. What the fire's own binds found was answered before the command spawned, so the burst
+    /// it restarts is told it, no window opening: no window crosses a run. Once the run is over
+    /// nothing is the command's, so what an event says is that burst's too, its window opening at
+    /// `now`.
     pub(crate) fn note(
         &mut self, profile_id: ProfileId, noted: &Noted, said: Said, now: Instant,
         out: &mut StepOutput,
@@ -298,7 +299,10 @@ impl Engine {
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         {
             return match (said, &post.phase) {
-                (Said::Event, PostFirePhase::Awaiting(_)) | (Said::Other, _) => Driven::Folded,
+                (Said::Event, PostFirePhase::Awaiting(_)) | (Said::Other, _) => {
+                    post.absorb(noted);
+                    Driven::Absorbed
+                }
                 (Said::Own, _) => {
                     post.residual.named.note(noted.clone());
                     Driven::Joined
@@ -440,20 +444,21 @@ impl Engine {
     }
 
     /// The burst may no longer stand on what it read: before its fire every later closing read of
-    /// it reads the whole subtree ([`Owed::Whole`]); past it, the burst it restarts does where its
-    /// rebase is in flight, a walk that may have read before the loss. A run awaited owes nothing
-    /// more: its rebase, sent at its end, reads the whole subtree. Field write only — the caller
-    /// decides when that read is taken.
+    /// it reads the whole subtree ([`Owed::Whole`]); past it, a run awaited has absorbed the whole
+    /// subtree, which its rebase reads, and where the rebase is in flight, a walk that may have read
+    /// before the loss, the burst it restarts owes it. Field write only — the caller decides when
+    /// that read is taken.
     pub(crate) fn owe_whole_subtree(&mut self, profile_id: ProfileId) {
         let Some(p) = self.profiles.get_mut(profile_id) else {
             return;
         };
         if let Some(pre) = p.pre_fire_burst_mut() {
             pre.owed = Owed::Whole;
-        } else if let Some(post) = p.post_fire_burst_mut()
-            && matches!(post.phase, PostFirePhase::Rebasing { .. })
-        {
-            post.residual.owed = Owed::Whole;
+        } else if let Some(post) = p.post_fire_burst_mut() {
+            match post.phase {
+                PostFirePhase::Awaiting(_) => post.absorbed = Owed::Whole,
+                PostFirePhase::Rebasing { .. } => post.residual.owed = Owed::Whole,
+            }
         }
     }
 
@@ -571,7 +576,8 @@ impl Engine {
     /// every leaf, without `content`; every listing, without `structure` — and otherwise its entries
     /// on the slots the Tree holds unbound, a watch the sensor refused or that left with its object.
     /// Every closing read reads it, so an entry no event can name is quiet on two reads that bracket
-    /// the window: the view before it, and the closing read at its end.
+    /// the window: the view before it, and the closing read at its end. A rebase reads it too: no
+    /// event names what such an entry did while the command ran.
     fn unwatched(&self, profile_id: ProfileId) -> Owed {
         let Some(p) = self.profiles.get(profile_id) else {
             return Owed::default();
@@ -589,6 +595,25 @@ impl Engine {
                 .filter_map(|r| self.tree.path_of(r))
                 .collect(),
         )
+    }
+
+    /// The walk `profile_id`'s rebase, sent now, takes: the whole subtree, rooted at the anchor,
+    /// where the run left anything to read ([`specter_core::PostFireBurst::rebase`]); `None` where
+    /// it left nothing. Asked at the run's last completion, where the Profile is past its fire: a
+    /// miss there is a broken state machine, never a run that left nothing to read.
+    #[must_use]
+    pub(crate) fn rebase_walk(
+        &self, profile_id: ProfileId,
+    ) -> Option<(ResourceId, ProofObligation)> {
+        let p = self.profiles.get(profile_id);
+        let Some((p, post)) = p.zip(p.and_then(Profile::post_fire_burst)) else {
+            unreachable!(
+                "rebase_walk: Profile {profile_id:?} not Active(PostFire) at its run's last \
+                 completion"
+            );
+        };
+        let read = post.rebase(|| self.unwatched(profile_id));
+        (!read.is_empty()).then(|| (p.resource(), ProofObligation::WholeSubtree))
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
@@ -620,10 +645,9 @@ impl Engine {
     /// Phase: `Verifying` → `Awaiting`. The single source of the post-fire transition:
     /// `Engine::conclude` calls this with the run `Engine::emit` emitted.
     ///
-    /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed; the
-    /// last advances to `Rebasing` (or, when the burst carries [`BurstFinish::Reap`], finishes the
-    /// burst). The engine arms no timer here: each command is bounded by its own deadline, where it
-    /// runs, and a run ends at its last completion alone.
+    /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed, and
+    /// the last routes on ([`Self::on_effect_complete`]). The engine arms no timer here: each command
+    /// is bounded by its own deadline, where it runs, and a run ends at its last completion alone.
     ///
     /// **The deadline's hand-off.** An armed pre-fire `BurstDeadline` timer stays in the heap, held
     /// by no post-fire field — `is_timer_referenced` filters it out of the post-fire phases, so a
@@ -664,24 +688,20 @@ impl Engine {
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
-    /// sent: the whole subtree, rooted at the anchor. A fresh correlation is minted and the
-    /// `Rebasing` phase is written armed with it, in one move: the slot *is* the phase, so I5 holds
-    /// by representability (`Awaiting` holds no slot). [`Self::emit_owner_probe`] reads the walk
-    /// back off the phase.
-    ///
-    /// **`prior` is shipped but not skip-trusted.** The probe ships `Profile.current` as `prior`,
-    /// but its obligation is `WholeSubtree` (the command just mutated the tree — no trustworthy
-    /// prior), so the walker re-reads the whole anchor subtree regardless of mtime and the response
-    /// certifies the *post-command* tree. An idempotent command still pays the walk; that cost is
-    /// the price of soundness (an in-place descendant edit need not bump an ancestor mtime, so a
-    /// chains/mtime skip would re-clone a stale subtree and certify a false quiet).
+    /// sent: the walk rooted at `target`, to read `obligation` ([`Self::rebase_walk`]). A fresh
+    /// correlation is minted and the `Rebasing` phase is written armed with it, in one move: the
+    /// slot *is* the phase, so I5 holds by representability (`Awaiting` holds no slot).
+    /// [`Self::emit_owner_probe`] reads the walk back off the phase.
     ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
     /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
     /// strict policy and avoids the latent bug where a stray call mints a correlation and emits a
     /// Probe op while failing to write the phase — orphaning the correlation, whose late response
     /// would stale-detect against an unarmed state.
-    pub(crate) fn transition_to_rebasing(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn transition_to_rebasing(
+        &mut self, profile_id: ProfileId, target: ResourceId, obligation: ProofObligation,
+        out: &mut StepOutput,
+    ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToRebasing, out) {
             return;
         }
@@ -697,10 +717,7 @@ impl Engine {
         // Loud arm. `require_active_post_fire` proved `Active(PostFire)`, so `post_fire_burst_mut`
         // resolving `None` means the state machine broke between the gate and the arm — loud crash,
         // not a silent no-probe wedge (co-required with the choke's read-back).
-        let Some((target, post)) = self
-            .profiles
-            .get_mut(profile_id)
-            .and_then(|p| Some((p.resource(), p.post_fire_burst_mut()?)))
+        let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         else {
             unreachable!(
                 "transition_to_rebasing: Profile {profile_id:?} not \
@@ -709,11 +726,8 @@ impl Engine {
         };
         // One write: the armed slot, the walk's root and what it reads ship as a single variant
         // payload, as `Verifying`'s do.
-        post.phase = PostFirePhase::Rebasing {
-            slot: ProbeSlot::armed(correlation),
-            target,
-            obligation: ProofObligation::WholeSubtree,
-        };
+        post.phase =
+            PostFirePhase::Rebasing { slot: ProbeSlot::armed(correlation), target, obligation };
 
         // The choke reads the correlation, the root and the obligation back off the `Rebasing` phase.
         self.emit_owner_probe(profile_id, out);
@@ -752,7 +766,8 @@ impl Engine {
         //  - Response-path dispatchers (every arm reached through `on_probe_response`, the
         //    walker-contract-violated one included) run only after the typed demux disarmed via
         //    take_owner_probe; nothing between that disarm and the call re-arms.
-        //  - The Awaiting-phase caller (on_effect_complete's reap) is guarded to
+        //  - The Awaiting-phase caller (on_effect_complete, at a zombie's last completion and,
+        //    through restart_or_finish, at one of a run that left nothing to read) is guarded to
         //    Active(PostFire(Awaiting)) — Awaiting holds no slot.
         //  - The anchor's loss (finalize_anchor_lost) disarms first, by cancel_owner_probe. Named
         //    at this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
@@ -830,11 +845,11 @@ impl Engine {
         }
     }
 
-    /// The burst ends where a walk's answer, or a conclusion that started no run, ended it — never
-    /// a teardown, whose world changed under it. What it leaves the next
-    /// ([`Profile::take_burst_residual`]) restarts a burst in place, where it holds anything and
-    /// the burst is no zombie; otherwise the burst finishes ([`Self::finish_burst_to_idle`]), and a
-    /// zombie's reap takes what was parked with its Profile.
+    /// The burst ends where a walk's answer, a conclusion that started no run, or a run that left
+    /// nothing to read ended it — never a teardown, whose world changed under it. What it leaves
+    /// the next ([`Profile::take_burst_residual`]) restarts a burst in place, where it holds anything
+    /// and the burst is no zombie; otherwise the burst finishes ([`Self::finish_burst_to_idle`]),
+    /// and a zombie's reap takes what was parked with its Profile.
     ///
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes ([`specter_core::Residual::into_pre_fire`]): a rebase that could not read has just
@@ -845,7 +860,7 @@ impl Engine {
     /// it cannot livelock.
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
-    /// finishes nothing. The walk's slot is consumed first, as that helper asks.
+    /// finishes nothing. A walk's slot is consumed first, as that helper asks.
     pub(crate) fn restart_or_finish(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {

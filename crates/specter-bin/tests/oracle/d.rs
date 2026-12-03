@@ -15,7 +15,7 @@ fn d01_a_globs_first_match() {
             4 w/* idle
             1154 w/* idle
             2156 w/*@w/m #1 held {} diff ∅
-            2458 w/*@w/m idle
+            2456 w/*@w/m idle
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
             ",

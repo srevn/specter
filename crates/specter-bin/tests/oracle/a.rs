@@ -25,7 +25,7 @@ fn a01_an_append_to_a_covered_file() {
             "
             4 idle
             7802 #1 held {big.bin=30} diff m:[big.bin]
-            8104 idle
+            8102 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -53,7 +53,7 @@ fn a03_a_file_created_and_filled_past_settle() {
         "
         4 idle
         7802 #1 held {newfile.bin=30} diff c:[newfile.bin]
-        8104 idle
+        8102 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -65,7 +65,7 @@ fn a04_a_file_filled_past_a_command_that_outlasts_it() {
         "
         4 idle
         7802 #1 held {newfile.bin=30} diff c:[newfile.bin]
-        19804 idle
+        19802 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -78,7 +78,7 @@ fn a05_a_directory_created_and_filled_past_settle() {
         "
         4 idle
         8004 #1 held {d/{f01..f30=1}} diff c:[d,d/f01..d/f30]
-        8306 idle
+        8304 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -127,9 +127,9 @@ fn a07_a_temporary_filled_and_renamed_over_its_target() {
             "
             4 idle
             2004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
-            2306 idle
+            2304 idle
             10802 #2 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
-            11104 idle
+            11102 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -153,7 +153,7 @@ fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
         4 idle
         2002 idle
         7804 #1 held {target.txt=30} diff c:[target.txt] d:[target.txt]
-        8106 idle
+        8104 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -187,12 +187,11 @@ fn a08_an_entry_outside_the_scope_the_last_run_failed() {
             "
             4 idle
             2004 #1 held {prime.txt=1 target.txt=10} diff c:[prime.txt]
-            2306 idle
-            4806 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 \
-            target.txt=10} diff c:[prime.txt]
-            5108 idle
+            2304 idle
+            4806 #2 held {.target.tmp=6 prime.txt=1 target.txt=10} view {prime.txt=1 target.txt=10} diff c:[prime.txt]
+            5106 idle
             10608 #3 held {prime.txt=1 target.txt=30} diff c:[target.txt] d:[target.txt]
-            10910 idle
+            10908 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -208,7 +207,7 @@ fn a09_a_delete() {
         "
         4 idle
         2002 #1 held {} diff d:[victim.txt]
-        2304 idle
+        2302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -238,7 +237,7 @@ fn a10_an_append_inside_the_verifying_walk() {
             "
             4 idle
             3003 #1 held {big.bin=2} diff m:[big.bin]
-            3305 idle
+            3303 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -284,7 +283,7 @@ fn a12_a_writer_past_max_settle() {
             5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
             5304 idle
             8802 #2 held {big.bin=35 trigger.txt=1} diff m:[big.bin]
-            9104 idle
+            9102 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -346,7 +345,7 @@ fn a14_the_deadline_inside_a_walk() {
         "
         4 idle
         5001 #1 held {log.txt=8} diff m:[log.txt]
-        5303 idle
+        5301 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -360,10 +359,10 @@ fn a14_the_deadline_inside_a_walk_then_an_append_every_400_ms() {
         "
         4 idle
         5001 #1 forced held {log.txt=9} view {log.txt=8} diff m:[log.txt]
-        9305 #2 forced held {log.txt=19} diff m:[log.txt]
-        9607 idle
+        9303 #2 forced held {log.txt=19} diff m:[log.txt]
+        9605 idle
         12803 #3 held {log.txt=26} diff m:[log.txt]
-        13105 idle
+        13103 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -400,9 +399,9 @@ fn a16_a_file_created_under_a_per_file_watch() {
             "
             4 idle
             4802 #1 held {new.bin=15 old.txt=1} per-file[new.bin]
-            5104 idle
+            5102 idle
             7002 #2 held {new.bin=15 old.txt=2} per-file[old.txt]
-            7304 idle
+            7302 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -421,7 +420,7 @@ fn an_overflow_inside_the_window_then_an_append() {
             "
             4 idle
             2802 #1 held {f=2} diff c:[f]
-            3104 idle
+            3102 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -440,7 +439,7 @@ fn an_overflow_losing_a_change_made_after_the_closing_read_read() {
             "
             4 idle
             3008 #1 held {f=1 g=1} diff c:[f,g]
-            3310 idle
+            3308 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -463,7 +462,7 @@ fn an_overflow_losing_an_append_off_the_bursts_chains() {
             "
             4 idle
             2504 #1 held {d1/{f=2} d2/{g=2}} diff m:[d1/f,d2/g]
-            2806 idle
+            2804 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -482,7 +481,7 @@ fn an_overflow_after_the_closing_read_read_losing_nothing() {
             "
             4 idle
             2504 #1 held {f=2} diff c:[f]
-            2806 idle
+            2804 idle
             end: idle; view = disk; reference = disk
             ",
         );

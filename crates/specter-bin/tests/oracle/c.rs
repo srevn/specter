@@ -16,7 +16,7 @@ fn c01_a_quiet_command() {
         "
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
-        2306 idle
+        2304 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -77,7 +77,7 @@ fn c04_an_append_across_the_exit() {
             2004 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
             5006 idle
             7806 #2 held {big.bin=20 trigger.txt=1} diff m:[big.bin]
-            8108 idle
+            8106 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -94,9 +94,9 @@ fn c04_a_delete_after_the_exit() {
             "
             4 idle
             2004 #1 held {trig=1 victim.txt=1} diff c:[trig]
-            2306 idle
+            2304 idle
             3706 #2 held {trig=1} diff d:[victim.txt]
-            4008 idle
+            4006 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -109,7 +109,8 @@ fn c04_a_create_just_after_a_quiet_exit() {
         "
         4 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
-        3307 #2 held {a=1 trig=1 x=1} diff c:[x]
+        2304 idle
+        3309 #2 held {a=1 trig=1 x=1} diff c:[x]
         3609 idle
         end: idle; view = disk; reference = disk
         ",
@@ -132,9 +133,9 @@ fn c04_a_change_after_a_directory_unreadable_across_a_quiet_exit() {
             "
             4 idle
             2002 #1 held {big.bin=2 locked/{}} diff m:[big.bin]
-            2304 idle
+            2302 idle
             3794 #2 held {big.bin=3 locked/{}} diff m:[big.bin]
-            4096 idle
+            4094 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -207,7 +208,7 @@ fn c06_a_change_after_a_refused_exit_read() {
             2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             4006 idle
             6708 #2 held {a/{f=2} b/{g=2} trig=2} diff m:[a/f,b/g,trig]
-            7010 idle
+            7008 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -243,7 +244,7 @@ fn c06_the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
             2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             4006 idle
             6708 #2 held {a/{f=2} b/{g=1} trig=2} diff m:[a/f,trig]
-            7010 idle
+            7008 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -264,7 +265,7 @@ fn c06_the_anchor_made_unsearchable_before_the_exits_read() {
             2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             4006 idle
             6708 #2 held {a/{f=2} b/{g=1} trig=2} diff m:[a/f,trig]
-            7010 idle
+            7008 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -278,7 +279,7 @@ fn c07_a_create_the_exits_walk_reads() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{f=2 n=1} b/{g=1} trig=1} diff c:[a/n]
-        5309 idle
+        5307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -292,7 +293,7 @@ fn c07_a_create_the_exits_walk_does_not_read() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5010 #2 held {a/{f=2 n=1} b/{g=1} trig=1} diff c:[a/n]
-        5312 idle
+        5310 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -312,7 +313,7 @@ fn c07_an_append_the_exits_walk_reads() {
         4 idle
         2004 #1 held {a/{e=1 f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{e=2 f=2} b/{g=1} trig=1} diff m:[a/e]
-        5309 idle
+        5307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -326,7 +327,7 @@ fn c07_an_append_the_exits_walk_does_not_read() {
         4 idle
         2004 #1 held {a/{e=1 f=1} b/{g=1} trig=1} diff c:[trig]
         5008 #2 held {a/{e=2 f=2} b/{g=1} trig=1} diff m:[a/e]
-        5310 idle
+        5308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -360,7 +361,7 @@ fn a_create_in_another_branch_before_the_exits_read() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
-        5309 idle
+        5307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -373,7 +374,7 @@ fn a_create_in_another_branch_after_the_exits_read() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5010 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
-        5312 idle
+        5310 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -386,7 +387,7 @@ fn an_append_in_another_branch_before_the_exits_read() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{f=2} b/{g=2} trig=1} diff m:[b/g]
-        5309 idle
+        5307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -399,7 +400,7 @@ fn an_append_in_another_branch_after_the_exits_read() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5008 #2 held {a/{f=2} b/{g=2} trig=1} diff m:[b/g]
-        5310 idle
+        5308 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -413,7 +414,7 @@ fn the_branch_the_run_wrote_removed_before_the_exits_read() {
         4 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {b/{g=1} trig=1} diff d:[a,a/f]
-        5309 idle
+        5307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -443,8 +444,8 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
             2506 w2 idle
             5007 w #2 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
             5008 w2 #1 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
-            5309 w idle
-            5310 w2 idle
+            5307 w idle
+            5308 w2 idle
             end w: idle; view = disk; reference = disk
             end w2: idle; view = disk; reference = disk
             ",
@@ -467,7 +468,7 @@ fn c08_a_writer_left_behind() {
             2004 #1 held {a=1 log=1 trig=1} diff c:[trig]
             2306 idle
             4406 #2 held {a=1 log=5 out=1 trig=1} diff m:[log]
-            4708 idle
+            4706 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -527,7 +528,7 @@ fn c11_a_failed_run_then_a_change() {
             2004 #1 held {a=1 trig=1} diff c:[trig]
             2306 idle
             7004 #2 held {a=1 new=1 out=1 trig=1} diff c:[new,out,trig]
-            7306 idle
+            7304 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -570,10 +571,10 @@ fn c11_a_run_failing_for_one_of_two_watches_of_one_mask() {
             4 one idle
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
-            2306 one idle
+            2304 one idle
             7004 one #2 held {new=1 trig=1} diff c:[new,trig]
             7004 two #2 held {new=1 trig=1} diff c:[new,trig]
-            7306 one idle
+            7304 one idle
             end one: idle; view = disk; reference = disk
             ",
         );
@@ -595,12 +596,12 @@ fn c11_a_failed_run_on_an_anchor_lost_and_restored() {
             "
             4 idle
             2004 #1 held {prime.txt=1} diff c:[prime.txt]
-            2306 idle
+            2304 idle
             4000 pending
             5006 #2 held {n=1} diff c:[n] d:[prime.txt]
-            5308 idle
+            5306 idle
             10004 #3 held {later=1 n=1} diff c:[later,n] d:[prime.txt]
-            10306 idle
+            10304 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -675,7 +676,7 @@ fn c13_an_inner_watchs_tail_under_an_outer() {
         2004 in #1 held {b=1 trig=1} diff c:[trig]
         2306 in idle
         3108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
-        3410 w idle
+        3408 w idle
         end w: idle; view = disk; reference = disk
         end in: idle; view = disk; reference = disk
         ",
@@ -712,7 +713,7 @@ fn an_overflow_inside_the_exits_read() {
             4 idle
             2004 #1 held {trig=1} diff c:[trig]
             5008 #2 held {out=1 trig=1} diff c:[out]
-            5310 idle
+            5308 idle
             end: idle; view = disk; reference = disk
             ",
         );

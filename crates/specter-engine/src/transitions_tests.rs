@@ -2215,6 +2215,29 @@ fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
+/// Overflow while the command runs: the burst is past its conclusion, so the overflow keeps it, and
+/// the run absorbs the whole subtree — the residual owes nothing for it, and the rebase the run's
+/// last completion sends reads what the overflow lost.
+#[test]
+fn sensor_overflow_keeps_a_run_awaited_which_absorbs_the_whole_subtree() {
+    let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
+    let now = Instant::now();
+    let stable_out = drive_to_first_effect(&mut e, pid, root, now);
+
+    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 3);
+
+    let post = e.profiles.get(pid).unwrap().post_fire_burst().expect("the run is kept");
+    assert!(matches!(post.phase, PostFirePhase::Awaiting(_)));
+    assert!(matches!(post.absorbed, Owed::Whole), "the run absorbs it: {:?}", post.absorbed);
+    assert!(post.residual.is_empty(), "the residual owes nothing for it: {:?}", post.residual);
+    let out = e.step(
+        Input::EffectComplete(EffectCompletion::of(&stable_out.effects()[0], EffectOutcome::Ok)),
+        now + SETTLE * 4,
+    );
+    assert!(crate::testkit::first_probe_correlation(&out).is_some(), "and its rebase reads it");
+    let _ = e.cancel_all_in_flight_probes();
+}
+
 /// Armed-slot overflow, Rebasing: the burst is past its conclusion, so the overflow keeps it — its
 /// walk stays armed and no op goes out for it — and owes the burst it restarts the whole subtree,
 /// for the walk in flight may have read before the loss.
@@ -2224,12 +2247,7 @@ fn sensor_overflow_keeps_a_rebase_in_flight_owing_its_restart_the_whole_subtree(
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
     let effect = &stable_out.effects()[0];
-    // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), where
-    // transition_to_rebasing minted a fresh probe in the same step.
-    let _ = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
-        now + SETTLE * 3,
-    );
+    let _ = crate::testkit::complete_effect_to_rebasing(&mut e, effect, now + SETTLE * 3);
     let walk = e.pending_probe_for(pid).expect("fixture: the rebase's walk is out");
 
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 4);
@@ -2571,7 +2589,8 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
 }
 
 /// While its command runs, an anchor a bind finds another object at is the run's: the burst awaits
-/// its run, whose rebase reads the anchor's path — where at rest the same answer loses it.
+/// its run, which absorbs the whole subtree, so its rebase reads the anchor's path — where at rest
+/// the same answer loses it.
 #[test]
 fn an_anchor_found_another_object_while_its_command_runs_is_the_runs() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
@@ -2588,7 +2607,7 @@ fn an_anchor_found_another_object_while_its_command_runs_is_the_runs() {
     assert!(matches!(
         e.profiles.get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), _)
-            if matches!(post.phase, PostFirePhase::Awaiting(_))
+            if matches!(post.phase, PostFirePhase::Awaiting(_)) && matches!(post.absorbed, Owed::Whole)
     ));
 }
 
@@ -3428,12 +3447,9 @@ fn drive_to_standard_verifying(
     e.pending_probe_for(pid).expect("Verifying probe in flight")
 }
 
-/// Drive into `Active(_, Rebasing)` by completing a Standard burst's stable verdict + Effect →
-/// EffectComplete::Ok. Returns the rebase probe correlation so the caller can drive the rebase
-/// response.
-///
-/// The last `EffectComplete::Ok` goes probe-first: `Awaiting → Rebasing` directly, minting the
-/// `WholeSubtree` rebase probe in the same step.
+/// Drive into `Active(_, Rebasing)`: a Standard burst's stable verdict fires its Effect, whose
+/// command writes its tree ([`crate::testkit::complete_effect_to_rebasing`]), so its completion sends
+/// the rebase. Returns the rebase probe correlation so the caller can drive the rebase response.
 fn drive_to_rebasing(
     e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, now: Instant,
 ) -> specter_core::ProbeCorrelation {
@@ -3445,22 +3461,16 @@ fn drive_to_rebasing(
         stable_out.effects(),
     );
     let effect = &stable_out.effects()[0];
-    // EffectComplete::Ok drives Awaiting → Rebasing directly, with the WholeSubtree rebase probe
-    // already in flight.
-    let _ = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
-        now + SETTLE * 3,
-    );
+    let _ = crate::testkit::complete_effect_to_rebasing(e, effect, now + SETTLE * 3);
     match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => assert!(
             matches!(post.phase, PostFirePhase::Rebasing { .. }),
-            "expected Active(PostFire(Rebasing)) after EffectComplete::Ok, got {:?}",
+            "expected Active(PostFire(Rebasing)) after the run's last completion, got {:?}",
             post.phase,
         ),
-        other => panic!("expected Active(PostFire) after EffectComplete::Ok, got {other:?}"),
+        other => panic!("expected Active(PostFire) after the run's last completion, got {other:?}"),
     }
-    e.pending_probe_for(pid)
-        .expect("rebase probe in flight after EffectComplete drove Awaiting → Rebasing")
+    e.pending_probe_for(pid).expect("rebase probe in flight after the run's last completion")
 }
 
 #[test]
@@ -3818,9 +3828,9 @@ fn finalize_anchor_lost_was_active_pre_helper_ordering() {
 // ---------- an event while the command runs is the run's ----------
 
 /// An event while the command runs may be the command's own write: it is the run's, narrated and
-/// noted nowhere, and the rebase reads the whole subtree — the command just mutated the tree, so an
-/// in-place descendant edit need not bump an ancestor mtime, and a chains/mtime skip would re-clone
-/// a stale subtree and certify a false quiet.
+/// kept out of the residual, and the rebase reads the whole subtree — the command just mutated the
+/// tree, so an in-place descendant edit need not bump an ancestor mtime, and a chains/mtime skip
+/// would re-clone a stale subtree and certify a false quiet.
 ///
 /// Sub uses `ClassSet::CONTENT` so the descendant `content` change passes both gates: (1) a per-file
 /// FD is wired up by the standard burst's reconcile (`has_per_file_fds = true`), bumping the leaf's
@@ -3881,7 +3891,7 @@ fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
         _ => panic!("expected Active(Awaiting)"),
     };
-    assert!(burst.residual.is_empty(), "noted nowhere: {:?}", burst.residual);
+    assert!(burst.residual.is_empty(), "the run's, not the residual's: {:?}", burst.residual);
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
     // rebase probe in the same step.
@@ -3919,44 +3929,161 @@ fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// Idempotent fire-tail: even with no FsEvent absorbed during Awaiting, the rebase probe ships
-/// `WholeSubtree` and is never `forced`. The post-command tree has no trustworthy prior — an in-place
-/// descendant edit need not bump an ancestor mtime, so the walker must re-read the whole subtree
-/// regardless of mtime or any (now-absent) scoped chain. Pins that the rebase obligation is a
-/// soundness floor, not an absorb-conditioned optimization.
+/// A run that left nothing to read ends at its last completion: no rebase is sent, and the watch
+/// rests in that step.
 #[test]
-fn rebasing_without_absorbs_still_probes_whole_subtree() {
+fn a_run_that_left_nothing_to_read_ends_at_its_last_completion() {
     let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
     let now = Instant::now();
     let stable_out = drive_to_first_effect(&mut e, pid, root, now);
     let effect = &stable_out.effects()[0];
 
-    // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the WholeSubtree
-    // rebase probe in the same step.
-    let rebase_out = e.step(
+    let out = e.step(
         Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         now + SETTLE * 3,
     );
 
-    let req = rebase_out
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request),
-            ProbeOp::Cancel { .. } => None,
-        })
-        .expect("Rebase probe minted on EffectComplete (Awaiting → Rebasing)");
-    match req {
-        ProbeRequest::Subtree { obligation, .. } => {
-            assert!(
-                matches!(obligation, ProofObligation::WholeSubtree),
-                "rebase ships WholeSubtree even with no absorbs — the \
-                 post-command tree has no trustworthy prior to mtime-skip \
-                 against; got {obligation:?}",
-            );
+    assert!(out.probe_ops().is_empty(), "no read is taken: {:?}", out.probe_ops());
+    assert!(
+        matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
+        "the burst ends in the completion's step",
+    );
+}
+
+/// What a fire left owed is read by its run's rebase, though the run absorbed nothing: a conclusion
+/// a surprise forced keeps all its burst owes, which no event will name.
+///
+/// Read 1, the look the listing's event owes, shows `draft`, first seen and announced. The deadline,
+/// reached mid-Batching, takes the closing read at once; it shows `late`, first seen and announced
+/// by nothing, so the fire is forced on a window a surprise holds open.
+#[test]
+fn a_run_whose_fire_left_something_owed_sends_its_rebase() {
+    let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
+    complete_seed_burst(&mut e, pid);
+    let start = Instant::now();
+    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, start);
+    let answer = |e: &mut Engine, listing: Arc<DirSnapshot>, at: Instant| {
+        let correlation = e.pending_probe_for(pid).expect("a walk in flight");
+        e.step(
+            Input::ProbeResponse(ProbeResponse {
+                owner: pid,
+                correlation,
+                outcome: ProbeOutcome::SubtreeProven {
+                    snapshot: listing,
+                    authority: ProofAuthority::Authoritative,
+                },
+            }),
+            at,
+        )
+    };
+    crate::testkit::drain_due(&mut e, start);
+    let _ = answer(&mut e, dir_tree_snap(vec![("draft", EntryKind::File, 1)]), start);
+    let reached = start + MAX_SETTLE;
+    let _ = e.step(
+        Input::TimerExpired {
+            profile: pid,
+            kind: TimerKind::BurstDeadline,
+            id: crate::testkit::burst_deadline_id(&e, pid),
+        },
+        reached,
+    );
+    let surprised =
+        dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
+    let fired = answer(&mut e, surprised, reached);
+    assert_eq!(fired.effects().len(), 1, "fixture: the forced fire runs");
+    let post = e.profiles.get(pid).unwrap().post_fire_burst().expect("fixture: past its fire");
+    assert!(
+        !post.residual.owed.is_empty() && post.absorbed.is_empty(),
+        "fixture: the fire left something owed, and the run absorbed nothing",
+    );
+
+    let out = e.step(
+        Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+        reached + SETTLE,
+    );
+
+    assert!(
+        crate::testkit::first_probe_correlation(&out).is_some(),
+        "the rebase is sent for what the residual owes",
+    );
+    let _ = e.cancel_all_in_flight_probes();
+}
+
+/// A run that left nothing to read restarts at its last completion where its residual names anything
+/// — here what the fire's own bind found — with no read: the burst it restarts is told what was
+/// named, its window opens at the completion, and it folds under an `absorb` window live there.
+#[test]
+fn a_quiet_run_restarts_at_its_completion_on_what_its_residual_names() {
+    let (mut e, pid, sid, root, _now0) = engine_with_attached_sub();
+    let now = Instant::now();
+    let fired = drive_to_first_effect(&mut e, pid, root, now);
+    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let moved = specter_core::EntryStat::File {
+        fs_id: FsIdentity::synthetic(1, 0),
+        stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
+    };
+    let own = Some(specter_core::ContribKey::ProfileDescendant(pid));
+    let _ = e.step(
+        MockSensor::watch_response(a, own, specter_core::WatchOutcome::Kept(moved)),
+        now + SETTLE * 2,
+    );
+    e.step(Input::ArmAbsorb { sub: sid, duration: None }, now + SETTLE * 2);
+
+    let done_at = now + SETTLE * 2 + Duration::from_millis(1);
+    let out = e.step(
+        Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+        done_at,
+    );
+
+    assert!(out.probe_ops().is_empty(), "what the residual names is the restart's to read");
+    let p = e.profiles.get(pid).unwrap();
+    let pre = p.pre_fire_burst().expect("the burst restarts in place");
+    assert!(pre.named.files.contains(&e.tree.path_of(a).expect("a.rs resolves")));
+    assert_eq!(
+        pre.opened,
+        Some(specter_core::Opened { at: done_at, by: Unsettled::Event }),
+        "its window opens at the completion",
+    );
+    assert!(p.state().burst_fold_latched(), "born under the window live at the completion");
+}
+
+/// What a bind another claim asked for, or none, finds against the fire-time view is the run's: it
+/// is absorbed while the command runs and while its rebase reads, as the chain a walk reads for it,
+/// and is never the residual's.
+#[test]
+fn what_another_claims_bind_finds_past_the_fire_is_absorbed() {
+    let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
+    let now = Instant::now();
+    let fired = drive_to_first_effect(&mut e, pid, root, now);
+    let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+    let (anchor, file) = (e.tree.path_of(root).unwrap(), e.tree.path_of(a).unwrap());
+    let found = |inode, size| {
+        let stat = specter_core::EntryStat::File {
+            fs_id: FsIdentity::synthetic(inode, 0),
+            stamp: specter_core::Stamp::synthetic(size, UNIX_EPOCH),
+        };
+        MockSensor::watch_response(a, None, specter_core::WatchOutcome::Placed(stat))
+    };
+    let absorbed = |e: &Engine| -> Vec<Arc<std::path::Path>> {
+        let post = e.profiles.get(pid).unwrap().post_fire_burst().expect("past its fire");
+        assert!(post.residual.is_empty(), "never the residual's: {:?}", post.residual);
+        match &post.absorbed {
+            Owed::Paths(paths) => paths.iter().cloned().collect(),
+            Owed::Whole => panic!("the run absorbed the whole subtree"),
         }
-        other => panic!("expected Subtree probe; got {other:?}"),
-    }
+    };
+
+    // While the command runs: `a.rs` moved since its read, the file itself.
+    let _ = e.step(found(1, 1), now + SETTLE * 2);
+    assert_eq!(absorbed(&e), [Arc::clone(&file)]);
+
+    // While its rebase reads: another object under the name, read at the listing that held it.
+    let _ = e.step(
+        Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+        now + SETTLE * 3,
+    );
+    let _ = e.step(found(2, 0), now + SETTLE * 3);
+    assert_eq!(absorbed(&e), [anchor, file]);
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -4946,12 +5073,11 @@ fn residual_restart_under_window_folds() {
     let child =
         e.tree.lookup(Some(root), "a.rs").expect("the standard burst's reconcile created a.rs");
 
-    // EffectComplete::Ok → Awaiting → Rebasing directly (probe-first; probe in flight).
+    // The command wrote its tree, so its completion sends the rebase (probe in flight).
     let rebasing_at = now + SETTLE * 2;
-    let rearm_out =
-        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
+    let rearm_out = crate::testkit::complete_effect_to_rebasing(&mut e, effect, rebasing_at);
     let rebase_corr = crate::testkit::first_probe_correlation(&rearm_out)
-        .expect("Rebasing probe in flight after EffectComplete drove Awaiting → Rebasing");
+        .expect("Rebasing probe in flight after the run's last completion");
 
     // Arm the window DURING post-fire (Rebasing) — it cannot retro-latch a PostFire burst (no-op),
     // but it stands for the next pre-fire birth, including the residual restart.

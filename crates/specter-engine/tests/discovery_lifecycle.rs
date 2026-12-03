@@ -1214,8 +1214,9 @@ fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
         fired.diagnostics,
     );
     let effect = &fired.effects()[0];
-    let _ = complete_effect_to_rebasing(&mut e, effect, t2);
-    let late = complete_effect_to_rebasing(&mut e, effect, t2);
+    let completion = || Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok));
+    let _ = e.step(completion(), t2);
+    let late = e.step(completion(), t2);
     assert!(
         late.diagnostics.contains(&Diagnostic::EffectCompleteOutsideAwaiting {
             sub: mid,
@@ -1226,7 +1227,6 @@ fn a_minted_subs_per_file_fire_and_late_completion_name_its_template() {
         "a late completion names its template; got {:?}",
         late.diagnostics,
     );
-    let _ = e.cancel_all_in_flight_probes();
 }
 
 /// Detaching the discovery template cascades: the template detaches under the caller's reason, every

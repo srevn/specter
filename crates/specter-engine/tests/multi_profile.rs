@@ -15,8 +15,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, conclude_with, drain_due,
-    rebase_post_fire_to_idle, reconfirm_probed, seed_to_idle, step_reconfirm, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, complete_effect_to_rebasing,
+    conclude_with, drain_due, rebase_post_fire_to_idle, reconfirm_probed, seed_to_idle,
+    step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -516,26 +517,21 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         .first()
         .cloned()
         .expect("child fired one Effect at the stable verdict");
-    let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
-        child_parked_at,
-    );
     assert!(
-        !reconfirm_probed(&stable_out, pid_parent) && !reconfirm_probed(&rebase_out, pid_parent),
+        !reconfirm_probed(&stable_out, pid_parent),
         "parent does not reconfirm until the child's burst finishes",
     );
 
-    // Child post-fire rebase: EffectComplete already drove Awaiting → Rebasing (probe-first), so
-    // this answers the in-flight rebase probe directly — response → commit → finish. The child stays
-    // Active(PostFire(Rebasing)) until that single response step (the EffectComplete step above
-    // already proved no reconfirm while it is Rebasing), so the parent reconfirms only at the child's
-    // single finish_burst_to_idle, which now runs on this rebase-response step.
-    let r = rebase_post_fire_to_idle(&mut e, pid_child, &child_changed, child_parked_at);
-
-    // Response Authoritative ⇒ commit → child finish_burst_to_idle. The sweep re-evaluates the
-    // parent's fresh query (child now Idle, interposed Profile only Seed) → false → parent
-    // reconfirms. No panic (the old `dirty_descendants underflow` debug_assert is gone), no strand.
-    let reconfirm = step_reconfirm(&mut e, pid_parent, r.finish_at);
+    // The child's command wrote nothing, so its last completion ends its burst: child
+    // finish_burst_to_idle. The sweep re-evaluates the parent's fresh query (child now Idle,
+    // interposed Profile only Seed) → false → the parent rests on a timer already due, whose pop
+    // takes the reconfirm read. No panic (the old `dirty_descendants underflow` debug_assert is
+    // gone), no strand.
+    let _ = e.step(
+        Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
+        child_parked_at,
+    );
+    let reconfirm = step_reconfirm(&mut e, pid_parent, child_parked_at);
     assert!(
         reconfirm_probed(&reconfirm, pid_parent),
         "the child's finish releases the parent despite the interposed Profile: it reconfirms",
@@ -703,19 +699,17 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let p_stable = v_p.out;
     let p_effect =
         p_stable.effects().first().cloned().expect("P fired one Effect at the stable verdict");
-    let p_rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(&p_effect, specter_core::EffectOutcome::Ok)),
-        p_parked_at,
-    );
+    // P's command writes its tree: the change at `foo` is said to P alone, as the one that opened
+    // its burst was, so P's last completion sends its rebase.
+    let p_rebase_out = complete_effect_to_rebasing(&mut e, &p_effect, p_parked_at);
     assert!(
         !reconfirm_probed(&p_stable, pid_a) && !reconfirm_probed(&p_rebase_out, pid_a),
         "A does not reconfirm until P's burst actually finishes",
     );
-    // P's post-fire rebase: EffectComplete already drove Awaiting → Rebasing (probe-first), so this
-    // answers the in-flight rebase probe directly — response → commit → finish. P stays
-    // Active(PostFire(Rebasing)) until that single response step (the EffectComplete step above
-    // already proved no reconfirm while it is Rebasing), so A reconfirms only at P's single
-    // finish_burst_to_idle, which now runs on this rebase-response step.
+    // P's post-fire rebase: this answers the in-flight rebase probe directly — response → commit →
+    // finish. P stays Active(PostFire(Rebasing)) until that single response step (the completion's
+    // step above already proved no reconfirm while it is Rebasing), so A reconfirms only at P's
+    // single finish_burst_to_idle, which runs on this rebase-response step.
     let p_r = rebase_post_fire_to_idle(&mut e, pid_p, &p_changed, p_parked_at);
 
     // Response Authoritative ⇒ commit → P finish_burst_to_idle → the sweep re-checks every Draining

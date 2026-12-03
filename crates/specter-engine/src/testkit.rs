@@ -426,10 +426,10 @@ pub fn conclude_with(
 
 /// The clean post-fire rebase to Idle for `pid`.
 ///
-/// `pid` is already in `Active(PostFire(Rebasing))` with the rebase probe in flight —
-/// `EffectComplete` drove `Awaiting → Rebasing` directly (probe-first), so there is no settle window
-/// before the first sample. Answers the in-flight rebase probe with `proven(snap)`; the response
-/// settles → commit + finish (or restart on a non-empty residual).
+/// `pid` is already in `Active(PostFire(Rebasing))` with the rebase probe in flight: its run left
+/// something to read ([`complete_effect_to_rebasing`]), so its last completion sent the rebase at
+/// once, with no settle window before it. Answers the in-flight rebase probe with `proven(snap)`;
+/// the response settles → commit + finish (or restart on a non-empty residual).
 ///
 /// Returns the finish step output and its instant. **Carve-out:** a test that injects an absorb while
 /// the rebase reads, or answers it unread, composes the finer primitives inline.
@@ -445,7 +445,7 @@ pub fn rebase_post_fire_to_idle(
 ) -> RebasePostFire {
     let corr = e
         .pending_probe_for(pid)
-        .expect("EffectComplete drove Awaiting → Rebasing with the rebase probe in flight");
+        .expect("the run left something to read: the rebase probe is in flight");
     let finish = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
@@ -528,20 +528,28 @@ pub fn fire_standard_once(
     at
 }
 
-/// Drive the burst's single fired Effect, `effect`, into Rebasing.
+/// Drive the burst's single fired Effect, `effect`, into Rebasing, as a command that wrote its tree.
 ///
-/// Steps its `EffectComplete::Ok`; the burst advances `Awaiting → Rebasing` (probe-first) via
-/// `on_effect_complete::LastReached + ReturnToIdle`, minting the `WholeSubtree` rebase probe
-/// immediately, and the step output is returned. This is the single-`Ok`, single-effect prologue
-/// before [`rebase_post_fire_to_idle`], which answers the now-in-flight probe. Multi-effect /
-/// `Failed`-mix awaiting tests keep their explicit loop inline (they assert the outstanding-count
-/// decrement).
+/// Steps a change at the Effect's anchor while its command runs — a listing's at a directory, a
+/// file's own at a file — so the run leaves something to read, then its `EffectComplete::Ok`: the
+/// burst advances `Awaiting → Rebasing`, its rebase probe in flight, and that step's output is
+/// returned. The change is said to every Profile and descent waiting at the anchor's slot: a test
+/// where another listens there, or one of a run that left nothing to read, steps the completion
+/// itself. This is the single-`Ok`, single-effect prologue before [`rebase_post_fire_to_idle`], which
+/// answers the now-in-flight probe. Multi-effect / `Failed`-mix awaiting tests keep their explicit
+/// loop inline (they assert the outstanding-count decrement).
 ///
 /// **Carve-out callers** that need the rebase probe correlation (e.g. answering with a custom
 /// `Vanished` / `Failed` outcome) read it via `pending_probe_for(pid)` right after this step — the
 /// probe is already in flight, no settle expiry between.
 #[must_use]
 pub fn complete_effect_to_rebasing(e: &mut Engine, effect: &Effect, at: Instant) -> StepOutput {
+    let written = match effect.anchor_kind {
+        ResourceKind::File => ClassSet::CONTENT,
+        ResourceKind::Dir | ResourceKind::Unknown => ClassSet::STRUCTURE,
+    };
+    let _ =
+        e.step(Input::FsEvent { resource: effect.anchor, event: FsEvent::Changed(written) }, at);
     e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), at)
 }
 

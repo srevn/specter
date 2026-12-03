@@ -50,8 +50,9 @@ fn f05_the_commands_last_write_heard_after_its_exit() {
         "
         4 idle
         2004 #1 held {d/{f=1} trig=1} diff c:[trig]
+        4004 idle
         5007 #2 held {d/{f=2} trig=1} diff m:[d/f]
-        5309 idle
+        5307 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -113,7 +114,7 @@ fn f09_a_failed_per_file_run_then_a_change() {
             2004 #1 held {a=1 trig=1} per-file[trig]
             2306 idle
             7004 #2 held {a=1 new=1 out=1 trig=1} per-file[trig,new]
-            7606 idle
+            7604 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -132,7 +133,7 @@ fn f10_a_forced_fire_the_writer_going_on() {
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
         5304 idle
         8904 #2 held {f01..f24=1} diff c:[f16..f24]
-        9206 idle
+        9204 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -161,8 +162,8 @@ fn f11_an_entry_made_just_after_the_forced_walks_read() {
         "
         4 idle
         5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
-        6306 #2 held {f01..f15=1} diff c:[f15]
-        6608 idle
+        6307 #2 held {f01..f15=1} diff c:[f15]
+        6607 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -182,7 +183,7 @@ fn f11_an_entry_made_just_after_the_forced_walks_read_the_writer_going_on() {
             4 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8406 #2 held {f01..f23=1 out=1} diff c:[f15..f23,out]
-            8708 idle
+            8706 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -203,7 +204,7 @@ fn f11_an_entry_made_just_after_the_forced_walks_read_appended_across_the_exit()
             4 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8102 #2 held {f01..f14=1 f15=3} diff c:[f15]
-            8404 idle
+            8402 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -224,7 +225,7 @@ fn f11_an_entry_made_just_after_the_forced_walks_read_appended_by_the_command() 
             4 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8006 #2 held {f01..f14=1 f15=2 out=1} diff c:[f15,out]
-            8308 idle
+            8306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -242,8 +243,8 @@ fn f11_a_write_between_the_forced_walks_read_and_the_watch() {
             "
             4 idle
             5002 #1 forced held {f01..f14=1 late=2} view {f01..f14=1 late=1} diff c:[f01..f14,late]
-            6306 #2 held {f01..f14=1 late=2} diff m:[late]
-            6608 idle
+            6304 #2 held {f01..f14=1 late=2} diff m:[late]
+            6604 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -262,7 +263,7 @@ fn f11_an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
             "
             4 idle
             6006 #1 held {late=1} diff c:[late]
-            6308 idle
+            6306 idle
             end: idle; view = disk; reference = disk
             ",
         );

@@ -90,10 +90,10 @@ fn b02_a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
         4 w2 idle
         2002 w #1 held {f=11} diff m:[f]
         2002 w2 #1 held {f=11} diff m:[f]
-        2304 w2 idle
+        2302 w2 idle
         4004 w idle
         5005 w2 #2 held {f=5} diff c:[f] d:[f]
-        5307 w2 idle
+        5305 w2 idle
         end w: idle; view = disk; reference = disk
         end w2: idle; view = disk; reference = disk
         ",
@@ -116,11 +116,11 @@ fn b02_a_command_saving_a_file_an_inner_watch_holds() {
         4 w idle
         6 in idle
         2002 in #1 held {f=11} diff m:[f]
-        2304 in idle
-        2306 w #1 held {in/{f=11}} diff m:[in/f]
-        3410 in #2 held {f=5} diff c:[f] d:[f]
-        3712 in idle
-        4308 w idle
+        2302 in idle
+        2305 w #1 held {in/{f=11}} diff m:[in/f]
+        3409 in #2 held {f=5} diff c:[f] d:[f]
+        3709 in idle
+        4307 w idle
         end w: idle; view = disk; reference = disk
         end in: idle; view = disk; reference = disk
         ",
@@ -791,9 +791,9 @@ fn b06_the_command_never_reports() {
             "
         4 idle
         1504 #1 held {a=1 trig=1} diff c:[trig]
-        9506 idle
+        9504 idle
         13602 #2 held {a=1 trig=1} diff c:[trig]
-        13904 idle
+        13902 idle
         end: idle; view = disk; reference = disk
         ",
         );
@@ -828,9 +828,9 @@ fn b06_the_command_never_reports_for_one_file_of_three() {
             "
             4 idle
             1504 #1 held {a=1 b=1 c=1} per-file[a,b,c]
-            10106 idle
+            10104 idle
             20502 #2 held {a=1 b=1 c=2} per-file[b,c]
-            21104 idle
+            21102 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -849,9 +849,9 @@ fn b07_a_per_file_run_failing_for_one_file() {
             "
             4 idle
             2004 #1 held {a=1 b=1} per-file[a,b]
-            2606 idle
+            2604 idle
             7004 #2 held {a=1 b=1 c=1} per-file[a,c]
-            7606 idle
+            7604 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -872,9 +872,9 @@ fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
             "
             4 idle
             2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
-            2606 idle
+            2604 idle
             7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
-            7606 idle
+            7604 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -907,7 +907,7 @@ fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() 
             6006 w idle
             9004 w #2 held {b=1 c=1} per-file[c,b]
             9004 w2 #2 held {b=1 c=1} diff c:[c]
-            9306 w2 idle
+            9304 w2 idle
             9606 w idle
             end w: idle; view = disk; reference = disk
             end w2: idle; view = disk; reference = disk
@@ -940,7 +940,7 @@ fn b07_a_per_file_target_whose_slot_another_watch_reaped() {
             4 w2 idle
             2004 w #1 held {a=1 t=1} per-file[t]
             2004 w2 #1 held {a=1 t=1} diff c:[t]
-            2306 w2 idle
+            2304 w2 idle
             3506 w2 gone
             5006 w idle
             7004 w #2 held {a=2 c=1 t=1} per-file[a,c]
@@ -968,9 +968,9 @@ fn b07_a_per_file_run_longer_than_four_max_settle() {
         "
         4 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
-        14006 idle
+        14004 idle
         15504 #2 held {f1..f6=1} per-file[f6]
-        15806 idle
+        15804 idle
         end: idle; view = disk; reference = disk
         ",
     );

@@ -21,10 +21,10 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, DedupKey, Departure,
     Diagnostic, DirMeta, DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind,
-    FsEvent, FsIdentity, Input, LeafEntry, Opened, PostFirePhase, PreFirePhase, ProbeCorrelation,
-    ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId,
-    SubtreeScan, Termination, TreeSnapshot, Unsettled, WatchFailure,
+    FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
+    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor,
+    SubAttachRequest, SubId, SubtreeScan, Termination, TreeSnapshot, Unsettled, WatchFailure,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -170,10 +170,9 @@ fn drive_to_awaiting(
 #[test]
 fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     // Subtree-root Sub on /src; baseline = empty. FsEvent → Standard burst → stable verdict over
-    // `a.rs`, which the baseline lacks → Awaiting (one Effect). EffectComplete::Ok → Rebasing
-    // directly (probe-first; the rebase probe is already in flight). The post-fire rebase closes on
-    // the Authoritative response (idempotent command) → Idle, baseline == current. A fresh FsEvent
-    // over the same tree must NOT re-fire: its view equals the baseline the rebase moved.
+    // `a.rs`, which the baseline lacks → Awaiting (one Effect). The command writes nothing the watch
+    // hears, so its completion ends the burst with no read → Idle, baseline == current. A fresh
+    // FsEvent over the same tree must NOT re-fire: its view equals the baseline the run's end moved.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -192,20 +191,15 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     };
     assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1));
 
-    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, with the WholeSubtree rebase
-    // probe already in flight in this step.
-    let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
-    let phase = match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
-        _ => panic!("expected Active(Rebasing)"),
-    };
-    assert!(matches!(phase, PostFirePhase::Rebasing { .. }));
-
-    // Post-fire rebase (answer the in-flight probe → commit) → Idle, baseline rebased.
-    let _ = rebase_post_fire_to_idle(&mut e, pid, &changed, seed_done + Duration::from_millis(30));
+    // The run left nothing to read: its last completion ends the burst, and no rebase is sent.
+    let done = e.step(
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+        seed_done + Duration::from_millis(20),
+    );
+    assert!(done.probe_ops().is_empty(), "the idempotent command's run takes no read");
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
+        "the idempotent command's run ends at Idle (empty residual ⇒ no restart)",
     );
     assert!(matches!(e.profiles().get(pid).unwrap().baseline(), Baseline::Snapshot(_)));
 
@@ -276,12 +270,15 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     );
     assert!(descendant_event_out.probe_ops().is_empty(), "no probe emitted for absorbed event");
 
-    // Phase is unchanged.
-    let phase_after = match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => format!("{:?}", post.phase),
-        _ => panic!("expected Active(Awaiting) post-absorb"),
-    };
-    assert_eq!(phase_after, phase_before, "phase unchanged after absorb");
+    // Phase is unchanged, and the run holds what it absorbed: the descendant's own path.
+    let post = e.profiles().get(pid).unwrap().post_fire_burst().expect("still past its fire");
+    assert_eq!(format!("{:?}", post.phase), phase_before, "phase unchanged after absorb");
+    let child_path = e.tree().path_of(child).expect("the descendant resolves");
+    assert!(
+        matches!(&post.absorbed, Owed::Paths(absorbed) if absorbed.iter().eq([&child_path])),
+        "the run absorbed the descendant's chain; got {:?}",
+        post.absorbed,
+    );
 }
 
 #[test]
@@ -423,7 +420,10 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
             if matches!(post.phase, PostFirePhase::Awaiting(_)),
     ));
 
-    let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
+    let _ = e.step(
+        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+        seed_done + Duration::from_millis(20),
+    );
     let _ = answer_walk(&mut e, pid, ProbeOutcome::Vanished, seed_done + Duration::from_millis(21));
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
     assert_eq!(
@@ -447,10 +447,9 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
         drive_to_awaiting(&mut e, pid, r, &changed, seed_done + Duration::from_millis(10));
     let effect = &stable_out.effects()[0];
 
-    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, rebase probe already in
-    // flight.
+    // The command wrote its tree, so its completion sends the rebase: its probe is in flight.
     let rebasing_at = seed_done + Duration::from_millis(20);
-    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
+    let _ = complete_effect_to_rebasing(&mut e, effect, rebasing_at);
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
@@ -534,16 +533,14 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
         "the earlier run's completion is narrated, naming its Effect",
     );
 
-    let _ = complete_effect_to_rebasing(&mut e, own, fired_at + Duration::from_millis(2));
+    let _ = e.step(
+        Input::EffectComplete(EffectCompletion::of(own, EffectOutcome::Ok)),
+        fired_at + Duration::from_millis(2),
+    );
     assert!(
-        matches!(
-            e.profiles().get(pid).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-                if matches!(post.phase, PostFirePhase::Rebasing { .. })
-        ),
+        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "run 2's own completion ends it",
     );
-    let _ = e.cancel_all_in_flight_probes();
 }
 
 #[test]
@@ -680,6 +677,12 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
         ),
         "reap_pending set on Active profile detach",
     );
+    // The command writes its tree, so the run leaves something to read: a zombie's last completion
+    // finishes all the same, and sends no rebase.
+    let _ = e.step(
+        Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+        seed_done + Duration::from_millis(16),
+    );
 
     // EffectComplete::Ok → LastReached + BurstFinish::Reap → finish_burst_to_idle → reap_profile.
     let reap_out = e.step(
@@ -696,6 +699,7 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
         )),
         "ProfileReaped(DeferredFromBurst) diagnostic on reap-during-Awaiting",
     );
+    assert!(reap_out.probe_ops().is_empty(), "no rebase is sent for a zombie");
     assert!(e.profiles().get(pid).is_none(), "Profile reaped from registry");
 }
 

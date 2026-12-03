@@ -156,7 +156,7 @@ impl Engine {
                 // diff-against-prior pass.
                 self.drive_burst(profile_id, &noted, Said::Event, now, out)
             };
-            if driven == Driven::Folded {
+            if driven == Driven::Absorbed {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
                     profile: profile_id,
                     resource,
@@ -636,14 +636,15 @@ impl Engine {
     /// ([`specter_core::Profile::note_effect_completion`]); this routes the verdict:
     /// - `LastReached` ⇒ a zombie's ([`BurstFinish::Reap`]) finishes its burst; any other moves the
     ///   baseline over the run's input, but for what failed ([`Engine::rebase_baseline`]), so a
-    ///   rebase that cannot read leaves that input consumed, then [`Engine::transition_to_rebasing`]
-    ///   reads the post-command tree at once — probe-first, no driving FS event to debounce (the
-    ///   Cold-Seed invariant).
+    ///   rebase that cannot read leaves that input consumed. Then the run's one read is sent at once
+    ///   ([`Engine::rebase_walk`], [`Engine::transition_to_rebasing`]) — probe-first, no driving FS
+    ///   event to debounce — or, where the run left nothing to read, the burst ends at `now`
+    ///   ([`Engine::restart_or_finish`]), restarting on what its residual names.
     /// - `Decremented` ⇒ stay Awaiting.
     /// - `Unawaited`, or no Profile ⇒ a completion no run awaits: `EffectCompleteForUnknownSub` /
     ///   `EffectCompleteOutsideAwaiting`.
     pub(crate) fn on_effect_complete(
-        &mut self, completion: EffectCompletion, out: &mut StepOutput,
+        &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
         let EffectCompletion { key, correlation, outcome } = completion;
         // The key resolves the Profile, never the Sub registry: a Sub detached mid-Awaiting (the
@@ -674,13 +675,17 @@ impl Engine {
             {
                 self.finish_burst_to_idle(profile_id, out);
             }
-            // `Awaiting` commits nothing, so the view is still the tree the fire was decided on. No
-            // driving FS event — the command's own writes were absorbed during Awaiting and the
-            // WholeSubtree rebase re-observes them regardless, so go probe-first (the Cold-Seed
-            // invariant).
+            // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
+            // and the baseline moves to it here, once: a run that left nothing to read ends on this
+            // move, the residual's paths holding their fire-time state there.
             AwaitVerdict::LastReached => {
                 self.rebase_baseline(profile_id);
-                self.transition_to_rebasing(profile_id, out);
+                match self.rebase_walk(profile_id) {
+                    Some((target, obligation)) => {
+                        self.transition_to_rebasing(profile_id, target, obligation, out);
+                    }
+                    None => self.restart_or_finish(profile_id, now, out),
+                }
             }
             // An Effect no run awaits: an earlier run's, its burst parked mid-run, the Profile
             // perhaps having fired again since.
@@ -797,8 +802,8 @@ impl Engine {
     ///   back until its covered descendants settle, and the closing read its release takes reads
     ///   the whole subtree. A run in flight is the run's to end: an overflow is stepped after the
     ///   notes it stands for, so one stepped while the command runs lost only what the run takes,
-    ///   and its rebase is the whole read an overflow asks for. A rebase in flight may have read
-    ///   before the loss, so the burst it restarts reads the whole subtree.
+    ///   which then absorbs the whole subtree, the read an overflow asks for. A rebase in flight
+    ///   may have read before the loss, so the burst it restarts reads the whole subtree.
     /// - **`Active(_)`, still proving its quiet** — reseeded in place ([`Engine::reseed_burst`]):
     ///   it reads the whole subtree at once, over a walk in flight that may have read before the
     ///   loss, and its window and its deadline stand, so its settle is waited out whole.
@@ -1021,16 +1026,18 @@ impl Engine {
 
     /// `profile_id`'s anchor left its name — an event said so, or a bind found another object there,
     /// or none — as what the Profile is doing takes it. While its run is awaited it is the run's:
-    /// the command may have made it, and the rebase sent at the run's end reads the anchor's path,
-    /// a replaced anchor as any change the run made, whose commit asks for its watch again, and a
-    /// gone one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
+    /// the command may have made it, so the run absorbs the whole subtree
+    /// ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path, a
+    /// replaced anchor as any change the run made, whose commit asks for its watch again, and a gone
+    /// one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
     /// ([`Self::finalize_anchor_lost_and_descend`]).
     pub(crate) fn depart_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> Driven {
         match self.profiles.get(profile_id).map(Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
                 if matches!(post.phase, PostFirePhase::Awaiting(_)) =>
             {
-                Driven::Folded
+                self.owe_whole_subtree(profile_id);
+                Driven::Absorbed
             }
             _ => {
                 self.finalize_anchor_lost_and_descend(profile_id, out);
@@ -1461,8 +1468,8 @@ pub(crate) enum Driven {
     Opened,
     /// A burst took it in for a read: a pre-fire burst's next, or the burst a post-fire one restarts.
     Joined,
-    /// It is the run's, which may have written it, and the read after the run reads it.
-    Folded,
+    /// It is the run's, which may have written it: the run absorbed it, and its rebase reads it.
+    Absorbed,
     /// No burst can take it: the Profile is gone, or holds no anchor.
     Dropped,
 }
