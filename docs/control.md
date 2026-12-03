@@ -160,16 +160,14 @@ whose last read could not be taken names what it left: that is read at
 the next change. Watches that share a path, a scan, `events` and
 `max_settle` share one quiet window and one run, so each shows both.
 
-`events` lists the watch's classes as its `[[watch]]` names them, and
-under them, for each class it leaves out, the change only that class would
-have woken it for (`not woken by: a write to a file`). Without
-`structure` or `content` the watch also reads its whole tree each time it
-settles and after each run, and the block says so. `unwatched` counts the
-entries that hold no kernel watch — refused at the daemon's limit of
-descriptors or watches, on an entry it may not read, or, on Linux, on a
-second name of a file another name holds — and names the first three: a
-change in one alone wakes nothing, and is found the next time something
-else wakes the watch.
+`events` lists the watch's classes as its `[[watch]]` names them: what
+each wakes the watch for, and what a mask without `structure` or `content`
+reads, is in [configuration.md](configuration.md#events). `unwatched`
+counts the entries that hold no kernel watch — refused at the daemon's
+limit of descriptors or watches, on an entry it may not read, or, on
+Linux, on a second name of a file another name holds — and names the first
+three: a change in one alone wakes nothing, and is found the next time
+something else wakes the watch.
 
 ### `disable <name>`
 

@@ -15,7 +15,6 @@ use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
 
 use specter_config::DisplayDuration;
-use specter_core::ClassSet;
 
 use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction, WireState};
 use crate::ipc::render::style::{self, Rule, Styler};
@@ -61,8 +60,7 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 /// settle              2m
 /// max_settle          1h
 /// events              structure, content
-///                     not woken by: a change to a file's attributes
-/// unwatched           2 entries hold no kernel watch: a change in one alone wakes nothing
+/// unwatched           2 entries hold no kernel watch
 ///                     /etc/specter/conf.d/b.toml
 ///                     /etc/specter/conf.d/c.toml
 /// fires               7 (suppressed: 2, absorbed: 1)
@@ -77,12 +75,10 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 ///   [1] exec /bin/notify (timeout 4h)  ok→escape fail→terminate
 /// ```
 ///
-/// The `state` line says the one wait that governs the state ([`state_lines`]), and the `events`
-/// line what the mask wakes the watch for ([`events_lines`]); on a mask that leaves a class
-/// unannounced it adds that the watch reads its whole tree each time it settles and after each run.
-/// A `mint` reaction (discovery template) swaps the spawn-only lines for the template's knobs — no
-/// `fires` / `last fired` (a template never fires, so there are no counters to report), and every
-/// minted-Sub value labelled as such:
+/// The `state` line says the one wait that governs the state ([`state_lines`]). A `mint` reaction
+/// (discovery template) swaps the spawn-only lines for the template's knobs — no `fires` / `last
+/// fired` (a template never fires, so there are no counters to report), and every minted-Sub value
+/// labelled as such:
 ///
 /// ```text
 /// disc
@@ -96,7 +92,6 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 /// minted max_settle   1h
 /// minted scope        subtree-root
 /// minted events       structure, content
-///                     not woken by: a change to a file's attributes
 /// absorbing           2 of 3 matches, until 2026-05-23T11:50:00Z (persist)
 /// sub_id              1234
 /// profile_id          4321
@@ -138,18 +133,11 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
             let _ = writeln!(out, "{}{}", label_cell(sty, "settle"), configured(d.settle_ms));
             let _ =
                 writeln!(out, "{}{}", label_cell(sty, "max_settle"), configured(*max_settle_ms));
-            events_lines(out, sty, "events", *events);
-            if !unwatched.unannounced.0.is_empty() {
-                continued(out, "reads its whole tree each time it settles and after each run");
-            }
+            events_line(out, sty, "events", *events);
             let entries = &unwatched.entries;
             if entries.count > 0 {
                 let count = counted(entries.count, "entry holds", "entries hold");
-                let _ = writeln!(
-                    out,
-                    "{}{count} no kernel watch: a change in one alone wakes nothing",
-                    label_cell(sty, "unwatched"),
-                );
+                let _ = writeln!(out, "{}{count} no kernel watch", label_cell(sty, "unwatched"));
                 path_lines(out, &entries.first, entries.unnamed());
             }
             let _ = writeln!(
@@ -216,7 +204,7 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
                 label_cell(sty, "minted scope"),
                 effect_scope_str(*minted_scope),
             );
-            events_lines(out, sty, "minted events", *minted_events);
+            events_line(out, sty, "minted events", *minted_events);
             if let Some(absorbing) = minted_absorbing {
                 let matches = counted(*minted_live, "match", "matches");
                 let lead = format_args!("{} of {matches}, ", absorbing.armed);
@@ -313,42 +301,19 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
     }
 }
 
-/// The change a mask without each class is not woken by: the one no other class hears. A mask without
-/// `structure` is not woken by a directory renamed or emptied out either, though `content` hears a
-/// file's own removal and rename: a departure is `structure`'s where a directory leaves.
-const NOT_WOKEN_BY: [(ClassSet, &str); 3] = [
-    (ClassSet::STRUCTURE, "an entry created"),
-    (ClassSet::CONTENT, "a write to a file"),
-    (ClassSet::METADATA, "a change to a file's attributes"),
-];
-
-/// Write the `label` line, the classes of `events` as a `[[watch]]` names them, and under it what
-/// the mask is not woken by. An empty mask, which no `[[watch]]` can set, is the projection's word
-/// for a gone Profile: `-`, as its `state` is.
-fn events_lines(out: &mut String, sty: Styler, label: &str, events: WireClassSet) {
+/// Write the `label` line: the classes of `events`, as a `[[watch]]` names them. An empty mask, which
+/// no `[[watch]]` can set, is the projection's word for a gone Profile: `-`, as its `state` is.
+fn events_line(out: &mut String, sty: Styler, label: &str, events: WireClassSet) {
     if events.0.is_empty() {
         return missing_line(out, sty, label);
     }
-    let _ = writeln!(out, "{}{}", label_cell(sty, label), listed(events.words()));
-    let unheard = NOT_WOKEN_BY
-        .iter()
-        .filter(move |(class, _)| !events.0.contains(*class))
-        .map(|&(_, change)| change);
-    if unheard.clone().next().is_some() {
-        continued(out, format_args!("not woken by: {}", listed(unheard)));
+    let _ = write!(out, "{}", label_cell(sty, label));
+    let mut joiner = "";
+    for word in events.words() {
+        let _ = write!(out, "{joiner}{word}");
+        joiner = ", ";
     }
-}
-
-/// `items`, joined by commas.
-fn listed<'a>(items: impl Iterator<Item = &'a str> + Clone) -> impl Display {
-    fmt::from_fn(move |f| {
-        let mut joiner = "";
-        for item in items.clone() {
-            write!(f, "{joiner}{item}")?;
-            joiner = ", ";
-        }
-        Ok(())
-    })
+    out.push('\n');
 }
 
 /// End the `state` line with what the state waits for.
@@ -860,12 +825,10 @@ mod tests {
         }
     }
 
-    /// A watch's block says its mask in the words a `[[watch]]` takes, the change each class it lacks
-    /// would have woken it for, that it reads its whole tree where a class goes unannounced, and
-    /// the entries that hold no kernel watch, three named; `max_settle` as it is set. An empty mask
-    /// is a gone Profile's: `-`.
+    /// A watch's block says its mask in the words a `[[watch]]` takes, and the entries that hold no
+    /// kernel watch, three named; `max_settle` as it is set. An empty mask is a gone Profile's: `-`.
     #[test]
-    fn show_human_says_what_a_mask_wakes_for_and_what_holds_no_kernel_watch() {
+    fn show_human_says_a_mask_and_what_holds_no_kernel_watch() {
         let path = |p: &str| WirePath::from(std::path::Path::new(p));
         let lines = |max_settle_ms, events, unannounced, count, first: &[&str]| {
             let mut d = details("foo", None, vec![]);
@@ -897,8 +860,7 @@ mod tests {
         assert_eq!(
             lines(3_600_000, ClassSet::SUBTREE_CHANGES, ClassSet::EMPTY, 0, &[]),
             "max_settle          1h\n\
-             events              structure, content\n\
-             \x20                   not woken by: a change to a file's attributes",
+             events              structure, content",
         );
         assert_eq!(
             lines(
@@ -910,22 +872,17 @@ mod tests {
             ),
             "max_settle          2h\n\
              events              structure\n\
-             \x20                   not woken by: a write to a file, a change to a file's \
-             attributes\n\
-             \x20                   reads its whole tree each time it settles and after each run\n\
-             unwatched           181 entries hold no kernel watch: a change in one alone wakes \
-             nothing\n\
+             unwatched           181 entries hold no kernel watch\n\
              \x20                   /w/a\n\
              \x20                   /w/b\n\
              \x20                   /w/c\n\
              \x20                   and 178 more",
         );
         assert_eq!(
-            lines(1_500, ClassSet::DEFAULT_PER_FILE, ClassSet::EMPTY, 1, &["/w/a"],),
+            lines(1_500, ClassSet::DEFAULT_PER_FILE, ClassSet::EMPTY, 1, &["/w/a"]),
             "max_settle          1s 500ms\n\
              events              structure, content, metadata\n\
-             unwatched           1 entry holds no kernel watch: a change in one alone wakes \
-             nothing\n\
+             unwatched           1 entry holds no kernel watch\n\
              \x20                   /w/a",
         );
         assert_eq!(
@@ -935,10 +892,10 @@ mod tests {
         );
     }
 
-    /// A dynamic watch's block says what each of its matches takes of the mask, as a watch's says
-    /// its own.
+    /// A dynamic watch's block says the `max_settle` and the mask each of its matches takes, as a
+    /// watch's says its own.
     #[test]
-    fn show_human_mint_says_what_its_matches_wake_for() {
+    fn show_human_mint_says_the_mask_its_matches_take() {
         let mut d = mint_details("disc", vec![]);
         let WireReaction::Mint { minted_max_settle_ms, minted_events, .. } = &mut d.reaction else {
             unreachable!("mint_details builds a mint row")
@@ -951,17 +908,8 @@ mod tests {
             .filter(|line| {
                 line.starts_with("minted max_settle") || line.starts_with("minted events")
             })
-            .chain(out.lines().filter(|line| line.contains("not woken by")))
             .collect();
-        assert_eq!(
-            block,
-            [
-                "minted max_settle   1m",
-                "minted events       content",
-                "                    not woken by: an entry created, a change to a file's \
-                 attributes",
-            ],
-        );
+        assert_eq!(block, ["minted max_settle   1m", "minted events       content"]);
     }
 
     /// A settle is printed in the grammar it is set in, exactly: the watch's own and the one its
