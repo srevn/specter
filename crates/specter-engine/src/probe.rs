@@ -24,11 +24,10 @@
 //! 3. **Request emission.** [`Engine::emit_owner_probe`] is the sole [`ProbeOp::Probe`] construction
 //!    site — one choke that resolves the owner's state *once*, reads the correlation **back off the
 //!    armed slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no
-//!    second copy of the correlation can diverge), takes the proof obligation the pre-fire
-//!    `Verifying` phase holds (`WholeSubtree` for the post-fire Rebase, which has no trustworthy
-//!    prior to skip against), and renders the kind-dispatched wire. Every read is immutable: the
-//!    choke is a pure `&self` state→wire projection (like Descent), with no accumulator drain. It
-//!    reads engine state, so it homes here without the SRP compromise the prior stateless `emit_*`
+//!    second copy of the correlation can diverge), takes the root and the proof obligation the phase
+//!    that holds the walk was given, and renders the kind-dispatched wire. Every read is immutable:
+//!    the choke is a pure `&self` state→wire projection (like Descent), with no accumulator drain.
+//!    It reads engine state, so it homes here without the SRP compromise the prior stateless `emit_*`
 //!    constructors carried. Read-back and the launch sites' loud arm are **co-required**, not
 //!    redundant: read-back guarantees no orphaned correlation reaches the wire; the loud arm
 //!    guarantees an arm-guard miss is a crash, not a silent no-probe wedge. Neither subsumes the
@@ -62,11 +61,10 @@ use std::time::Instant;
 /// *before* the slot is disarmed: disarm empties the slot but leaves the carrier's variant intact,
 /// so a route captured first stays valid through dispatch.
 ///
-/// A proof route carries `target`, the walk's root and where its answer is committed: the `Verifying`
-/// phase's, or the anchor a rebase always walks. `Verifying` also carries `reach`, which read the
-/// walk is — a look's answer is never folded — and `sent`, the window a closing read's answer is
-/// judged against. `Descent` needs no payload — the owner the handler already holds is the whole
-/// routing decision.
+/// A proof route carries `target`, the walk's root and where its answer is committed, read off its
+/// phase. `Verifying` also carries `reach`, which read the walk is — a look's answer is never folded
+/// — and `sent`, the window a closing read's answer is judged against. `Descent` needs no payload —
+/// the owner the handler already holds is the whole routing decision.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProfileProbeRoute {
     /// Pending-path descent (Profile `Pending`). The handler routes on the owner it already holds;
@@ -269,8 +267,8 @@ impl Engine {
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-                PostFirePhase::Rebasing(_) => {
-                    Some(ProfileProbeRoute::Rebasing { target: p.resource() })
+                PostFirePhase::Rebasing { target, .. } => {
+                    Some(ProfileProbeRoute::Rebasing { target: *target })
                 }
                 PostFirePhase::Awaiting(_) => None,
             },
@@ -419,14 +417,13 @@ impl Engine {
     ///    slot* (`?` ⇒ an empty slot returns `None` and nothing is emitted — the structural
     ///    armed-iff-emitted property), and resolve the target from the same match.
     /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
-    ///    head segment; Verify / Rebase kind-dispatch — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
-    ///    with the Profile's `(config, config_hash)`, `prior`, and the proof obligation: the one
-    ///    the `Verifying` phase holds, built with its root when the walk was sent; the Rebase's
-    ///    `WholeSubtree` — the command just wrote the tree, so nothing may be skipped.
+    ///    head segment; a proof walk kind-dispatches — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
+    ///    with the Profile's `(config, config_hash)`, `prior`, and the proof obligation its phase
+    ///    holds, written with its root when the walk was sent.
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
-        // `Copy` carrier classification: which carrier, and — for the pre-fire carrier — its root
-        // and a borrow of the obligation the phase holds, all read off state. The borrow is tied to
-        // the stable `&Profile` (`p`), so it stays valid for the whole resolution.
+        // `Copy` carrier classification: which carrier, and — for a proof walk's — its root and a
+        // borrow of the obligation its phase holds, all read off state. The borrow is tied to the
+        // stable `&Profile` (`p`), so it stays valid for the whole resolution.
         #[derive(Clone, Copy)]
         enum Carrier<'a> {
             /// Profile `Pending` — the `Descent` wire is the prefix path plus the awaited head
@@ -435,13 +432,9 @@ impl Engine {
             /// — every head mutation re-arms with a fresh correlation. No proof obligation (a
             /// structural query is not a quiescence observation).
             Descent { prefix: ResourceId, segment: &'a CompactString },
-            /// Profile `Verifying`: the walk's root and what it must read afresh, one value the phase
-            /// holds ([`crate::burst::pre_fire_walk`]).
-            PreFire { target: ResourceId, obligation: &'a ProofObligation },
-            /// Profile `Rebasing` — target is the anchor, the obligation unconditionally
-            /// `WholeSubtree` (the command just mutated the tree, so there is no trustworthy prior
-            /// to mtime-skip against, exactly as Seed).
-            Rebase,
+            /// Profile `Verifying` or `Rebasing`: the walk's root and what it must read afresh, which
+            /// its phase holds.
+            Proof { target: ResourceId, obligation: &'a ProofObligation },
         }
 
         let p = self.profiles.get(owner)?;
@@ -463,69 +456,50 @@ impl Engine {
             },
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
                 PreFirePhase::Verifying { target, obligation, .. } => {
-                    Carrier::PreFire { target: *target, obligation }
+                    Carrier::Proof { target: *target, obligation }
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
             ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
-                PostFirePhase::Rebasing(_) => Carrier::Rebase,
+                PostFirePhase::Rebasing { target, obligation, .. } => {
+                    Carrier::Proof { target: *target, obligation }
+                }
                 PostFirePhase::Awaiting(_) => return None,
             },
             ProfileState::Idle | ProfileState::Parked => return None,
         };
 
-        // The Rebase target is the anchor (the post-fire side carries no probe target on its variant
-        // — Rebasing's target is structurally fixed). No mutation here — the Rebase obligation is
-        // `WholeSubtree` (built in the render pass), so this resolution needs no `&mut` to drain
-        // anything.
         let target = match carrier {
             Carrier::Descent { prefix, .. } => prefix,
-            Carrier::PreFire { target, .. } => target,
-            Carrier::Rebase => anchor,
+            Carrier::Proof { target, .. } => target,
         };
 
-        // Render via `&self.tree`. Descent is the prefix path plus the awaited segment; the pre-fire
-        // / rebase carriers kind-dispatch.
+        // Render via `&self.tree`. Descent is the prefix path plus the awaited segment; a proof walk
+        // kind-dispatches.
         let target_path = self.tree.path_of(target).unwrap_or_else(empty_path);
         Some(match carrier {
             Carrier::Descent { segment, .. } => {
                 ProbeRequest::Descent { owner, correlation, target_path, segment: segment.clone() }
             }
-            Carrier::PreFire { .. } | Carrier::Rebase => match p.kind() {
+            Carrier::Proof { obligation, .. } => match p.kind() {
                 Some(ResourceKind::File) => {
                     ProbeRequest::AnchorFile { owner, correlation, target_path }
                 }
                 // Dir or still-unclassified ⇒ the kind-agnostic Subtree walk; the walker returns
                 // `Vanished` on a kind mismatch and the engine recovers via descent. The proof
-                // obligation is materialized here — lazily (never for a File anchor) and per carrier.
+                // obligation is copied here, never for a File anchor.
                 _ => {
                     let scan_config = Arc::clone(p.config_shared());
                     let captured_with = p.config_hash();
                     let prior = p
                         .current_dir()
                         .and_then(|root| subtree_at_dir(root, anchor, target, &self.tree));
-                    let obligation = match carrier {
-                        // Rebase: no trustworthy prior exists — the command just mutated the tree
-                        // (an in-place descendant edit need not bump an ancestor mtime, so a
-                        // chains-only skip would certify a false quiet). Nothing under the anchor
-                        // may be skipped until freshly read.
-                        Carrier::Rebase => ProofObligation::WholeSubtree,
-                        // Pre-fire: the obligation the phase holds, built with its root, so the two
-                        // cannot diverge.
-                        Carrier::PreFire { obligation, .. } => obligation.clone(),
-                        // Descent emits ProbeRequest::Descent in the outer arm and never reaches
-                        // the Subtree obligation builder.
-                        Carrier::Descent { .. } => unreachable!(
-                            "probe_emission_request: Descent carrier in the \
-                             Subtree obligation builder"
-                        ),
-                    };
                     // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
-                    // (a whole read / Rebase / chains whose LCA resolved to the anchor) reuse
-                    // `target_path` — a refcount bump, not a second tree walk; otherwise resolve
-                    // the anchor's own path. `target` is at-or-under `anchor` by `pre_fire_walk`'s
-                    // resolution, so the walker's `strip_prefix(anchor_path)` is total over the
-                    // subtree it reads.
+                    // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path`
+                    // — a refcount bump, not a second tree walk; otherwise resolve the anchor's own
+                    // path. `target` is at-or-under `anchor` — a rebase's is the anchor, a pre-fire
+                    // walk's is `pre_fire_walk`'s resolution — so the walker's
+                    // `strip_prefix(anchor_path)` is total over the subtree it reads.
                     let anchor_path = if target == anchor {
                         Arc::clone(&target_path)
                     } else {
@@ -539,7 +513,7 @@ impl Engine {
                         scan_config,
                         captured_with,
                         prior,
-                        obligation,
+                        obligation: obligation.clone(),
                     }
                 }
             },

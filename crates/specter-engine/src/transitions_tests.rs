@@ -2240,7 +2240,7 @@ fn sensor_overflow_keeps_a_rebase_in_flight_owing_its_restart_the_whole_subtree(
         ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
         s => panic!("expected the rebase kept; got {s:?}"),
     };
-    assert!(matches!(post.phase, PostFirePhase::Rebasing(_)));
+    assert!(matches!(post.phase, PostFirePhase::Rebasing { .. }));
     assert!(matches!(post.residual.owed, Owed::Whole), "the burst it restarts reads it whole");
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -3453,7 +3453,7 @@ fn drive_to_rebasing(
     );
     match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => assert!(
-            matches!(post.phase, PostFirePhase::Rebasing(_)),
+            matches!(post.phase, PostFirePhase::Rebasing { .. }),
             "expected Active(PostFire(Rebasing)) after EffectComplete::Ok, got {:?}",
             post.phase,
         ),
@@ -3914,7 +3914,7 @@ fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_it_whole() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
         _ => panic!("expected Active(Rebasing)"),
     };
-    assert!(matches!(burst.phase, PostFirePhase::Rebasing(_)));
+    assert!(matches!(burst.phase, PostFirePhase::Rebasing { .. }));
     assert!(burst.residual.is_empty(), "nothing crosses to the burst the rebase restarts");
     let _ = e.cancel_all_in_flight_probes();
 }

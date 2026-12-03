@@ -183,7 +183,7 @@ impl ProfileState {
             },
             Self::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
                 PostFirePhase::Awaiting { .. } => StateLabel::Awaiting,
-                PostFirePhase::Rebasing(_) => StateLabel::Rebasing,
+                PostFirePhase::Rebasing { .. } => StateLabel::Rebasing,
             },
         }
     }
@@ -393,7 +393,7 @@ impl ProfileState {
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             Self::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
-                PostFirePhase::Rebasing(slot) => slot.correlation(),
+                PostFirePhase::Rebasing { slot, .. } => slot.correlation(),
                 PostFirePhase::Awaiting { .. } => None,
             },
             Self::Pending(d) => d.probe_correlation(),
@@ -415,7 +415,7 @@ impl ProfileState {
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             Self::Active(ActiveBurst::PostFire(burst), _) => match &mut burst.phase {
-                PostFirePhase::Rebasing(slot) => slot.disarm(),
+                PostFirePhase::Rebasing { slot, .. } => slot.disarm(),
                 PostFirePhase::Awaiting { .. } => None,
             },
             Self::Pending(d) => d.disarm_probe(),
@@ -2722,6 +2722,15 @@ mod tests {
         Run::new(CorrelationId::from(first), NonZeroU32::new(len).expect("a run holds an Effect"))
     }
 
+    /// A rebase in flight that no test answers: its slot empty, whole at a root none resolves.
+    fn rebasing() -> PostFirePhase {
+        PostFirePhase::Rebasing {
+            slot: ProbeSlot::empty(),
+            target: ResourceId::default(),
+            obligation: ProofObligation::WholeSubtree,
+        }
+    }
+
     /// Inline twin of `testkit::path_set` — the `testkit` feature is off for `cargo nextest run -p
     /// specter-core`, so the canonical fixture is unreachable from this module's build. Paths must
     /// be absolute, as production's are: an LCA is shared from the root down, so a relative path is
@@ -2850,7 +2859,7 @@ mod tests {
             ),
             ProfileState::Active(
                 ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    PostFirePhase::Rebasing(ProbeSlot::empty()),
+                    rebasing(),
                     Residual::default(),
                 ))),
                 BurstFinish::ReturnToIdle,
@@ -3030,10 +3039,7 @@ mod tests {
 
     fn active_postfire() -> ProfileState {
         ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                PostFirePhase::Rebasing(ProbeSlot::empty()),
-                Residual::default(),
-            ))),
+            ActiveBurst::PostFire(Box::new(PostFireBurst::new(rebasing(), Residual::default()))),
             BurstFinish::ReturnToIdle,
         )
     }
@@ -3067,7 +3073,7 @@ mod tests {
 
     fn rebasing_post(named: Named) -> PostFireBurst {
         let residual = Residual { named, ..Residual::default() };
-        PostFireBurst::new(PostFirePhase::Rebasing(ProbeSlot::empty()), residual)
+        PostFireBurst::new(rebasing(), residual)
     }
 
     /// The standing-obligation park edge parks what the live burst owes a read, unioned onto what

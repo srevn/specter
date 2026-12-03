@@ -199,7 +199,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
         _ => panic!("expected Active(Rebasing)"),
     };
-    assert!(matches!(phase, PostFirePhase::Rebasing(_)));
+    assert!(matches!(phase, PostFirePhase::Rebasing { .. }));
 
     // Post-fire rebase (answer the in-flight probe → commit) → Idle, baseline rebased.
     let _ = rebase_post_fire_to_idle(&mut e, pid, &changed, seed_done + Duration::from_millis(30));
@@ -316,7 +316,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing(_)) => {}
+            if matches!(post.phase, PostFirePhase::Rebasing { .. }) => {}
         other => panic!("EffectComplete::Ok must go probe-first to Rebasing; got {other:?}"),
     }
     let rebase_corr = first_probe_correlation(&rearm_out)
@@ -454,7 +454,7 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing(_)),
+            if matches!(post.phase, PostFirePhase::Rebasing { .. }),
     ));
 
     // Anchor terminal event during Rebasing.
@@ -539,7 +539,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
         matches!(
             e.profiles().get(pid).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-                if matches!(post.phase, PostFirePhase::Rebasing(_))
+                if matches!(post.phase, PostFirePhase::Rebasing { .. })
         ),
         "run 2's own completion ends it",
     );
@@ -646,7 +646,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     assert!(matches!(
         e.profiles().get(pid).unwrap().state(),
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing(_)),
+            if matches!(post.phase, PostFirePhase::Rebasing { .. }),
     ));
     assert!(
         first_probe_correlation(&rebase_out).is_some(),

@@ -432,8 +432,7 @@ pub enum Reach {
 /// it is not read again. What the pre-fire burst left unproven crosses the boundary as the
 /// [`Residual`] — no window: a read taken before the command ran proves nothing of the tree after
 /// it. The stale pre-fire deadline timer lazy-drops: a post-fire burst holds no timer
-/// ([`ActiveBurst::timer_token`]). No probe target on the post-fire side: `Rebasing` always targets
-/// the Profile's anchor (the variant carries the `ProbeSlot` only).
+/// ([`ActiveBurst::timer_token`]).
 ///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
@@ -458,22 +457,39 @@ pub struct PostFireBurst {
 /// last advances to `Rebasing` (or, when the burst carries [`crate::BurstFinish::Reap`], finishes
 /// the burst). No timer bounds the wait: each command is bounded by its own deadline, where it runs.
 ///
-/// `Rebasing` carries a [`ProbeSlot`]: the rebase's liveness *and* identity live on the phase, so a
-/// rebase in flight without its correlation is unconstructable. An answer that read all it was sent
-/// for moves the baseline to `current`, but for what the run failed and what the residual holds;
-/// one that could not commits nothing and parks the whole subtree. Either ends the burst.
+/// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root
+/// and what it was sent for — so a rebase in flight without its correlation or its root is
+/// unconstructable. An answer that read all it was sent for moves the baseline to `current`, but
+/// for what the run failed and what the residual holds; one that could not commits nothing and parks
+/// the whole subtree. Either ends the burst.
 #[derive(Debug)]
 pub enum PostFirePhase {
     Awaiting(Run),
-    /// The rebase at the anchor. The [`ProbeSlot`] holds the correlation its response must echo while
-    /// it is in flight; the single disarm at response dispatch is the consume-once guarantee. The
-    /// variant requires the slot, so a rebase phase without a correlation is unrepresentable:
+    /// The run's one read, in flight. `slot` holds the correlation its response must echo; the single
+    /// disarm at response dispatch is the consume-once guarantee. `target` is the walk's root, where
+    /// its answer is committed, and `obligation` what the walker was told to read afresh.
+    ///
+    /// Constructing the variant *requires* every field:
     ///
     /// ```compile_fail
-    /// use specter_core::PostFirePhase;
-    /// let _: PostFirePhase = PostFirePhase::Rebasing;
+    /// use specter_core::{PostFirePhase, ProbeSlot};
+    /// // Missing `target` and `obligation` — the struct literal is incomplete.
+    /// let _ = PostFirePhase::Rebasing { slot: ProbeSlot::empty() };
     /// ```
-    Rebasing(ProbeSlot),
+    ///
+    /// ```
+    /// use specter_core::{PostFirePhase, ProbeSlot, ProofObligation, ResourceId};
+    /// let _ = PostFirePhase::Rebasing {
+    ///     slot: ProbeSlot::empty(),
+    ///     target: ResourceId::default(),
+    ///     obligation: ProofObligation::WholeSubtree,
+    /// };
+    /// ```
+    Rebasing {
+        slot: ProbeSlot,
+        target: ResourceId,
+        obligation: ProofObligation,
+    },
 }
 
 /// What a burst leaves the burst it restarts: what was said that no walk has read, what is owed a
@@ -1116,7 +1132,7 @@ impl PostFireBurst {
     pub(crate) fn kept(&self) -> Cow<'_, Owed> {
         match &self.phase {
             PostFirePhase::Awaiting(_) => Cow::Borrowed(&self.failed),
-            PostFirePhase::Rebasing(_) => {
+            PostFirePhase::Rebasing { .. } => {
                 let Residual { named, owed, .. } = &self.residual;
                 let mut kept = self.failed.clone();
                 kept.union(owed.clone());
@@ -1144,7 +1160,7 @@ impl PostFireBurst {
     ) -> AwaitVerdict {
         let verdict = match &mut self.phase {
             PostFirePhase::Awaiting(run) => run.note(correlation),
-            PostFirePhase::Rebasing(_) => AwaitVerdict::Unawaited,
+            PostFirePhase::Rebasing { .. } => AwaitVerdict::Unawaited,
         };
         if verdict != AwaitVerdict::Unawaited {
             self.failed.union(failed);
@@ -1290,7 +1306,7 @@ mod tests {
         PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run,
         StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
     };
-    use crate::ids::{CorrelationId, TimerId};
+    use crate::ids::{CorrelationId, ResourceId, TimerId};
     use crate::op::{ProofAuthority, ProofObligation};
     use crate::probe::ProbeSlot;
     use crate::resource::ResourceRole;
@@ -1479,6 +1495,15 @@ mod tests {
         PostFireBurst::new(PostFirePhase::Awaiting(run), Residual::default())
     }
 
+    /// A rebase in flight that no test answers: its slot empty, whole at a root none resolves.
+    fn rebasing() -> PostFirePhase {
+        PostFirePhase::Rebasing {
+            slot: ProbeSlot::empty(),
+            target: ResourceId::default(),
+            obligation: ProofObligation::WholeSubtree,
+        }
+    }
+
     /// A run counts its own Effects' completions down to its last. Any other — minted before its
     /// first or after its last, or one of its own once all have completed — counts nothing.
     #[test]
@@ -1513,8 +1538,7 @@ mod tests {
     /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
     fn note_effect_completion_on_rebasing_is_unawaited() {
-        let mut post =
-            PostFireBurst::new(PostFirePhase::Rebasing(ProbeSlot::empty()), Residual::default());
+        let mut post = PostFireBurst::new(rebasing(), Residual::default());
         assert_eq!(
             post.note_effect_completion(CorrelationId::from(1), Owed::default()),
             AwaitVerdict::Unawaited
@@ -1711,7 +1735,7 @@ mod tests {
             matches!(&*post.kept(), Owed::Paths(kept) if held(kept) == [Path::new("/w/failed")]),
             "the run's last completion keeps what failed alone",
         );
-        post.phase = PostFirePhase::Rebasing(ProbeSlot::empty());
+        post.phase = rebasing();
         let at_the_rebase = ["/w/d", "/w/d/gone", "/w/f", "/w/failed", "/w/owed"].map(Path::new);
         assert!(matches!(&*post.kept(), Owed::Paths(kept) if held(kept) == at_the_rebase));
         post.residual.owed = Owed::Whole;

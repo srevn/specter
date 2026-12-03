@@ -303,7 +303,7 @@ impl Engine {
                     post.residual.named.note(noted.clone());
                     Driven::Joined
                 }
-                (Said::Event, PostFirePhase::Rebasing(_)) => {
+                (Said::Event, PostFirePhase::Rebasing { .. }) => {
                     post.residual.named.note(noted.clone());
                     post.residual.opened = Some(Opened { at: now, by: Unsettled::Event });
                     Driven::Joined
@@ -451,7 +451,7 @@ impl Engine {
         if let Some(pre) = p.pre_fire_burst_mut() {
             pre.owed = Owed::Whole;
         } else if let Some(post) = p.post_fire_burst_mut()
-            && matches!(post.phase, PostFirePhase::Rebasing(_))
+            && matches!(post.phase, PostFirePhase::Rebasing { .. })
         {
             post.residual.owed = Owed::Whole;
         }
@@ -664,9 +664,10 @@ impl Engine {
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
-    /// sent. A fresh correlation is minted and the `Rebasing` phase is written armed with it, in
-    /// one move: the slot *is* the phase, so I5 holds by representability (`Awaiting` holds no slot).
-    /// [`Self::emit_owner_probe`] targets the anchor and reads the correlation back off the slot.
+    /// sent: the whole subtree, rooted at the anchor. A fresh correlation is minted and the
+    /// `Rebasing` phase is written armed with it, in one move: the slot *is* the phase, so I5 holds
+    /// by representability (`Awaiting` holds no slot). [`Self::emit_owner_probe`] reads the walk
+    /// back off the phase.
     ///
     /// **`prior` is shipped but not skip-trusted.** The probe ships `Profile.current` as `prior`,
     /// but its obligation is `WholeSubtree` (the command just mutated the tree — no trustworthy
@@ -696,17 +697,25 @@ impl Engine {
         // Loud arm. `require_active_post_fire` proved `Active(PostFire)`, so `post_fire_burst_mut`
         // resolving `None` means the state machine broke between the gate and the arm — loud crash,
         // not a silent no-probe wedge (co-required with the choke's read-back).
-        let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
+        let Some((target, post)) = self
+            .profiles
+            .get_mut(profile_id)
+            .and_then(|p| Some((p.resource(), p.post_fire_burst_mut()?)))
         else {
             unreachable!(
                 "transition_to_rebasing: Profile {profile_id:?} not \
                  Active(PostFire) after require_active_post_fire proved it"
             );
         };
-        post.phase = PostFirePhase::Rebasing(ProbeSlot::armed(correlation));
+        // One write: the armed slot, the walk's root and what it reads ship as a single variant
+        // payload, as `Verifying`'s do.
+        post.phase = PostFirePhase::Rebasing {
+            slot: ProbeSlot::armed(correlation),
+            target,
+            obligation: ProofObligation::WholeSubtree,
+        };
 
-        // The choke reads the correlation back off the `Rebasing` slot, targets the anchor, and ships
-        // the `WholeSubtree` obligation — no accumulator drain.
+        // The choke reads the correlation, the root and the obligation back off the `Rebasing` phase.
         self.emit_owner_probe(profile_id, out);
     }
 

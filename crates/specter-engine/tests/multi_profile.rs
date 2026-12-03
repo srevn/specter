@@ -218,7 +218,7 @@ fn parent_stays_gated_across_child_fire_tail_restart() {
         matches!(
             e.profiles().get(pid_child).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(post.phase, PostFirePhase::Rebasing(_)),
+                if matches!(post.phase, PostFirePhase::Rebasing { .. }),
         ),
         "child entered Active(PostFire(Rebasing)) directly on EffectComplete (probe-first)",
     );
