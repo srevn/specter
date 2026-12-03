@@ -7,7 +7,6 @@ use crate::input::{FsEvent, OverflowScope};
 use crate::op::{ProbeFailure, WatchFailure};
 use crate::profile::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
 use crate::resource::{ResourceKind, UnwatchableKind};
-use crate::snapshot::EntryKind;
 use crate::sub::MintEntry;
 use compact_str::CompactString;
 use std::num::NonZeroU32;
@@ -448,22 +447,11 @@ pub enum Diagnostic {
     /// pins cold, an appearance owes its first fire — so the line answers "why did / didn't this
     /// mint react".
     DiscoveryMinted { template: SubId, path: Arc<Path>, kind: ResourceKind, entry: MintEntry },
-    /// `template`'s pass matched a terminus whose kind can never anchor a minted Sub — `Symlink` or
-    /// `Special` (fifo / socket / device) — and skipped the mint wholesale: no Sub attaches, no
-    /// Profile anchors there (the post-graft reconciler's own diff bookkeeping is independent).
-    /// Minting would create a File-kind Sub whose first probe folds `Vanished` (the anchor-file walk
-    /// accepts only regular files), tearing it down and re-minting on the next reconcile — a
-    /// mint→reap round-trip per chain event, forever, precisely on the patterns symlink farms match
-    /// (`/srv/*/current`).
-    ///
-    /// Once per template lifetime ([`crate::SubRegistry::narrate_once`]): later unsupported matches
-    /// under the same template skip silently. Only this line is once — the terminus kind is read
-    /// fresh off the snapshot each pass, so replacing the symlink with a regular file at the same
-    /// path mints normally.
-    ///
-    /// `kind` is the [`EntryKind`] the walk listed: a symlink or a special file has no
-    /// [`ResourceKind`].
-    DiscoveryUnsupportedAnchorKind { template: SubId, path: Arc<Path>, kind: EntryKind },
+    /// `template`'s pass matched a terminus no watch is put on, which `kind` names, and minted
+    /// nothing there. Once per template lifetime ([`crate::SubRegistry::narrate_once`]): later
+    /// unsupported matches under the same template skip silently. Only the line is once — each pass
+    /// reads the terminus afresh, so a regular file or a directory that takes the name mints.
+    DiscoveryUnsupportedAnchorKind { template: SubId, path: Arc<Path>, kind: UnwatchableKind },
     /// `template`'s minted set grew past the warning threshold to `count` Subs: the pattern is
     /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
     /// Once per template lifetime ([`crate::SubRegistry::narrate_once`]).

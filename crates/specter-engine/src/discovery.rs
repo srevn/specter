@@ -32,9 +32,9 @@ use crate::Engine;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, EntryKind, MintEntry,
-    MintNarration, NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind,
-    ResourceRole, StepOutput, Sub, SubId, Tree,
+    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, MintNarration,
+    NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind, ResourceRole,
+    StepOutput, Sub, SubId, Tree, UnwatchableKind,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -70,7 +70,7 @@ struct Match {
 struct Unsupported {
     dir: Arc<Path>,
     name: CompactString,
-    kind: EntryKind,
+    kind: UnwatchableKind,
 }
 
 /// What a certified snapshot says of a pattern, read beside the Tree and the baseline.
@@ -115,11 +115,11 @@ impl MatchSet {
                         self.slots.insert(slot);
                         self.matched.push(Match { slot, kind, branch });
                     }
-                    Err(_) => {
+                    Err(kind) => {
                         self.unsupported.get_or_insert_with(|| Unsupported {
                             dir: tree.path_of(slot).expect("the walk stands on live slots"),
                             name: name.clone(),
-                            kind: child.kind(),
+                            kind,
                         });
                     }
                 }
@@ -359,7 +359,7 @@ mod tests {
     };
     use specter_core::{
         EntryKind, FS_ROOT_SEGMENT, MintEntry, PriorDir, ResourceId, ResourceKind, ResourceRole,
-        StepOutput, Tree,
+        StepOutput, Tree, UnwatchableKind,
     };
     use std::path::Path;
     use std::time::Instant;
@@ -379,9 +379,9 @@ mod tests {
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
         let (mut tree, srv) = anchored();
         let now = dir_snap(&[
-            ("c", EntryKind::Symlink, 3),
+            ("c", EntryKind::Special, 3),
             ("a", EntryKind::Dir, 1),
-            ("d", EntryKind::Special, 4),
+            ("d", EntryKind::Symlink, 4),
             ("b.log", EntryKind::File, 2),
         ]);
 
@@ -395,10 +395,10 @@ mod tests {
                 Match { slot: at("b.log"), kind: ResourceKind::File, branch: Branch::Standing },
             ],
         );
-        let skipped = set.unsupported.expect("a symlink and a fifo match");
+        let skipped = set.unsupported.expect("a fifo and a symlink match");
         assert_eq!(
             (&*skipped.dir, skipped.name.as_str(), skipped.kind),
-            (Path::new("/srv"), "c", EntryKind::Symlink),
+            (Path::new("/srv"), "c", UnwatchableKind::Special),
         );
         assert_eq!(
             (tree.lookup(Some(srv), "c"), tree.lookup(Some(srv), "d")),

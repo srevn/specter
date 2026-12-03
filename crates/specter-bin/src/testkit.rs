@@ -564,13 +564,13 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::DiscoveryUnsupportedAnchorKind {
                 template: key(194),
                 path: path("/srv/app1/current"),
-                kind: EntryKind::Symlink,
+                kind: UnwatchableKind::Special,
             },
             json!({
                 "diag": "discovery_unsupported_anchor_kind", "level": "warn",
-                "template": id(194), "path": "/srv/app1/current", "kind": "symlink",
+                "template": id(194), "path": "/srv/app1/current", "kind": "special",
             }),
-            "template=4294967490  path=/srv/app1/current  kind=symlink",
+            "template=4294967490  path=/srv/app1/current  kind=special",
         ),
         (
             Diagnostic::DiscoveryFanoutThreshold { template: key(191), count: 1024 },

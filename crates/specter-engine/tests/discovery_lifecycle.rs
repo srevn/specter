@@ -19,7 +19,7 @@ use specter_core::{
     FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse,
     Profile, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
     SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan,
-    TimerKind, WatchOp,
+    TimerKind, UnwatchableKind, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -139,7 +139,7 @@ fn minted_paths(out: &StepOutput) -> Vec<(SubId, String)> {
 
 /// The `DiscoveryUnsupportedAnchorKind` narration in emission order, projected to `(template, path,
 /// kind)`.
-fn unsupported_warns(out: &StepOutput) -> Vec<(SubId, String, EntryKind)> {
+fn unsupported_warns(out: &StepOutput) -> Vec<(SubId, String, UnwatchableKind)> {
     out.diagnostics
         .iter()
         .filter_map(|d| match d {
@@ -812,8 +812,8 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     );
     assert_eq!(
         unsupported_warns(&out),
-        vec![(sid, "/srv/a/current".to_string(), EntryKind::Symlink)],
-        "one-shot narration carrying the snapshot's EntryKind: the first unsupported terminus \
+        vec![(sid, "/srv/a/current".to_string(), UnwatchableKind::Symlink)],
+        "one-shot narration naming what holds the name: the first unsupported terminus \
          (lexicographic) warns; the fifo sibling skips silently under the same latch",
     );
     let a = e
@@ -906,7 +906,7 @@ fn a_match_degraded_to_a_symlink_reaps_its_sub_and_is_named() {
     assert!(e.subs().get(degraded).is_none());
     assert_eq!(
         unsupported_warns(&out),
-        [(sid, "/srv/s".to_string(), EntryKind::Symlink)],
+        [(sid, "/srv/s".to_string(), UnwatchableKind::Symlink)],
         "the match the pass went on without is named",
     );
     assert_eq!(

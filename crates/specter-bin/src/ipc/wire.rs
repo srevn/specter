@@ -51,8 +51,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectOutcome, EffectScope, EntryKind, Failures, Forced, FsEvent,
-    MintEntry, OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
+    DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, Forced, FsEvent, MintEntry,
+    OverflowScope, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
     SpliceFailureCause, StateLabel, SubRef, Termination, Unsettled, UnwatchableKind, WatchFailure,
 };
 use std::num::NonZeroU32;
@@ -520,7 +520,7 @@ pub(crate) enum WireDiagnostic {
     DiscoveryUnsupportedAnchorKind {
         template: WireId,
         path: WirePath,
-        kind: WireEntryKind,
+        kind: WireUnwatchableKind,
     },
     DiscoveryFanoutThreshold {
         template: WireId,
@@ -767,7 +767,7 @@ impl From<&Diagnostic> for WireDiagnostic {
                 Self::DiscoveryUnsupportedAnchorKind {
                     template: WireId::from(*template),
                     path: WirePath::from(path),
-                    kind: WireEntryKind::from(*kind),
+                    kind: WireUnwatchableKind::from(*kind),
                 }
             }
             Diagnostic::DiscoveryFanoutThreshold { template, count } => {
@@ -1429,63 +1429,6 @@ const _: () = {
     }
     const _: fn(WireResourceKind) -> WireResourceKind = all_complete;
 };
-
-/// Mirror of [`specter_core::EntryKind`] — the snapshot-side kind, distinct from [`WireResourceKind`]
-/// (the Tree-slot kind), which no symlink or special file has. `DiscoveryUnsupportedAnchorKind` names
-/// those two, so its wire field carries this vocabulary.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WireEntryKind {
-    File,
-    Dir,
-    Symlink,
-    Other,
-}
-
-impl From<EntryKind> for WireEntryKind {
-    fn from(k: EntryKind) -> Self {
-        match k {
-            EntryKind::File => Self::File,
-            EntryKind::Dir => Self::Dir,
-            EntryKind::Symlink => Self::Symlink,
-            EntryKind::Special => Self::Other,
-        }
-    }
-}
-
-impl WireEntryKind {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 4] = [Self::File, Self::Dir, Self::Symlink, Self::Other];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::File => "file",
-            Self::Dir => "dir",
-            Self::Symlink => "symlink",
-            Self::Other => "other",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(v: WireEntryKind) -> WireEntryKind {
-        match v {
-            WireEntryKind::File => WireEntryKind::ALL[0],
-            WireEntryKind::Dir => WireEntryKind::ALL[1],
-            WireEntryKind::Symlink => WireEntryKind::ALL[2],
-            WireEntryKind::Other => WireEntryKind::ALL[3],
-        }
-    }
-    const _: fn(WireEntryKind) -> WireEntryKind = all_complete;
-};
-
-impl std::fmt::Display for WireEntryKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// Mirror of [`specter_core::UnwatchableKind`].
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -2490,11 +2433,11 @@ mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireClassSet,
         WireDeparture, WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic,
-        WireEffectOutcome, WireEffectScope, WireEntryKind, WireForced, WireFsEvent, WireLevel,
-        WireLine, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
-        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome,
-        WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTermination, WireTime,
-        WireUnsettled, WireUnwatchableKind, WireWatchFailure,
+        WireEffectOutcome, WireEffectScope, WireForced, WireFsEvent, WireLevel, WireLine,
+        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
+        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome, WireSpliceFailureCause,
+        WireStateLabel, WireSubRef, WireTermination, WireTime, WireUnsettled, WireUnwatchableKind,
+        WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2502,7 +2445,7 @@ mod tests {
     use slotmap::KeyData;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-        DetachReason, EffectOutcome, EffectScope, EntryKind, FsEvent, MintEntry, OverflowScope,
+        DetachReason, EffectOutcome, EffectScope, FsEvent, MintEntry, OverflowScope,
         ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
         StateLabel, Termination, Unsettled, UnwatchableKind, WatchFailure,
     };
@@ -2868,10 +2811,6 @@ mod tests {
         }
         onto([ReapTrigger::Immediate, ReapTrigger::DeferredFromBurst], WireReapTrigger::ALL);
         onto([ResourceKind::File, ResourceKind::Dir, ResourceKind::Unknown], WireResourceKind::ALL);
-        onto(
-            [EntryKind::File, EntryKind::Dir, EntryKind::Symlink, EntryKind::Special],
-            WireEntryKind::ALL,
-        );
         onto([UnwatchableKind::Symlink, UnwatchableKind::Special], WireUnwatchableKind::ALL);
         onto([MintEntry::Enumerated, MintEntry::Appeared], WireMintEntry::ALL);
         onto([DescentEntry::Attach, DescentEntry::Loss, DescentEntry::Park], WireDescentEntry::ALL);
@@ -2990,11 +2929,6 @@ mod tests {
     #[test]
     fn wire_resource_kind_round_trips_every_variant() {
         assert_snake_round_trip(&WireResourceKind::ALL, WireResourceKind::as_str);
-    }
-
-    #[test]
-    fn wire_entry_kind_round_trips_every_variant() {
-        assert_snake_round_trip(&WireEntryKind::ALL, WireEntryKind::as_str);
     }
 
     #[test]
