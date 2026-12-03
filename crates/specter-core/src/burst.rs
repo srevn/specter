@@ -1050,15 +1050,15 @@ impl PreFireBurst {
     /// burst owes less than the whole subtree.
     #[must_use]
     pub fn closing_read(&self, unwatched: impl FnOnce() -> Owed) -> Owed {
-        match &self.owed {
-            Owed::Paths(owed) => {
-                let mut read = unwatched();
-                read.owe(owed.clone());
-                read.owe(self.named.chains());
-                read
-            }
-            Owed::Whole => Owed::Whole,
-        }
+        let Owed::Paths(owed) = &self.owed else {
+            return Owed::Whole;
+        };
+        let Owed::Paths(mut read) = unwatched() else {
+            return Owed::Whole;
+        };
+        read.union(owed.clone());
+        read.union(self.named.chains());
+        Owed::Paths(read)
     }
 
     /// Set the fold latch — the retro-latch leaf of the [`ActiveBurst::latch_fold`] cascade. Set-only
@@ -1165,15 +1165,16 @@ impl PostFireBurst {
     /// is not read: the burst it restarts is told it, and reads it.
     #[must_use]
     pub fn rebase(&self, unwatched: impl FnOnce() -> Owed) -> Owed {
-        match (&self.absorbed, &self.residual.owed) {
-            (Owed::Paths(absorbed), Owed::Paths(owed)) => {
-                let mut read = unwatched();
-                read.owe(absorbed.clone());
-                read.owe(owed.clone());
-                read
-            }
-            (Owed::Whole, _) | (_, Owed::Whole) => Owed::Whole,
-        }
+        let (Owed::Paths(absorbed), Owed::Paths(owed)) = (&self.absorbed, &self.residual.owed)
+        else {
+            return Owed::Whole;
+        };
+        let Owed::Paths(mut read) = unwatched() else {
+            return Owed::Whole;
+        };
+        read.union(absorbed.clone());
+        read.union(owed.clone());
+        Owed::Paths(read)
     }
 
     /// What the baseline keeps where it moves now ([`crate::Profile::rebase_baseline`]): at the run's
