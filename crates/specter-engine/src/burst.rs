@@ -1369,15 +1369,17 @@ mod tests {
         assert!(unread(&e).is_empty(), "a closing read that read clears it");
     }
 
-    /// C2 backstop: `finish_burst_to_idle` debug-asserts the owner's `ProbeSlot` is already disarmed
-    /// at function entry. Reaching it with a *genuinely armed* `Active(PreFire(Verifying))` (the
-    /// slot in flight, NOT pre-consumed) must trip the assert loudly rather than silently dropping
-    /// the armed slot and orphaning its correlation. `#[should_panic]` on a `debug_assert!` only
-    /// triggers under debug assertions; nextest runs the debug profile by default, so this is
-    /// exercised.
+    /// `finish_burst_to_idle` reached with a *genuinely armed* `Active(PreFire(Verifying))` (the
+    /// slot in flight, NOT pre-consumed) is loud rather than silently orphaning its correlation:
+    /// its entry assert trips in a debug build, and in a release one the slot's own tripwire as the
+    /// burst is dropped.
     #[test]
-    #[should_panic(expected = "finish_burst_to_idle: probe slot still armed")]
-    fn finish_burst_to_idle_armed_slot_trips_debug_assert() {
+    #[cfg_attr(
+        debug_assertions,
+        should_panic(expected = "finish_burst_to_idle: probe slot still armed")
+    )]
+    #[cfg_attr(not(debug_assertions), should_panic(expected = "ProbeSlot dropped while armed"))]
+    fn finish_burst_to_idle_armed_slot_panics_in_either_build() {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         let r = e.profiles.get(pid).unwrap().resource();
