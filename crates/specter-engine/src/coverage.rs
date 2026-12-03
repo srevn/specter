@@ -8,13 +8,13 @@
 //! boolean projection (`!= Outside`) the chain queries and external consumers keep.
 //!
 //! [`nearest_covering_ancestor`] is the transitive derivation of [`covers`], and
-//! [`has_holding_descendant`] (via [`chain_reaches`]) is the pure query answering, fresh at each
-//! consult point, "does some strict-descendant Profile that holds its covering ancestors still cover
-//! this one?" — the condition a `Draining` burst is released on. Evaluating it as a query rather
-//! than maintaining it as a counter is what makes it robust to mid-burst topology moves; the
-//! rationale lives on [`has_holding_descendant`].
+//! [`holding_descendants`] (via [`chain_reaches`]) is the pure query answering, fresh at each consult
+//! point, "which strict-descendant Profiles that hold their covering ancestors still cover this one?"
+//! — whether there is a first ([`has_holding_descendant`]) is the condition a `Draining` burst is
+//! released on. Evaluating it as a query rather than maintaining it as a counter is what makes it
+//! robust to mid-burst topology moves; the rationale lives on [`holding_descendants`].
 //!
-//! Two consults are hot, which is why every entry point threads a caller-owned `&mut PathBuf` scratch
+//! Two consults are hot, which is why every entry point threads a caller-owned `PathBuf` scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
 //! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`has_holding_descendant`]
 //! on **every natural fire**, not only the rarer `finish_burst_to_idle` Draining sweep). Engine
@@ -28,6 +28,7 @@ use specter_core::{
     Profile, ProfileId, ProfileMap, ProfileState, Resource, ResourceId, ResourceKind, ScanConfig,
     Tree,
 };
+use std::borrow::BorrowMut;
 use std::path::PathBuf;
 
 /// Where `target` sits relative to `profile`'s **proof object** — the `(path, attribute)` cells that
@@ -310,16 +311,18 @@ pub(crate) fn covering_profiles(
     out
 }
 
-/// True iff some **strict-descendant** Profile of `ancestor`'s subtree holds its covering ancestors
+/// Each **strict-descendant** Profile of `ancestor`'s subtree that holds its covering ancestors
 /// ([`Profile::holds_ancestors`]) **and** has `ancestor` on its transitive
-/// [`nearest_covering_ancestor`] chain.
+/// [`nearest_covering_ancestor`] chain: what holds `ancestor`'s fire back. `scratch` is the caller's,
+/// borrowed where it keeps one, or owned by the iterator.
 ///
-/// A derived, never-cached predicate over the *transitive nearest-covering-ancestor chain* — **not**
+/// A derived, never-cached query over the *transitive nearest-covering-ancestor chain* — **not**
 /// the raw Tree subtree and **not** a single direct [`covers`] test (`covers` is not transitive: an
 /// intermediate broader Profile keeps a deeper one on `ancestor`'s chain even where `ancestor`'s
 /// own `max_depth`/`pattern` would exclude it). Evaluated fresh at each of its two consult points —
-/// the `Engine::conclude` Draining gate and the `finish_burst_to_idle` Draining sweep — never
-/// accumulated, so no mid-burst topology move can desynchronise it.
+/// the `Engine::conclude` Draining gate and the `finish_burst_to_idle` Draining sweep, which ask
+/// for a first ([`has_holding_descendant`]) — never accumulated, so no mid-burst topology move can
+/// desynchronise it.
 ///
 /// **Profile-major scan, never subtree-major.** Iterates the Profile map directly
 /// ([`ProfileMap::iter`]), keeps each candidate that holds, then tests **strict** Tree-descendancy
@@ -329,7 +332,7 @@ pub(crate) fn covering_profiles(
 /// descendancy is a sound superset of `{D : ancestor ∈ chain(D)}` (every
 /// [`nearest_covering_ancestor`] hop is a strict Resource-ancestor move, so a contributing
 /// `D.resource` is necessarily a Tree-descendant of `ancestor.resource`); [`chain_reaches`] is the
-/// exact filter. Returns on the first witness.
+/// exact filter, each witness yielded as it is found.
 ///
 /// Profile-major (`O(profiles × depth)`), not subtree-major (`O(covered slots)`): this consult is
 /// hot — `Engine::conclude` runs it on **every** natural fire — and a Tree-subtree walk visited every
@@ -342,24 +345,32 @@ pub(crate) fn covering_profiles(
 /// A pattern's own burst holds no one, for it runs no command; [`chain_reaches`] stays
 /// shape-agnostic, so a mid-burst **minted** descendant still holds the outer ancestor, resolving
 /// its chain *through* the discovery Profile.
+pub(crate) fn holding_descendants<'a>(
+    tree: &'a Tree, profiles: &'a ProfileMap, ancestor: ProfileId,
+    mut scratch: impl BorrowMut<PathBuf>,
+) -> impl Iterator<Item = ProfileId> {
+    let root = profiles.get(ancestor).map(Profile::resource);
+    root.map(move |root| {
+        profiles.iter().filter_map(move |(descendant, profile)| {
+            // The hold first; then the strict-descendancy superset test — an upward parent walk that
+            // starts above `descendant`'s own anchor, so `root` and its co-anchors fail it; and only
+            // then `chain_reaches`, the exact filter and costliest term, gated last.
+            (profile.holds_ancestors()
+                && tree.ancestors(profile.resource()).any(|a| a == root)
+                && chain_reaches(tree, profiles, descendant, ancestor, scratch.borrow_mut()))
+            .then_some(descendant)
+        })
+    })
+    .into_iter()
+    .flatten()
+}
+
+/// Whether anything holds `ancestor`'s fire back: the first of [`holding_descendants`], the condition
+/// a `Draining` burst is released on once it goes false.
 pub(crate) fn has_holding_descendant(
     tree: &Tree, profiles: &ProfileMap, ancestor: ProfileId, scratch: &mut PathBuf,
 ) -> bool {
-    let Some(root) = profiles.get(ancestor).map(Profile::resource) else {
-        return false;
-    };
-    for (descendant, profile) in profiles.iter() {
-        // The hold first; then the strict-descendancy superset test — an upward parent walk that
-        // starts above `descendant`'s own anchor, so `root` and its co-anchors fail it; and only
-        // then `chain_reaches`, the exact filter and costliest term, gated last.
-        if profile.holds_ancestors()
-            && tree.ancestors(profile.resource()).any(|a| a == root)
-            && chain_reaches(tree, profiles, descendant, ancestor, scratch)
-        {
-            return true;
-        }
-    }
-    false
+    holding_descendants(tree, profiles, ancestor, scratch).next().is_some()
 }
 
 /// True iff `ancestor` lies on `descendant`'s transitive [`nearest_covering_ancestor`] chain — i.e.
@@ -369,7 +380,7 @@ pub(crate) fn has_holding_descendant(
 ///
 /// Terminates structurally: every hop is a strict Resource-ancestor move (see
 /// [`nearest_covering_ancestor`]), so the climb is bounded by `descendant`'s Tree depth and a cycle
-/// cannot form. A `descendant == ancestor` call (not produced by [`has_holding_descendant`]'s strict
+/// cannot form. A `descendant == ancestor` call (not produced by [`holding_descendants`]' strict
 /// walk, but well-defined) returns `false`: the chain is strictly above `descendant`.
 fn chain_reaches(
     tree: &Tree, profiles: &ProfileMap, descendant: ProfileId, ancestor: ProfileId,
@@ -1110,12 +1121,12 @@ mod tests {
         assert_eq!(nearest_covering_ancestor(&tree, &profiles, p_root, &mut PathBuf::new()), None);
     }
 
-    // ===== has_holding_descendant =====
+    // ===== holding_descendants =====
     //
-    // A derived, never-cached predicate: "does some strict-descendant Profile that holds its covering
-    // ancestors have this one on its transitive nearest-covering-ancestor chain?" Units pin the
+    // A derived, never-cached query: "which strict-descendant Profiles that hold their covering
+    // ancestors have this one on their transitive nearest-covering-ancestor chain?" Units pin the
     // load-bearing distinctions: transitive chain ≠ subtree+direct-`covers`, strict (co-anchor
-    // excluded), a cold burst never holds, and chain determinism.
+    // excluded), a cold burst never holds, each holder yielded, and chain determinism.
 
     use specter_core::{
         ActiveBurst, BurstFinish, Named, Opened, Owed, PreFireBurst, ProfileState, TimerId,
@@ -1240,9 +1251,9 @@ mod tests {
     }
 
     #[test]
-    fn has_holding_descendant_true_for_one_holding_among_idle_siblings() {
-        // root → {c1(Idle), c2(holding), c3(Idle)}. A single witness anywhere in the strict subtree
-        // suffices.
+    fn holding_descendants_yields_each_holder_among_idle_siblings() {
+        // root → {c1(Idle), c2(holding), c3(holding)}: each holder is yielded, the idle sibling not,
+        // and a first suffices for the predicate.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let root = tree.ensure_root("root", ResourceRole::User);
@@ -1254,8 +1265,13 @@ mod tests {
         }
         let p_root = attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
         let _ = attach_idle(&mut tree, &mut profiles, c1, SubtreeScan::builder());
-        let _ = attach_active(&mut tree, &mut profiles, c2, SubtreeScan::builder(), Some(asked()));
-        let _ = attach_idle(&mut tree, &mut profiles, c3, SubtreeScan::builder());
+        let p_c2 =
+            attach_active(&mut tree, &mut profiles, c2, SubtreeScan::builder(), Some(asked()));
+        let p_c3 =
+            attach_active(&mut tree, &mut profiles, c3, SubtreeScan::builder(), Some(asked()));
+        let holders: Vec<ProfileId> =
+            holding_descendants(&tree, &profiles, p_root, PathBuf::new()).collect();
+        assert_eq!(holders, [p_c2, p_c3], "in the map's order");
         assert!(has_holding_descendant(&tree, &profiles, p_root, &mut PathBuf::new()));
     }
 
