@@ -1,6 +1,6 @@
 //! Operator-facing IPC clients — connect to the daemon over the UNIX socket, ship one
 //! [`crate::ipc::protocol::WireRequest`], parse the [`crate::ipc::protocol::ResponsePayload`] (or
-//! stream [`crate::ipc::wire::WireDiagnostic`]s, for the subscribe-arm verbs), and render through
+//! stream [`crate::ipc::wire::WireLine`]s, for the subscribe-arm verbs), and render through
 //! [`crate::ipc::render`].
 //!
 //! # Submodules

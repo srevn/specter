@@ -37,7 +37,7 @@ use crate::ipc::client::{connect, subscribe};
 use crate::ipc::framing::encode_line;
 use crate::ipc::render::diag;
 use crate::ipc::render::style::{self, Styler};
-use crate::ipc::wire::{KNOWN_WIRE_VARIANTS, WireDiagnostic};
+use crate::ipc::wire::{KNOWN_WIRE_VARIANTS, WireDiagnostic, WireLine};
 
 /// Run the `specter tail` stream loop.
 pub(crate) fn run(args: &TailArgs) -> ExitCode {
@@ -77,11 +77,11 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
     let mut buf = String::with_capacity(256);
     loop {
         match sub.read_next() {
-            Ok(Some(wire)) => {
-                if !should_emit(&wire, &args.filter) {
+            Ok(Some(line)) => {
+                if !should_emit(line.diag(), &args.filter) {
                     continue;
                 }
-                if let Err(e) = emit(&mut stdout, &wire, args.output, &mut buf, sty) {
+                if let Err(e) = emit(&mut stdout, &line, args.output, &mut buf, sty) {
                     // Downstream pipe consumer closed (`BrokenPipe`) or any other stdout failure:
                     // graceful exit. The daemon's stream is healthy; the operator's consumer (`head
                     // -1`, etc.) just stopped reading.
@@ -139,23 +139,23 @@ fn should_emit(wire: &WireDiagnostic, filter: &[String]) -> bool {
 /// the per-event amortization legible at the call site without inlining the I/O error matching into
 /// the stream loop.
 ///
-/// JSON output re-serializes the parsed [`WireDiagnostic`] rather than passing through the daemon's
+/// JSON output re-serializes the parsed [`WireLine`] rather than passing through the daemon's
 /// original bytes. Serde derive is symmetric over the wire's `#[serde]` tags, so the re-serialized
 /// line is byte-equivalent to the daemon's emission for every variant — the witness-fixture
-/// round-trip test (`wire_diagnostic_round_trips_via_serde`) pins this contract. [`encode_line`]'s
+/// round-trip test (`a_line_round_trips_via_serde`) pins this contract. [`encode_line`]'s
 /// [`crate::ipc::framing::InfallibleSerialize`] bound asserts the re-emit's `Vec<u8>`-build cannot
 /// fail (audited at the marker impl in [`crate::ipc::wire`]).
 fn emit<W: Write>(
-    out: &mut W, wire: &WireDiagnostic, output: OutputFormat, buf: &mut String, sty: Styler,
+    out: &mut W, line: &WireLine, output: OutputFormat, buf: &mut String, sty: Styler,
 ) -> io::Result<()> {
     match output {
         OutputFormat::Human => {
             buf.clear();
-            diag::render(buf, wire, sty);
+            diag::render(buf, line, sty);
             out.write_all(buf.as_bytes())?;
         }
         OutputFormat::Json => {
-            out.write_all(&encode_line(wire))?;
+            out.write_all(&encode_line(line))?;
         }
     }
     out.flush()
@@ -165,21 +165,14 @@ fn emit<W: Write>(
 mod tests {
     use super::{should_emit, validate_filter};
     use crate::ipc::protocol::WireId;
-    use crate::ipc::wire::{WireDiagnostic, WireTime};
-    use std::time::UNIX_EPOCH;
+    use crate::ipc::wire::WireDiagnostic;
 
     fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired {
-            at: WireTime::from(UNIX_EPOCH),
-            sub: WireId(1),
-            profile: WireId(2),
-            count: 1,
-            minted_by: None,
-        }
+        WireDiagnostic::SubFired { sub: WireId(1), profile: WireId(2), count: 1, minted_by: None }
     }
 
     fn missed() -> WireDiagnostic {
-        WireDiagnostic::Missed { at: WireTime::from(UNIX_EPOCH), count: 3 }
+        WireDiagnostic::Missed { count: 3 }
     }
 
     /// Empty filter admits every variant — the default `tail` behaviour.

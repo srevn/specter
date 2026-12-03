@@ -1,10 +1,10 @@
 //! Subscribe-arm scaffold shared by `specter tail` and `specter wait`.
 //!
 //! Both verbs open a connection, write a [`WireRequest::Subscribe`], read + validate the
-//! [`ResponsePayload::SubscribeAck`] line, and then loop reading line-delimited [`WireDiagnostic`]s.
-//! The pre-loop work is identical; this module owns it: `tail` opens the whole stream ([`open`]),
-//! `wait` one watch's ([`open_watch`]), which also hands back the Sub the daemon resolved the watch's
-//! name to.
+//! [`ResponsePayload::SubscribeAck`] line, and then loop reading line-delimited [`WireLine`]s. The
+//! pre-loop work is identical; this module owns it: `tail` opens the whole stream ([`open`]), `wait`
+//! one watch's ([`open_watch`]), which also hands back the Sub the daemon resolved the watch's name
+//! to.
 //!
 //! The post-ack stream loop diverges between the two verbs:
 //!
@@ -27,9 +27,9 @@ use std::time::Duration;
 use crate::ipc::client::connect;
 use crate::ipc::framing::parse_strict;
 use crate::ipc::protocol::{ResponsePayload, WireId, WireRequest};
-use crate::ipc::wire::WireDiagnostic;
+use crate::ipc::wire::WireLine;
 
-/// Live subscription over a daemon connection: post-ack, ready for streamed [`WireDiagnostic`] reads.
+/// Live subscription over a daemon connection: post-ack, ready for streamed [`WireLine`] reads.
 ///
 /// Drops the underlying [`UnixStream`] on `drop`. The daemon's mio reactor observes the peer-side
 /// close on the next read drain and terminates the corresponding per-conn entry, dropping the
@@ -130,7 +130,7 @@ impl Subscription {
         self.reader.get_mut().set_read_timeout(t)
     }
 
-    /// Read the next streamed line, parse to [`WireDiagnostic`].
+    /// Read the next streamed line, parse to [`WireLine`].
     ///
     /// - `Ok(Some(wire))` — a complete line parsed cleanly.
     /// - `Ok(None)` — EOF; the daemon closed the connection (per-conn teardown on driver shutdown,
@@ -142,13 +142,13 @@ impl Subscription {
     /// The inbound line buffer is reused across calls — `clear` preserves the previously-grown heap
     /// so subsequent lines pay no allocation. A partial read on `Err` discards the bytes (the next
     /// call clears before reading), so each call observes a clean buffer as if freshly allocated.
-    pub(crate) fn read_next(&mut self) -> io::Result<Option<WireDiagnostic>> {
+    pub(crate) fn read_next(&mut self) -> io::Result<Option<WireLine>> {
         self.line_buf.clear();
         let n = self.reader.read_line(&mut self.line_buf)?;
         if n == 0 {
             return Ok(None);
         }
-        serde_json::from_str::<WireDiagnostic>(self.line_buf.trim_end_matches('\n'))
+        serde_json::from_str::<WireLine>(self.line_buf.trim_end_matches('\n'))
             .map(Some)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }

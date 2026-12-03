@@ -920,8 +920,8 @@ fn tail_streams_sub_fired_after_touch() {
 // ---------- tail -o json line round-trips via serde -----------------
 
 /// `tail -o json` emits the wire shape losslessly. The streamed line parses as a JSON object carrying
-/// the `diag` tag and the expected per-Sub fields (the wire's `From<(&Diagnostic, SystemTime)>`
-/// projection survives the broker → wire → stdout round-trip).
+/// its envelope (its time and its level), the `diag` tag and the expected per-Sub fields: the wire's
+/// line survives the broker → wire → stdout round-trip.
 #[test]
 fn tail_json_output_round_trips_via_serde() {
     let sb = Sandbox::new();
@@ -944,6 +944,11 @@ fn tail_json_output_round_trips_via_serde() {
     let v: serde_json::Value =
         serde_json::from_str(line.trim_end()).expect("streamed line must be valid JSON");
     assert_eq!(v.get("diag").and_then(|x| x.as_str()), Some("sub_fired"));
+    assert_eq!(v.get("level").and_then(|x| x.as_str()), Some("info"), "a fire is info: {line}");
+    assert!(
+        v.get("at").and_then(serde_json::Value::as_str).is_some_and(|at| at.ends_with('Z')),
+        "a line carries its RFC 3339 time: {line}",
+    );
     assert!(
         v.get("sub").and_then(serde_json::Value::as_u64).is_some(),
         "SubFired line carries a numeric sub id: {line}",

@@ -1,26 +1,25 @@
-//! Wire-side projection of `specter_core::Diagnostic` and every enum it transitively reaches.
+//! A line of the diagnostic stream — its time, its level, and the wire's projection of a
+//! `specter_core::Diagnostic` — and every enum that projection reaches.
 //!
 //! # The structural wall
 //!
-//! [`WireDiagnostic`]'s [`From<(&Diagnostic, &WireTime)>`] is an exhaustive `match` — no wildcard,
-//! no fallback. A new [`specter_core::Diagnostic`] variant is a compile error here, and the same
-//! discipline mirrors out across every per-core-type `Wire*` enum: a new core variant fails the
-//! matching `From` arm.
+//! [`WireDiagnostic`]'s [`From<&Diagnostic>`] is an exhaustive `match` — no wildcard, no fallback.
+//! A new [`specter_core::Diagnostic`] variant is a compile error here, and the same discipline
+//! mirrors out across every per-core-type `Wire*` enum: a new core variant fails the matching `From`
+//! arm.
 //!
-//! Adding a [`WireDiagnostic`] variant is a paired edit: declare it, write its [`From<(&Diagnostic,
-//! &WireTime)>`] arm, add the matching arm in [`WireDiagnostic::variant_name`], add a tag entry in
-//! [`KNOWN_WIRE_VARIANTS`], and give its line a row in the bin's testkit
-//! (`testkit::diagnostic_lines`). The first three edits are exhaustive `match` arms, so the compiler
+//! Adding a [`WireDiagnostic`] variant is a paired edit: declare it, write its [`From<&Diagnostic>`]
+//! arm, add its arms in [`WireDiagnostic::variant_name`] and [`WireDiagnostic::level`], add a tag
+//! entry in [`KNOWN_WIRE_VARIANTS`], and give its line a row in the bin's testkit
+//! (`testkit::diagnostic_lines`). The first four edits are exhaustive `match` arms, so the compiler
 //! refuses the change without them; a drift test fails until the last two are made.
 //!
 //! # Deserialize policy
 //!
-//! [`WireDiagnostic`] is **two-way**: the daemon serializes for the per-conn fan-out (the
-//! [`From<(&Diagnostic, &WireTime)>`] projection at write time, called once per dispatch from
-//! [`crate::driver::Hub::dispatch_to_subscribers`]), and operator clients (`specter tail`, `specter
-//! wait`) deserialize the streamed JSON lines back into the typed enum. Every wire enum it
-//! transitively reaches carries both `Serialize` and `Deserialize`; round-trip is structural over
-//! the `#[serde]` tags.
+//! [`WireLine`] is **two-way**: the daemon serializes one a diagnostic for the per-conn fan-out
+//! ([`crate::driver::Hub::dispatch_to_subscribers`]), and operator clients (`specter tail`, `specter
+//! wait`) deserialize the streamed JSON lines back into it. Every wire type it transitively reaches
+//! carries both `Serialize` and `Deserialize`; round-trip is structural over the `#[serde]` tags.
 //!
 //! # Round-trip completeness
 //!
@@ -31,11 +30,10 @@
 //! arm indexes one slot past the fixed-size array — a hard `unconditional_panic` compile error —
 //! until `ALL` grows to list it. Coverage therefore cannot silently drop a variant.
 //!
-//! # Field ordering
+//! # The envelope leads
 //!
-//! Every [`WireDiagnostic`] variant declares `at: WireTime` as its first field so it serializes
-//! immediately after the `diag` tag. `jq` filters and operator inspection both benefit from a
-//! predictable timestamp position.
+//! A line serializes `at`, then `level`, then its diagnostic flattened beside them: the `diag` tag,
+//! then the variant's fields. The order is the human line's columns (time, level, tag, fields).
 //!
 //! # Small-string idiom
 //!
@@ -92,10 +90,9 @@ use super::protocol::WireId;
 ///
 /// The inner storage is `Arc<str>`. The fan-out path
 /// ([`crate::driver::EngineDriver::forward_diagnostics`]) builds a single `WireTime` per
-/// `StepOutput`; every per-diag [`From<(&Diagnostic, &WireTime)>`] projection bumps the refcount
-/// instead of re-formatting. The `Display` consumer (status / list / show / tail human renderers)
-/// writes the inner `&str` verbatim, so the only consumer outside the JSON wire path is also
-/// zero-alloc.
+/// `StepOutput`, and every [`WireLine`] it makes holds a clone: a refcount bump instead of a
+/// re-format. The `Display` consumer (status / list / show / tail human renderers) writes the inner
+/// `&str` verbatim, so the only consumer outside the JSON wire path is also zero-alloc.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WireTime(Arc<str>);
 
@@ -217,10 +214,101 @@ impl std::fmt::Display for WirePath {
     }
 }
 
+/// A line of the stream, as the daemon sends it and as `tail` and the daemon's log print it: when,
+/// how loud, and what.
+///
+/// Its level is its diagnostic's, judged once ([`WireDiagnostic::level`]): [`Self::new`] is the one
+/// way a line is made, besides reading one back from the daemon that made it.
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct WireLine {
+    /// The fan-out's wall clock, which every line of one step's output shares.
+    at: WireTime,
+    level: WireLevel,
+    #[serde(flatten)]
+    diag: WireDiagnostic,
+}
+
+impl WireLine {
+    /// The line `diag` makes at `at`, at the level `diag` is judged.
+    pub(crate) const fn new(at: WireTime, diag: WireDiagnostic) -> Self {
+        Self { at, level: diag.level(), diag }
+    }
+
+    pub(crate) const fn at(&self) -> &WireTime {
+        &self.at
+    }
+
+    pub(crate) const fn level(&self) -> WireLevel {
+        self.level
+    }
+
+    pub(crate) const fn diag(&self) -> &WireDiagnostic {
+        &self.diag
+    }
+}
+
+/// A line is plain data, structurally infallible to serialize: [`WireTime`]'s manual `serialize_str`
+/// over an invariant-by-construction RFC 3339 token, the level's word, and the diagnostic flattened
+/// beside them — every [`WireDiagnostic`] variant a struct, as `#[serde(flatten)]` needs, of
+/// [`WireId`]s, `Wire*` enum derives, [`CompactString`]s and [`WirePath`]s as quoted strings, and
+/// primitives. No field uses a `serialize_with` adapter that could return `Err`. Marks the fan-out
+/// ([`crate::driver::Hub::dispatch_to_subscribers`]), the back-pressure `_missed` marker's flush
+/// (`crate::driver::ipc::conns::ConnState::try_dispatch_diag`) and the client `tail -o json` re-emit
+/// ([`crate::ipc::client::tail`]) safe for [`crate::ipc::framing::encode_line`] without an
+/// `.expect`-at-a-distance.
+impl InfallibleSerialize for WireLine {}
+
+/// How loud a line is: the level the daemon's log takes it at, which `tail` prints and paints.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl WireLevel {
+    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
+    const ALL: [Self; 5] = [Self::Error, Self::Warn, Self::Info, Self::Debug, Self::Trace];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
+// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
+const _: () = {
+    const fn all_complete(v: WireLevel) -> WireLevel {
+        match v {
+            WireLevel::Error => WireLevel::ALL[0],
+            WireLevel::Warn => WireLevel::ALL[1],
+            WireLevel::Info => WireLevel::ALL[2],
+            WireLevel::Debug => WireLevel::ALL[3],
+            WireLevel::Trace => WireLevel::ALL[4],
+        }
+    }
+    const _: fn(WireLevel) -> WireLevel = all_complete;
+};
+
+impl std::fmt::Display for WireLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// JSON-line projection of `specter_core::Diagnostic` plus the fan-out path's `_missed` back-pressure
 /// marker.
 ///
-/// Internally tagged on `diag`; every variant's `at` field serializes immediately after the tag.
+/// Internally tagged on `diag`, and flattened into its [`WireLine`] beside the line's time and level.
 ///
 /// Tag vocabulary is snake_case (`#[serde(rename_all = "snake_case")]`) so a single operator-visible
 /// vocabulary covers `tail --filter`, the streamed JSON's `diag` field, and every other `Wire*` enum
@@ -236,136 +324,110 @@ impl std::fmt::Display for WirePath {
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub(crate) enum WireDiagnostic {
     StaleProbeResponse {
-        at: WireTime,
         owner: WireId,
         correlation: u64,
     },
     StaleTimer {
-        at: WireTime,
         id: u64,
     },
     EffectCompleteOutsideAwaiting {
-        at: WireTime,
         sub: WireId,
         profile: WireId,
         minted_by: Option<WireId>,
     },
     EffectCompleteForUnknownSub {
-        at: WireTime,
         sub: WireId,
     },
     DetachUnknownSub {
-        at: WireTime,
         sub: WireId,
     },
     ConfigDiffUnknownSub {
-        at: WireTime,
         name: CompactString,
     },
     ConfigDiffRebindFallbackAttach {
-        at: WireTime,
         name: CompactString,
     },
     ProbeVanished {
-        at: WireTime,
         profile: WireId,
     },
     ProbeFailed {
-        at: WireTime,
         profile: WireId,
         errno: i32,
     },
     EventClassDropped {
-        at: WireTime,
         resource: WireId,
         event: WireFsEvent,
         profile: WireId,
     },
     EventOutsideProofObject {
-        at: WireTime,
         resource: WireId,
         event: WireFsEvent,
         profile: WireId,
     },
     EventOnUnwatchedResource {
-        at: WireTime,
         resource: WireId,
     },
     EventNoConsumer {
-        at: WireTime,
         resource: WireId,
     },
     WatchOpRejected {
-        at: WireTime,
         resource: WireId,
         failure: WireWatchFailure,
     },
     BoundNotAsRead {
-        at: WireTime,
         profile: WireId,
         resource: WireId,
     },
     PendingPathProbeVanished {
-        at: WireTime,
         profile: WireId,
         prefix: WireId,
     },
     PendingPathProbeFailed {
-        at: WireTime,
         profile: WireId,
         prefix: WireId,
         errno: i32,
     },
     PendingPathAwaitingSegment {
-        at: WireTime,
         profile: WireId,
         prefix: WireId,
         segment: CompactString,
     },
     PendingPathUnwatchable {
-        at: WireTime,
         profile: WireId,
         prefix: WireId,
         segment: CompactString,
         kind: WireUnwatchableKind,
     },
     PendingPathRetriesExhausted {
-        at: WireTime,
         profile: WireId,
         prefix: WireId,
         retries: u8,
         errno: i32,
     },
     PendingPathMaterialized {
-        at: WireTime,
         profile: WireId,
         anchor: WireId,
     },
     ReapPendingCancelled {
-        at: WireTime,
         profile: WireId,
     },
     ProfileReaped {
-        at: WireTime,
         profile: WireId,
         via: WireReapTrigger,
     },
     ProfileParked {
-        at: WireTime,
         profile: WireId,
         /// The cached recovery channel (`watch_root_parent`), if any — `None` is a channel-less park
         /// whose recovery waits on an overflow, a re-attach, or detach.
         recovery: Option<WireId>,
     },
     ProfileClaimPurged {
-        at: WireTime,
         profile: WireId,
         claim: WireClaimKind,
         resource: WireId,
         failure: WireWatchFailure,
     },
     AttachPathInvalid {
-        at: WireTime,
         path: WirePath,
         /// Operator-visible explanation of *why* the path was rejected. The core-side carrier is a
         /// `&'static str` literal; on the wire it becomes an owned [`String`] so the symmetric client
@@ -373,125 +435,102 @@ pub(crate) enum WireDiagnostic {
         hint: String,
     },
     AttachResourceStale {
-        at: WireTime,
         resource: WireId,
     },
     AnchorKindMismatch {
-        at: WireTime,
         profile: WireId,
         prior_kind: WireResourceKind,
         response_kind: WireResourceKind,
     },
     SpliceCrossedUncovered {
-        at: WireTime,
         profile: WireId,
         target: WireId,
         cause: WireSpliceFailureCause,
     },
     EventAbsorbedByFireTail {
-        at: WireTime,
         profile: WireId,
         resource: WireId,
         event: WireFsEvent,
     },
     QuiescenceCeilingUnreadable {
-        at: WireTime,
         profile: WireId,
         first_unread: WirePath,
     },
     QuiescenceUnreadable {
-        at: WireTime,
         profile: WireId,
         unread: WirePath,
     },
     QuiescenceCeilingForcedDespiteChange {
-        at: WireTime,
         profile: WireId,
     },
     ChangeOutsideEventMask {
-        at: WireTime,
         profile: WireId,
         retries: u32,
     },
     SensorOverflow {
-        at: WireTime,
         scope: WireOverflowScope,
     },
     SubAttached {
-        at: WireTime,
         sub: WireId,
         name: CompactString,
         minted_by: Option<WireId>,
     },
     SubFired {
-        at: WireTime,
         sub: WireId,
         profile: WireId,
         count: u32,
         minted_by: Option<WireId>,
     },
     QuiescenceAbsorbed {
-        at: WireTime,
         profile: WireId,
     },
     AbsorbArmed {
-        at: WireTime,
         profile: WireId,
         mode: WireAbsorbMode,
     },
     SubDetached {
-        at: WireTime,
         sub: WireId,
         profile: WireId,
         reason: WireDetachReason,
         minted_by: Option<WireId>,
     },
     SubRebound {
-        at: WireTime,
         sub: WireId,
         minted_by: Option<WireId>,
     },
     RebindUnknownSub {
-        at: WireTime,
         sub: WireId,
     },
     DiscoveryMinted {
-        at: WireTime,
         template: WireId,
         path: WirePath,
         kind: WireResourceKind,
         entry: WireMintEntry,
     },
     DiscoveryUnsupportedAnchorKind {
-        at: WireTime,
         template: WireId,
         path: WirePath,
         kind: WireEntryKind,
     },
     DiscoveryFanoutThreshold {
-        at: WireTime,
         template: WireId,
         count: usize,
     },
     DiscoverySubReaped {
-        at: WireTime,
         template: WireId,
         sub: WireId,
         path: WirePath,
     },
     DiscoveryDenied {
-        at: WireTime,
         template: WireId,
         path: WirePath,
     },
     InvalidBurstTransition {
-        at: WireTime,
         profile: WireId,
         helper: WireBurstHelper,
         observed: WireProfileStateDiscriminant,
     },
     WalkerContractViolated {
-        at: WireTime,
         owner: WireId,
     },
     /// Fan-out back-pressure marker — not derived from any `specter_core::Diagnostic`. Emitted by
@@ -503,95 +542,80 @@ pub(crate) enum WireDiagnostic {
     /// core variant could legitimately occupy).
     #[serde(rename = "_missed")]
     Missed {
-        at: WireTime,
         count: u32,
     },
 }
 
-impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
-    /// The wall-clock projection is the caller's concern — the fan-out path builds one [`WireTime`]
-    /// per `StepOutput` ([`crate::driver::EngineDriver::forward_diagnostics`]) and threads
-    /// `&WireTime` through every per-diag construction. Each arm bumps the `Arc<str>` refcount via
-    /// [`Clone`] instead of re-formatting, so the timestamp renders once per emission regardless of
-    /// diag count.
-    fn from((d, at): (&Diagnostic, &WireTime)) -> Self {
+impl From<&Diagnostic> for WireDiagnostic {
+    fn from(d: &Diagnostic) -> Self {
         match d {
             Diagnostic::StaleProbeResponse { owner, correlation } => Self::StaleProbeResponse {
-                at: at.clone(),
                 owner: WireId::from(*owner),
                 correlation: correlation.as_u64(),
             },
-            Diagnostic::StaleTimer { id } => Self::StaleTimer { at: at.clone(), id: id.as_u64() },
+            Diagnostic::StaleTimer { id } => Self::StaleTimer { id: id.as_u64() },
             Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, minted_by, .. } => {
                 Self::EffectCompleteOutsideAwaiting {
-                    at: at.clone(),
                     sub: WireId::from(*sub),
                     profile: WireId::from(*profile),
                     minted_by: minted_by.map(WireId::from),
                 }
             }
             Diagnostic::EffectCompleteForUnknownSub { sub } => {
-                Self::EffectCompleteForUnknownSub { at: at.clone(), sub: WireId::from(*sub) }
+                Self::EffectCompleteForUnknownSub { sub: WireId::from(*sub) }
             }
             Diagnostic::DetachUnknownSub { sub } => {
-                Self::DetachUnknownSub { at: at.clone(), sub: WireId::from(*sub) }
+                Self::DetachUnknownSub { sub: WireId::from(*sub) }
             }
             Diagnostic::ConfigDiffUnknownSub { name } => {
-                Self::ConfigDiffUnknownSub { at: at.clone(), name: name.clone() }
+                Self::ConfigDiffUnknownSub { name: name.clone() }
             }
             Diagnostic::ConfigDiffRebindFallbackAttach { name } => {
-                Self::ConfigDiffRebindFallbackAttach { at: at.clone(), name: name.clone() }
+                Self::ConfigDiffRebindFallbackAttach { name: name.clone() }
             }
             Diagnostic::ProbeVanished { profile } => {
-                Self::ProbeVanished { at: at.clone(), profile: WireId::from(*profile) }
+                Self::ProbeVanished { profile: WireId::from(*profile) }
             }
             Diagnostic::ProbeFailed { profile, failure } => Self::ProbeFailed {
-                at: at.clone(),
                 profile: WireId::from(*profile),
                 // Wire carries the operator-visible integer; the typed routing-target variant is
                 // engine-internal.
                 errno: failure.errno(),
             },
             Diagnostic::EventClassDropped { resource, event, profile } => Self::EventClassDropped {
-                at: at.clone(),
                 resource: WireId::from(*resource),
                 event: WireFsEvent::from(*event),
                 profile: WireId::from(*profile),
             },
             Diagnostic::EventOutsideProofObject { resource, event, profile } => {
                 Self::EventOutsideProofObject {
-                    at: at.clone(),
                     resource: WireId::from(*resource),
                     event: WireFsEvent::from(*event),
                     profile: WireId::from(*profile),
                 }
             }
             Diagnostic::EventOnUnwatchedResource { resource } => {
-                Self::EventOnUnwatchedResource { at: at.clone(), resource: WireId::from(*resource) }
+                Self::EventOnUnwatchedResource { resource: WireId::from(*resource) }
             }
             Diagnostic::EventNoConsumer { resource } => {
-                Self::EventNoConsumer { at: at.clone(), resource: WireId::from(*resource) }
+                Self::EventNoConsumer { resource: WireId::from(*resource) }
             }
             Diagnostic::WatchOpRejected { resource, failure } => Self::WatchOpRejected {
-                at: at.clone(),
                 resource: WireId::from(*resource),
                 failure: WireWatchFailure::from(*failure),
             },
             Diagnostic::BoundNotAsRead { profile, resource } => Self::BoundNotAsRead {
-                at: at.clone(),
                 profile: WireId::from(*profile),
                 resource: WireId::from(*resource),
             },
             Diagnostic::PendingPathProbeVanished { profile, prefix } => {
                 Self::PendingPathProbeVanished {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     prefix: WireId::from(*prefix),
                 }
             }
             Diagnostic::PendingPathProbeFailed { profile, prefix, failure } => {
                 Self::PendingPathProbeFailed {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     prefix: WireId::from(*prefix),
                     errno: failure.errno(),
@@ -599,7 +623,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => {
                 Self::PendingPathAwaitingSegment {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     prefix: WireId::from(*prefix),
                     segment: segment.clone(),
@@ -607,7 +630,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => {
                 Self::PendingPathUnwatchable {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     prefix: WireId::from(*prefix),
                     segment: segment.clone(),
@@ -616,7 +638,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
                 Self::PendingPathRetriesExhausted {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     prefix: WireId::from(*prefix),
                     retries: *retries,
@@ -625,44 +646,37 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::PendingPathMaterialized { profile, anchor } => {
                 Self::PendingPathMaterialized {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     anchor: WireId::from(*anchor),
                 }
             }
             Diagnostic::ReapPendingCancelled { profile } => {
-                Self::ReapPendingCancelled { at: at.clone(), profile: WireId::from(*profile) }
+                Self::ReapPendingCancelled { profile: WireId::from(*profile) }
             }
             Diagnostic::ProfileReaped { profile, via } => Self::ProfileReaped {
-                at: at.clone(),
                 profile: WireId::from(*profile),
                 via: WireReapTrigger::from(*via),
             },
             Diagnostic::ProfileParked { profile, recovery } => Self::ProfileParked {
-                at: at.clone(),
                 profile: WireId::from(*profile),
                 recovery: recovery.map(WireId::from),
             },
             Diagnostic::ProfileClaimPurged { profile, claim, resource, failure } => {
                 Self::ProfileClaimPurged {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     claim: WireClaimKind::from(*claim),
                     resource: WireId::from(*resource),
                     failure: WireWatchFailure::from(*failure),
                 }
             }
-            Diagnostic::AttachPathInvalid { path, hint } => Self::AttachPathInvalid {
-                at: at.clone(),
-                path: WirePath::from(path),
-                hint: (*hint).to_owned(),
-            },
+            Diagnostic::AttachPathInvalid { path, hint } => {
+                Self::AttachPathInvalid { path: WirePath::from(path), hint: (*hint).to_owned() }
+            }
             Diagnostic::AttachResourceStale { resource } => {
-                Self::AttachResourceStale { at: at.clone(), resource: WireId::from(*resource) }
+                Self::AttachResourceStale { resource: WireId::from(*resource) }
             }
             Diagnostic::AnchorKindMismatch { profile, prior_kind, response_kind } => {
                 Self::AnchorKindMismatch {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     prior_kind: WireResourceKind::from(*prior_kind),
                     response_kind: WireResourceKind::from(*response_kind),
@@ -670,7 +684,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::SpliceCrossedUncovered { profile, target, cause } => {
                 Self::SpliceCrossedUncovered {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     target: WireId::from(*target),
                     cause: WireSpliceFailureCause::from(*cause),
@@ -678,7 +691,6 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::EventAbsorbedByFireTail { profile, resource, event } => {
                 Self::EventAbsorbedByFireTail {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     resource: WireId::from(*resource),
                     event: WireFsEvent::from(*event),
@@ -686,70 +698,54 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             }
             Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
                 Self::QuiescenceCeilingUnreadable {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     first_unread: WirePath::from(first_unread),
                 }
             }
             Diagnostic::QuiescenceUnreadable { profile, unread } => Self::QuiescenceUnreadable {
-                at: at.clone(),
                 profile: WireId::from(*profile),
                 unread: WirePath::from(unread),
             },
             Diagnostic::QuiescenceCeilingForcedDespiteChange { profile } => {
-                Self::QuiescenceCeilingForcedDespiteChange {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                }
+                Self::QuiescenceCeilingForcedDespiteChange { profile: WireId::from(*profile) }
             }
             Diagnostic::ChangeOutsideEventMask { profile, retries } => {
-                Self::ChangeOutsideEventMask {
-                    at: at.clone(),
-                    profile: WireId::from(*profile),
-                    retries: *retries,
-                }
+                Self::ChangeOutsideEventMask { profile: WireId::from(*profile), retries: *retries }
             }
             Diagnostic::SensorOverflow { scope } => {
-                Self::SensorOverflow { at: at.clone(), scope: WireOverflowScope::from(*scope) }
+                Self::SensorOverflow { scope: WireOverflowScope::from(*scope) }
             }
             Diagnostic::SubAttached { sub, name, minted_by } => Self::SubAttached {
-                at: at.clone(),
                 sub: WireId::from(*sub),
                 name: name.clone(),
                 minted_by: minted_by.map(WireId::from),
             },
             Diagnostic::SubFired { sub, profile, count, minted_by } => Self::SubFired {
-                at: at.clone(),
                 sub: WireId::from(*sub),
                 profile: WireId::from(*profile),
                 count: *count,
                 minted_by: minted_by.map(WireId::from),
             },
             Diagnostic::QuiescenceAbsorbed { profile } => {
-                Self::QuiescenceAbsorbed { at: at.clone(), profile: WireId::from(*profile) }
+                Self::QuiescenceAbsorbed { profile: WireId::from(*profile) }
             }
             Diagnostic::AbsorbArmed { profile, mode } => Self::AbsorbArmed {
-                at: at.clone(),
                 profile: WireId::from(*profile),
                 mode: WireAbsorbMode::from(*mode),
             },
             Diagnostic::SubDetached { sub, profile, reason, minted_by } => Self::SubDetached {
-                at: at.clone(),
                 sub: WireId::from(*sub),
                 profile: WireId::from(*profile),
                 reason: WireDetachReason::from(*reason),
                 minted_by: minted_by.map(WireId::from),
             },
-            Diagnostic::SubRebound { sub, minted_by } => Self::SubRebound {
-                at: at.clone(),
-                sub: WireId::from(*sub),
-                minted_by: minted_by.map(WireId::from),
-            },
+            Diagnostic::SubRebound { sub, minted_by } => {
+                Self::SubRebound { sub: WireId::from(*sub), minted_by: minted_by.map(WireId::from) }
+            }
             Diagnostic::RebindUnknownSub { sub } => {
-                Self::RebindUnknownSub { at: at.clone(), sub: WireId::from(*sub) }
+                Self::RebindUnknownSub { sub: WireId::from(*sub) }
             }
             Diagnostic::DiscoveryMinted { template, path, kind, entry } => Self::DiscoveryMinted {
-                at: at.clone(),
                 template: WireId::from(*template),
                 path: WirePath::from(path),
                 kind: WireResourceKind::from(*kind),
@@ -757,40 +753,32 @@ impl From<(&Diagnostic, &WireTime)> for WireDiagnostic {
             },
             Diagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => {
                 Self::DiscoveryUnsupportedAnchorKind {
-                    at: at.clone(),
                     template: WireId::from(*template),
                     path: WirePath::from(path),
                     kind: WireEntryKind::from(*kind),
                 }
             }
             Diagnostic::DiscoveryFanoutThreshold { template, count } => {
-                Self::DiscoveryFanoutThreshold {
-                    at: at.clone(),
-                    template: WireId::from(*template),
-                    count: *count,
-                }
+                Self::DiscoveryFanoutThreshold { template: WireId::from(*template), count: *count }
             }
             Diagnostic::DiscoverySubReaped { template, sub, path } => Self::DiscoverySubReaped {
-                at: at.clone(),
                 template: WireId::from(*template),
                 sub: WireId::from(*sub),
                 path: WirePath::from(path),
             },
             Diagnostic::DiscoveryDenied { template, path } => Self::DiscoveryDenied {
-                at: at.clone(),
                 template: WireId::from(*template),
                 path: WirePath::from(path),
             },
             Diagnostic::InvalidBurstTransition { profile, helper, observed } => {
                 Self::InvalidBurstTransition {
-                    at: at.clone(),
                     profile: WireId::from(*profile),
                     helper: WireBurstHelper::from(*helper),
                     observed: WireProfileStateDiscriminant::from(*observed),
                 }
             }
             Diagnostic::WalkerContractViolated { owner } => {
-                Self::WalkerContractViolated { at: at.clone(), owner: WireId::from(*owner) }
+                Self::WalkerContractViolated { owner: WireId::from(*owner) }
             }
         }
     }
@@ -864,17 +852,84 @@ impl WireDiagnostic {
             Self::Missed { .. } => "_missed",
         }
     }
-}
 
-/// [`WireDiagnostic`] is structurally infallible to serialize: every variant payload is plain data
-/// ([`WireTime`]'s manual `serialize_str` over an invariant-by-construction RFC-3339 token,
-/// [`WireId`] / `Wire*` enum derives, [`CompactString`] / [`WirePath`] as quoted strings,
-/// primitives). No field uses a `serialize_with` adapter that could return `Err`. Marks the
-/// diag-fan-out path ([`crate::driver::Hub::dispatch_to_subscribers`]), the back-pressure `_missed`
-/// marker emit (`crate::driver::ipc::conns::ConnState::try_dispatch_diag`), and the client `tail -o
-/// json` re-emit ([`crate::ipc::client::tail`]) safe for [`crate::ipc::framing::encode_line`] without
-/// an `.expect`-at-a-distance.
-impl InfallibleSerialize for WireDiagnostic {}
+    /// How loud this line is: the one judgment the daemon's log takes it at, and `tail` prints and
+    /// paints. A refused watch is as loud as its failure's class: want of a resource is its watcher's
+    /// to warn of, once, so each refusal for it is a debug line. An attach a template minted is one
+    /// a match, many a pass, where a declared watch's is one a `[[watch]]` block.
+    pub(crate) const fn level(&self) -> WireLevel {
+        match self {
+            // A violated invariant of the daemon's own.
+            Self::AttachPathInvalid { .. }
+            | Self::AnchorKindMismatch { .. }
+            | Self::WalkerContractViolated { .. }
+            | Self::WatchOpRejected { failure: WireWatchFailure::Invariant { .. }, .. } => {
+                WireLevel::Error
+            }
+
+            // An edge met and handled: a read or a watch refused, a watch parked, an overflow, a
+            // race the daemon recovered from, lines a slow reader lost.
+            Self::StaleTimer { .. }
+            | Self::EffectCompleteOutsideAwaiting { .. }
+            | Self::EffectCompleteForUnknownSub { .. }
+            | Self::DetachUnknownSub { .. }
+            | Self::ProbeVanished { .. }
+            | Self::ProbeFailed { .. }
+            | Self::EventOnUnwatchedResource { .. }
+            | Self::WatchOpRejected { failure: WireWatchFailure::Resource { .. }, .. }
+            | Self::PendingPathProbeVanished { .. }
+            | Self::PendingPathProbeFailed { .. }
+            | Self::PendingPathUnwatchable { .. }
+            | Self::PendingPathRetriesExhausted { .. }
+            | Self::ProfileParked { .. }
+            | Self::ProfileClaimPurged { .. }
+            | Self::AttachResourceStale { .. }
+            | Self::SpliceCrossedUncovered { .. }
+            | Self::QuiescenceCeilingUnreadable { .. }
+            | Self::QuiescenceUnreadable { .. }
+            | Self::QuiescenceCeilingForcedDespiteChange { .. }
+            | Self::ChangeOutsideEventMask { .. }
+            | Self::SensorOverflow { .. }
+            | Self::RebindUnknownSub { .. }
+            | Self::DiscoveryUnsupportedAnchorKind { .. }
+            | Self::DiscoveryFanoutThreshold { .. }
+            | Self::DiscoveryDenied { .. }
+            | Self::InvalidBurstTransition { .. }
+            | Self::Missed { .. } => WireLevel::Warn,
+
+            // A watch's life: attached, fired, folded, rebound, detached, its anchor found.
+            Self::ConfigDiffUnknownSub { .. }
+            | Self::ConfigDiffRebindFallbackAttach { .. }
+            | Self::PendingPathMaterialized { .. }
+            | Self::ProfileReaped { .. }
+            | Self::SubAttached { minted_by: None, .. }
+            | Self::SubFired { .. }
+            | Self::QuiescenceAbsorbed { .. }
+            | Self::AbsorbArmed { .. }
+            | Self::SubDetached { .. }
+            | Self::SubRebound { .. } => WireLevel::Info,
+
+            // What a reader of the daemon's own steps wants: a stale probe answer is a supersede
+            // the response gate is built for (an overflow's reseed, an arrival after a cancel, a
+            // fresh mint), none an operator's to act on.
+            Self::StaleProbeResponse { .. }
+            | Self::WatchOpRejected { failure: WireWatchFailure::Pressure { .. }, .. }
+            | Self::BoundNotAsRead { .. }
+            | Self::PendingPathAwaitingSegment { .. }
+            | Self::ReapPendingCancelled { .. }
+            | Self::SubAttached { minted_by: Some(_), .. }
+            | Self::DiscoveryMinted { .. }
+            | Self::DiscoverySubReaped { .. } => WireLevel::Debug,
+
+            // One an event: an event a mask or a proof object drops, one no watch consumes, one a
+            // running command's run absorbs.
+            Self::EventClassDropped { .. }
+            | Self::EventOutsideProofObject { .. }
+            | Self::EventNoConsumer { .. }
+            | Self::EventAbsorbedByFireTail { .. } => WireLevel::Trace,
+        }
+    }
+}
 
 /// Operator-visible tag for every [`WireDiagnostic`] variant — the vocabulary `specter tail --filter`
 /// validates against and the suggestion list the handler prints on a rejected token.
@@ -2009,10 +2064,10 @@ impl std::fmt::Display for WireReloadTrigger {
 mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireDeparture,
-        WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent,
-        WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant, WireReactionKind,
-        WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSpliceFailureCause,
-        WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
+        WireDetachReason, WireDiagnostic, WireEffectScope, WireEntryKind, WireFsEvent, WireLevel,
+        WireLine, WireMintEntry, WireOverflowScope, WirePath, WireProfileStateDiscriminant,
+        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind,
+        WireSpliceFailureCause, WireStateLabel, WireTime, WireUnwatchableKind, WireWatchFailure,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2144,24 +2199,46 @@ mod tests {
     fn a_diagnostic_crosses_the_wire_as_its_line() {
         let at = WireTime::from(UNIX_EPOCH);
         for (diagnostic, line, _) in diagnostic_lines() {
-            let projected = WireDiagnostic::from((&diagnostic, &at));
+            let projected = WireLine::new(at.clone(), WireDiagnostic::from(&diagnostic));
             assert_eq!(serde_json::to_value(projected).expect("serialize"), line, "{diagnostic:?}");
         }
     }
 
-    /// Every line of the stream parses as a [`WireDiagnostic`] that writes it back, no key missing
-    /// or added, and the bytes it writes parse back to themselves. The bytes are parsed, not a
-    /// [`Value`]: a `Value` keeps one of a key written twice, which the typed parse refuses.
+    /// Every line of the stream parses as a [`WireLine`] that writes it back, no key missing or
+    /// added, its envelope leading, and the bytes it writes parse back to themselves. The bytes are
+    /// parsed, not a [`Value`]: a `Value` keeps one of a key written twice, which the typed parse
+    /// refuses.
     #[test]
-    fn wire_diagnostic_round_trips_via_serde() {
+    fn a_line_round_trips_via_serde() {
         for (line, _) in stream_lines() {
-            let wire: WireDiagnostic =
-                serde_json::from_value(line.clone()).expect("the line parses");
+            let wire: WireLine = serde_json::from_value(line.clone()).expect("the line parses");
             let bytes = serde_json::to_string(&wire).expect("serialize");
             let written: Value = serde_json::from_str(&bytes).expect("the wire writes JSON");
             assert_eq!(written, line, "{bytes}");
-            let back: WireDiagnostic = serde_json::from_str(&bytes).expect("the bytes parse back");
+            assert!(bytes.starts_with(r#"{"at":"#) && bytes.contains(r#","level":"#), "{bytes}");
+            let back: WireLine = serde_json::from_str(&bytes).expect("the bytes parse back");
             assert_eq!(serde_json::to_string(&back).expect("re-serialize"), bytes);
+        }
+    }
+
+    /// A line is as loud as its diagnostic's fork, where the table holds one of each: a refused watch
+    /// by its failure's class, an attach by whether a template minted it.
+    #[test]
+    fn a_line_takes_its_level_by_its_fork() {
+        let refused = |failure| WireDiagnostic::WatchOpRejected { resource: WireId(1), failure };
+        let attached = |minted_by| WireDiagnostic::SubAttached {
+            sub: WireId(1),
+            name: "watch".into(),
+            minted_by,
+        };
+        for (diag, level) in [
+            (refused(WireWatchFailure::Pressure { errno: 24 }), WireLevel::Debug),
+            (refused(WireWatchFailure::Resource { errno: 13 }), WireLevel::Warn),
+            (refused(WireWatchFailure::Invariant { errno: 9 }), WireLevel::Error),
+            (attached(None), WireLevel::Info),
+            (attached(Some(WireId(2))), WireLevel::Debug),
+        ] {
+            assert_eq!(diag.level(), level, "{diag:?}");
         }
     }
 
@@ -2427,6 +2504,11 @@ mod tests {
         assert_snake_round_trip(&WireReloadTrigger::ALL, WireReloadTrigger::as_str);
     }
 
+    #[test]
+    fn wire_level_round_trips_every_variant() {
+        assert_snake_round_trip(&WireLevel::ALL, WireLevel::as_str);
+    }
+
     /// [`KNOWN_WIRE_VARIANTS`] lists the stream's tags in the table's order, each once, and a line's
     /// `diag` is its variant's [`WireDiagnostic::variant_name`]: a variant without its tag or its
     /// line fails here.
@@ -2436,10 +2518,9 @@ mod tests {
         let tags: Vec<&str> = lines
             .iter()
             .map(|(line, _)| {
-                let wire: WireDiagnostic =
-                    serde_json::from_value(line.clone()).expect("the line parses");
+                let wire: WireLine = serde_json::from_value(line.clone()).expect("the line parses");
                 let tag = line["diag"].as_str().expect("a line names its tag");
-                assert_eq!(wire.variant_name(), tag);
+                assert_eq!(wire.diag().variant_name(), tag);
                 tag
             })
             .collect();

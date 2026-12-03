@@ -53,7 +53,7 @@ use std::time::Instant;
 use crate::ipc::client::{connect, subscribe};
 use crate::ipc::protocol::WireId;
 use crate::ipc::render::{diag, style};
-use crate::ipc::wire::WireDiagnostic;
+use crate::ipc::wire::{WireDiagnostic, WireLine};
 
 /// Run the `specter wait` stream loop.
 pub(crate) fn run(args: &WaitArgs) -> ExitCode {
@@ -98,8 +98,8 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         }
 
         match sub.read_next() {
-            Ok(Some(wire)) => match classify(args.kind, &wire, target) {
-                Match::Matched => return emit_matched(&args.client, &wire),
+            Ok(Some(line)) => match classify(args.kind, line.diag(), target) {
+                Match::Matched => return emit_matched(&args.client, &line),
                 Match::DetachBeforeFire => {
                     connect::emit_error(
                         &args.client,
@@ -174,11 +174,11 @@ const fn classify(kind: WaitKind, wire: &WireDiagnostic, target: WireId) -> Matc
 /// than threaded from `run`. The 256-byte initial capacity mirrors `tail`'s reused buffer so a
 /// long-field event (e.g. [`WireDiagnostic::DiscoverySubReaped`] with a deep path) does not grow on
 /// the first hit.
-fn emit_matched(client: &ClientArgs, wire: &WireDiagnostic) -> ExitCode {
+fn emit_matched(client: &ClientArgs, line: &WireLine) -> ExitCode {
     let sty = style::resolve(client.color, style::Stream::Stdout);
     let mut stdout = io::stdout().lock();
     let mut rendered = String::with_capacity(256);
-    diag::render(&mut rendered, wire, sty);
+    diag::render(&mut rendered, line, sty);
     if let Err(e) = stdout.write_all(rendered.as_bytes()).and_then(|()| stdout.flush()) {
         // A BrokenPipe on the confirmation line still represents a matched wait — operators piping
         // `wait` into something that closes early want the same `0` they'd get from a non-piped run.
@@ -196,35 +196,22 @@ fn emit_matched(client: &ClientArgs, wire: &WireDiagnostic) -> ExitCode {
 mod tests {
     use super::{Match, classify};
     use crate::ipc::protocol::WireId;
-    use crate::ipc::wire::{WireDetachReason, WireDiagnostic, WireTime};
+    use crate::ipc::wire::{WireDetachReason, WireDiagnostic};
     use specter_config::WaitKind;
-    use std::time::UNIX_EPOCH;
 
     /// The Sub the daemon resolved the waited watch's name to.
     const TARGET: WireId = WireId(1);
 
     fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired {
-            at: WireTime::from(UNIX_EPOCH),
-            sub: TARGET,
-            profile: WireId(2),
-            count: 1,
-            minted_by: None,
-        }
+        WireDiagnostic::SubFired { sub: TARGET, profile: WireId(2), count: 1, minted_by: None }
     }
 
     fn sub_detached(reason: WireDetachReason) -> WireDiagnostic {
-        WireDiagnostic::SubDetached {
-            at: WireTime::from(UNIX_EPOCH),
-            sub: TARGET,
-            profile: WireId(2),
-            reason,
-            minted_by: None,
-        }
+        WireDiagnostic::SubDetached { sub: TARGET, profile: WireId(2), reason, minted_by: None }
     }
 
     fn sub_rebound() -> WireDiagnostic {
-        WireDiagnostic::SubRebound { at: WireTime::from(UNIX_EPOCH), sub: TARGET, minted_by: None }
+        WireDiagnostic::SubRebound { sub: TARGET, minted_by: None }
     }
 
     /// `--kind fire` against `SubFired` matches — the happy path.
@@ -267,7 +254,6 @@ mod tests {
     #[test]
     fn classify_skips_a_match_detach_for_both_kinds() {
         let reaped = WireDiagnostic::SubDetached {
-            at: WireTime::from(UNIX_EPOCH),
             sub: WireId(7),
             profile: WireId(8),
             reason: WireDetachReason::MatchVanished,

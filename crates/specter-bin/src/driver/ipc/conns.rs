@@ -5,12 +5,12 @@
 //!
 //! # State-transition ownership
 //!
-//! Every mutation that touches the per-conn role, the `missed` / `first_dropped_at` back-pressure
-//! accounting, the `close_after_flush` flag, or the write-queue bytes flows through a typed `&mut
-//! self` method on [`ConnState`]. The Hub's kernel-fd surface (listener, per-conn streams, registry
-//! clone, accept) keeps its responsibilities; per-conn state-machine mechanics live here as the sole
-//! writer set. A future dispatch path that re-implements a capacity gate or a role flip cannot
-//! diverge — there is no public field setter to reach for.
+//! Every mutation that touches the per-conn role, the `missed` back-pressure accounting, the
+//! `close_after_flush` flag, or the write-queue bytes flows through a typed `&mut self` method on
+//! [`ConnState`]. The Hub's kernel-fd surface (listener, per-conn streams, registry clone, accept)
+//! keeps its responsibilities; per-conn state-machine mechanics live here as the sole writer set. A
+//! future dispatch path that re-implements a capacity gate or a role flip cannot diverge — there is
+//! no public field setter to reach for.
 //!
 //! # Visibility
 //!
@@ -19,10 +19,9 @@
 //! the role through [`ConnState::transition_to_sub`]).
 
 use crate::ipc::framing::encode_line;
-use crate::ipc::wire::WireDiagnostic;
+use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
 use specter_core::SubId;
 use std::collections::VecDeque;
-use std::time::SystemTime;
 
 /// Per-conn write-queue hard ceiling. No byte path ever pushes past this point — the queue's memory
 /// footprint is bounded above by this constant. Matches the framing-level
@@ -134,16 +133,16 @@ pub(in crate::driver) enum ConnRole {
     /// Request/response shape: every line is parsed as a `WireRequest` and answered with a
     /// `ResponsePayload`. The fan-out path skips `Reqs` conns.
     Reqs,
-    /// Diagnostic subscriber shape: the fan-out path appends `WireDiagnostic` lines to the
-    /// write_queue. `filter` scopes the stream to a watch when set (the `wait <name>` use case);
-    /// `missed` accumulates dropped-due-to-backpressure diags for the next `Missed` marker emission.
+    /// Diagnostic subscriber shape: the fan-out path appends [`WireLine`]s to the write_queue.
+    /// `filter` scopes the stream to a watch when set (the `wait <name>` use case); `missed`
+    /// accumulates dropped-due-to-backpressure diags for the next `Missed` marker emission.
     Sub {
         /// `Some(sid)` ⇒ deliver only the lines a stream filtered on `sid` takes
         /// ([`DiagSub::reaches`]): a watch's stream, `wait`'s. `None` ⇒ unfiltered (`tail`). Resolved
         /// server-side at Subscribe time so a typo never reaches the fan-out path.
         filter: Option<SubId>,
         /// Back-pressure marker window — count + start-of-window timestamp pair, or the closed state.
-        /// Flushed lazily as a `WireDiagnostic::Missed` line before the next dispatched diag so
+        /// Flushed lazily as a [`WireDiagnostic::Missed`] line before the next dispatched diag so
         /// causal order is preserved on the wire. Mutated exclusively through
         /// [`MissedWindow::record_drop`] (capacity refusal) and [`MissedWindow::take`]
         /// (marker-flushed edge); the sum type makes the prior two-field invariant (`count > 0 ⇒
@@ -153,8 +152,8 @@ pub(in crate::driver) enum ConnRole {
 }
 
 /// Back-pressure marker window. Either no drops are pending since the last flush
-/// ([`MissedWindow::Closed`]), or one-or-more diags have been dropped since `since`, the wall-clock
-/// the `0 → 1` transition captured ([`MissedWindow::Open`]).
+/// ([`MissedWindow::Closed`]), or one-or-more diags have been dropped since `since`, the time of
+/// the line the `0 → 1` transition dropped ([`MissedWindow::Open`]).
 ///
 /// The sum type makes the impossible state (`count > 0 ∧ since.is_none()`) structurally
 /// unrepresentable — the `count > 0 ⇒ since.is_some()` invariant is enforced by the type, not a
@@ -176,18 +175,19 @@ pub(in crate::driver) enum MissedWindow {
     Open {
         /// Number of diags dropped in the open window.
         count: u32,
-        /// Wall-clock of the first drop. Threaded as the marker's `at` when the window flushes —
-        /// operators see when drops began, not flush time.
-        since: SystemTime,
+        /// The first dropped line's time, the marker's own when the window flushes — operators see
+        /// when drops began, not flush time.
+        since: WireTime,
     },
 }
 
 impl MissedWindow {
-    /// Record one capacity-refused diag. The `Closed → Open` edge captures `at` as `since`;
-    /// subsequent drops in the same window `saturating_add`-bump `count` and preserve `since`.
-    pub(in crate::driver) const fn record_drop(&mut self, at: SystemTime) {
+    /// Record one capacity-refused line, said at `at`. The `Closed → Open` edge keeps `at` as
+    /// `since`; subsequent drops in the same window `saturating_add`-bump `count` and preserve
+    /// `since`.
+    pub(in crate::driver) fn record_drop(&mut self, at: &WireTime) {
         match self {
-            Self::Closed => *self = Self::Open { count: 1, since: at },
+            Self::Closed => *self = Self::Open { count: 1, since: at.clone() },
             Self::Open { count, .. } => *count = count.saturating_add(1),
         }
     }
@@ -195,7 +195,7 @@ impl MissedWindow {
     /// Take the open window's `(count, since)` and reset to [`MissedWindow::Closed`]. Returns `None`
     /// when no window was open. Callers that only need the reset (the marker bytes were pre-built
     /// ahead of the capacity gate) may `let _ = .take()`.
-    pub(in crate::driver) const fn take(&mut self) -> Option<(u32, SystemTime)> {
+    pub(in crate::driver) fn take(&mut self) -> Option<(u32, WireTime)> {
         match std::mem::replace(self, Self::Closed) {
             Self::Closed => None,
             Self::Open { count, since } => Some((count, since)),
@@ -211,8 +211,8 @@ impl MissedWindow {
 pub(in crate::driver) enum DispatchOutcome {
     /// Diag bytes (possibly preceded by a flushed Missed marker) are in the write_queue.
     Accepted,
-    /// Diag dropped — capacity gate refused. `missed` was bumped; `first_dropped_at` was captured
-    /// on the `0 → 1` transition.
+    /// Diag dropped — capacity gate refused. `missed` was bumped, its window opened on the `0 → 1`
+    /// transition.
     Dropped,
     /// Conn not eligible (`close_after_flush`, `role != Sub`, or a filter the line does not reach).
     /// No mutation.
@@ -306,10 +306,10 @@ impl ConnState {
     ///    marker's `at` so operators see start-of-window time, not flush time), reset the window
     ///    via [`MissedWindow::take`], then push the diag bytes.
     ///
-    /// `at` threads from the caller so every conn observes a byte-identical timestamp for one engine
-    /// emission; the marker path uses the open window's captured `since` instead.
+    /// `at` is the line's own time: a drop that opens the window keeps it as `since`, and the marker
+    /// carries that, never the time of the line that flushes it.
     pub(in crate::driver) fn try_dispatch_diag(
-        &mut self, diag_line: &[u8], about: Option<DiagSub>, at: SystemTime,
+        &mut self, diag_line: &[u8], about: Option<DiagSub>, at: &WireTime,
     ) -> DispatchOutcome {
         if self.close_after_flush {
             return DispatchOutcome::Skipped;
@@ -327,7 +327,8 @@ impl ConnState {
         // present whenever `count > 0` — no defensive fallback is needed.
         let marker_bytes: Option<Vec<u8>> = match missed {
             MissedWindow::Open { count, since } => {
-                Some(encode_line(&WireDiagnostic::Missed { at: (*since).into(), count: *count }))
+                let marker = WireDiagnostic::Missed { count: *count };
+                Some(encode_line(&WireLine::new(since.clone(), marker)))
             }
             MissedWindow::Closed => None,
         };
@@ -427,7 +428,12 @@ impl std::fmt::Debug for ConnRole {
 mod tests {
     use super::*;
     use slotmap::KeyData;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
+
+    /// The time `secs` past the epoch, as a line carries it.
+    fn at(secs: u64) -> WireTime {
+        WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
 
     /// Pair a `ConnState` with one end of a `UnixStream::pair()`. The other end is returned as
     /// `_peer` so tests can `drop(_peer)` if they want to model peer-gone, or simply let it live
@@ -492,7 +498,7 @@ mod tests {
         conn.transition_to_sub(None);
         conn.arm_close_after_flush();
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let outcome = conn.try_dispatch_diag(line, None, SystemTime::UNIX_EPOCH);
+        let outcome = conn.try_dispatch_diag(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty(), "no bytes leak past the gate");
     }
@@ -503,7 +509,7 @@ mod tests {
     fn try_dispatch_diag_skips_on_reqs_role() {
         let (mut conn, _peer) = fresh_conn();
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let outcome = conn.try_dispatch_diag(line, None, SystemTime::UNIX_EPOCH);
+        let outcome = conn.try_dispatch_diag(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty());
     }
@@ -518,7 +524,7 @@ mod tests {
         conn.transition_to_sub(Some(want));
         let line = b"{\"diag\":\"placeholder\"}\n";
         let other = DiagSub { sub: make_sid(0x99), minted_by: None };
-        let outcome = conn.try_dispatch_diag(line, Some(other), SystemTime::UNIX_EPOCH);
+        let outcome = conn.try_dispatch_diag(line, Some(other), &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty());
     }
@@ -532,15 +538,9 @@ mod tests {
         conn.transition_to_sub(Some(template));
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
         let minted = DiagSub { sub: make_sid(0x43), minted_by: Some(template) };
-        assert_eq!(
-            conn.try_dispatch_diag(line, Some(minted), SystemTime::UNIX_EPOCH),
-            DispatchOutcome::Accepted,
-        );
+        assert_eq!(conn.try_dispatch_diag(line, Some(minted), &at(0)), DispatchOutcome::Accepted,);
         let foreign = DiagSub { sub: make_sid(0x44), minted_by: Some(make_sid(0x99)) };
-        assert_eq!(
-            conn.try_dispatch_diag(line, Some(foreign), SystemTime::UNIX_EPOCH),
-            DispatchOutcome::Skipped,
-        );
+        assert_eq!(conn.try_dispatch_diag(line, Some(foreign), &at(0)), DispatchOutcome::Skipped,);
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         assert_eq!(queued, line, "the minted Sub's line alone is queued");
     }
@@ -552,7 +552,7 @@ mod tests {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let outcome = conn.try_dispatch_diag(line, None, SystemTime::UNIX_EPOCH);
+        let outcome = conn.try_dispatch_diag(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Accepted);
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         assert_eq!(queued, line);
@@ -570,12 +570,12 @@ mod tests {
         let line: &[u8] = b"{\"diag\":\"too_big_to_fit_in_remaining_capacity\"}\n";
         assert!(line.len() > 10, "test precondition");
 
-        let outcome = conn.try_dispatch_diag(line, None, SystemTime::UNIX_EPOCH);
+        let outcome = conn.try_dispatch_diag(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Dropped);
         assert_eq!(conn.write_queue.len(), queue_len_before, "queue untouched");
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
-                assert_eq!(*missed, MissedWindow::Open { count: 1, since: SystemTime::UNIX_EPOCH });
+                assert_eq!(*missed, MissedWindow::Open { count: 1, since: at(0) });
             }
             ConnRole::Reqs => panic!("expected Sub role"),
         }
@@ -585,18 +585,18 @@ mod tests {
     /// same window do NOT re-capture, so the marker carries the start-of-window timestamp (operators
     /// see when drops began, not when the system got around to mentioning them).
     #[test]
-    fn try_dispatch_diag_preserves_first_dropped_at_across_subsequent_drops() {
+    fn try_dispatch_diag_keeps_since_across_subsequent_drops() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let line: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
 
-        let at1 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        let at2 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-        let at3 = SystemTime::UNIX_EPOCH + Duration::from_secs(301);
-        assert_eq!(conn.try_dispatch_diag(line, None, at1), DispatchOutcome::Dropped);
-        assert_eq!(conn.try_dispatch_diag(line, None, at2), DispatchOutcome::Dropped);
-        assert_eq!(conn.try_dispatch_diag(line, None, at3), DispatchOutcome::Dropped);
+        let at1 = at(100);
+        let at2 = at(200);
+        let at3 = at(301);
+        assert_eq!(conn.try_dispatch_diag(line, None, &at1), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diag(line, None, &at2), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diag(line, None, &at3), DispatchOutcome::Dropped);
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
                 assert_eq!(
@@ -619,16 +619,16 @@ mod tests {
         // Drive one drop to open a missed window.
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
-        let at_drop = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, at_drop), DispatchOutcome::Dropped);
+        let at_drop = at(100);
+        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
 
         // Drain to simulate the wire making room.
         conn.write_queue.clear();
 
         // Dispatch a small diag — it fits, AND the marker must precede it.
         let small: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let at_flush = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-        assert_eq!(conn.try_dispatch_diag(small, None, at_flush), DispatchOutcome::Accepted);
+        let at_flush = at(200);
+        assert_eq!(conn.try_dispatch_diag(small, None, &at_flush), DispatchOutcome::Accepted);
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let lines: Vec<&[u8]> = queued.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 2, "marker then diag");
@@ -640,23 +640,23 @@ mod tests {
         assert_eq!(second_v["diag"], "placeholder");
     }
 
-    /// Wire-level pin for the marker's `at`: it is the first-drop time, not the flush-time. Operators
-    /// reading a `_missed` marker see when drops began, not when the system got around to mentioning
-    /// them.
+    /// Wire-level pin for the marker's `at`: it is the first dropped line's, not the flush's.
+    /// Operators reading a `_missed` marker see when drops began, not when the system got around to
+    /// mentioning them.
     #[test]
-    fn try_dispatch_diag_marker_uses_first_dropped_at_not_flush_at() {
+    fn try_dispatch_diag_marker_carries_since_not_the_flush_time() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
-        let at_drop = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, at_drop), DispatchOutcome::Dropped);
+        let at_drop = at(100);
+        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
 
         conn.write_queue.clear();
 
         let small: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let at_flush = SystemTime::UNIX_EPOCH + Duration::from_secs(500);
-        assert_eq!(conn.try_dispatch_diag(small, None, at_flush), DispatchOutcome::Accepted);
+        let at_flush = at(500);
+        assert_eq!(conn.try_dispatch_diag(small, None, &at_flush), DispatchOutcome::Accepted);
 
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let marker_line: &[u8] =
@@ -680,15 +680,15 @@ mod tests {
         // Drive one drop to open the marker window.
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
-        let at_drop = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, at_drop), DispatchOutcome::Dropped);
+        let at_drop = at(100);
+        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
 
         // Keep the queue near the cap. The marker bytes + a fresh diag both have to fit — even with
         // the marker alone fitting, the combined size overflows.
         let queue_len_before = conn.write_queue.len();
         let line: &[u8] = b"{\"diag\":\"still_too_big\"}\n";
-        let at2 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-        assert_eq!(conn.try_dispatch_diag(line, None, at2), DispatchOutcome::Dropped);
+        let at2 = at(200);
+        assert_eq!(conn.try_dispatch_diag(line, None, &at2), DispatchOutcome::Dropped);
         assert_eq!(
             conn.write_queue.len(),
             queue_len_before,
@@ -707,22 +707,21 @@ mod tests {
         }
     }
 
-    /// After a successful marker flush, `missed` resets to 0 and `first_dropped_at` resets to `None`
-    /// — the invariant `missed > 0 ⇒ first_dropped_at.is_some()` is restored on the flush edge.
+    /// A successful marker flush closes the window.
     #[test]
-    fn try_dispatch_diag_resets_first_dropped_at_on_flush() {
+    fn try_dispatch_diag_closes_the_window_on_flush() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
-        let at_drop = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, at_drop), DispatchOutcome::Dropped);
+        let at_drop = at(100);
+        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
 
         conn.write_queue.clear();
 
         let small: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let at_flush = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-        assert_eq!(conn.try_dispatch_diag(small, None, at_flush), DispatchOutcome::Accepted);
+        let at_flush = at(200);
+        assert_eq!(conn.try_dispatch_diag(small, None, &at_flush), DispatchOutcome::Accepted);
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
                 assert_eq!(

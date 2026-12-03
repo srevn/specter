@@ -41,13 +41,12 @@
 use super::conns::{self, ConnRole, ConnState, DiagSub, PushOutcome};
 use crate::ipc::framing::{InfallibleSerialize, MAX_LINE_BYTES, encode_line};
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode};
-use crate::ipc::wire::{WireDiagnostic, WireTime};
+use crate::ipc::wire::WireLine;
 use mio::{Interest, Registry, Token};
-use specter_core::Diagnostic;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// First per-conn Token value. Chosen well above the static set so a new static Source can be added
 /// (Token(5..0xFF) are reserved) without migrating per-conn allocation; the gap also makes a
@@ -328,8 +327,7 @@ impl Hub {
         Token(raw)
     }
 
-    /// Serialize a [`Diagnostic`] once and append its JSON line to every subscriber conn's
-    /// write_queue.
+    /// Serialize `line` once and append it to every subscriber conn's write_queue.
     ///
     /// Subscriber storage IS the per-conn map: every conn whose role is
     /// [`super::conns::ConnRole::Sub`] is a subscriber, the stream's filter and back-pressure marker
@@ -342,13 +340,8 @@ impl Hub {
     /// ([`crate::driver::forward::diag_sub`]); this method takes the resolved value to keep the
     /// Diagnostic-walking concern out of the Hub module.
     ///
-    /// **Time threads through two channels.** `wire_at` is the pre-formatted RFC 3339 token the
-    /// per-diag construction reuses across the StepOutput (built once in
-    /// [`crate::driver::EngineDriver::forward_diagnostics`], passed by reference here so the RFC
-    /// 3339 render allocation is amortized over the whole batch). `at` is the full-precision
-    /// [`SystemTime`] that [`ConnState::try_dispatch_diag`] needs for the per-conn `first_dropped_at`
-    /// back-pressure accounting — distinct timestamps (the marker's own `WireTime` is built from
-    /// `first_dropped_at`, not `wire_at`).
+    /// **A line is its own time.** A subscriber that drops `line` opens its missed window at the
+    /// line's `at`, which the window's `_missed` marker carries when it flushes.
     ///
     /// **One serialize per dispatch.** The JSON bytes are built once before the conn loop and
     /// appended verbatim per subscriber via [`super::conns::ConnState::try_dispatch_diag`], which
@@ -361,23 +354,21 @@ impl Hub {
     ///
     /// **Subscriber-empty short-circuit is defensive.** The hot path already gates fan-out at the
     /// StepOutput-scoped caller ([`crate::driver::EngineDriver::forward_diagnostics`] reads
-    /// [`Self::has_any_subscriber`] once per emission and skips the per-diag `WireTime` / `diag_sub`
-    /// work entirely). The inner check below catches a future caller that bypasses the outer gate;
-    /// the cost is one `O(MAX_IPC_CONNS)` discriminator walk before bailing, well below the
-    /// `WireDiagnostic::from` + `encode_line` build it stands in front of.
+    /// [`Self::has_any_subscriber`] once per emission and builds no line at all). The inner check
+    /// below catches a future caller that bypasses the outer gate; the cost is one `O(MAX_IPC_CONNS)`
+    /// discriminator walk before bailing, well below the `encode_line` build it stands in front of.
     pub(in crate::driver) fn dispatch_to_subscribers(
-        &mut self, diag: &Diagnostic, at: SystemTime, wire_at: &WireTime, about: Option<DiagSub>,
+        &mut self, line: &WireLine, about: Option<DiagSub>,
     ) {
         if !self.has_any_subscriber() {
             return;
         }
-        let wire = WireDiagnostic::from((diag, wire_at));
-        let line = encode_line(&wire);
+        let bytes = encode_line(line);
         for conn in self.conns.values_mut() {
             // The five-axis verdict (close, role, filter, capacity, marker dance) and the per-conn
             // missed-window bookkeeping live on ConnState — the Hub's job here is serialize-once +
             // iterate.
-            let _ = conn.try_dispatch_diag(&line, about, at);
+            let _ = conn.try_dispatch_diag(&bytes, about, line.at());
         }
     }
 
@@ -386,8 +377,8 @@ impl Hub {
     /// [`Self::dispatch_to_subscribers`].
     ///
     /// Composed by [`crate::driver::EngineDriver::forward_diagnostics`] once per `StepOutput` so
-    /// the no-subscriber common path skips the per-emission [`SystemTime::now`] / [`WireTime::from`]
-    /// / [`crate::driver::forward::diag_sub`] work entirely. The walk is bounded above by
+    /// the no-subscriber common path skips the per-emission clock read, its rendering, the line and
+    /// its [`crate::driver::forward::diag_sub`] entirely. The walk is bounded above by
     /// [`MAX_IPC_CONNS`] enum-discriminator reads — well below the syscall + timestamp-render
     /// allocation the outer gate would otherwise pay per emission.
     ///

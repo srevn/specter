@@ -18,7 +18,7 @@
 
 use super::EngineDriver;
 use super::ipc::conns::DiagSub;
-use crate::ipc::wire::WireTime;
+use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
 use specter_core::{
     Diagnostic, Input, ProbeOp, StepOutput, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
 };
@@ -81,29 +81,23 @@ impl<W: FsWatcher> EngineDriver<W> {
         ControlFlow::Continue(())
     }
 
-    /// Log each [`Diagnostic`] via tracing AND fan it out to live IPC subscribers through
+    /// Log each [`Diagnostic`] via tracing AND fan its line out to live IPC subscribers through
     /// [`crate::driver::Hub::dispatch_to_subscribers`].
     ///
-    /// **Wall-clock capture is once per call.** A single [`SystemTime::now`] threads into every
-    /// `dispatch_to_subscribers` call — every subscriber sees byte-identical `at` for one engine
-    /// emission, regardless of per-client delivery cadence. A slow client cannot rewrite history; a
-    /// fast client cannot observe a slower client's `at`.
-    ///
-    /// **`WireTime` projection is also once per call.** The RFC 3339 render allocation runs once
-    /// here; every per-diag [`crate::ipc::wire::WireDiagnostic::from`] projection bumps the
-    /// `Arc<str>` refcount instead of re-formatting. For a high-fanout `StepOutput` (e.g., a
-    /// 256-fanout `DiscoveryMinted` burst) this collapses N format calls into 1 + N atomic refcount
-    /// bumps.
+    /// **One time a call.** The wall clock is read and rendered once: every line of one engine
+    /// emission carries the same `at`, a clone of one `Arc<str>`, whatever each subscriber's delivery
+    /// cadence. A slow client cannot rewrite history; a fast client cannot observe a slower client's
+    /// `at`.
     ///
     /// **Empty-slice short-circuit.** Most ticks emit zero diagnostics; the early return keeps the
-    /// [`SystemTime::now`] syscall and the `WireTime` projection off the common path.
+    /// [`SystemTime::now`] syscall and the time's rendering off the common path.
     ///
     /// **Subscriber-empty short-circuit.** When no operator is subscribed
     /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), only [`log_diagnostic`] runs per diag
-    /// — the per-emission [`SystemTime::now`] / [`WireTime::from`] / [`diag_sub`] /
-    /// `dispatch_to_subscribers` work is skipped entirely. For a `StepOutput` carrying N diags on a
-    /// quiet daemon this collapses to N tracing emits plus one conn-map walk, rather than N times
-    /// the same walk inside the dispatch path's defensive inner gate.
+    /// — the clock, the lines, [`diag_sub`] and `dispatch_to_subscribers` are skipped entirely. For
+    /// a `StepOutput` carrying N diags on a quiet daemon this collapses to N tracing emits plus one
+    /// conn-map walk, rather than N times the same walk inside the dispatch path's defensive inner
+    /// gate.
     fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
         if diagnostics.is_empty() {
             return;
@@ -114,11 +108,11 @@ impl<W: FsWatcher> EngineDriver<W> {
             }
             return;
         }
-        let wall_now = SystemTime::now();
-        let wire_at = WireTime::from(wall_now);
+        let at = WireTime::from(SystemTime::now());
         for diag in diagnostics {
             log_diagnostic(diag);
-            self.ipc.dispatch_to_subscribers(diag, wall_now, &wire_at, diag_sub(diag));
+            let line = WireLine::new(at.clone(), WireDiagnostic::from(diag));
+            self.ipc.dispatch_to_subscribers(&line, diag_sub(diag));
         }
     }
 }
@@ -187,10 +181,8 @@ fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
 /// (an overflow reseed, a post-cancel arrival, a fresh mint), so `warn` would misread a routine,
 /// self-fencing race as an operator-actionable fault.
 ///
-/// These per-variant levels are also the client-side severity catalogue: `specter tail` colours each
-/// line by the same judgment in `crate::ipc::render::diag::severity` (`error!`→red, `warn!`→yellow,
-/// `info!`/`debug!`/`trace!`→unstyled, with `SubFired` elevated to green). Re-judging a variant means
-/// moving it in both places.
+/// These per-variant levels are the wire's too: [`WireDiagnostic::level`] judges each line again
+/// for `tail`. Re-judging a variant means moving it in both places.
 pub(super) fn log_diagnostic(d: &Diagnostic) {
     match d {
         Diagnostic::StaleProbeResponse { owner, correlation } => {

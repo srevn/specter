@@ -17,7 +17,7 @@ use super::{EngineDriver, Hub, Reactor, TickOutcome};
 use crate::actuator::ActuatorIO;
 use crate::app::CliLogOverrides;
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireId, WireRequest};
-use crate::ipc::wire::WireTime;
+use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
 use crate::loader::Loader;
 use crate::testkit::mint;
 use compact_str::CompactString;
@@ -2398,12 +2398,12 @@ fn subscribe_after_err_does_not_overwrite_prior_subscription() {
 
     // Synthesize a pre-existing missed window on the conn. Direct mutation lets the test pin gate
     // behavior without driving the full fan-out throttle path.
-    let stamped_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let stamped_at = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
     {
         let conn = rig.driver.ipc.conn_mut(token).expect("conn lives after Subscribe ack flushed");
         match &mut conn.role {
             ConnRole::Sub { missed, .. } => {
-                *missed = MissedWindow::Open { count: 7, since: stamped_at };
+                *missed = MissedWindow::Open { count: 7, since: stamped_at.clone() };
             }
             ConnRole::Reqs => panic!("expected Sub after first Subscribe"),
         }
@@ -2581,17 +2581,17 @@ fn oversize_response_arms_close_then_flushes_then_terminates() {
     let _ = rig.driver.begin_shutdown();
 }
 
-/// End-to-end witness: the Missed marker carries the FIRST-DROP timestamp, not the flush-time stamp.
+/// End-to-end witness: the Missed marker carries the first dropped line's time, not the flush's.
 /// Operators reading a `_missed` line on the wire see when the drops began (the start-of-window
 /// time), which is the load-bearing detail for incident forensics — the marker reaches the wire well
 /// after the drops happened, so a flush-time stamp would point at the wrong part of the timeline.
 ///
 /// Drives the full fan-out path via [`super::Hub::dispatch_to_subscribers`]: a saturated queue
-/// throttles the diag (missed window opens with `count = 1`, `since = at_drop`), the queue clears
+/// throttles the line (missed window opens with `count = 1`, `since = at_drop`), the queue clears
 /// (simulating drain), a second dispatch lands at at_flush AND flushes the marker. The marker's wire
 /// `at` is at_drop.
 #[test]
-fn missed_marker_uses_first_dropped_at_when_flushed() {
+fn missed_marker_carries_the_first_dropped_lines_time() {
     let tmp = tempfile::TempDir::new().unwrap();
     let cfg_path = tmp.path().join("specter.toml");
     let config = config_with_one_watch(tmp.path());
@@ -2616,20 +2616,20 @@ fn missed_marker_uses_first_dropped_at_when_flushed() {
         conn.write_queue.extend(std::iter::repeat_n(b'x', fill));
     }
 
-    // Dispatch a diag at at_drop — drops (combined would overflow).
-    let at_drop = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-    let wire_at_drop = WireTime::from(at_drop);
+    // Dispatch a line said at at_drop — drops (combined would overflow).
+    let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
     let diag = Diagnostic::SubAttached {
         sub: sid,
         name: CompactString::const_new("build"),
         minted_by: None,
     };
-    rig.driver.ipc.dispatch_to_subscribers(&diag, at_drop, &wire_at_drop, None);
+    let line = |at: &WireTime| WireLine::new(at.clone(), WireDiagnostic::from(&diag));
+    rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop), None);
     {
         let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
-                assert_eq!(*missed, MissedWindow::Open { count: 1, since: at_drop });
+                assert_eq!(*missed, MissedWindow::Open { count: 1, since: at_drop.clone() });
             }
             ConnRole::Reqs => panic!("expected Sub role"),
         }
@@ -2641,11 +2641,10 @@ fn missed_marker_uses_first_dropped_at_when_flushed() {
         conn.write_queue.clear();
     }
 
-    // Dispatch a fresh diag at at_flush — fits, AND the marker flushes ahead of it carrying at_drop
+    // Dispatch a fresh line at at_flush — fits, AND the marker flushes ahead of it carrying at_drop
     // as its `at`.
-    let at_flush = SystemTime::UNIX_EPOCH + Duration::from_secs(500);
-    let wire_at_flush = WireTime::from(at_flush);
-    rig.driver.ipc.dispatch_to_subscribers(&diag, at_flush, &wire_at_flush, None);
+    let at_flush = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(500));
+    rig.driver.ipc.dispatch_to_subscribers(&line(&at_flush), None);
     let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
     match &conn.role {
         ConnRole::Sub { missed, .. } => {
@@ -2662,8 +2661,8 @@ fn missed_marker_uses_first_dropped_at_when_flushed() {
         serde_json::from_slice(lines[0]).expect("marker is valid JSON");
     assert_eq!(marker_v["diag"], "_missed");
     assert_eq!(marker_v["count"], 1);
-    let expected_at_drop = wire_at_drop.to_string();
-    let expected_at_flush = wire_at_flush.to_string();
+    let expected_at_drop = at_drop.to_string();
+    let expected_at_flush = at_flush.to_string();
     assert_eq!(
         marker_v["at"].as_str().expect("at is a string"),
         expected_at_drop,

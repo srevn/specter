@@ -3,9 +3,9 @@
 //! Three concerns live here, each a separate layer:
 //!
 //! - **Palette** — the [`Style`] each semantic role carries. Roles (`LABEL` / `DELIM` / …) are named
-//!   consts; phase and severity hues are computed by [`state`] and [`severity_style`]. Several roles
-//!   fold onto one weight/hue tier today (e.g. `DELIM` / `MISSING` / `SECONDARY` are all `dimmed`);
-//!   naming them by role lets one be retuned without disturbing the siblings.
+//!   consts; phase and level hues are computed by [`state`] and [`level`]. Several roles fold onto
+//!   one weight/hue tier today (e.g. `DELIM` / `MISSING` / `SECONDARY` are all `dimmed`); naming
+//!   them by role lets one be retuned without disturbing the siblings.
 //! - **Mechanism** — [`Styler`] (`Active` / `Plain`, resolved once per stream) and the [`Painted`]
 //!   lazy [`Display`] adapter [`Styler::paint`] returns. Plain output is byte-identical to an
 //!   unstyled render and carries no added allocation, so `specter tail` keeps its amortized buffer.
@@ -24,7 +24,7 @@ use anstyle::{AnsiColor, Style};
 use specter_config::ColorWhen;
 
 use crate::ipc::protocol::WireErrorCode;
-use crate::ipc::wire::{WireStateLabel, WireTime};
+use crate::ipc::wire::{WireLevel, WireStateLabel, WireTime};
 
 // --- Palette: semantic roles → `Style`. ------------------------------
 
@@ -73,37 +73,19 @@ pub(crate) const fn state(label: WireStateLabel) -> Style {
     }
 }
 
-/// Severity tier of a streamed diagnostic — the hue its variant tag carries on a `tail` / `wait`
-/// line. The classifier `super::diag::severity` maps each `WireDiagnostic` variant to one of these
-/// tiers (mirroring the daemon's own tracing levels — see that function's rustdoc);
-/// [`severity_style`] maps the tier to its [`Style`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Severity {
-    /// A violated engine invariant the daemon flags at `error!` — a malformed attach request, an
-    /// anchor-kind mismatch, a walker-contract breach. The narrow red tier: genuinely wrong.
-    Error,
-    /// A degraded-but-recovered edge the daemon logs at `warn!` — a failed / vanished probe (the
-    /// errno self-recovers), a purged claim, a forced ceiling, an overflow reseed — plus the
-    /// wire-only `Missed` data-loss marker. An edge was hit and handled.
-    Warn,
-    /// The daemon did its primary job — a watch fired. The lone green tier, elevated from the event's
-    /// `info!` log level.
-    Ok,
-    /// Routine lifecycle, benign races, and class / consumer drops — the daemon's `info!` / `debug!`
-    /// / `trace!` events. Unstyled.
-    Info,
-}
-
-/// [`Style`] for a [`Severity`] tier. `Info` rests at the default (unstyled).
+/// Hue for a line's level on a `tail` or `wait` line, its level word and its tag alike: `error` red,
+/// `warn` yellow; `info`, `debug` and `trace` rest at the default.
 #[must_use]
-pub(crate) const fn severity_style(severity: Severity) -> Style {
-    match severity {
-        Severity::Error => AnsiColor::Red.on_default(),
-        Severity::Warn => AnsiColor::Yellow.on_default(),
-        Severity::Ok => AnsiColor::Green.on_default().bold(),
-        Severity::Info => Style::new(),
+pub(crate) const fn level(level: WireLevel) -> Style {
+    match level {
+        WireLevel::Error => AnsiColor::Red.on_default(),
+        WireLevel::Warn => AnsiColor::Yellow.on_default(),
+        WireLevel::Info | WireLevel::Debug | WireLevel::Trace => Style::new(),
     }
 }
+
+/// A fire's tag: the daemon did its job. The one tag painted above its level, the lone green.
+pub(crate) const FIRED: Style = AnsiColor::Green.on_default().bold();
 
 // --- Mechanism: Styler + Painted + the PaintLeaf discipline. ---------
 
@@ -166,9 +148,8 @@ mod sealed {
 /// [`Painted`], which is what blocks `paint(_, paint(_, x))` at compile time.
 pub(crate) trait PaintLeaf: sealed::Sealed {}
 
-// A shared reference is a leaf iff its referent is — covers `&str`, `&String`, the `&WireTime` an
-// `at_field` borrow yields, etc. without a per-reference entry. `&Painted<_>` is excluded because
-// `Painted` is.
+// A shared reference is a leaf iff its referent is — covers `&str`, `&String`, a line's borrowed
+// `&WireTime`, etc. without a per-reference entry. `&Painted<_>` is excluded because `Painted` is.
 impl<T: PaintLeaf + ?Sized> sealed::Sealed for &T {}
 impl<T: PaintLeaf + ?Sized> PaintLeaf for &T {}
 
@@ -181,9 +162,9 @@ macro_rules! leaf {
 
 // The exact set of types passed as `body` to `paint` across the renderers and the stderr helpers.
 // Three are reached only as shared borrows via the reference blanket above — never by value: `str`
-// (`&str` literals + keys), `String` (`show`'s unknown-name `&String`), and `WireTime` (an `at_field`
-// borrow). The rest are painted by value (`fmt::Arguments` from the stderr helpers, `PadRight` /
-// `Rule` from the layout primitives, the two wire enums painted directly).
+// (`&str` literals + keys), `String` (`show`'s unknown-name `&String`), and `WireTime` (a line's
+// time). The rest are painted by value (`fmt::Arguments` from the stderr helpers, `PadRight` / `Rule`
+// from the layout primitives, the two wire enums painted directly).
 leaf!(str, String, fmt::Arguments<'_>, PadRight<'_>, Rule, WireStateLabel, WireTime, WireErrorCode);
 
 // --- Paintable layout primitives. ------------------------------------
@@ -281,8 +262,8 @@ const fn auto_precedence(
 #[cfg(test)]
 mod tests {
     use super::{
-        ColorWhen, PadRight, Rule, Severity, Stream, Style, Styler, WireStateLabel,
-        auto_precedence, resolve, severity_style, state,
+        ColorWhen, FIRED, PadRight, Rule, Stream, Style, Styler, WireLevel, WireStateLabel,
+        auto_precedence, level, resolve, state,
     };
     use crate::testkit::strip_ansi;
 
@@ -372,19 +353,19 @@ mod tests {
         }
     }
 
-    /// Severity tiers: `Info` is the unstyled default; `Error` / `Warn` / `Ok` carry distinct
-    /// non-empty styles.
+    /// Level hues: `error` and `warn` carry distinct hues and a fire's tag a third; `info`, `debug`
+    /// and `trace` rest at the default.
     #[test]
-    fn severity_info_is_default_others_distinct() {
-        assert_eq!(severity_style(Severity::Info), Style::new());
-        let error = severity_style(Severity::Error);
-        let warn = severity_style(Severity::Warn);
-        let ok = severity_style(Severity::Ok);
-        for s in [error, warn, ok] {
+    fn a_level_below_warn_is_unstyled_and_the_others_distinct() {
+        for quiet in [WireLevel::Info, WireLevel::Debug, WireLevel::Trace] {
+            assert_eq!(level(quiet), Style::new(), "{quiet:?}");
+        }
+        let (error, warn) = (level(WireLevel::Error), level(WireLevel::Warn));
+        for s in [error, warn, FIRED] {
             assert_ne!(s, Style::new());
         }
         assert_ne!(error, warn);
-        assert_ne!(error, ok);
-        assert_ne!(warn, ok);
+        assert_ne!(error, FIRED);
+        assert_ne!(warn, FIRED);
     }
 }

@@ -158,12 +158,12 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 owner: key(1),
                 correlation: ProbeCorrelation::from(7),
             },
-            json!({"diag": "stale_probe_response", "owner": id(1), "correlation": 7}),
+            json!({"diag": "stale_probe_response", "level": "debug", "owner": id(1), "correlation": 7}),
             "owner=4294967297  correlation=7",
         ),
         (
             Diagnostic::StaleTimer { id: TimerId::from(9) },
-            json!({"diag": "stale_timer", "id": 9}),
+            json!({"diag": "stale_timer", "level": "warn", "id": 9}),
             "id=9",
         ),
         (
@@ -174,34 +174,34 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 minted_by: Some(key(12)),
             },
             json!({
-                "diag": "effect_complete_outside_awaiting",
+                "diag": "effect_complete_outside_awaiting", "level": "warn",
                 "sub": id(11), "profile": id(22), "minted_by": id(12),
             }),
             "sub=4294967307  profile=4294967318  minted_by=4294967308",
         ),
         (
             Diagnostic::EffectCompleteForUnknownSub { sub: key(13) },
-            json!({"diag": "effect_complete_for_unknown_sub", "sub": id(13)}),
+            json!({"diag": "effect_complete_for_unknown_sub", "level": "warn", "sub": id(13)}),
             "sub=4294967309",
         ),
         (
             Diagnostic::DetachUnknownSub { sub: key(17) },
-            json!({"diag": "detach_unknown_sub", "sub": id(17)}),
+            json!({"diag": "detach_unknown_sub", "level": "warn", "sub": id(17)}),
             "sub=4294967313",
         ),
         (
             Diagnostic::ConfigDiffUnknownSub { name: "foo".into() },
-            json!({"diag": "config_diff_unknown_sub", "name": "foo"}),
+            json!({"diag": "config_diff_unknown_sub", "level": "info", "name": "foo"}),
             "name=foo",
         ),
         (
             Diagnostic::ConfigDiffRebindFallbackAttach { name: "baz".into() },
-            json!({"diag": "config_diff_rebind_fallback_attach", "name": "baz"}),
+            json!({"diag": "config_diff_rebind_fallback_attach", "level": "info", "name": "baz"}),
             "name=baz",
         ),
         (
             Diagnostic::ProbeVanished { profile: key(31) },
-            json!({"diag": "probe_vanished", "profile": id(31)}),
+            json!({"diag": "probe_vanished", "level": "warn", "profile": id(31)}),
             "profile=4294967327",
         ),
         (
@@ -209,7 +209,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 profile: key(32),
                 failure: ProbeFailure::Denied { errno: 13 },
             },
-            json!({"diag": "probe_failed", "profile": id(32), "errno": 13}),
+            json!({"diag": "probe_failed", "level": "warn", "profile": id(32), "errno": 13}),
             "profile=4294967328  errno=13",
         ),
         (
@@ -219,7 +219,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 profile: key(41),
             },
             json!({
-                "diag": "event_class_dropped",
+                "diag": "event_class_dropped", "level": "trace",
                 "resource": id(40), "event": "content_changed", "profile": id(41),
             }),
             "resource=4294967336  event=content_changed  profile=4294967337",
@@ -231,19 +231,19 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 profile: key(46),
             },
             json!({
-                "diag": "event_outside_proof_object",
+                "diag": "event_outside_proof_object", "level": "trace",
                 "resource": id(45), "event": "structure_changed", "profile": id(46),
             }),
             "resource=4294967341  event=structure_changed  profile=4294967342",
         ),
         (
             Diagnostic::EventOnUnwatchedResource { resource: key(42) },
-            json!({"diag": "event_on_unwatched_resource", "resource": id(42)}),
+            json!({"diag": "event_on_unwatched_resource", "level": "warn", "resource": id(42)}),
             "resource=4294967338",
         ),
         (
             Diagnostic::EventNoConsumer { resource: key(43) },
-            json!({"diag": "event_no_consumer", "resource": id(43)}),
+            json!({"diag": "event_no_consumer", "level": "trace", "resource": id(43)}),
             "resource=4294967339",
         ),
         (
@@ -252,19 +252,19 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 failure: WatchFailure::Pressure { errno: 24 },
             },
             json!({
-                "diag": "watch_op_rejected",
+                "diag": "watch_op_rejected", "level": "debug",
                 "resource": id(44), "failure": {"kind": "pressure", "errno": 24},
             }),
             "resource=4294967340  failure=pressure(errno=24)",
         ),
         (
             Diagnostic::BoundNotAsRead { profile: key(45), resource: key(46) },
-            json!({"diag": "bound_not_as_read", "profile": id(45), "resource": id(46)}),
+            json!({"diag": "bound_not_as_read", "level": "debug", "profile": id(45), "resource": id(46)}),
             "profile=4294967341  resource=4294967342",
         ),
         (
             Diagnostic::PendingPathProbeVanished { profile: key(50), prefix: key(51) },
-            json!({"diag": "pending_path_probe_vanished", "profile": id(50), "prefix": id(51)}),
+            json!({"diag": "pending_path_probe_vanished", "level": "warn", "profile": id(50), "prefix": id(51)}),
             "profile=4294967346  prefix=4294967347",
         ),
         (
@@ -274,7 +274,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 failure: ProbeFailure::Transient { errno: 24 },
             },
             json!({
-                "diag": "pending_path_probe_failed",
+                "diag": "pending_path_probe_failed", "level": "warn",
                 "profile": id(52), "prefix": id(53), "errno": 24,
             }),
             "profile=4294967348  prefix=4294967349  errno=24",
@@ -286,7 +286,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 segment: "app.log".into(),
             },
             json!({
-                "diag": "pending_path_awaiting_segment",
+                "diag": "pending_path_awaiting_segment", "level": "debug",
                 "profile": id(54), "prefix": id(55), "segment": "app.log",
             }),
             "profile=4294967350  prefix=4294967351  segment=app.log",
@@ -299,7 +299,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 kind: UnwatchableKind::Special,
             },
             json!({
-                "diag": "pending_path_unwatchable",
+                "diag": "pending_path_unwatchable", "level": "warn",
                 "profile": id(54), "prefix": id(55), "segment": "app.fifo", "kind": "special",
             }),
             "profile=4294967350  prefix=4294967351  segment=app.fifo  kind=special",
@@ -312,29 +312,29 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 errno: 24,
             },
             json!({
-                "diag": "pending_path_retries_exhausted",
+                "diag": "pending_path_retries_exhausted", "level": "warn",
                 "profile": id(56), "prefix": id(57), "retries": 3, "errno": 24,
             }),
             "profile=4294967352  prefix=4294967353  retries=3  errno=24",
         ),
         (
             Diagnostic::PendingPathMaterialized { profile: key(58), anchor: key(59) },
-            json!({"diag": "pending_path_materialized", "profile": id(58), "anchor": id(59)}),
+            json!({"diag": "pending_path_materialized", "level": "info", "profile": id(58), "anchor": id(59)}),
             "profile=4294967354  anchor=4294967355",
         ),
         (
             Diagnostic::ReapPendingCancelled { profile: key(60) },
-            json!({"diag": "reap_pending_cancelled", "profile": id(60)}),
+            json!({"diag": "reap_pending_cancelled", "level": "debug", "profile": id(60)}),
             "profile=4294967356",
         ),
         (
             Diagnostic::ProfileReaped { profile: key(61), via: ReapTrigger::Immediate },
-            json!({"diag": "profile_reaped", "profile": id(61), "via": "immediate"}),
+            json!({"diag": "profile_reaped", "level": "info", "profile": id(61), "via": "immediate"}),
             "profile=4294967357  via=immediate",
         ),
         (
             Diagnostic::ProfileParked { profile: key(62), recovery: Some(key(63)) },
-            json!({"diag": "profile_parked", "profile": id(62), "recovery": id(63)}),
+            json!({"diag": "profile_parked", "level": "warn", "profile": id(62), "recovery": id(63)}),
             "profile=4294967358  recovery=4294967359",
         ),
         (
@@ -345,7 +345,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 failure: WatchFailure::Unwatchable { errno: 28 },
             },
             json!({
-                "diag": "profile_claim_purged",
+                "diag": "profile_claim_purged", "level": "warn",
                 "profile": id(70), "claim": "anchor", "resource": id(71),
                 "failure": {"kind": "resource", "errno": 28},
             }),
@@ -353,12 +353,12 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::AttachPathInvalid { path: path("/tmp/x"), hint: "relative" },
-            json!({"diag": "attach_path_invalid", "path": "/tmp/x", "hint": "relative"}),
+            json!({"diag": "attach_path_invalid", "level": "error", "path": "/tmp/x", "hint": "relative"}),
             "path=/tmp/x  hint=relative",
         ),
         (
             Diagnostic::AttachResourceStale { resource: key(90) },
-            json!({"diag": "attach_resource_stale", "resource": id(90)}),
+            json!({"diag": "attach_resource_stale", "level": "warn", "resource": id(90)}),
             "resource=4294967386",
         ),
         (
@@ -368,7 +368,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 response_kind: ResourceKind::File,
             },
             json!({
-                "diag": "anchor_kind_mismatch",
+                "diag": "anchor_kind_mismatch", "level": "error",
                 "profile": id(91), "prior_kind": "dir", "response_kind": "file",
             }),
             "profile=4294967387  prior_kind=dir  response_kind=file",
@@ -380,7 +380,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 cause: SpliceFailureCause::TargetOutsideAnchorSubtree,
             },
             json!({
-                "diag": "splice_crossed_uncovered",
+                "diag": "splice_crossed_uncovered", "level": "warn",
                 "profile": id(92), "target": id(93), "cause": "target_outside_anchor_subtree",
             }),
             "profile=4294967388  target=4294967389  cause=target_outside_anchor_subtree",
@@ -392,7 +392,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 event: FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA),
             },
             json!({
-                "diag": "event_absorbed_by_fire_tail",
+                "diag": "event_absorbed_by_fire_tail", "level": "trace",
                 "profile": id(100), "resource": id(101),
                 "event": "content_changed+metadata_changed",
             }),
@@ -404,29 +404,29 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 first_unread: path("/tmp/x/y"),
             },
             json!({
-                "diag": "quiescence_ceiling_unreadable",
+                "diag": "quiescence_ceiling_unreadable", "level": "warn",
                 "profile": id(120), "first_unread": "/tmp/x/y",
             }),
             "profile=4294967416  first_unread=/tmp/x/y",
         ),
         (
             Diagnostic::QuiescenceUnreadable { profile: key(121), unread: path("/tmp/x/z") },
-            json!({"diag": "quiescence_unreadable", "profile": id(121), "unread": "/tmp/x/z"}),
+            json!({"diag": "quiescence_unreadable", "level": "warn", "profile": id(121), "unread": "/tmp/x/z"}),
             "profile=4294967417  unread=/tmp/x/z",
         ),
         (
             Diagnostic::QuiescenceCeilingForcedDespiteChange { profile: key(123) },
-            json!({"diag": "quiescence_ceiling_forced_despite_change", "profile": id(123)}),
+            json!({"diag": "quiescence_ceiling_forced_despite_change", "level": "warn", "profile": id(123)}),
             "profile=4294967419",
         ),
         (
             Diagnostic::ChangeOutsideEventMask { profile: key(125), retries: 4 },
-            json!({"diag": "change_outside_event_mask", "profile": id(125), "retries": 4}),
+            json!({"diag": "change_outside_event_mask", "level": "warn", "profile": id(125), "retries": 4}),
             "profile=4294967421  retries=4",
         ),
         (
             Diagnostic::SensorOverflow { scope: OverflowScope::Global },
-            json!({"diag": "sensor_overflow", "scope": {"scope": "global"}}),
+            json!({"diag": "sensor_overflow", "level": "warn", "scope": {"scope": "global"}}),
             "scope=global",
         ),
         (
@@ -436,7 +436,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 minted_by: Some(key(161)),
             },
             json!({
-                "diag": "sub_attached",
+                "diag": "sub_attached", "level": "debug",
                 "sub": id(150), "name": "watch@/srv/a", "minted_by": id(161),
             }),
             "sub=4294967446  name=watch@/srv/a  minted_by=4294967457",
@@ -449,19 +449,19 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 minted_by: Some(key(159)),
             },
             json!({
-                "diag": "sub_fired",
+                "diag": "sub_fired", "level": "info",
                 "sub": id(151), "profile": id(152), "count": 3, "minted_by": id(159),
             }),
             "sub=4294967447  profile=4294967448  count=3  minted_by=4294967455",
         ),
         (
             Diagnostic::QuiescenceAbsorbed { profile: key(157) },
-            json!({"diag": "quiescence_absorbed", "profile": id(157)}),
+            json!({"diag": "quiescence_absorbed", "level": "info", "profile": id(157)}),
             "profile=4294967453",
         ),
         (
             Diagnostic::AbsorbArmed { profile: key(158), mode: AbsorbMode::ConsumeOnFirst },
-            json!({"diag": "absorb_armed", "profile": id(158), "mode": "consume_on_first"}),
+            json!({"diag": "absorb_armed", "level": "info", "profile": id(158), "mode": "consume_on_first"}),
             "profile=4294967454  mode=consume_on_first",
         ),
         (
@@ -472,7 +472,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 minted_by: Some(key(160)),
             },
             json!({
-                "diag": "sub_detached",
+                "diag": "sub_detached", "level": "info",
                 "sub": id(153), "profile": id(154), "reason": "template_detached",
                 "minted_by": id(160),
             }),
@@ -480,12 +480,12 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::SubRebound { sub: key(155), minted_by: Some(key(162)) },
-            json!({"diag": "sub_rebound", "sub": id(155), "minted_by": id(162)}),
+            json!({"diag": "sub_rebound", "level": "info", "sub": id(155), "minted_by": id(162)}),
             "sub=4294967451  minted_by=4294967458",
         ),
         (
             Diagnostic::RebindUnknownSub { sub: key(156) },
-            json!({"diag": "rebind_unknown_sub", "sub": id(156)}),
+            json!({"diag": "rebind_unknown_sub", "level": "warn", "sub": id(156)}),
             "sub=4294967452",
         ),
         (
@@ -496,7 +496,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 entry: MintEntry::Appeared,
             },
             json!({
-                "diag": "discovery_minted",
+                "diag": "discovery_minted", "level": "debug",
                 "template": id(190), "path": "/srv/app1/log", "kind": "dir", "entry": "appeared",
             }),
             "template=4294967486  path=/srv/app1/log  kind=dir  entry=appeared",
@@ -508,14 +508,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 kind: EntryKind::Symlink,
             },
             json!({
-                "diag": "discovery_unsupported_anchor_kind",
+                "diag": "discovery_unsupported_anchor_kind", "level": "warn",
                 "template": id(194), "path": "/srv/app1/current", "kind": "symlink",
             }),
             "template=4294967490  path=/srv/app1/current  kind=symlink",
         ),
         (
             Diagnostic::DiscoveryFanoutThreshold { template: key(191), count: 1024 },
-            json!({"diag": "discovery_fanout_threshold", "template": id(191), "count": 1024}),
+            json!({"diag": "discovery_fanout_threshold", "level": "warn", "template": id(191), "count": 1024}),
             "template=4294967487  count=1024",
         ),
         (
@@ -525,14 +525,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 path: path("/srv/app1/log"),
             },
             json!({
-                "diag": "discovery_sub_reaped",
+                "diag": "discovery_sub_reaped", "level": "debug",
                 "template": id(192), "sub": id(193), "path": "/srv/app1/log",
             }),
             "template=4294967488  sub=4294967489  path=/srv/app1/log",
         ),
         (
             Diagnostic::DiscoveryDenied { template: key(194), path: path("/srv/lost+found") },
-            json!({"diag": "discovery_denied", "template": id(194), "path": "/srv/lost+found"}),
+            json!({"diag": "discovery_denied", "level": "warn", "template": id(194), "path": "/srv/lost+found"}),
             "template=4294967490  path=/srv/lost+found",
         ),
         (
@@ -542,14 +542,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 observed: ProfileStateDiscriminant::Idle,
             },
             json!({
-                "diag": "invalid_burst_transition",
+                "diag": "invalid_burst_transition", "level": "warn",
                 "profile": id(180), "helper": "transition_to_verifying", "observed": "idle",
             }),
             "profile=4294967476  helper=transition_to_verifying  observed=idle",
         ),
         (
             Diagnostic::WalkerContractViolated { owner: key(181) },
-            json!({"diag": "walker_contract_violated", "owner": id(181)}),
+            json!({"diag": "walker_contract_violated", "level": "error", "owner": id(181)}),
             "owner=4294967477",
         ),
     ]
@@ -565,7 +565,7 @@ pub fn stream_lines() -> Vec<(Value, &'static str)> {
     diagnostic_lines()
         .into_iter()
         .map(|(_, line, fields)| (line, fields))
-        .chain([(at_the_epoch(json!({"diag": "_missed", "count": 5})), "count=5")])
+        .chain([(at_the_epoch(json!({"diag": "_missed", "level": "warn", "count": 5})), "count=5")])
         .collect()
 }
 

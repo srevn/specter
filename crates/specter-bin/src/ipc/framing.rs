@@ -21,7 +21,7 @@
 //! here because internally-tagged enums ([`super::protocol::WireRequest`],
 //! [`super::protocol::ResponsePayload`], [`super::protocol::ShowResponse`]) cannot use serde derive's
 //! `deny_unknown_fields` — a long-standing serde-derive gap — so the gate is implemented at the wire
-//! boundary instead. Streamed [`super::wire::WireDiagnostic`] lines are deliberately exempt: an older
+//! boundary instead. Streamed [`super::wire::WireLine`]s are deliberately exempt: an older
 //! `tail`/`wait` client reading from a newer daemon stays forward-compatible.
 //!
 //! # Infallible serialization discipline
@@ -88,7 +88,7 @@ fn serialize_line<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
 /// than `unsafe`.
 ///
 /// Implemented for the three wire surfaces that production code sends through the boundary:
-/// [`super::wire::WireDiagnostic`] (diag fan-out + client `tail -o json` re-emit),
+/// [`super::wire::WireLine`] (diag fan-out + client `tail -o json` re-emit),
 /// [`super::protocol::ResponsePayload`] (daemon response enqueue + over-cap busy reply), and
 /// [`super::protocol::WireRequest`] (client request shipping). Each impl is co-located with its type
 /// so the audit lives next to the structural floor it certifies; adding a new wire type that needs
