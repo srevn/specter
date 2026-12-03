@@ -1,27 +1,21 @@
-//! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`], the [`Diagnostic`] →
-//! tracing map, and the diagnostic fan-out to operator-IPC subscribers.
+//! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`]: each diagnostic logged as
+//! the line `tail` prints, and sent to operator-IPC subscribers.
 //!
 //! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → [`answer_watch_ops`]
 //! (inline against the owned watcher, each refusal stepped at once and its output taken in);
 //! `probe_ops` → `prober.submit` / `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` →
-//! [`log_diagnostic`] AND [`crate::driver::Hub::dispatch_to_subscribers`] (fan-out to live IPC
-//! subscribers, with a single `SystemTime::now()` capture per `StepOutput` so every subscriber sees
-//! byte-identical `at` for the same emission).
+//! one [`WireDiagnostic`] each, which [`log`] writes at its level and
+//! [`crate::driver::Hub::dispatch_to_subscribers`] sends to live IPC subscribers.
 //!
 //! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
 //! [`super::EngineDriver::dispatch_signal`], and a send on the effects channel, which has no bound,
 //! never blocks the reactor mid-tick. Per-channel disconnect policy is explicit at the call site;
 //! the rationale lives on the method.
-//!
-//! `log_diagnostic` is the per-variant hand-mapping of a [`Diagnostic`] to a tracing event; its
-//! severities are the operator-facing catalogue.
 
 use super::EngineDriver;
 use super::ipc::conns::DiagSub;
-use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
-use specter_core::{
-    Diagnostic, Input, ProbeOp, StepOutput, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
-};
+use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireTime};
+use specter_core::{Diagnostic, Input, ProbeOp, StepOutput, WatchOp, WatchOutcome, WatchResponse};
 use specter_engine::Engine;
 use specter_sensor::FsWatcher;
 use std::mem;
@@ -81,8 +75,12 @@ impl<W: FsWatcher> EngineDriver<W> {
         ControlFlow::Continue(())
     }
 
-    /// Log each [`Diagnostic`] via tracing AND fan its line out to live IPC subscribers through
-    /// [`crate::driver::Hub::dispatch_to_subscribers`].
+    /// Log each [`Diagnostic`] as the line `tail` prints, and send that line to live IPC subscribers
+    /// through [`crate::driver::Hub::dispatch_to_subscribers`].
+    ///
+    /// **One projection a diagnostic.** The log and the stream read one [`WireDiagnostic`]: the log
+    /// formats it only where it takes the line's level, the stream serializes it once for every
+    /// subscriber.
     ///
     /// **One time a call.** The wall clock is read and rendered once: every line of one engine
     /// emission carries the same `at`, a clone of one `Arc<str>`, whatever each subscriber's delivery
@@ -93,26 +91,22 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// [`SystemTime::now`] syscall and the time's rendering off the common path.
     ///
     /// **Subscriber-empty short-circuit.** When no operator is subscribed
-    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), only [`log_diagnostic`] runs per diag
-    /// — the clock, the lines, [`diag_sub`] and `dispatch_to_subscribers` are skipped entirely. For
-    /// a `StepOutput` carrying N diags on a quiet daemon this collapses to N tracing emits plus one
-    /// conn-map walk, rather than N times the same walk inside the dispatch path's defensive inner
-    /// gate.
+    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), the stream has no time: the clock is
+    /// not read, and no line is built, nor [`diag_sub`] asked, nor `dispatch_to_subscribers` called.
+    /// For a `StepOutput` carrying N diags on a quiet daemon this collapses to N projections and
+    /// tracing emits plus one conn-map walk, rather than N times the same walk inside the dispatch
+    /// path's defensive inner gate.
     fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
         if diagnostics.is_empty() {
             return;
         }
-        if !self.ipc.has_any_subscriber() {
-            for diag in diagnostics {
-                log_diagnostic(diag);
-            }
-            return;
-        }
-        let at = WireTime::from(SystemTime::now());
+        let stream_at = self.ipc.has_any_subscriber().then(|| WireTime::from(SystemTime::now()));
         for diag in diagnostics {
-            log_diagnostic(diag);
-            let line = WireLine::new(at.clone(), WireDiagnostic::from(diag));
-            self.ipc.dispatch_to_subscribers(&line, diag_sub(diag));
+            let wire = WireDiagnostic::from(diag);
+            log(&wire);
+            if let Some(at) = &stream_at {
+                self.ipc.dispatch_to_subscribers(&WireLine::new(at.clone(), wire), diag_sub(diag));
+            }
         }
     }
 }
@@ -170,302 +164,15 @@ fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
     }
 }
 
-/// Map a [`Diagnostic`] to a tracing event.
-///
-/// Most variants are `warn` (drops + race conditions). With auto-reload landed,
-/// `EffectCompleteForUnknownSub` is `warn` too — the auto-reload path makes the detach-during-effect
-/// race routine; engine bugs surface via test assertions on the `Diagnostic::` variant rather than
-/// via log severity. `ProfileReaped` and `ReapPendingCancelled` are `info` (informational; the
-/// Profile was reaped — see `via` for the trigger — or the deferred reap was pre-empted by a
-/// revival). `StaleProbeResponse` is `debug`: the response gate fires it for designed supersedes
-/// (an overflow reseed, a post-cancel arrival, a fresh mint), so `warn` would misread a routine,
-/// self-fencing race as an operator-actionable fault.
-///
-/// These per-variant levels are the wire's too: [`WireDiagnostic::level`] judges each line again
-/// for `tail`. Re-judging a variant means moving it in both places.
-pub(super) fn log_diagnostic(d: &Diagnostic) {
-    match d {
-        Diagnostic::StaleProbeResponse { owner, correlation } => {
-            tracing::debug!(?owner, ?correlation, "stale probe response (state mismatch)");
-        }
-        Diagnostic::StaleTimer { id } => tracing::warn!(?id, "stale timer expiration"),
-        Diagnostic::EffectCompleteOutsideAwaiting { sub, profile, correlation, minted_by } => {
-            tracing::warn!(
-                ?sub,
-                ?profile,
-                ?correlation,
-                ?minted_by,
-                "a completion of an Effect no run awaits; dropped",
-            );
-        }
-        Diagnostic::EffectCompleteForUnknownSub { sub } => tracing::warn!(
-            ?sub,
-            "effect_complete for unknown Sub (hot-reload race or engine bug; dropped)",
-        ),
-        Diagnostic::DetachUnknownSub { sub } => {
-            tracing::warn!(?sub, "detach for unknown Sub (hot-reload race or stale id; dropped)");
-        }
-        Diagnostic::ConfigDiffUnknownSub { name } => tracing::info!(
-            %name,
-            "config reload removed a watch the engine never attached \
-             (likely a prior path error); nothing to detach",
-        ),
-        Diagnostic::ConfigDiffRebindFallbackAttach { name } => tracing::info!(
-            %name,
-            "config reload rebind found no live Sub (prior attach likely \
-             failed); degrading to fresh attach",
-        ),
-        Diagnostic::ProbeVanished { profile } => {
-            tracing::warn!(?profile, "probe returned Vanished");
-        }
-        Diagnostic::ProbeFailed { profile, failure } => {
-            tracing::warn!(?profile, ?failure, errno = failure.errno(), "probe failed");
-        }
-        Diagnostic::EventClassDropped { resource, event, profile } => tracing::trace!(
-            ?resource,
-            ?event,
-            ?profile,
-            "fs event dropped (class not in profile.events)",
-        ),
-        Diagnostic::EventOutsideProofObject { resource, event, profile } => tracing::trace!(
-            ?resource,
-            ?event,
-            ?profile,
-            "fs event dropped (cannot move the profile's proof object)",
-        ),
-        Diagnostic::EventOnUnwatchedResource { resource } => {
-            tracing::warn!(?resource, "FsEvent on unwatched resource (race; dropped)");
-        }
-        Diagnostic::EventNoConsumer { resource } => {
-            // Benign: a watched resource (typically a `WatchRootParent`) fired an event no Profile
-            // cared about this step. Logging at TRACE so it doesn't pollute operator logs.
-            tracing::trace!(
-                ?resource,
-                "FsEvent had no consumer (watched, but no covering Profile / descent / recovery)"
-            );
-        }
-        // Want of a resource is its watcher's to warn of, once: each refusal for it is a debug line.
-        Diagnostic::WatchOpRejected { resource, failure } => match failure {
-            WatchFailure::Pressure { errno } => {
-                tracing::debug!(?resource, ?failure, errno, "watch op rejected by sensor");
-            }
-            WatchFailure::Unwatchable { errno } => {
-                tracing::warn!(?resource, ?failure, errno, "watch op rejected by sensor");
-            }
-            WatchFailure::Invariant { errno } => {
-                tracing::error!(?resource, ?failure, errno, "watch op rejected by sensor");
-            }
-        },
-        Diagnostic::BoundNotAsRead { profile, resource } => tracing::debug!(
-            ?profile,
-            ?resource,
-            "a watch bound its entry not as the profile read it; named for its next read",
-        ),
-        Diagnostic::PendingPathProbeVanished { profile, prefix } => {
-            tracing::warn!(?profile, ?prefix, "pending-path descent probe Vanished");
-        }
-        Diagnostic::PendingPathProbeFailed { profile, prefix, failure } => tracing::warn!(
-            ?profile,
-            ?prefix,
-            ?failure,
-            errno = failure.errno(),
-            "pending-path descent probe Failed",
-        ),
-        Diagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => tracing::debug!(
-            ?profile,
-            ?prefix,
-            %segment,
-            "recovery descent parked: awaiting segment under prefix",
-        ),
-        Diagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => tracing::warn!(
-            ?profile,
-            ?prefix,
-            %segment,
-            ?kind,
-            "pending-path descent found what no watch is put on at the anchor's name; awaiting a \
-             file or a directory there",
-        ),
-        Diagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
-            tracing::warn!(
-                ?profile,
-                ?prefix,
-                retries,
-                errno,
-                "pending-path descent gave up retrying a signal-bearing probe; \
-                 awaiting a future prefix event or overflow",
-            );
-        }
-        Diagnostic::PendingPathMaterialized { profile, anchor } => tracing::info!(
-            ?profile,
-            ?anchor,
-            "pending-path descent materialized its anchor (recovery complete; baseline pending)",
-        ),
-        Diagnostic::ReapPendingCancelled { profile } => tracing::debug!(
-            ?profile,
-            "reap-pending Profile revived (fresh attach pre-empted deferred reap)",
-        ),
-        Diagnostic::ProfileReaped { profile, via } => {
-            tracing::info!(?profile, ?via, "Profile reaped");
-        }
-        Diagnostic::ProfileParked { profile, recovery } => tracing::warn!(
-            ?profile,
-            ?recovery,
-            "Profile parked (anchorless; recovery via parent/anchor event, overflow, or re-attach)",
-        ),
-        Diagnostic::ProfileClaimPurged { profile, claim, resource, failure } => tracing::warn!(
-            ?profile,
-            ?claim,
-            ?resource,
-            ?failure,
-            errno = failure.errno(),
-            "profile claim purged (WatchOpRejected at claimed resource)",
-        ),
-        Diagnostic::AttachPathInvalid { path, hint } => {
-            tracing::error!(
-                path = %path.display(),
-                hint,
-                "attach path invalid; request dropped",
-            );
-        }
-        Diagnostic::AttachResourceStale { resource } => {
-            tracing::warn!(?resource, "attach resource stale (no live Tree slot); request dropped");
-        }
-        Diagnostic::SpliceCrossedUncovered { profile, target, cause } => tracing::warn!(
-            ?profile,
-            ?target,
-            ?cause,
-            "splice crossed uncovered subtree (graft contract violation; \
-             prior view kept, response dropped)",
-        ),
-        Diagnostic::AnchorKindMismatch { profile, prior_kind, response_kind } => tracing::error!(
-            ?profile,
-            ?prior_kind,
-            ?response_kind,
-            "probe response shape disagrees with cached Profile.kind \
-             (walker contract violation; routing through anchor-loss recovery)",
-        ),
-        Diagnostic::EventAbsorbedByFireTail { profile, resource, event } => tracing::trace!(
-            ?profile,
-            ?resource,
-            ?event,
-            "fs event while the command runs; the run's, read by its rebase",
-        ),
-        Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
-            tracing::warn!(
-                ?profile,
-                ?first_unread,
-                "quiescence ceiling unreadable (the walk could not read first_unread, a directory \
-                 it had cause to read); refused to fire/pin, burst finished to Idle (self-recovers \
-                 once readable, or excluded)",
-            );
-        }
-        Diagnostic::QuiescenceUnreadable { profile, unread } => tracing::warn!(
-            ?profile,
-            ?unread,
-            "quiescence unreadable (the walk could not read unread, a directory it had cause to \
-             read); before a run, reading again each settle until it can, or until max_settle sets \
-             the burst's evidence aside; after a run, left for the next burst to read whole (named \
-             once a burst)",
-        ),
-        Diagnostic::QuiescenceCeilingForcedDespiteChange { profile } => tracing::warn!(
-            ?profile,
-            "pre-fire burst deadline reached while a read that found a change no event announced \
-             held the window open; fired against the freshest read anyway",
-        ),
-        Diagnostic::ChangeOutsideEventMask { profile, retries } => tracing::warn!(
-            ?profile,
-            retries,
-            "forced ceiling reached after reads that each found the tree moved with no event \
-             between them: the proof object is moving via change classes outside the \
-             profile's subscribed `events` mask (e.g. in-place writes under events=STRUCTURE), \
-             or on an entry whose watch the kernel refused; committed the freshest observation \
-             anyway — where the mask misses a class, widen `events` to the classes that \
-             actually move the tree",
-        ),
-        Diagnostic::SensorOverflow { scope } => tracing::warn!(
-            ?scope,
-            "sensor reported overflow (kernel queue dropped events); reseeding in-scope Profiles",
-        ),
-        Diagnostic::SubAttached { sub, name, minted_by } => match minted_by {
-            // Operator-declared attach: high signal, low rate (one per `[[watch]]` block per reload).
-            // INFO is the operator-facing default per the catalog severity table.
-            None => tracing::info!(?sub, %name, "sub attached"),
-            // A minted attach: one per match, which can be many per pass. DEBUG keeps operator logs
-            // uncluttered; `DiscoveryMinted` carries the path at the same severity.
-            Some(template) => tracing::debug!(?sub, %name, ?template, "minted sub attached"),
-        },
-        Diagnostic::SubFired { sub, profile, count, minted_by } => tracing::info!(
-            ?sub,
-            ?profile,
-            count,
-            ?minted_by,
-            "sub fired (aggregated per emission pass; SubtreeRoot count=1, \
-             PerStableFile count=per-leaf matches)",
-        ),
-        Diagnostic::QuiescenceAbsorbed { profile } => tracing::info!(
-            ?profile,
-            "burst folded by an armed absorb window — baseline advanced, no fire \
-             (expected replication absorbed)",
-        ),
-        Diagnostic::AbsorbArmed { profile, mode } => tracing::info!(
-            ?profile,
-            ?mode,
-            "absorb window armed (next fireable burst folds instead of firing)",
-        ),
-        Diagnostic::SubDetached { sub, profile, reason, minted_by } => {
-            tracing::info!(?sub, ?profile, ?reason, ?minted_by, "sub detached");
-        }
-        Diagnostic::SubRebound { sub, minted_by } => tracing::info!(
-            ?sub,
-            ?minted_by,
-            "sub rebound (per-Sub fields updated in place; baseline preserved)",
-        ),
-        Diagnostic::RebindUnknownSub { sub } => {
-            tracing::warn!(?sub, "rebind targeted an unknown Sub (dispatcher routing breach)");
-        }
-        Diagnostic::DiscoveryMinted { template, path, kind, entry } => tracing::debug!(
-            ?template,
-            path = %path.display(),
-            ?kind,
-            ?entry,
-            "discovery minted a sub for a match",
-        ),
-        Diagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => tracing::warn!(
-            ?template,
-            path = %path.display(),
-            ?kind,
-            "discovery match skipped: terminus kind cannot anchor a watch \
-             (regular files and directories only); later unsupported matches \
-             under this template skip silently",
-        ),
-        Diagnostic::DiscoveryFanoutThreshold { template, count } => tracing::warn!(
-            ?template,
-            count,
-            "discovery fanout exceeded warning threshold (consider tightening pattern)",
-        ),
-        Diagnostic::DiscoverySubReaped { template, sub, path } => tracing::debug!(
-            ?template,
-            ?sub,
-            path = %path.display(),
-            "minted sub reaped (its match left the certified match set)",
-        ),
-        Diagnostic::DiscoveryDenied { template, path } => tracing::warn!(
-            ?template,
-            path = %path.display(),
-            "discovery went on without a directory it may not read; its matches there are unknown \
-             until it can be read",
-        ),
-        Diagnostic::InvalidBurstTransition { profile, helper, observed } => tracing::warn!(
-            ?profile,
-            ?helper,
-            ?observed,
-            "burst lifecycle helper precondition failed (state-machine routing breach)",
-        ),
-        Diagnostic::WalkerContractViolated { owner } => tracing::error!(
-            ?owner,
-            "probe response payload shape contradicts the requested route \
-             (walker contract violation; recovered route-appropriately)",
-        ),
+/// Log `wire` as the line `tail` prints, at its level. `tracing` fixes a callsite's level at compile
+/// time, so each level is an arm; the line is formatted where the log takes it, and never else.
+fn log(wire: &WireDiagnostic) {
+    match wire.level() {
+        WireLevel::Error => tracing::error!("{wire}"),
+        WireLevel::Warn => tracing::warn!("{wire}"),
+        WireLevel::Info => tracing::info!("{wire}"),
+        WireLevel::Debug => tracing::debug!("{wire}"),
+        WireLevel::Trace => tracing::trace!("{wire}"),
     }
 }
 
@@ -547,8 +254,10 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_watch_ops, diag_sub};
+    use super::{answer_watch_ops, diag_sub, log};
     use crate::driver::ipc::conns::DiagSub;
+    use crate::ipc::wire::WireDiagnostic;
+    use crate::testkit::diagnostic_lines;
     use compact_str::CompactString;
     use slotmap::KeyData;
     use specter_core::{
@@ -558,9 +267,59 @@ mod tests {
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
     use specter_sensor::testkit::MockFsWatcher;
+    use std::fmt::Debug;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Instant;
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Level, Subscriber};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    /// Every event the log takes: its level and its message.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<(Level, String)>>>);
+
+    /// An event's message, as the log's formatter writes it.
+    struct Message(String);
+
+    impl Visit for Message {
+        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for Logged {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().expect("one test thread").push((*event.metadata().level(), message.0));
+        }
+    }
+
+    /// The log takes each line at its level, its message the line's tag and fields as `tail` prints
+    /// them after its time and level.
+    #[test]
+    fn the_log_takes_each_line_at_its_level() {
+        let logged = Logged::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+        let lines = diagnostic_lines();
+        tracing::subscriber::with_default(subscriber, || {
+            for (diagnostic, _, _) in &lines {
+                log(&WireDiagnostic::from(diagnostic));
+            }
+        });
+        let expected: Vec<(Level, String)> = lines
+            .iter()
+            .map(|(_, line, fields)| {
+                let level = line["level"].as_str().and_then(|l| l.parse().ok());
+                let tag = line["diag"].as_str().expect("a line names its tag");
+                (level.expect("a line's level is tracing's"), format!("{tag}  {fields}"))
+            })
+            .collect();
+        assert_eq!(*logged.0.lock().expect("one test thread"), expected);
+    }
 
     /// Every watch op finds nothing at its name. A descent rewinds a segment toward `/` at each
     /// answer, and at `/`, which has no parent, it parks — once: the park is no carrier of the

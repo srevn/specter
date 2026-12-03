@@ -894,7 +894,7 @@ fn tail_streams_sub_fired_after_touch() {
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
     // Engine attach pass ran ⇒ Sub is in the registry.
     assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some(),
+        wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some(),
         "daemon never logged the initial attach",
     );
 
@@ -930,7 +930,7 @@ fn tail_json_output_round_trips_via_serde() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
@@ -998,7 +998,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
     assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some(),
+        wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some(),
         "daemon never logged the initial attach",
     );
 
@@ -1062,7 +1062,7 @@ fn wait_kind_fire_happy_path_exits_zero() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["firetarget", "--kind", "fire"]);
     thread::sleep(Duration::from_millis(400));
@@ -1088,7 +1088,7 @@ fn wait_kind_fire_timeout_exits_124() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["idletarget", "--kind", "fire", "--timeout", "300ms"]);
@@ -1136,7 +1136,7 @@ fn wait_race_window_closed_via_reload() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     // Reload: empty config, no watches.
     fs::write(&sb.cfg, "").expect("rewrite to empty config");
@@ -1146,7 +1146,7 @@ fn wait_race_window_closed_via_reload() {
     // Wait for the daemon to surface the detach in the log so we know the reload's prune pass ran
     // before we subscribe.
     assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub detached"), Duration::from_secs(5)).is_some(),
+        wait_for_log(&sb.log, |s| s.contains("sub_detached"), Duration::from_secs(5)).is_some(),
         "daemon never logged the detach following reload",
     );
 
@@ -1175,7 +1175,7 @@ fn wait_fire_observing_detach_exits_two() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     // Subscribe BEFORE the reload so the SubDetached lands on a live stream.
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["victim", "--kind", "fire"]);
@@ -1206,7 +1206,7 @@ fn wait_fire_observing_detach_exits_two() {
 
 /// `wait <dynamic> --kind fire` returns at the first fire of a Sub the watch minted: a line about a
 /// minted Sub belongs to its template's stream. Ready once the match's row reads `idle` — its Seed
-/// pinned, its anchor watched — and not at the log's `sub attached`, which is the template's: a write
+/// pinned, its anchor watched — and not at the log's `sub_attached`, which is the template's: a write
 /// landing before the match is minted and watched becomes its baseline and never fires.
 #[test]
 fn wait_on_a_dynamic_watch_exits_zero_at_a_minted_fire() {
@@ -1319,7 +1319,7 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     // Initial state: foo attached, no runtime overrides.
     let initial = poll_status_until(&sb.socket, |s| s.sub_total == 1, Duration::from_secs(5))
@@ -1371,7 +1371,7 @@ fn disable_suppresses_fires_enable_restores_them() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     // Subscribe once for the full cycle. A filter scoped to SubFired means the test only observes
     // the behavioural witness — Detach / Reap / Rebound noise stays off the stream.
@@ -1459,7 +1459,7 @@ fn disable_streams_sub_detached_before_profile_reaped() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     // Filter is exhaustive over the expected emissions; any other variant arriving on this stream
     // would be a test-environment artefact.
@@ -1577,7 +1577,7 @@ fn enable_toml_disabled_clears_override_then_errs() {
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     // Step 1: disable.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
@@ -1646,7 +1646,7 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1695,7 +1695,7 @@ fn reload_retains_disabled_runtime_when_toml_keeps_row_disabled() {
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1746,7 +1746,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1788,7 +1788,7 @@ fn wait_kind_detach_happy_path_exits_zero() {
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["detachtarget", "--kind", "detach"]);
