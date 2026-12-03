@@ -8,7 +8,7 @@
 //!
 //! - **Gone** (`ENOENT`, `ENOTDIR`, `ELOOP`: no longer a directory): left out of its parent's
 //!   listing, and `Vanished` at the walk's root. A child's own `ENOENT` leaves the level whole.
-//! - **Want of a resource**: it says nothing of the tree, so the walk stops with `Failed(Transient)`.
+//! - **Want of a resource**: it says nothing of the tree, so the walk stops with `Failed(Pressure)`.
 //! - **Denied**, anything else: the level cannot be read whole, so it is denied as one, and what
 //!   stands in for it is decided by [`stand_in`] — its earlier listing, matched by name and identity,
 //!   or [`DirChild::Denied`], an identity with no content. A root with no earlier listing is one
@@ -131,7 +131,7 @@ impl WalkContext<'_> {
             return Ok(Reached::Gone);
         }
         match ProbeFailure::from_io(e) {
-            failure @ ProbeFailure::Transient { .. } => {
+            failure @ ProbeFailure::Pressure { .. } => {
                 tracing::debug!(?anchor, ?read, ?e, "probe_subtree: want of a resource");
                 Err(failure)
             }

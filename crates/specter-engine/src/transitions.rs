@@ -1292,7 +1292,7 @@ impl Engine {
     ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
     ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_unread`]). It says
     ///   nothing of the anchor, and tearing the anchor down would discard a healthy baseline.
-    /// - [`ProbeFailure::Transient`] — want of a resource: the walk observed nothing.
+    /// - [`ProbeFailure::Pressure`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
     ///   ([`Self::unwalked`]): the burst reads again a `settle` on. A closing read's parks the
@@ -1317,7 +1317,7 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.finalize_anchor_lost_and_park(profile_id, out);
             }
-            (ProbeFailure::Transient { .. }, _) => {
+            (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.unwalked(profile_id, [], now, out);
                 match reach {
@@ -1403,7 +1403,7 @@ impl Engine {
     /// - [`ProbeFailure::Denied`] at a root below the anchor, whose own `lstat` a directory above
     ///   it refused: the answer an unread walk rooted there gives, taken as that answer is
     ///   ([`Self::dispatch_rebase_unread`], naming the root).
-    /// - [`ProbeFailure::Transient`] — a rebase that read nothing for want of a resource:
+    /// - [`ProbeFailure::Pressure`] — a rebase that read nothing for want of a resource:
     ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
     ///   takes [`Engine::unwalked`].
     fn dispatch_rebase_failed(
@@ -1422,7 +1422,7 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.finalize_anchor_lost_and_park(profile_id, out);
             }
-            (ProbeFailure::Transient { .. }, _) => {
+            (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.dispatch_rebase_unread(profile_id, [], now, out);
             }

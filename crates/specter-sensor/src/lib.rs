@@ -85,7 +85,7 @@ impl ProbeFailureExt for ProbeFailure {
         match e.raw_os_error() {
             Some(
                 n @ (libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM | libc::EAGAIN),
-            ) => Self::Transient { errno: n },
+            ) => Self::Pressure { errno: n },
             other => Self::Denied { errno: other.unwrap_or(libc::EIO) },
         }
     }
@@ -507,7 +507,7 @@ mod tests {
     fn probe_classifier_tells_want_of_a_resource_from_a_refusal() {
         let class = |errno| ProbeFailure::from_io(&io::Error::from_raw_os_error(errno));
         for errno in [libc::EMFILE, libc::ENFILE, libc::ENOSPC, libc::ENOMEM, libc::EAGAIN] {
-            assert_eq!(class(errno), ProbeFailure::Transient { errno }, "errno {errno}");
+            assert_eq!(class(errno), ProbeFailure::Pressure { errno }, "errno {errno}");
         }
         for errno in [libc::EACCES, libc::EIO, libc::ELOOP, libc::ENOTDIR] {
             assert_eq!(class(errno), ProbeFailure::Denied { errno }, "errno {errno}");

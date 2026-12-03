@@ -81,10 +81,10 @@ use specter_core::{
 };
 use std::time::Instant;
 
-/// Transient-failure retry ceiling for a *signal-bearing* descent probe (one emitted by
+/// Retry ceiling for a *signal-bearing* descent probe (one emitted by
 /// [`crate::Engine::try_emit_descent_probe`] — a prefix-event / overflow re-trigger or a raced-signal
-/// repay). When such a probe fails with [`ProbeFailure::Transient`], the descent re-latches a fresh
-/// postdating probe up to this many times before giving up loudly
+/// repay). When such a probe fails for want of a resource ([`ProbeFailure::Pressure`]), the descent
+/// re-latches a fresh postdating probe up to this many times before giving up loudly
 /// ([`Diagnostic::PendingPathRetriesExhausted`]) and parking for a future event. The bound closes
 /// the micro-blip wedge (a one-shot EMFILE losing the awaited segment's creation) without letting a
 /// persistently-failing prefix spin a tight re-probe loop; sustained kernel-resource pressure is a
@@ -335,8 +335,9 @@ impl crate::Engine {
     /// **Re-probe-owed repay.** After the arm runs, this is the single point that repays any debt
     /// owed — whether latched by a signal that raced the just-consumed probe (a prefix event or
     /// overflow — see [`Self::on_descent_event`]) or re-latched by the failure arm's bounded retry
-    /// (a transiently-failed signal-bearing probe — see [`Self::dispatch_descent_failed`]). The arm
-    /// has one of three shapes, and the repay reads correctly against all of them:
+    /// (a signal-bearing probe that failed for want of a resource — see
+    /// [`Self::dispatch_descent_failed`]). The arm has one of three shapes, and the repay reads
+    /// correctly against all of them:
     /// - **re-armed inline** (advance / rewind): a fresh probe is already in flight and postdates
     ///   the latched signal, so `try_emit_descent_probe` declines on the in-flight gate — debt
     ///   consumed, no second probe.
@@ -729,17 +730,17 @@ impl crate::Engine {
     /// failure class crossed with whether the failed probe was *signal-bearing* (the marker on
     /// [`DescentState`], read here after the consume-once disarm left the variant intact):
     ///
-    /// - **[`ProbeFailure::Transient`] of a signal-bearing probe, budget remaining** — re-latch
+    /// - **[`ProbeFailure::Pressure`] of a signal-bearing probe, budget remaining** — re-latch
     ///   `reprobe_owed` and spend one unit. The repay hook in [`Self::dispatch_descent`] then emits
     ///   a fresh postdating probe. This is the bounded re-latch that keeps a one-shot EMFILE blip
     ///   from permanently dropping the awaited segment's own creation event.
-    /// - **[`ProbeFailure::Transient`] of a signal-bearing probe, budget spent** — give up loudly
+    /// - **[`ProbeFailure::Pressure`] of a signal-bearing probe, budget spent** — give up loudly
     ///   ([`Diagnostic::PendingPathRetriesExhausted`]) and clear the marker so a *future* prefix
     ///   event / overflow earns a fresh budget. The descent stays Pending, recovering on the next
     ///   event rather than spinning.
     /// - **Everything else** — a [`ProbeFailure::Denied`] (path-fatal `EACCES`-class — descent cannot
-    ///   fix it), or a transient failure of a *non*-signal-bearing probe (the descent-entry /
-    ///   forward-advance / rewind probes re-trigger through their own channels). Narrate
+    ///   fix it), or a [`ProbeFailure::Pressure`] of a *non*-signal-bearing probe (the descent-entry
+    ///   / forward-advance / rewind probes re-trigger through their own channels). Narrate
     ///   [`Diagnostic::PendingPathProbeFailed`] and await the next event, the long-standing posture.
     ///   A signal-bearing probe that hit a path-fatal `Denied` fate also clears its marker (it will
     ///   not retry) so a later event re-budgets.
@@ -760,10 +761,10 @@ impl crate::Engine {
         let signal_retries = descent.signal_retries();
 
         match (failure, signal_retries) {
-            (ProbeFailure::Transient { .. }, Some(spent)) if spent < SIGNAL_PROBE_RETRY_BUDGET => {
-                // Signal-bearing transient failure with budget left: re-latch the postdating probe
-                // (emitted by the repay hook) and spend one unit. Silent — a self-healing blip should
-                // not log; the terminal arm narrates only when the chain actually gives up.
+            (ProbeFailure::Pressure { .. }, Some(spent)) if spent < SIGNAL_PROBE_RETRY_BUDGET => {
+                // Signal-bearing, with budget left: re-latch the postdating probe (emitted by the
+                // repay hook) and spend one unit. Silent — a self-healing blip should not log; the
+                // terminal arm narrates only when the chain actually gives up.
                 let Some(d) = self.descent_state_mut(owner) else {
                     unreachable!(
                         "dispatch_descent_failed: owner {owner:?} left descent \
@@ -773,7 +774,7 @@ impl crate::Engine {
                 d.note_reprobe_owed();
                 d.bump_signal_retry();
             }
-            (ProbeFailure::Transient { errno }, Some(spent)) => {
+            (ProbeFailure::Pressure { errno }, Some(spent)) => {
                 // Budget spent: the signal-driven observation could not be made across the bounded
                 // retries. Give up loudly and clear the marker so a future event starts fresh.
                 let Some(d) = self.descent_state_mut(owner) else {
@@ -791,7 +792,7 @@ impl crate::Engine {
                 });
             }
             _ => {
-                // Denied (path-fatal), or a non-signal-bearing transient failure: retain Pending,
+                // Denied (path-fatal), or Pressure on a probe that bears no signal: retain Pending,
                 // narrate, await the next event. Clear a stale signal marker iff a signal-bearing
                 // probe reached this non-retry fate — a non-signal probe carries none.
                 if signal_retries.is_some() {
@@ -822,10 +823,10 @@ impl crate::Engine {
     /// **Marks the emitted probe signal-bearing.** This is the single choke for the two probes that
     /// are the sole observer of a structural signal which will not re-arrive — the prefix-event /
     /// overflow re-trigger and the raced-signal repay — so a successful emission flags the descent's
-    /// signal-bearing retry budget ([`DescentState::mark_signal_probe`]). A transient failure of
-    /// the probe then re-latches a bounded retry rather than wedging the descent on a lost one-shot
-    /// signal (see [`Self::dispatch_descent_failed`]). Marking is idempotent on the budget: a repay
-    /// re-emission mid-chain preserves the count.
+    /// signal-bearing retry budget ([`DescentState::mark_signal_probe`]). The probe's failure for
+    /// want of a resource then re-latches a bounded retry rather than wedging the descent on a lost
+    /// one-shot signal (see [`Self::dispatch_descent_failed`]). Marking is idempotent on the budget:
+    /// a repay re-emission mid-chain preserves the count.
     ///
     /// **No `reprobe_owed` side effect.** It neither sets nor consumes the `reprobe_owed` debt. That
     /// keeps the repay hook safe to call after a dispatch arm already re-armed inline (advance /
@@ -857,7 +858,7 @@ impl crate::Engine {
         };
         d.arm_probe(correlation);
         // The probe this choke emits is the only observer of an unrepeatable signal; flag it so a
-        // transient failure re-latches a bounded retry instead of dropping the signal.
+        // failure for want of a resource re-latches a bounded retry instead of dropping the signal.
         d.mark_signal_probe();
         // The choke reads the correlation back off the descent slot and resolves the prefix target
         // off state.
@@ -1491,19 +1492,19 @@ mod tests {
         assert!(e.descent_state(pid).is_some(), "descent retained for the next event");
     }
 
-    /// A signal-bearing descent probe that keeps failing *transiently* re-latches a **bounded**
-    /// retry: after the budget is spent the descent gives up loudly (`PendingPathRetriesExhausted`)
-    /// and parks disarmed rather than spinning a tight re-probe loop. Pins the budget ceiling, the
-    /// exact repay count, and the terminal diagnostic — the exhaustion path the integration suite's
-    /// one-retry property pin does not reach.
+    /// A signal-bearing descent probe that keeps failing for want of a resource re-latches a
+    /// **bounded** retry: after the budget is spent the descent gives up loudly
+    /// (`PendingPathRetriesExhausted`) and parks disarmed rather than spinning a tight re-probe loop.
+    /// Pins the budget ceiling, the exact repay count, and the terminal diagnostic — the exhaustion
+    /// path the integration suite's one-retry property pin does not reach.
     #[test]
-    fn descent_signal_bearing_transient_failure_retries_then_exhausts() {
+    fn descent_signal_bearing_pressure_failure_retries_then_exhausts() {
         let (mut e, _sid, pid) = setup_pending_one_level();
         let foo = lookup_foo(&e);
         let mut corr = e.pending_probe_for(pid).expect("entry probe in flight");
 
         // A prefix event races the entry probe → latches the re-probe-owed debt. The entry probe is
-        // itself non-signal-bearing; its Transient failure repays the latched debt with the first
+        // itself non-signal-bearing; its `Pressure` failure repays the latched debt with the first
         // signal-bearing probe, and every signal-bearing failure thereafter re-latches until the
         // budget is spent.
         let _ = e.step(
@@ -1511,7 +1512,7 @@ mod tests {
             Instant::now(),
         );
 
-        // Feed Transient failures, following each freshly-correlated repay probe, until the descent
+        // Feed `Pressure` failures, following each freshly-correlated repay probe, until the descent
         // parks disarmed (the bound stops the chain). The loop cap is well past the budget so a
         // regression that fails to bound shows as a runaway rather than a hang.
         let mut probes_emitted = 0usize;
@@ -1521,7 +1522,7 @@ mod tests {
                 Input::ProbeResponse(ProbeResponse {
                     owner: pid,
                     correlation: corr,
-                    outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+                    outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
                 }),
                 Instant::now(),
             );

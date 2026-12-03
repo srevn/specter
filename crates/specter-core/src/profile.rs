@@ -582,14 +582,15 @@ pub struct DescentState {
     /// `structure` change / overflow re-trigger, and the re-probe-owed repay of a signal that raced
     /// an earlier probe. (The descent-entry, forward-advance, and rewind probes go through
     /// `emit_owner_probe` directly and are *not* signal-bearing — they re-trigger through their own
-    /// channels, so a transient blip there merely parks the descent for the next event.)
+    /// channels, so one that fails for want of a resource merely parks the descent for the next
+    /// event.)
     ///
     /// `None` while the outstanding / last descent probe is not signal-bearing, or once a
     /// signal-bearing probe reached a terminal fate. `Some(n)` while a signal-bearing probe is
-    /// outstanding (or has just failed), having already spent `n` of its transient-retry budget.
+    /// outstanding (or has just failed), having already spent `n` of its retry budget.
     ///
-    /// **Why a budget.** If a signal-bearing probe fails transiently (an EMFILE-class
-    /// [`ProbeFailure::Transient`](crate::ProbeFailure::Transient) the walk couldn't observe past),
+    /// **Why a budget.** If a signal-bearing probe fails for want of a resource (an EMFILE-class
+    /// [`ProbeFailure::Pressure`](crate::ProbeFailure::Pressure) the walk couldn't observe past),
     /// dropping it wedges the descent: the awaited segment's own creation was the signal, and the
     /// kernel never re-announces an entry that already exists. The engine re-latches `reprobe_owed`
     /// so the response dispatch emits a fresh postdating probe — bounded by a small budget so a
@@ -726,29 +727,30 @@ impl DescentState {
         owed
     }
 
-    /// Flag the just-emitted descent probe as signal-bearing — its transient failure must re-latch
-    /// a fresh postdating probe rather than park the descent. The engine calls this from the single
-    /// signal-bearing emission choke (`try_emit_descent_probe`). Idempotent on the count: a repay
-    /// re-emission while the budget is mid-spend (`Some(n)`) preserves `n` — only a fresh emission
-    /// from `None` starts a new budget at `Some(0)`. See the [`Self::signal_retries`] field doc.
+    /// Flag the just-emitted descent probe as signal-bearing — its failure for want of a resource
+    /// must re-latch a fresh postdating probe rather than park the descent. The engine calls this
+    /// from the single signal-bearing emission choke (`try_emit_descent_probe`). Idempotent on the
+    /// count: a repay re-emission while the budget is mid-spend (`Some(n)`) preserves `n` — only a
+    /// fresh emission from `None` starts a new budget at `Some(0)`. See the [`Self::signal_retries`]
+    /// field doc.
     pub const fn mark_signal_probe(&mut self) {
         if self.signal_retries.is_none() {
             self.signal_retries = Some(0);
         }
     }
 
-    /// Transient-retry budget already spent by the outstanding / last signal-bearing probe, or `None`
-    /// if that probe is not signal-bearing. The engine compares it against its retry ceiling to
-    /// decide between a bounded re-latch and giving up.
+    /// Retry budget already spent by the outstanding / last signal-bearing probe, or `None` if that
+    /// probe is not signal-bearing. The engine compares it against its retry ceiling to decide
+    /// between a bounded re-latch and giving up.
     #[must_use]
     pub const fn signal_retries(&self) -> Option<u8> {
         self.signal_retries
     }
 
     /// Spend one unit of the signal-bearing retry budget — the engine calls this when it re-latches
-    /// `reprobe_owed` for a transiently-failed signal-bearing probe. No-op when not signal-bearing
-    /// (the engine only reaches here under a `Some` budget; the guard is pure defense). Saturating
-    /// — the engine's ceiling stops the chain long before `u8` overflow.
+    /// `reprobe_owed` for a signal-bearing probe that failed for want of a resource. No-op when not
+    /// signal-bearing (the engine only reaches here under a `Some` budget; the guard is pure
+    /// defense). Saturating — the engine's ceiling stops the chain long before `u8` overflow.
     pub const fn bump_signal_retry(&mut self) {
         if let Some(n) = self.signal_retries {
             self.signal_retries = Some(n.saturating_add(1));

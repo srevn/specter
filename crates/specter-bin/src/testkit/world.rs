@@ -154,7 +154,7 @@ impl Walker {
         self.prober.submit(request);
         let response = self.answers.recv_timeout(WALK_PATIENCE).expect("the walker answers");
         assert_eq!(response.correlation, correlation, "the walker answers the walk it was handed");
-        if let ProbeOutcome::Failed(ProbeFailure::Transient { errno }) = response.outcome {
+        if let ProbeOutcome::Failed(ProbeFailure::Pressure { errno }) = response.outcome {
             panic!("a walk wanted a resource (errno {errno}): the world ran short");
         }
         response

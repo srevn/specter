@@ -3,7 +3,7 @@
 //! holds its door: burst routing filters `Parked` out of coverage, the event-carriers scan recovers
 //! via the parent channel or the co-claimed anchor slot, an overflow attempts one Tree-derived
 //! descent, a re-attach re-arms recovery, and a detach reaps. A signal-bearing descent probe that
-//! fails transiently re-latches a bounded retry rather than dropping the consumed signal.
+//! fails for want of a resource re-latches a bounded retry rather than dropping the consumed signal.
 
 use specter_core::testkit::{MockSensor, dir_snap};
 use specter_core::{
@@ -321,11 +321,11 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A signal-bearing transient repay failure must not permanently drop the consumed signal. After
-/// `latched signal → repay probe fails transiently`, the bounded re-latch arms a fresh postdating
-/// probe so the descent observes again rather than wedging on a quiet prefix.
+/// A signal-bearing repay that fails for want of a resource must not permanently drop the consumed
+/// signal. After `latched signal → repay probe fails under pressure`, the bounded re-latch arms a
+/// fresh postdating probe so the descent observes again rather than wedging on a quiet prefix.
 #[test]
-fn signal_bearing_transient_repay_failure_eventually_reprobes() {
+fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     let mut e = Engine::new();
     let watch = pre_place_dir(&mut e, &["watch"]);
 
@@ -345,25 +345,25 @@ fn signal_bearing_transient_repay_failure_eventually_reprobes() {
     let t1 = t0 + SETTLE;
     let _ = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t1);
 
-    // The in-flight probe fails transiently → repay hook emits the postdating probe.
+    // The in-flight probe fails under pressure → repay hook emits the postdating probe.
     let t2 = t1 + SETTLE;
     let repay_out = e.step(
         MockSensor::probe_response(ProbeResponse {
             owner: pid,
             correlation: corr0,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+            outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
         t2,
     );
     let corr1 = first_probe_correlation(&repay_out).expect("postdating repay probe emitted");
 
-    // The repay probe ALSO fails transiently — the signal is now consumed and gone.
+    // The repay probe ALSO fails under pressure — the signal is now consumed and gone.
     let t3 = t2 + SETTLE;
     let _ = e.step(
         MockSensor::probe_response(ProbeResponse {
             owner: pid,
             correlation: corr1,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+            outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
         t3,
     );
@@ -374,7 +374,7 @@ fn signal_bearing_transient_repay_failure_eventually_reprobes() {
     let timer_due = e.pop_expired(t3 + MAX_SETTLE * 4).is_some();
     assert!(
         in_flight || timer_due,
-        "DESIRED: a signal-bearing transient repay failure re-latches a bounded retry; \
+        "DESIRED: a signal-bearing repay failing under pressure re-latches a bounded retry; \
          OBSERVED: probe_in_flight={in_flight} any_timer_due_within_4×max_settle={timer_due} \
          state={:?}",
         e.profiles().get(pid).unwrap().state().discriminant(),
@@ -384,13 +384,13 @@ fn signal_bearing_transient_repay_failure_eventually_reprobes() {
     let _ = e.cancel_all_in_flight_probes();
 }
 
-/// A claim-Held Idle Profile is never kidnapped into recovery descent. A transient-forced Seed
+/// A claim-Held Idle Profile is never kidnapped into recovery descent. A pressure-forced Seed
 /// finishes to Idle with `claim Held` + `current None` — anchored but never-grafted, **not** a park
 /// — and the recovery arm selects on the `Parked` variant, so parent churn cannot route it into a
 /// `Pending ∧ Held` breach of the reap trichotomy; its recovery is the anchor's own next event
 /// (`drive_burst`'s triggered-Seed fork).
 #[test]
-fn transient_forced_seed_idle_is_not_kidnapped_into_descent() {
+fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     let mut e = Engine::new();
     let watch = pre_place_dir(&mut e, &["watch"]);
     let src = pre_place_dir(&mut e, &["watch", "src"]);
@@ -406,8 +406,8 @@ fn transient_forced_seed_idle_is_not_kidnapped_into_descent() {
         t0,
     );
 
-    // Cold Seed under sustained transient pressure: answer Transient, drain timers, repeat until
-    // the burst-deadline forces and the forced Transient finishes the burst to Idle.
+    // Cold Seed under sustained pressure: answer `Pressure`, drain timers, repeat until the
+    // burst-deadline forces and the forced `Pressure` finishes the burst to Idle.
     let mut t = t0;
     for i in 0..64 {
         if matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle) {
@@ -419,7 +419,7 @@ fn transient_forced_seed_idle_is_not_kidnapped_into_descent() {
                 MockSensor::probe_response(ProbeResponse {
                     owner: pid,
                     correlation: corr,
-                    outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+                    outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
                 }),
                 t,
             );
@@ -427,16 +427,12 @@ fn transient_forced_seed_idle_is_not_kidnapped_into_descent() {
             t += SETTLE * 2;
             let _ = drain_due(&mut e, t);
         }
-        assert!(i < 63, "did not converge to Idle under transient pressure");
+        assert!(i < 63, "did not converge to Idle under pressure");
     }
     {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Idle), "forced finish");
-        assert_eq!(
-            p.anchor_claim(),
-            AnchorClaim::Held,
-            "transient posture retains the anchor claim"
-        );
+        assert_eq!(p.anchor_claim(), AnchorClaim::Held, "pressure retains the anchor claim");
         assert!(!p.current_is_some(), "no graft ever landed");
         assert!(p.watch_root_parent().is_some());
     }

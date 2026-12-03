@@ -308,7 +308,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::PendingPathProbeFailed {
                 profile: key(52),
                 prefix: key(53),
-                failure: ProbeFailure::Transient { errno: 24 },
+                failure: ProbeFailure::Pressure { errno: 24 },
             },
             json!({
                 "diag": "pending_path_probe_failed", "level": "warn",

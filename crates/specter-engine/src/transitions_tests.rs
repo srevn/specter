@@ -3598,23 +3598,23 @@ fn dispatch_rebase_failed_clears_profile_kind() {
     );
 }
 
-// ---- ProbeFailure::Transient fork ----
+// ---- ProbeFailure::Pressure fork ----
 //
-// A `Transient` probe failure (FD / kernel-resource pressure — `EMFILE`, errno 24) is the epistemic
-// twin of an `Undischarged` proof: the probe observed nothing, so the engine takes the same
-// consequence the verdict floor gives `Undischarged` — retry the window while the deadline holds,
-// finish to Idle once it is reached — never tearing the anchor down. Only `Denied`-class failures
-// tear the anchor down, pinned by the `*_clears_profile_kind` tests above.
+// A `Pressure` probe failure (a descriptor or a kernel resource wanted — `EMFILE`, errno 24) is the
+// epistemic twin of an `Undischarged` proof: the probe observed nothing, so the engine takes the
+// same consequence the verdict floor gives `Undischarged` — retry the window while the deadline
+// holds, finish to Idle once it is reached — never tearing the anchor down. Only `Denied`-class
+// failures tear the anchor down, pinned by the `*_clears_profile_kind` tests above.
 
-/// (Standard, Transient). FD pressure on a Standard verify re-batches for another window, its
-/// deadline not reached — the anchor watch and baseline retained, the pressure surfaced — then, once
-/// the deadline is reached, parks what the burst owed a read and finishes to Idle with the anchor
-/// watch and baseline **still** retained, so the anchor's own next event re-bursts without waiting
-/// on the parent (a `Denied`-class failure would instead tear it down). Pins both Standard-route
-/// Transient arms in one lifecycle; the retained baseline is the central regression guard a
-/// baseline-less Seed cannot assert.
+/// (Standard, Pressure). FD pressure on a Standard verify re-batches for another window, its deadline
+/// not reached — the anchor watch and baseline retained, the pressure surfaced — then, once the
+/// deadline is reached, parks what the burst owed a read and finishes to Idle with the anchor watch
+/// and baseline **still** retained, so the anchor's own next event re-bursts without waiting on the
+/// parent (a `Denied`-class failure would instead tear it down). Pins both Standard-route Pressure
+/// arms in one lifecycle; the retained baseline is the central regression guard a baseline-less Seed
+/// cannot assert.
 #[test]
-fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
+fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     let correlation = drive_to_standard_verifying(&mut e, pid, root, now);
     let baseline = baseline_hash(&e, pid);
@@ -3626,14 +3626,14 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+            outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
         now + SETTLE,
     );
     match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
             matches!(pre.phase, PreFirePhase::Batching { .. }),
-            "Transient before the deadline re-batches for another window; got {:?}",
+            "Pressure before the deadline re-batches for another window; got {:?}",
             pre.phase,
         ),
         other => panic!("expected Active(PreFire(Batching)); got {other:?}"),
@@ -3650,7 +3650,7 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
             Diagnostic::ProbeFailed { profile, failure }
                 if *profile == pid
 
-                    && matches!(failure, ProbeFailure::Transient { errno: 24 }),
+                    && matches!(failure, ProbeFailure::Pressure { errno: 24 }),
         )),
         "the pressure signal is surfaced on the retry window; got {:?}",
         retry_out.diagnostics,
@@ -3671,14 +3671,14 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+            outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
         deadline,
     );
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Transient at a reached deadline is the bounded terminal — the burst finishes",
+        "Pressure at a reached deadline is the bounded terminal — the burst finishes",
     );
     assert_eq!(
         baseline_hash(&e, pid),
@@ -3696,12 +3696,12 @@ fn standard_transient_retries_then_forced_finishes_retaining_anchor() {
     );
 }
 
-/// (Seed, Transient). A cold Seed under FD pressure re-batches with no baseline established, its
+/// (Seed, Pressure). A cold Seed under FD pressure re-batches with no baseline established, its
 /// deadline not reached, then — once it is reached — finishes to Idle still baseline-less but with
-/// the anchor watch retained: the next event at the anchor re-seeds. Pins both Seed-route Transient
+/// the anchor watch retained: the next event at the anchor re-seeds. Pins both Seed-route Pressure
 /// arms in one lifecycle.
 #[test]
-fn seed_transient_retries_then_forced_finishes_without_baseline() {
+fn seed_pressure_retries_then_forced_finishes_without_baseline() {
     let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
     // A Seed reads at its birth: a probe in flight, no baseline yet.
     let correlation = e.pending_probe_for(pid).expect("cold Seed Verifying probe");
@@ -3712,7 +3712,7 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+            outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
         now,
     );
@@ -3720,7 +3720,7 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
             assert!(
                 matches!(pre.phase, PreFirePhase::Batching { .. }),
-                "Seed Transient before the deadline re-batches; got {:?}",
+                "Seed Pressure before the deadline re-batches; got {:?}",
                 pre.phase,
             );
         }
@@ -3751,14 +3751,14 @@ fn seed_transient_retries_then_forced_finishes_without_baseline() {
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }),
+            outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
         deadline,
     );
 
     assert!(
         matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
-        "Transient at a reached deadline finishes the Seed burst",
+        "Pressure at a reached deadline finishes the Seed burst",
     );
     assert_eq!(baseline_hash(&e, pid), None, "a Seed that never observed pins no baseline");
     assert_eq!(
@@ -4300,13 +4300,13 @@ fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed(
 #[test]
 fn a_rebase_that_lacked_a_resource_parks_what_its_run_absorbed() {
     let (e, pid, said, out) =
-        rebase_told_something(ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 }));
+        rebase_told_something(ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
     assert_eq!(
         out.diagnostics
             .iter()
             .filter(|d| matches!(
                 d,
-                Diagnostic::ProbeFailed { failure: ProbeFailure::Transient { errno: 24 }, .. }
+                Diagnostic::ProbeFailed { failure: ProbeFailure::Pressure { errno: 24 }, .. }
             ))
             .count(),
         1,

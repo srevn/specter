@@ -1,6 +1,6 @@
 //! A walk holds [`WALK_DESCRIPTORS`] at most, and one that runs out of descriptors says nothing of
 //! the tree. With that many free, a walk two levels deep reads: it holds one directory open at a
-//! time. With none, the walk root's open fails `EMFILE` and the probe answers `Failed(Transient)`;
+//! time. With none, the walk root's open fails `EMFILE` and the probe answers `Failed(Pressure)`;
 //! every open goes through the same classifier, so the root's open stands for all of them. Its own
 //! binary: the lowered `RLIMIT_NOFILE` is process-wide.
 
@@ -32,7 +32,7 @@ impl ProberResponseSender for Sink {
 }
 
 #[test]
-fn a_walk_reads_with_its_descriptors_free_and_fails_transient_with_none() {
+fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
     let tmp = TempDir::new().unwrap();
     std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
     std::fs::write(tmp.path().join("a/b/f"), b"x").unwrap();
@@ -72,7 +72,7 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_transient_with_none() {
     assert!(matches!(read, ProbeOutcome::SubtreeProven { .. }), "the walk reads: {read:?}");
     let failed = walk_with_free(0, 2);
     assert!(
-        matches!(failed, ProbeOutcome::Failed(ProbeFailure::Transient { errno: libc::EMFILE })),
+        matches!(failed, ProbeOutcome::Failed(ProbeFailure::Pressure { errno: libc::EMFILE })),
         "no descriptor free: {failed:?}",
     );
     let _ = prober.shutdown();

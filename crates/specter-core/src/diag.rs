@@ -197,11 +197,11 @@ pub enum Diagnostic {
     ProbeVanished { profile: ProfileId },
     /// Probe returned [`crate::op::ProbeOutcome::Failed`] where it says something of the Profile:
     /// at its anchor, or for want of a resource. The engine forks on the typed [`ProbeFailure`]:
-    /// `Denied` at the anchor tears the anchor watch down (like `Vanished`); `Transient` (FD
-    /// pressure) is a walk that read nothing — before a fire the burst reads again a `settle` on
-    /// and finishes only once the deadline is reached, so the diagnostic can recur across a burst's
-    /// retries, each one an honest signal bounded by the deadline; a rebase is not read again, and
-    /// parks what its run absorbed. A walk denied its root below the anchor is an unread directory
+    /// `Denied` at the anchor tears the anchor watch down (like `Vanished`); `Pressure` is a walk
+    /// that read nothing — before a fire the burst reads again a `settle` on and finishes only once
+    /// the deadline is reached, so the diagnostic can recur across a burst's retries, each one an
+    /// honest signal bounded by the deadline; a rebase is not read again, and parks what its run
+    /// absorbed. A walk denied its root below the anchor is an unread directory
     /// ([`Self::QuiescenceUnreadable`]). The operator-visible errno reads off `failure.errno()` at
     /// the IPC seam.
     ProbeFailed { profile: ProfileId, failure: ProbeFailure },
@@ -276,16 +276,16 @@ pub enum Diagnostic {
         segment: CompactString,
         kind: UnwatchableKind,
     },
-    /// A pending-path descent gave up retrying a *signal-bearing* probe after its bounded
-    /// transient-failure budget was spent. A signal-bearing probe (a prefix-event / overflow
-    /// re-trigger or a raced-signal repay) is the sole observer of a structural signal that won't
-    /// re-arrive on its own; a kernel-resource blip ([`ProbeFailure::Transient`]) at every retry
-    /// means the awaited segment's creation could not be observed. The descent stays Pending — *not*
-    /// wedged forever — and re-triggers on the next `structure` change at the prefix or sensor
-    /// overflow, which earns a fresh budget; but until one arrives nothing re-probes, so this is
-    /// the loud terminal the operator reads instead of inferring a wedge from one stale
-    /// [`Self::PendingPathProbeFailed`]. `retries` is the budget spent; `errno` the last transient
-    /// errno (always a `Transient` class — `Denied` failures never retry).
+    /// A pending-path descent gave up retrying a *signal-bearing* probe after its bounded retry
+    /// budget was spent. A signal-bearing probe (a prefix-event / overflow re-trigger or a
+    /// raced-signal repay) is the sole observer of a structural signal that won't re-arrive on its
+    /// own; a want of a resource ([`ProbeFailure::Pressure`]) at every retry means the awaited
+    /// segment's creation could not be observed. The descent stays Pending — *not* wedged forever —
+    /// and re-triggers on the next `structure` change at the prefix or sensor overflow, which earns
+    /// a fresh budget; but until one arrives nothing re-probes, so this is the loud terminal the
+    /// operator reads instead of inferring a wedge from one stale [`Self::PendingPathProbeFailed`].
+    /// `retries` is the budget spent; `errno` the last failure's, always a `Pressure`: a denied read
+    /// never retries.
     PendingPathRetriesExhausted { profile: ProfileId, prefix: ResourceId, retries: u8, errno: i32 },
     /// A pending-path descent reached its terminus: the awaited anchor is on disk, and the Profile
     /// leaves [`crate::ProfileState::Pending`] to seed at it. `anchor` is the now-live anchor slot,

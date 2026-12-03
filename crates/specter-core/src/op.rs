@@ -276,7 +276,7 @@ pub enum ProbeFailure {
     Denied { errno: i32 },
     /// The daemon lacked a resource (`EMFILE`, `ENFILE`, `ENOSPC`, `ENOMEM`, `EAGAIN`) at some read
     /// the probe made: it observed nothing, and says nothing of the path.
-    Transient { errno: i32 },
+    Pressure { errno: i32 },
 }
 
 impl ProbeFailure {
@@ -288,7 +288,7 @@ impl ProbeFailure {
     #[must_use]
     pub const fn errno(&self) -> i32 {
         match self {
-            Self::Denied { errno } | Self::Transient { errno } => *errno,
+            Self::Denied { errno } | Self::Pressure { errno } => *errno,
         }
     }
 }

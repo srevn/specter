@@ -1343,7 +1343,7 @@ mod tests {
             snapshot: dir_snap(&[]),
             authority: ProofAuthority::certify(denied),
         };
-        let wanting = ProbeOutcome::Failed(ProbeFailure::Transient { errno: 24 });
+        let wanting = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
         for answer in [unread, wanting] {
             let (mut e, pid, _root, a, _b) = engine_with_two_children();
             let (t0, mut out) = (Instant::now(), StepOutput::default());
