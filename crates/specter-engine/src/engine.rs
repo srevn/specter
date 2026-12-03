@@ -317,7 +317,7 @@ impl Engine {
                     if self.drive_burst(profile_id, &noted, Said::Event, now, out)
                         == Driven::Absorbed
                     {
-                        out.diagnostics.push(Diagnostic::EventAbsorbedByFireTail {
+                        out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
                             profile: profile_id,
                             resource: terminus,
                             event,

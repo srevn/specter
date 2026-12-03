@@ -219,12 +219,12 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
 
 #[test]
 fn fire_cycle_absorbs_descendant_event_during_awaiting() {
-    // Drive to Awaiting; inject an FsEvent at a covered descendant; assert EventAbsorbedByFireTail;
-    // assert phase still Awaiting and outstanding unchanged.
+    // Drive to Awaiting; inject an FsEvent at a covered descendant; assert EventAbsorbedByRun; assert
+    // phase still Awaiting and outstanding unchanged.
     //
     // The Sub uses a `CONTENT` events mask so the descendant content change passes the class filter
     // (which sits BEFORE drive_burst's absorb path). With the EMPTY default mask the event would
-    // drop as `EventClassDropped` and never reach the fire-tail.
+    // drop as `EventClassDropped` and never reach the run.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let child =
@@ -264,7 +264,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     assert!(
         descendant_event_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::EventAbsorbedByFireTail { profile, resource, .. }
+            Diagnostic::EventAbsorbedByRun { profile, resource, .. }
                 if *profile == pid && *resource == child,
         )),
         "descendant FsEvent absorbed during Awaiting; got diagnostics: {:?}",
@@ -332,10 +332,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         said_at,
     );
     assert!(
-        !said_out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::EventAbsorbedByFireTail { .. })),
+        !said_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventAbsorbedByRun { .. })),
         "an event after the exit is not the run's",
     );
 
@@ -412,7 +409,7 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
         seed_done + Duration::from_millis(15),
     );
     assert!(
-        departed.diagnostics.contains(&Diagnostic::EventAbsorbedByFireTail {
+        departed.diagnostics.contains(&Diagnostic::EventAbsorbedByRun {
             profile: pid,
             resource: r,
             event: FsEvent::Gone(Departure::Removed),
@@ -887,9 +884,9 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
 
 #[test]
 fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
-    // Concurrent user edit during Awaiting on a covered descendant: absorbed into the fire-tail.
-    // The post-fire rebase captures the post-edit state via its WholeSubtree read; the user's edit
-    // folds into the new baseline; it does not fire its own Effect (v1 documented loss-of-fidelity).
+    // Concurrent user edit during Awaiting on a covered descendant: absorbed by the run. The rebase
+    // reads what the run absorbed, the post-edit state; the user's edit folds into the new baseline;
+    // it does not fire its own Effect (v1 documented loss-of-fidelity).
     //
     // CONTENT events mask so the content change passes the class filter.
     let mut e = Engine::new();
@@ -943,7 +940,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // No second Effect — the rebase path never emits; the user's edit folded into baseline silently.
     assert!(
         r.finish.effects().is_empty(),
-        "v1 loss-of-fidelity: user edit during fire-tail does not fire its own Effect",
+        "v1 loss-of-fidelity: user edit during the run does not fire its own Effect",
     );
     // baseline reflects the post-edit tree.
     let Baseline::Snapshot(baseline) = e.profiles().get(pid).unwrap().baseline() else {

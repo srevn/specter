@@ -69,7 +69,7 @@ fn two_profiles_one_resource_share_watch_demand() {
 }
 
 #[test]
-fn parent_stays_gated_across_child_fire_tail_restart() {
+fn parent_stays_gated_across_child_run_restart() {
     // A parent that stabilised while a covered child was mid-Standard-burst sits in `Draining`; its
     // exit is the fresh `coverage::has_holding_descendant` sweep run at every `finish_burst_to_idle`
     // — a query, not a cached counter. The parent must NOT reconfirm while the child cycles Verifying

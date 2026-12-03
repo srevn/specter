@@ -434,13 +434,13 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967388  target=4294967389  cause=target_outside_anchor_subtree",
         ),
         (
-            Diagnostic::EventAbsorbedByFireTail {
+            Diagnostic::EventAbsorbedByRun {
                 profile: key(100),
                 resource: key(101),
                 event: FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA),
             },
             json!({
-                "diag": "event_absorbed_by_fire_tail", "level": "trace",
+                "diag": "event_absorbed_by_run", "level": "trace",
                 "profile": id(100), "resource": id(101),
                 "event": "content_changed+metadata_changed",
             }),

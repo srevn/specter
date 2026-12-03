@@ -455,7 +455,7 @@ pub(crate) enum WireDiagnostic {
         target: WireId,
         cause: WireSpliceFailureCause,
     },
-    EventAbsorbedByFireTail {
+    EventAbsorbedByRun {
         profile: WireId,
         resource: WireId,
         event: WireFsEvent,
@@ -704,8 +704,8 @@ impl From<&Diagnostic> for WireDiagnostic {
                     cause: WireSpliceFailureCause::from(*cause),
                 }
             }
-            Diagnostic::EventAbsorbedByFireTail { profile, resource, event } => {
-                Self::EventAbsorbedByFireTail {
+            Diagnostic::EventAbsorbedByRun { profile, resource, event } => {
+                Self::EventAbsorbedByRun {
                     profile: WireId::from(*profile),
                     resource: WireId::from(*resource),
                     event: WireFsEvent::from(*event),
@@ -837,7 +837,7 @@ impl WireDiagnostic {
             Self::AttachResourceStale { .. } => "attach_resource_stale",
             Self::AnchorKindMismatch { .. } => "anchor_kind_mismatch",
             Self::SpliceCrossedUncovered { .. } => "splice_crossed_uncovered",
-            Self::EventAbsorbedByFireTail { .. } => "event_absorbed_by_fire_tail",
+            Self::EventAbsorbedByRun { .. } => "event_absorbed_by_run",
             Self::QuiescenceCeilingUnreadable { .. } => "quiescence_ceiling_unreadable",
             Self::QuiescenceUnreadable { .. } => "quiescence_unreadable",
             Self::SensorOverflow { .. } => "sensor_overflow",
@@ -945,7 +945,7 @@ impl WireDiagnostic {
             Self::EventClassDropped { .. }
             | Self::EventOutsideProofObject { .. }
             | Self::EventNoConsumer { .. }
-            | Self::EventAbsorbedByFireTail { .. } => WireLevel::Trace,
+            | Self::EventAbsorbedByRun { .. } => WireLevel::Trace,
         }
     }
 }
@@ -987,7 +987,7 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
     "attach_resource_stale",
     "anchor_kind_mismatch",
     "splice_crossed_uncovered",
-    "event_absorbed_by_fire_tail",
+    "event_absorbed_by_run",
     "quiescence_ceiling_unreadable",
     "quiescence_unreadable",
     "sensor_overflow",

@@ -1845,7 +1845,7 @@ fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
         burst_and_respond(&mut e, pid, data, &dir_snap(&[("o", EntryKind::File, 1)]), at);
     assert_eq!(minted_entries(&out), [("/data/o".to_string(), MintEntry::Appeared)]);
     assert!(
-        out.diagnostics.contains(&Diagnostic::EventAbsorbedByFireTail {
+        out.diagnostics.contains(&Diagnostic::EventAbsorbedByRun {
             profile: co_pid,
             resource: o,
             event: FsEvent::Changed(ClassSet::CONTENT),

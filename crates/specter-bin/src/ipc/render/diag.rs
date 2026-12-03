@@ -214,7 +214,7 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             field(out, sty, "target", target.0)?;
             field(out, sty, "cause", cause)
         }
-        WireDiagnostic::EventAbsorbedByFireTail { profile, resource, event } => {
+        WireDiagnostic::EventAbsorbedByRun { profile, resource, event } => {
             field(out, sty, "profile", profile.0)?;
             field(out, sty, "resource", resource.0)?;
             field(out, sty, "event", event)

@@ -3881,9 +3881,9 @@ fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_its_chain() 
     assert!(
         absorb_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::EventAbsorbedByFireTail { resource, .. } if *resource == descendant,
+            Diagnostic::EventAbsorbedByRun { resource, .. } if *resource == descendant,
         )),
-        "Awaiting absorb must emit EventAbsorbedByFireTail",
+        "Awaiting absorb must emit EventAbsorbedByRun",
     );
     let burst = match e.profiles.get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), _) => post,

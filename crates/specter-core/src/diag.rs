@@ -357,8 +357,8 @@ pub enum Diagnostic {
     SpliceCrossedUncovered { profile: ProfileId, target: ResourceId, cause: SpliceFailureCause },
     /// `FsEvent` arrived while the Profile's command runs ([`crate::PostFirePhase::Awaiting`]): it
     /// may be the command's own write, so the run absorbs it ([`crate::PostFireBurst::absorbed`]),
-    /// and its rebase takes it into the baseline, but for what the run failed. Informational.
-    EventAbsorbedByFireTail { profile: ProfileId, resource: ResourceId, event: FsEvent },
+    /// and its rebase takes it into the baseline, but for what the run failed.
+    EventAbsorbedByRun { profile: ProfileId, resource: ResourceId, event: FsEvent },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
     /// region must never become the dedup / Seed baseline — and the next burst re-proves what it

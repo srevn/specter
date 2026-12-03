@@ -242,7 +242,7 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
         | D::AttachResourceStale { .. }
         | D::AnchorKindMismatch { .. }
         | D::SpliceCrossedUncovered { .. }
-        | D::EventAbsorbedByFireTail { .. }
+        | D::EventAbsorbedByRun { .. }
         | D::QuiescenceCeilingUnreadable { .. }
         | D::QuiescenceUnreadable { .. }
         | D::SensorOverflow { .. }
