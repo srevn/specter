@@ -2770,6 +2770,7 @@ mod tests {
             slot: ProbeSlot::empty(),
             target: ResourceId::default(),
             obligation: ProofObligation::WholeSubtree,
+            sent: Instant::now(),
         }
     }
 

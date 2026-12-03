@@ -477,8 +477,8 @@ pub struct PostFireBurst {
 /// [`crate::BurstFinish::Reap`]. No timer bounds the wait: each command is bounded by its own
 /// deadline, where it runs.
 ///
-/// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root
-/// and what it was sent for — so a rebase in flight without its correlation or its root is
+/// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
+/// what it was sent for and when — so a rebase in flight without its correlation or its root is
 /// unconstructable. An answer that read all it was sent for moves the baseline to `current`, but
 /// for what the run failed and what the residual holds; one that could not commits nothing and parks
 /// what the run absorbed. Either ends the burst.
@@ -487,28 +487,32 @@ pub enum PostFirePhase {
     Awaiting(Run),
     /// The run's one read, in flight. `slot` holds the correlation its response must echo; the single
     /// disarm at response dispatch is the consume-once guarantee. `target` is the walk's root, where
-    /// its answer is committed, and `obligation` what the walker was told to read afresh.
+    /// its answer is committed, `obligation` what the walker was told to read afresh, and `sent`
+    /// when it was sent: the run's last completion.
     ///
     /// Constructing the variant *requires* every field:
     ///
     /// ```compile_fail
     /// use specter_core::{PostFirePhase, ProbeSlot};
-    /// // Missing `target` and `obligation` — the struct literal is incomplete.
+    /// // Missing `target`, `obligation` and `sent` — the struct literal is incomplete.
     /// let _ = PostFirePhase::Rebasing { slot: ProbeSlot::empty() };
     /// ```
     ///
     /// ```
     /// use specter_core::{PostFirePhase, ProbeSlot, ProofObligation, ResourceId};
+    /// use std::time::Instant;
     /// let _ = PostFirePhase::Rebasing {
     ///     slot: ProbeSlot::empty(),
     ///     target: ResourceId::default(),
     ///     obligation: ProofObligation::WholeSubtree,
+    ///     sent: Instant::now(),
     /// };
     /// ```
     Rebasing {
         slot: ProbeSlot,
         target: ResourceId,
         obligation: ProofObligation,
+        sent: Instant,
     },
 }
 
@@ -1623,6 +1627,7 @@ mod tests {
             slot: ProbeSlot::empty(),
             target: ResourceId::default(),
             obligation: ProofObligation::WholeSubtree,
+            sent: Instant::now(),
         }
     }
 

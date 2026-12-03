@@ -708,9 +708,9 @@ impl Engine {
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
-    /// sent: the walk rooted at `target`, to read `obligation` ([`Self::rebase_walk`]). A fresh
-    /// correlation is minted and the `Rebasing` phase is written armed with it, in one move: the
-    /// slot *is* the phase, so I5 holds by representability (`Awaiting` holds no slot).
+    /// sent at `now`: the walk rooted at `target`, to read `obligation` ([`Self::rebase_walk`]). A
+    /// fresh correlation is minted and the `Rebasing` phase is written armed with it, in one move:
+    /// the slot *is* the phase, so I5 holds by representability (`Awaiting` holds no slot).
     /// [`Self::emit_owner_probe`] reads the walk back off the phase.
     ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
@@ -720,7 +720,7 @@ impl Engine {
     /// would stale-detect against an unarmed state.
     pub(crate) fn transition_to_rebasing(
         &mut self, profile_id: ProfileId, target: ResourceId, obligation: ProofObligation,
-        out: &mut StepOutput,
+        now: Instant, out: &mut StepOutput,
     ) {
         if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToRebasing, out) {
             return;
@@ -744,10 +744,14 @@ impl Engine {
                  Active(PostFire) after require_active_post_fire proved it"
             );
         };
-        // One write: the armed slot, the walk's root and what it reads ship as a single variant
-        // payload, as `Verifying`'s do.
-        post.phase =
-            PostFirePhase::Rebasing { slot: ProbeSlot::armed(correlation), target, obligation };
+        // One write: the armed slot, the walk's root, what it reads and when it was sent ship as a
+        // single variant payload, as `Verifying`'s do.
+        post.phase = PostFirePhase::Rebasing {
+            slot: ProbeSlot::armed(correlation),
+            target,
+            obligation,
+            sent: now,
+        };
 
         // The choke reads the correlation, the root and the obligation back off the `Rebasing` phase.
         self.emit_owner_probe(profile_id, out);

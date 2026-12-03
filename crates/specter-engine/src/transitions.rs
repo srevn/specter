@@ -696,7 +696,7 @@ impl Engine {
                 self.rebase_baseline(profile_id);
                 match self.rebase_walk(profile_id) {
                     Some((target, obligation)) => {
-                        self.transition_to_rebasing(profile_id, target, obligation, out);
+                        self.transition_to_rebasing(profile_id, target, obligation, now, out);
                     }
                     None => self.restart_or_finish(profile_id, now, out),
                 }

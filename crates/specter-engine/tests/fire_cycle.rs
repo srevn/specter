@@ -309,13 +309,16 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, the WholeSubtree probe
-    // already in flight in this step's output.
+    // already in flight in this step's output, sent at the completion.
     let rebasing_at = seed_done + Duration::from_millis(20);
     let rearm_out =
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
     match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle)
-            if matches!(post.phase, PostFirePhase::Rebasing { .. }) => {}
+        ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle) => assert!(
+            matches!(post.phase, PostFirePhase::Rebasing { sent, .. } if sent == rebasing_at),
+            "EffectComplete::Ok must go probe-first to Rebasing, sent at the completion; got {:?}",
+            post.phase,
+        ),
         other => panic!("EffectComplete::Ok must go probe-first to Rebasing; got {other:?}"),
     }
     let rebase_corr = first_probe_correlation(&rearm_out)
