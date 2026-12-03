@@ -445,24 +445,28 @@ impl crate::Engine {
             Some(Ok(kind)) if is_terminal || kind == ResourceKind::Dir => kind,
             found => {
                 // Not there yet under a healthy prefix: record the absence observation — the standing
-                // half of the appearance witness a later found-response completes — then await the
-                // next event. An anchor's name holding what no watch is put on says so
-                // (`PendingPathUnwatchable`); otherwise a witnessed descent narrates the park:
-                // post-loss recovery flows through here when the replacement hasn't landed yet
-                // (delete-then-write saves), and a silent park would read as the recovery vanishing
-                // in a debug tail. Unwitnessed descents skip the narration — parking is their steady
-                // state. Loud arm: the entry resolution above proved the owner in descent and nothing
-                // in between mutated it, so a `None` here is a state-machine breach, not a benign
-                // race.
+                // half of the appearance witness a later found-response completes — with what holds
+                // the anchor's own name where no watch is put on it, then await the next event. That
+                // holder says so (`PendingPathUnwatchable`); otherwise a witnessed descent narrates
+                // the park: post-loss recovery flows through here when the replacement hasn't landed
+                // yet (delete-then-write saves), and a silent park would read as the recovery
+                // vanishing in a debug tail. Unwitnessed descents skip the narration — parking is
+                // their steady state. Loud arm: the entry resolution above proved the owner in
+                // descent and nothing in between mutated it, so a `None` here is a state-machine
+                // breach, not a benign race.
                 let Some(d) = self.descent_state_mut(owner) else {
                     unreachable!(
                         "dispatch_descent_ok: owner {owner:?} left descent between \
                          the entry resolution and the park"
                     );
                 };
-                d.note_observed_absent();
-                match found {
-                    Some(Err(kind)) if is_terminal => {
+                let unwatchable = match found {
+                    Some(Err(kind)) if is_terminal => Some(kind),
+                    _ => None,
+                };
+                d.note_observed_absent(unwatchable);
+                match unwatchable {
+                    Some(kind) => {
                         out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
                             profile: owner,
                             prefix,
@@ -470,14 +474,14 @@ impl crate::Engine {
                             kind,
                         });
                     }
-                    _ if d.witness() == DescentWitness::Appeared => {
+                    None if d.witness() == DescentWitness::Appeared => {
                         out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
                             profile: owner,
                             prefix,
                             segment: next_segment,
                         });
                     }
-                    _ => {}
+                    None => {}
                 }
                 return;
             }
@@ -660,7 +664,7 @@ impl crate::Engine {
         // recreated under a parked attach is a genuine delete-then-recreate of the anchor's path,
         // not an attach-over-existing. Moot on the root-prefix arm below (the release helper tears
         // the descent down), so the uniform entry write costs nothing there.
-        descent.note_observed_absent();
+        descent.note_observed_absent(None);
         // Observing the prefix vanished is a terminal fate for any outstanding signal-bearing probe:
         // the signal's effect is seen and the descent rewinds. Release the bounded-retry budget so
         // the rewind probe (non-signal-bearing) starts unmarked and a later signal re-budgets.
@@ -1199,9 +1203,9 @@ mod tests {
     }
 
     /// A descent ends only on what a watch is put on: a symlink or a special file at the anchor's
-    /// name is one not there yet. The descent says what holds the name and waits at its prefix, its
-    /// absence seen, the anchor's slot kindless and unwatched; a regular file that takes the name
-    /// is an appearance.
+    /// name is one not there yet. The descent says and keeps what holds the name, until a look finds
+    /// it empty, and waits at its prefix, its absence seen, the anchor's slot kindless and unwatched;
+    /// a regular file that takes the name is an appearance.
     #[test]
     fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
         for (kind, unwatchable) in [
@@ -1225,14 +1229,25 @@ mod tests {
             let descent = e.descent_state(pid).expect("still descending");
             assert_eq!(descent.current_prefix(), foo, "{kind:?}: it waits at its prefix");
             assert_eq!(descent.witness(), DescentWitness::Absent, "{kind:?}: the anchor not seen");
+            assert_eq!(descent.unwatchable(), Some(unwatchable), "{kind:?}: what holds the name");
             assert!(e.pending_probe_for(pid).is_none(), "{kind:?}: until the prefix's next event");
             assert_eq!(e.tree().get(bar).and_then(specter_core::Resource::kind), None);
             assert!(found.watch_ops.iter().all(|op| op.resource() != bar), "{kind:?}: no watch");
 
-            let _ = e.step(
-                Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-                Instant::now(),
+            let prefix_moved = |e: &mut Engine| {
+                let _ = e.step(
+                    Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+                    Instant::now(),
+                );
+            };
+            prefix_moved(&mut e);
+            let _ = descent_advance(&mut e, pid, None, Instant::now());
+            assert_eq!(
+                e.descent_state(pid).map(DescentState::unwatchable),
+                Some(None),
+                "{kind:?}: a look that finds the name empty",
             );
+            prefix_moved(&mut e);
             let _ = descent_advance(&mut e, pid, Some(EntryKind::File), Instant::now());
             assert!(
                 e.profiles()
@@ -1286,6 +1301,7 @@ mod tests {
                 _ => None,
             });
             assert_eq!(narrated, named, "{path}");
+            assert_eq!(e.descent_state(pid).map(DescentState::unwatchable), Some(named), "{path}");
         }
         let _ = e.cancel_all_in_flight_probes();
     }

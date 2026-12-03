@@ -13,7 +13,7 @@ use crate::diff::Diff;
 use crate::effect::Termination;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
-use crate::resource::ResourceKind;
+use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::scan_config::{ProfileIdentity, ScanConfig};
 use crate::snapshot::tree::TreeSnapshot;
 use crate::sub::ClassSet;
@@ -538,6 +538,9 @@ pub struct DescentState {
     probe: ProbeSlot,
     /// Why the descent began, which its terminus says beside the witness.
     entry: DescentEntry,
+    /// What the last look found at the anchor's own name that no watch is put on — a symlink or a
+    /// special file; `None` where it found nothing there, or looked short of the anchor.
+    unwatchable: Option<UnwatchableKind>,
     /// What the descent has observed of its anchor's appearance — the latch its terminus reads into
     /// the Seed's witness. It moves on the probes' own observations alone, toward
     /// [`DescentWitness::Appeared`], and never back: rewinds and forward advances mutate the sibling
@@ -629,6 +632,7 @@ impl DescentState {
             remaining_components,
             probe,
             entry,
+            unwatchable: None,
             witness: match entry {
                 DescentEntry::Loss => DescentWitness::Appeared,
                 DescentEntry::Attach | DescentEntry::Park => DescentWitness::Unobserved,
@@ -671,11 +675,19 @@ impl DescentState {
         self.witness
     }
 
+    /// What the last look found at the anchor's own name that no watch is put on.
+    #[must_use]
+    pub const fn unwatchable(&self) -> Option<UnwatchableKind> {
+        self.unwatchable
+    }
+
     /// Record a first-hand observation that the anchor's path is incomplete — a probe observed the
-    /// awaited segment absent under the prefix, or the prefix itself vanished. An absent intermediate
-    /// segment implies the anchor absent (a path cannot complete through a missing directory), so
-    /// one observation serves every descent depth. An appearance already witnessed stays witnessed.
-    pub const fn note_observed_absent(&mut self) {
+    /// awaited segment absent under the prefix, or holding `unwatchable` at the anchor's own name;
+    /// or the prefix itself vanished. An absent intermediate segment implies the anchor absent (a
+    /// path cannot complete through a missing directory), so one observation serves every descent
+    /// depth. An appearance already witnessed stays witnessed.
+    pub const fn note_observed_absent(&mut self, unwatchable: Option<UnwatchableKind>) {
+        self.unwatchable = unwatchable;
         if matches!(self.witness, DescentWitness::Unobserved) {
             self.witness = DescentWitness::Absent;
         }
