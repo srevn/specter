@@ -119,7 +119,8 @@ fn a_touch_queued_before_a_reask_is_judged_against_the_stat_before_it() {
         .expect("the touch is content");
 }
 
-/// change after it (re-watching did not clear the mask).
+/// Re-watch with the same mask keeps the watch: a normal write still fires a `content` change after
+/// it (re-watching did not clear the mask).
 #[test]
 fn rewatch_with_same_mask_preserves_registration() {
     let tmp = TempDir::new().unwrap();
