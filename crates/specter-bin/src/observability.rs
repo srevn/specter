@@ -1,68 +1,41 @@
-//! Engine-telemetry subscriber bootstrap.
+//! The daemon's log: the subscriber every line reaches, the handle a reload takes, and the thread
+//! that writes a log file.
 //!
-//! The bin's ergonomic surface is:
-//!
-//! ```ignore
-//! let (obs_handle, _obs_guard) = observability::init(&log_cfg)?;
-//! // give `obs_handle` to the engine driver — it calls `set_level` /
-//! // `reopen_file` on SIGHUP. Keep `_obs_guard` on the App's stack so it
-//! // outlives every trailing `tracing::*` call.
-//! ```
-//!
-//! The split — control-half ([`ObservabilityHandle`]) vs guard-half ([`ObservabilityGuard`]) — is
-//! load-bearing for `destination = file`: the appender's worker thread is shut down when the
-//! `WorkerGuard` drops, and any subsequent `tracing::*` event is dropped on the floor by
-//! `tracing-appender::non_blocking`. If the engine driver owned the guard, every event between
-//! `drop(driver)` and end-of-`run()` ("watcher thread joined", "specter exited cleanly", etc.) would
-//! be silently lost. Holding the guard on `App::run`'s stack frame defers the appender shutdown until
-//! the very end of the process lifetime.
-//!
-//! Two SIGHUP-driven hooks live on [`ObservabilityHandle`]:
-//!
-//! - **Level reload** — a `tracing_subscriber::reload::Layer` wraps the `LevelFilter`. The bin
-//!   re-applies the level via [`ObservabilityHandle::set_level`] when SIGHUP brings a new `[log]
-//!   level`. Path / destination changes are *not* hot-reloaded (an explicit `error!` instructs the
-//!   operator to restart).
-//!
-//! - **Reopen-on-SIGHUP** — when destination = `file`, the underlying `Arc<Mutex<File>>` is
-//!   swappable. The bin calls [`ObservabilityHandle::reopen_file`] unconditionally on SIGHUP so
-//!   `logrotate copytruncate` / move-then-create rotation cycles see their freshly-opened path picked
-//!   up without restart.
+//! A log file is its writer thread's alone, for its whole life. Three ends of one bounded queue reach
+//! it, and it takes their orders in the order they were given: the subscriber's, which hands it each
+//! line and never waits; the handle's, which asks a reopen; the guard's, which asks the stop. Stderr
+//! has no thread and no queue: a line is written as it is logged.
 
+use crossbeam::channel::{self, Receiver, Sender};
 use specter_config::{LogConfig, LogDestination, LogLevel};
-use std::fs::OpenOptions;
-use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, IsTerminal as _, Write as _};
+use std::iter;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 use tracing::Dispatch;
 use tracing::level_filters::LevelFilter;
-use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::{Registry, layer::SubscriberExt as _, reload};
 
-/// Control surface for SIGHUP-driven runtime updates.
-///
-/// Held by the engine driver; the bin's `App::run` keeps the paired [`ObservabilityGuard`] separately
-/// so `Drop` order doesn't truncate trailing log events.
-pub(crate) struct ObservabilityHandle {
-    /// The level a reload sets. Path / destination changes are not hot-reloaded.
-    level: reload::Handle<LevelFilter, Registry>,
-    /// `Some` iff destination = `file`. Reopens the configured path on demand (logrotate
-    /// `copytruncate`-style rotation needs this).
-    file_reopen: Option<ReopenHandle>,
-    /// The path we wrote to at init time. Surfaced so the driver can log a coherent "reopened X"
-    /// message on SIGHUP without touching the config snapshot.
-    file_path: Option<PathBuf>,
-}
+/// How many lines a log file's queue holds, about 1–2 MB at most: at info level the daemon writes a
+/// few lines a run, so only a stalled disk fills it, and a debug or trace burst on a healthy disk
+/// is written long before.
+const QUEUED_LINES: usize = 8_192;
 
-impl std::fmt::Debug for ObservabilityHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ObservabilityHandle")
-            .field("file_path", &self.file_path)
-            .field("level", &self.level)
-            .field("file_reopen", &self.file_reopen.is_some())
-            .finish()
-    }
+/// How long the exit waits for a log file's writer to write what is queued: a hung disk, a stalled
+/// network mount, holds the exit no longer, and what is still queued then is lost.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+/// The log's controls a reload takes: its level, and its file's reopen.
+#[derive(Debug)]
+pub(crate) struct ObservabilityHandle {
+    level: reload::Handle<LevelFilter, Registry>,
+    /// Where the log is a file, its writer.
+    writer: Option<Sender<Order>>,
 }
 
 impl ObservabilityHandle {
@@ -71,48 +44,37 @@ impl ObservabilityHandle {
         self.level.reload(level_filter(level))
     }
 
-    /// Reopen the file destination. `Ok(())` when destination is `Stderr` (no-op). Production callers
-    /// (the SIGHUP path) call this unconditionally; logrotate's `copytruncate` mode benefits even
-    /// when the path didn't change in config.
-    pub(crate) fn reopen_file(&self) -> io::Result<()> {
-        let Some(handle) = &self.file_reopen else {
-            return Ok(());
-        };
-        let Some(path) = &self.file_path else {
-            return Ok(());
-        };
-        handle.reopen(path)
-    }
-
-    /// The file destination's path, if any. Used by the driver for log messages — never to make
-    /// routing decisions.
-    #[must_use]
-    pub(crate) fn file_path(&self) -> Option<&Path> {
-        self.file_path.as_deref()
+    /// Have the writer open the log file again at its path, so a rotation can move it: a line logged
+    /// before this lands in the file the writer had, a line logged after it in the file at the path.
+    /// Where the log is stderr, nothing.
+    pub(crate) fn reopen_file(&self) {
+        if let Some(writer) = &self.writer {
+            // With the queue full this waits for a slot: a reopen the writer never took would write
+            // on into a file the rotator then deletes. A stopped writer takes no order, and no line
+            // could say so.
+            let _ = writer.send(Order::Reopen);
+        }
     }
 }
 
-/// Lifetime guard for the file-destination appender's worker thread.
-///
-/// `Drop` flushes pending events and joins the worker. Hold on the process's outermost stack frame
-/// so trailing `tracing::*` events (post-driver-shutdown sequence in `App::run`) still reach disk.
-///
-/// `Stderr`-destination guards are empty (the field is `None`); they drop in O(1) and exist purely
-/// to keep the API symmetric.
-///
-/// The `file_guard` field is held purely for its [`Drop`] side effect (`WorkerGuard::drop` flushes
-/// pending events and joins the worker thread); the field is never read directly.
-#[must_use = "drop the guard *last* — `tracing::*` events fired on a \
-              dropped guard's appender are silently discarded"]
+/// Stops the log file's writer when dropped, once it has written the lines queued before, waiting
+/// at most [`EXIT_WAIT`].
+#[derive(Debug)]
+#[must_use = "the log's writer stops when this drops: hold it until the last line is logged"]
 pub(crate) struct ObservabilityGuard {
-    file_guard: Option<WorkerGuard>,
+    /// Where the log is a file, its writer.
+    writer: Option<Sender<Order>>,
 }
 
-impl std::fmt::Debug for ObservabilityGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ObservabilityGuard")
-            .field("file_guard", &self.file_guard.is_some())
-            .finish()
+impl Drop for ObservabilityGuard {
+    fn drop(&mut self) {
+        let Some(writer) = &self.writer else { return };
+        // One deadline for both waits: a slot in a full queue, then the writer's answer.
+        let deadline = Instant::now() + EXIT_WAIT;
+        let (answer, answered) = channel::bounded(1);
+        if writer.send_deadline(Order::Stop(answer), deadline).is_ok() {
+            let _ = answered.recv_deadline(deadline);
+        }
     }
 }
 
@@ -124,8 +86,8 @@ pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, Observab
 }
 
 /// The log `cfg` names, not installed: its subscriber, the handle a reload takes, and the guard that
-/// stops the file's writer. A file destination opens its path here, so a path that cannot be opened
-/// fails the start with an error that names it.
+/// stops a log file's writer. A log file is opened here, so a path that cannot be opened fails the
+/// start with an error that names it.
 pub(crate) fn build(
     cfg: &LogConfig,
 ) -> io::Result<(Dispatch, ObservabilityHandle, ObservabilityGuard)> {
@@ -134,8 +96,8 @@ pub(crate) fn build(
             let (subscriber, level) = subscriber(cfg.level, io::stderr, io::stderr().is_terminal());
             Ok((
                 subscriber,
-                ObservabilityHandle { level, file_reopen: None, file_path: None },
-                ObservabilityGuard { file_guard: None },
+                ObservabilityHandle { level, writer: None },
+                ObservabilityGuard { writer: None },
             ))
         }
         LogDestination::File => {
@@ -145,23 +107,19 @@ pub(crate) fn build(
                     "LogDestination::File requires a path; caller must validate",
                 )
             })?;
-            let writer = ReopenableFile::open(path).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("failed to open log file `{}`: {e}", path.display()),
-                )
+            let file = open_log(path)?;
+            let (writer, orders) = channel::bounded(QUEUED_LINES);
+            let dropped = Arc::new(AtomicU64::new(0));
+            thread::Builder::new().name("log-writer".into()).spawn({
+                let (path, dropped) = (path.clone(), Arc::clone(&dropped));
+                move || write_lines(&orders, &path, file, &dropped)
             })?;
-            let reopen = writer.handle();
-            let (non_blocking, guard) = tracing_appender::non_blocking(writer);
-            let (subscriber, level) = subscriber(cfg.level, non_blocking, false);
+            let (subscriber, level) =
+                subscriber(cfg.level, LogQueue { writer: writer.clone(), dropped }, false);
             Ok((
                 subscriber,
-                ObservabilityHandle {
-                    level,
-                    file_reopen: Some(reopen),
-                    file_path: Some(path.clone()),
-                },
-                ObservabilityGuard { file_guard: Some(guard) },
+                ObservabilityHandle { level, writer: Some(writer.clone()) },
+                ObservabilityGuard { writer: Some(writer) },
             ))
         }
     }
@@ -198,144 +156,215 @@ const fn level_filter(level: LogLevel) -> LevelFilter {
     }
 }
 
-/// Reopenable file writer for the `file` destination.
-///
-/// The `Arc<Mutex<File>>` lives behind both [`ReopenableFile`] (which implements [`Write`] and is
-/// consumed by `tracing-appender`) and a detached [`ReopenHandle`] held by [`ObservabilityHandle`].
-/// Reopening swaps the inner `File`; the appender's worker thread keeps locking and writing,
-/// oblivious. Mutex contention is negligible because the worker thread is the sole writer and reopens
-/// happen at SIGHUP cadence.
-struct ReopenableFile {
-    inner: Arc<Mutex<std::fs::File>>,
+/// What a log file's writer does next, in the order it was asked.
+enum Order {
+    /// Write one event's line.
+    Line(Box<[u8]>),
+    /// Open the path again, every line before written to the file the writer had.
+    Reopen,
+    /// Write every line before, flush, answer and end.
+    Stop(Sender<()>),
 }
 
-impl ReopenableFile {
-    fn open(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Self { inner: Arc::new(Mutex::new(file)) })
-    }
-
-    fn handle(&self) -> ReopenHandle {
-        ReopenHandle { inner: Arc::clone(&self.inner) }
-    }
+/// A log file's writer as the fmt layer takes it: each line queued for the writer thread, or dropped
+/// and counted where the queue is full. The fmt layer writes an event with one `write_all`
+/// (tracing-subscriber `fmt/fmt_layer.rs` `on_event`), so an order is a line.
+struct LogQueue {
+    writer: Sender<Order>,
+    /// The lines the full queue refused since the writer last said how many.
+    dropped: Arc<AtomicU64>,
 }
 
-impl Write for ReopenableFile {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // A poisoned mutex means a previous holder panicked mid-write; we can't claim anything about
-        // the underlying File state, so we surface the error and let `tracing-appender`'s NonBlocking
-        // writer count it as a drop.
-        let mut guard =
-            self.inner.lock().map_err(|_| io::Error::other("reopenable-file mutex poisoned"))?;
-        guard.write(buf)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        let mut guard =
-            self.inner.lock().map_err(|_| io::Error::other("reopenable-file mutex poisoned"))?;
-        guard.flush()
+impl<'a> MakeWriter<'a> for LogQueue {
+    // Borrowed, as tracing-subscriber's `File` is: no clone an event.
+    type Writer = &'a Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self
     }
 }
 
-struct ReopenHandle {
-    inner: Arc<Mutex<std::fs::File>>,
-}
-
-impl ReopenHandle {
-    fn reopen(&self, path: &Path) -> io::Result<()> {
-        let new_file = OpenOptions::new().create(true).append(true).open(path)?;
-        // Reopening replaces the inner File wholesale; we don't read any mid-panic state from it,
-        // so a poisoned mutex is recoverable. `PoisonError::into_inner` returns the guard but leaves
-        // the Mutex flagged poisoned — `Mutex::clear_poison` (stable since 1.77) actually resets
-        // the flag so subsequent `lock()` calls succeed. Order matters: clear *after* the swap, since
-        // `clear_poison` is `&Mutex` and the guard holds an exclusive borrow; we drop the guard
-        // first, then clear.
-        let was_poisoned = self.inner.is_poisoned();
-        let mut guard = self.inner.lock().unwrap_or_else(|e| {
-            tracing::warn!("reopenable-file mutex was poisoned; recovering on reopen");
-            e.into_inner()
-        });
-        *guard = new_file;
-        drop(guard);
-        if was_poisoned {
-            self.inner.clear_poison();
+impl io::Write for &LogQueue {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        // Taken either way: the count is a dropped line's record, and the fmt layer drops its
+        // writer's error (`fmt::layer()` leaves `log_internal_errors` off: tracing-subscriber
+        // `fmt/fmt_layer.rs` `Layer::default`).
+        if self.writer.try_send(Order::Line(line.into())).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
         }
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// A log file's writer, on a thread of its own: each order in its turn, the file flushed after each
+/// batch, and then the lines the full queue dropped meanwhile said at warn, through the subscriber
+/// like any line. A batch is what the queue held when the writer woke, so a storm that keeps it full
+/// is said a queue's worth at a time.
+///
+/// A write that fails loses its line, and the line is not counted: on a full disk the count's own
+/// line would fail and count again. What [`BufWriter`] holds goes out with its next flush. A reopen
+/// that cannot open warns and writes on to the file the writer has. `Stop` is answered once its flush
+/// is done, which is what the guard waits for.
+fn write_lines(orders: &Receiver<Order>, path: &Path, file: File, dropped: &AtomicU64) {
+    let mut file = BufWriter::new(file);
+    while let Ok(first) = orders.recv() {
+        for order in iter::once(first).chain(orders.try_iter().take(orders.len())) {
+            match order {
+                Order::Line(line) => {
+                    let _ = file.write_all(&line);
+                }
+                Order::Reopen => {
+                    let _ = file.flush();
+                    match open_log(path) {
+                        Ok(next) => file = BufWriter::new(next),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "log file reopen failed; keeping existing fd"
+                        ),
+                    }
+                }
+                Order::Stop(answer) => {
+                    let _ = file.flush();
+                    let _ = answer.send(());
+                    return;
+                }
+            }
+        }
+        let _ = file.flush();
+        let lost = dropped.swap(0, Ordering::Relaxed);
+        if lost > 0 {
+            tracing::warn!(dropped = lost, "log file fell behind");
+        }
+    }
+}
+
+/// Open the log file at `path` for appending; the error names the path, which the open's does not.
+fn open_log(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path).map_err(|e| {
+        io::Error::new(e.kind(), format!("failed to open log file `{}`: {e}", path.display()))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
     use tempfile::TempDir;
     use tracing::Level;
 
-    #[test]
-    fn reopenable_file_round_trips_writes() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("specter.log");
-        let mut w = ReopenableFile::open(&path).unwrap();
-        w.write_all(b"first\n").unwrap();
-        w.flush().unwrap();
-        drop(w);
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(body, "first\n");
+    /// The log file at `path` as the daemon builds it.
+    fn file_log(path: &Path) -> (Dispatch, ObservabilityHandle, ObservabilityGuard) {
+        let cfg = LogConfig {
+            level: LogLevel::Info,
+            destination: LogDestination::File,
+            path: Some(path.to_path_buf()),
+        };
+        build(&cfg).expect("the log file opens")
+    }
+
+    /// Stop `guard`'s writer once it has written what was queued, waiting longer than the guard's
+    /// drop would: a starved runner can outlast [`EXIT_WAIT`].
+    fn stop(guard: &ObservabilityGuard) {
+        let (answer, answered) = channel::bounded(1);
+        let writer = guard.writer.as_ref().expect("a log file's guard");
+        writer.send(Order::Stop(answer)).expect("the writer takes its stop");
+        answered.recv_timeout(Duration::from_secs(10)).expect("the writer answers its stop");
+    }
+
+    /// Each line's message, after its target.
+    fn messages(text: &str) -> Vec<&str> {
+        text.lines()
+            .map(|line| line.split_once(": ").map_or(line, |(_, message)| message))
+            .collect()
     }
 
     #[test]
-    fn reopen_swaps_to_fresh_inode() {
-        // Simulate `mv specter.log specter.log.1 && touch specter.log` (logrotate "copy then rename"
-        // mode). Pre-reopen writes go to the rotated file; post-reopen writes go to the new file.
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("specter.log");
-        let mut w = ReopenableFile::open(&path).unwrap();
-        let h = w.handle();
-        w.write_all(b"before\n").unwrap();
-        w.flush().unwrap();
-
-        // Simulate a rotator: rename out from under us.
-        let rotated = tmp.path().join("specter.log.1");
-        std::fs::rename(&path, &rotated).unwrap();
-        // The bin opens a fresh empty file at `path` — that's what logrotate's `create` directive
-        // does. We mirror it by opening via `reopen`.
-        h.reopen(&path).unwrap();
-
-        w.write_all(b"after\n").unwrap();
-        w.flush().unwrap();
-        drop(w);
-
-        assert_eq!(std::fs::read_to_string(&rotated).unwrap(), "before\n");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+    fn a_reopen_writes_the_lines_after_it_to_the_file_at_the_path() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (path, rotated) = (tmp.path().join("specter.log"), tmp.path().join("specter.log.1"));
+        let (log, handle, guard) = file_log(&path);
+        tracing::dispatcher::with_default(&log, || {
+            tracing::info!("before the reopen");
+            fs::rename(&path, &rotated).expect("the rotator moves the file");
+            handle.reopen_file();
+            tracing::info!("after it");
+        });
+        stop(&guard);
+        let rotated = fs::read_to_string(&rotated).expect("the rotated file");
+        let at_path = fs::read_to_string(&path).expect("the file at the path");
+        assert_eq!(messages(&rotated), ["before the reopen"]);
+        assert_eq!(messages(&at_path), ["after it"]);
+        assert!(!(rotated + &at_path).contains('\x1b'), "a log file's lines carry no colour");
     }
 
     #[test]
-    fn reopen_recovers_from_poisoned_mutex() {
-        // A panicking write would normally leave the mutex poisoned and permanently break logrotate.
-        // Verify reopen recovers by clearing the poison and swapping in a fresh File.
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("specter.log");
-        let w = ReopenableFile::open(&path).unwrap();
-        let h = w.handle();
-        let inner = Arc::clone(&w.inner);
-        // Poison the mutex via a panic inside a held guard. Suppress the child thread's panic message
-        // so the test output stays focused on the reopen-recovery assertion.
-        let prior_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let _ = std::thread::spawn(move || {
-            let _guard = inner.lock().unwrap();
-            panic!("intentional poison for test");
-        })
-        .join();
-        std::panic::set_hook(prior_hook);
+    fn a_reopen_that_cannot_open_writes_on_to_the_file_it_had() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (path, moved) = (tmp.path().join("specter.log"), tmp.path().join("specter.log.1"));
+        let (log, handle, guard) = file_log(&path);
+        fs::rename(&path, &moved).expect("the rotator moves the file");
+        fs::create_dir(&path).expect("a directory takes its path");
+        tracing::dispatcher::with_default(&log, || {
+            handle.reopen_file();
+            tracing::info!("after the reopen");
+        });
+        stop(&guard);
+        let moved = fs::read_to_string(&moved).expect("the moved file");
+        assert_eq!(messages(&moved), ["after the reopen"]);
+    }
 
-        assert!(w.inner.is_poisoned(), "mutex should be poisoned");
-        // Reopen recovers — both the data (new File) and the poison flag.
-        h.reopen(&path).expect("reopen recovers from poison");
-        assert!(
-            !w.inner.is_poisoned(),
-            "reopen must clear the poison flag, not just swap the inner",
-        );
-        // Subsequent locks succeed without unwrap_or_else.
-        let _guard = w.inner.lock().expect("subsequent lock succeeds");
+    #[test]
+    fn a_full_queue_drops_a_line_and_the_writer_says_how_many() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = tmp.path().join("specter.log");
+        let (writer, orders) = channel::bounded(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let queue = LogQueue { writer, dropped: Arc::clone(&dropped) };
+        for line in [&b"kept\n"[..], b"dropped\n"] {
+            (&queue).write_all(line).expect("a line is taken either way");
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the line the full queue refused");
+
+        // The writer's body on this thread, where a subscriber of the test's own hears it; the
+        // queue's one sender gone, it ends once the queue is empty.
+        drop(queue);
+        let (said, heard) = channel::unbounded();
+        let (capture, _) =
+            subscriber(LogLevel::Info, LogQueue { writer: said, dropped: Arc::default() }, false);
+        tracing::dispatcher::with_default(&capture, || {
+            write_lines(&orders, &path, open_log(&path).expect("the log file opens"), &dropped);
+        });
+        assert_eq!(fs::read_to_string(&path).expect("the log file"), "kept\n");
+        assert_eq!(dropped.load(Ordering::Relaxed), 0, "the count is reset once said");
+        let Ok(Order::Line(line)) = heard.try_recv() else { panic!("the writer says nothing") };
+        assert_eq!(messages(&String::from_utf8_lossy(&line)), ["log file fell behind dropped=1"]);
+    }
+
+    #[test]
+    fn a_guard_waits_for_its_writer_up_to_exit_wait() {
+        // Writers that never answer: one with room for the stop, one whose queue is full.
+        let (room, _room_orders) = channel::bounded(1);
+        let (full, _full_orders) = channel::bounded(1);
+        full.send(Order::Reopen).expect("one order fills the queue");
+        let (returned, returns) = channel::unbounded();
+        let deadline = Instant::now() + 2 * EXIT_WAIT;
+        for writer in [room, full] {
+            let returned = returned.clone();
+            thread::spawn(move || {
+                let dropping = Instant::now();
+                drop(ObservabilityGuard { writer: Some(writer) });
+                let _ = returned.send(dropping.elapsed());
+            });
+        }
+        for _ in 0..2 {
+            let waited = returns.recv_deadline(deadline).expect("a guard's drop returns");
+            assert!(waited >= EXIT_WAIT, "a guard waits for its writer's answer: {waited:?}");
+        }
     }
 
     #[test]

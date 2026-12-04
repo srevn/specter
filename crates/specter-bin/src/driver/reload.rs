@@ -71,7 +71,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.config_settle_until = None;
 
         // First, whatever the file holds: a logrotate's reopen does not wait on a config that parses.
-        self.reopen_log_file();
+        self.obs_handle.reopen_file();
 
         let (new_config, new_meta) = match Config::from_path_with_meta(&self.config_path) {
             Ok(read) => read,
@@ -140,19 +140,6 @@ impl<W: FsWatcher> EngineDriver<W> {
         Ok(outcome)
     }
 
-    /// Re-open the log file destination so `logrotate`'s `copytruncate` / move-then-create rotation
-    /// cycles pick up a freshly-opened path without a daemon restart. Errors land at `warn!` — the
-    /// rotator may have raced us to the path, in which case the existing fd is still usable.
-    fn reopen_log_file(&self) {
-        if let Err(e) = self.obs_handle.reopen_file() {
-            tracing::warn!(
-                error = ?e,
-                path = ?self.obs_handle.file_path().map(|p| p.display().to_string()),
-                "log file reopen failed; keeping existing fd",
-            );
-        }
-    }
-
     /// Resolve `new_config.log` with CLI overrides re-applied (CLI wins, matching startup precedence)
     /// and apply per-field against the running runtime state. Returns the *actually-applied*
     /// [`LogConfig`] — the shape that rotates into [`crate::loader::Loader::current_log`].
@@ -164,7 +151,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///   to the running value (with an `error!` log).
     /// - **destination / path** — NOT hot-reloadable. When the request differs from runtime, logs
     ///   an `error!` instructing the operator to restart. The applied destination / path are always
-    ///   the running values; the appender does not move.
+    ///   the running values; the log does not move.
     ///
     /// On `merge_cli` validation failure (operator typo, missing `path` under `destination =
     /// "file"`), logs the issue and returns the running log unchanged — the watch-side reload can

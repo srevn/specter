@@ -14,9 +14,9 @@
 //!    init lands in that pipe and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain. Without
 //!    this lift, SIGTERM during config load would fall through to the kernel default (immediate
 //!    process death) and bypass orderly shutdown.
-//! 2. **Config + observability** — fail-fast on parse or filter errors; tracing-subscriber
-//!    installation here makes every downstream init step routable through `tracing::*` rather than
-//!    `eprintln!`.
+//! 2. **Config + observability** — a config that does not parse, or a log file that does not open,
+//!    fails the start; the subscriber installed here takes every later step's lines through
+//!    `tracing::*` rather than `eprintln!`.
 //! 3. **Sensor watcher + config watcher** — kernel fd handles that will register against the
 //!    reactor's [`mio::Poll`]; constructed before the [`Reactor`] takes ownership.
 //! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and
@@ -45,13 +45,12 @@
 //! # Single-threaded reactor
 //!
 //! At idle the daemon's threads are the driver (main), the actuator's controller, the prober's
-//! workers, and the log's appender where the log is a file. No watcher thread, no config-watcher
-//! thread, no signal thread, no IPC server thread, no per-conn worker threads. Every kernel-event
-//! source the daemon cares about (watcher fd, config-watcher fd, signal pipe, listener fd, per-conn
-//! streams, and the [`mio::Waker`] the worker threads pulse) is registered against ONE [`mio::Poll`]
-//! owned by [`Reactor`] — the [`Hub`] registers against the same selector via a
-//! [`mio::Registry::try_clone()`] handle. The driver's `tick` body is one drain pass over the
-//! partitioned ready set.
+//! workers, and a log file's writer. No watcher thread, no config-watcher thread, no signal thread,
+//! no IPC server thread, no per-conn worker threads. Every kernel-event source the daemon cares about
+//! (watcher fd, config-watcher fd, signal pipe, listener fd, per-conn streams, and the [`mio::Waker`]
+//! the worker threads pulse) is registered against ONE [`mio::Poll`] owned by [`Reactor`] — the
+//! [`Hub`] registers against the same selector via a [`mio::Registry::try_clone()`] handle. The
+//! driver's `tick` body is one drain pass over the partitioned ready set.
 
 use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, ReloadTrigger, WakingSink};
@@ -76,10 +75,11 @@ use std::time::Instant;
 
 /// What the daemon holds beside its watches, its walks, its spawn and its clients: its stdio, its
 /// log, its poll, its signal pipe, its socket and the config's own watch — fourteen at most — and
-/// the one the driver thread opens for a moment, a rebind's new descriptor before the old one goes
-/// or a reload's read of the config. A descriptor the daemon comes to hold beside them is counted
-/// here, or the watcher's share takes it.
-const DESCRIPTORS_AT_REST: usize = 15;
+/// two it opens for a moment, which can meet in a reload: the driver thread's, a rebind's new
+/// descriptor before the old one goes or a reload's read of the config, and the log file's writer's,
+/// the next file before the old one goes. A descriptor the daemon comes to hold beside them is
+/// counted here, or the watcher's share takes it.
+const DESCRIPTORS_AT_REST: usize = 16;
 
 /// Run the bin against the parsed daemon arguments.
 ///
@@ -144,11 +144,8 @@ pub fn run(args: DaemonArgs) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-    // `_obs_guard` holds the file appender's worker thread alive for the entire process lifetime.
-    // Drop ordering is load-bearing: if the engine driver owned the guard, every `tracing::*` event
-    // between `drop(driver)` and end-of-`run` ("specter exited cleanly", thread join errors) would
-    // land on a dropped appender and be silently discarded. Keeping it on `App::run`'s stack frame
-    // defers the appender shutdown until after every join completes.
+    // `_obs_guard` drops last, after the last line, and its drop stops the log file's writer once
+    // it has written what was queued.
     let (obs_handle, _obs_guard) = match observability::init(&log_cfg) {
         Ok(p) => p,
         Err(e) => {

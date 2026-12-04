@@ -40,7 +40,6 @@ anstyle            = "1"
 anstyle-query      = "1"
 tracing            = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "smallvec", "std"] }
-tracing-appender   = "0.2"
 signal-hook        = "0.4"
 jiff               = { version = "1", default-features = false, features = ["std"] }
 

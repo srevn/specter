@@ -1313,8 +1313,8 @@ actions   = [{{ exec = ["true"] }}]
     assert_eq!(rig.driver.loader.current_config(), &v1_config);
 }
 
-/// Destination mismatch on reload preserves the running log shape in `loader.current_log` — the
-/// appender doesn't hot-reload, so the rotation must reflect what is applied.
+/// Destination mismatch on reload preserves the running log shape in `loader.current_log` — the log
+/// does not move, so the rotation must reflect what is applied.
 #[test]
 fn reload_with_destination_mismatch_preserves_running_log() {
     let tmp = tempfile::TempDir::new().unwrap();

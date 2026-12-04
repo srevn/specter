@@ -432,10 +432,8 @@ fn dispatch_signal_inner<F: FnOnce(i32)>(
             if let Some(prev) = *first_term
                 && now.duration_since(prev) < HARD_EXIT_WINDOW
             {
-                // Synchronous stderr: `exit_fn` typically calls `std::process::exit`, which skips
-                // destructors — the tracing-appender's worker thread dies with the process.
-                // `eprintln!` lands the line before exit; a `tracing::*` event might be silently
-                // dropped on a stalled appender.
+                // `eprintln!`, not the log: `process::exit` runs no destructor, so the log file's
+                // writer dies with the process, and what it has queued with it.
                 eprintln!(
                     "specter: second termination within {}s — exiting hard",
                     HARD_EXIT_WINDOW.as_secs(),
