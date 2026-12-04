@@ -106,7 +106,7 @@ impl DirMeta {
     /// Both halves are read here, inside the constructor, from the *same* `&Metadata` — this is what
     /// discharges the atomicity invariant at the type boundary. `Metadata::modified` and
     /// `MetadataExt::ino`/`dev` read fields the sensor's `lstat` already populated; they are *not*
-    /// syscalls, so this stays consistent with `core`'s no-I/O discipline (I1).
+    /// syscalls, so this stays consistent with `core`'s no-I/O discipline.
     ///
     /// The `UNIX_EPOCH` mtime fallback (platform without a usable modified-time) is centralised here
     /// — the single production source of a `DirMeta` mtime, so the sentinel cannot vary across walker
@@ -190,7 +190,7 @@ impl LeafEntry {
     /// degrade to a special leaf; the precondition holds by caller contract and is not re-checked
     /// here.
     ///
-    /// `Metadata` field reads are not syscalls — consistent with `core`'s no-I/O discipline (I1).
+    /// `Metadata` field reads are not syscalls — consistent with `core`'s no-I/O discipline.
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         Self::from_parts(LeafBody::of(meta), FsIdentity::from_metadata(meta))

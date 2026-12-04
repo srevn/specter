@@ -545,12 +545,12 @@ impl Engine {
         if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToVerifying, out) {
             return;
         }
-        // I5: no probe may already be in flight — the construct-armed slot below would orphan its
+        // No probe may already be in flight — the construct-armed slot below would orphan its
         // correlation. Holds by representability (the gated prior phase, `Batching` / `Draining`,
         // carries no slot); the assert is the loud dev/CI backstop.
         debug_assert!(
             self.pending_probe_for(profile_id).is_none(),
-            "I5: transition_to_verifying with a probe already in flight \
+            "transition_to_verifying with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
              profile = {profile_id:?})",
         );
@@ -723,8 +723,8 @@ impl Engine {
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
     /// sent at `now`: the walk rooted at `target`, to read `obligation` ([`Self::rebase_walk`]). A
     /// fresh correlation is minted and the `Rebasing` phase is written armed with it, in one move:
-    /// the slot *is* the phase, so I5 holds by representability (`Awaiting` holds no slot).
-    /// [`Self::emit_owner_probe`] reads the walk back off the phase.
+    /// the slot *is* the phase, so one probe per Profile holds by representability (`Awaiting` holds
+    /// no slot). [`Self::emit_owner_probe`] reads the walk back off the phase.
     ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
     /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
@@ -740,7 +740,7 @@ impl Engine {
         }
         debug_assert!(
             self.pending_probe_for(profile_id).is_none(),
-            "I5: transition_to_rebasing with a probe already in flight \
+            "transition_to_rebasing with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
              profile = {profile_id:?})",
         );
@@ -1423,16 +1423,17 @@ mod tests {
             "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
         );
 
-        // Trips the C2 debug_assert at function entry. The slot is never disarmed, so no
-        // `cancel_all_in_flight_probes` teardown is reachable (and unwinding through it would itself
-        // trip the ProbeSlot Drop tripwire) — `#[should_panic]` is the contract.
+        // Trips `finish_burst_to_idle`'s entry `debug_assert` that the probe slot is disarmed. The
+        // slot is never disarmed, so no `cancel_all_in_flight_probes` teardown is reachable (and
+        // unwinding through it would itself trip the ProbeSlot Drop tripwire) — `#[should_panic]`
+        // is the contract.
         e.finish_burst_to_idle(pid, &mut out);
     }
 
-    /// C2 positive: the legitimate caller path — a probe response that already disarmed the slot
-    /// via `take_owner_probe` — does NOT trip the assert. `finish_burst_to_idle` returns normally
-    /// and the Profile lands in `Idle`. Pins the assert as a precondition witness, not a blanket
-    /// ban on the function.
+    /// The legitimate caller path — a probe response that already disarmed the slot via
+    /// `take_owner_probe` — does NOT trip the assert. `finish_burst_to_idle` returns normally and
+    /// the Profile lands in `Idle`. Pins the assert as a precondition witness, not a blanket ban on
+    /// the function.
     #[test]
     fn finish_burst_to_idle_after_disarm_returns_to_idle() {
         let (mut e, pid) = engine_with_profile();

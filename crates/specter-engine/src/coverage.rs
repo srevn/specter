@@ -116,8 +116,7 @@ pub(crate) fn classify(
     // Termination relies on the `Tree` acyclicity invariant: each `parent()` step strictly ascends,
     // so the walk reaches `anchor` or bottoms out at a root (`None`) in at most `depth(target)`
     // steps. Intentionally not depth-bounded — a defensive cap here would mask a real
-    // `Tree`-construction cycle bug instead of surfacing it (mirrors
-    // `snapshot::ancestor_chain`).
+    // `Tree`-construction cycle bug instead of surfacing it (mirrors `snapshot::ancestor_chain`).
     let mut rev: SmallVec<[&str; 8]> = SmallVec::new();
     let mut cur = target;
     loop {
@@ -250,9 +249,9 @@ pub(crate) fn nearest_covering_ancestor(
 /// Walk `resource` and its strict ancestors looking for Profiles whose [`classify`] is not `Outside`
 /// for `resource`, pairing each with its [`CoverageClass`] — the per-Profile class feeds the routing
 /// guard's proof-relevance fork (the same slot can be `Interior` for one Profile and `Boundary` for
-/// a co-located other). Returns matches in encounter order. P4 single-Profile resolves to 0 or 1.
-/// `pub(crate)` — the sole caller is `Engine::on_fs_event`; a coverage derivation co-located with
-/// [`covers`] / [`nearest_covering_ancestor`].
+/// a co-located other). Returns matches in encounter order. `pub(crate)` — the sole caller is
+/// `Engine::on_fs_event`; a coverage derivation co-located with [`covers`] /
+/// [`nearest_covering_ancestor`].
 ///
 /// **Pending and Parked Profiles are filtered at the source — load-bearing routing policy, not
 /// belt-and-braces.** Neither holds an anchor-side `watch_demand` of its own (a Pending descent's

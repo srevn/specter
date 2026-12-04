@@ -1,4 +1,4 @@
-//! The stable-digest seam — the *only* fingerprinting in `core`/`engine` (I7).
+//! The stable-digest seam — the *only* fingerprinting in `core`/`engine`.
 //!
 //! Every digest (`config_hash`, `dir_hash`, `leaf_hash`, future stable digests) is built on
 //! SipHash-2-4 with the algorithm's default (unkeyed) initialisation, through [`StableHasher`].

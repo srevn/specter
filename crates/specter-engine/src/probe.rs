@@ -16,8 +16,8 @@
 //!    owner's state twice (gate, then the [`Engine::take_owner_probe`] disarm) instead of three
 //!    times. [`Engine::pending_probe_for`] stays the standalone *liveness* projection every launch
 //!    guard, double-arm backstop, and integration test reads — the gate is additive, not its
-//!    replacement. "At most one probe per owner" (I5) is structural: one owner is in one state
-//!    variant, which holds exactly one [`specter_core::ProbeSlot`]. The consume triad is layered:
+//!    replacement. At most one probe per owner is structural: one owner is in one state variant,
+//!    which holds exactly one [`specter_core::ProbeSlot`]. The consume triad is layered:
 //!    `ProbeSlot::disarm` is the slot-level consume, [`Engine::take_owner_probe`] the state-level
 //!    disarm, [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke every
 //!    abandon site routes through.

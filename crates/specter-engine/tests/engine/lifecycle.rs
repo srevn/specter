@@ -73,7 +73,7 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
     assert!(!covers(profile, lib_c, &tree, &mut PathBuf::new()), "non-matching File uncovered");
 }
 
-// ---------- P4 single-Profile lifecycle scenarios ----------
+// ---------- single-Profile lifecycle scenarios ----------
 
 /// Walk through a Standard burst — drains settle timers, injects probe responses with `snap` until
 /// the burst stabilizes and emits an Effect. Returns the `StepOutput` containing the Effect.

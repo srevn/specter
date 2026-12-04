@@ -14,10 +14,10 @@
 //! - The window's timer (carried inside `PreFirePhase::Batching`) and the deadline are stability
 //!   concerns; descent is event-driven (a `structure` change at the prefix triggers a fresh probe
 //!   with no settle wait).
-//! - I5 stays intact: at most one outstanding probe per Profile. `Pending` and `Active` are mutually
-//!   exclusive `ProfileState` variants (the compiler proves it); within `Pending`, an in-flight probe
-//!   is exactly an armed `DescentState.probe` slot — one slot per descent, so two simultaneous
-//!   descent probes are unconstructable.
+//! - At most one probe per Profile is outstanding: `Pending` and `Active` are mutually exclusive
+//!   `ProfileState` variants (the compiler proves it); within `Pending`, an in-flight probe is
+//!   exactly an armed `DescentState.probe` slot — one slot per descent, so two simultaneous descent
+//!   probes are unconstructable.
 //!
 //! **Three entries, one machine** ([`specter_core::DescentEntry`]). Descent is entered from:
 //! - **Attach time** (`materialize_path_or_pending` → Pending): the requested path has scaffold
@@ -63,11 +63,11 @@
 //!      a fresh probe.
 //!    - `Failed { errno }`: retain Pending state; emit Diagnostic; await next event.
 //! 4. `on_descent_event` triggers a fresh probe (no settle) on a `structure` change at
-//!    `current_prefix` — pure mechanism, no witness write. I5 bounds it to at most one descent probe
-//!    in flight, so a signal racing an outstanding probe latches a re-probe-owed debt rather than
-//!    being dropped (the in-flight walk may predate the signal and so cannot witness it); the
-//!    response dispatch repays the debt with a probe that postdates the signal. The prefix's own
-//!    departure skips the probe whose answer it already is: `on_descent_departure` rewinds at once.
+//!    `current_prefix` — pure mechanism, no witness write. At most one descent probe is in flight,
+//!    so a signal racing an outstanding probe latches a re-probe-owed debt rather than being dropped
+//!    (the in-flight walk may predate the signal and so cannot witness it); the response dispatch
+//!    repays the debt with a probe that postdates the signal. The prefix's own departure skips the
+//!    probe whose answer it already is: `on_descent_departure` rewinds at once.
 
 use crate::engine::SeedWitness;
 use crate::probe::DescentOutcome;
@@ -817,8 +817,8 @@ impl crate::Engine {
     /// descent's probe-launch mechanism, shared by the event handler ([`Self::on_descent_event`])
     /// and the re-probe-owed repay ([`Self::dispatch_descent`]'s hook). Returns `true` iff it
     /// minted + armed + emitted, `false` when it declined: the Profile is no longer descending
-    /// (liveness gate), or a probe is already in flight (I5 — at most one descent probe per owner).
-    /// No settle wait — descent is event-driven.
+    /// (liveness gate), or a probe is already in flight (at most one descent probe per owner). No
+    /// settle wait — descent is event-driven.
     ///
     /// **Marks the emitted probe signal-bearing.** This is the single choke for the two probes that
     /// are the sole observer of a structural signal which will not re-arrive — the prefix-event /
@@ -840,9 +840,9 @@ impl crate::Engine {
         if self.descent_state(owner).is_none() {
             return false;
         }
-        // In-flight gate (I5). A probe already out covers the current prefix; the caller decides
-        // what to do with the decline — `on_descent_event` latches the debt, the repay hook leaves
-        // it to that probe (which postdates the signal).
+        // In-flight gate: one probe per owner. A probe already out covers the current prefix; the
+        // caller decides what to do with the decline — `on_descent_event` latches the debt, the repay
+        // hook leaves it to that probe (which postdates the signal).
         if self.pending_probe_for(owner).is_some() {
             return false;
         }
@@ -1397,7 +1397,7 @@ mod tests {
             Instant::now(),
         );
 
-        // No new probe (I5 for descent).
+        // No new probe: the descent's is still in flight.
         let descent_probes = out
             .probe_ops()
             .iter()
@@ -2217,12 +2217,12 @@ mod tests {
     }
 
     // ───────────────────────────────────────────────────────────────────────
-    // Probe-channel discipline (post-refactor invariants)
+    // Probe-channel discipline
     //
-    // I5 ("at most one outstanding probe per Profile") is enforced structurally by the owner state's
-    // single `ProbeSlot` (one owner ⇒ one state variant ⇒ one slot). The tests below pin the
-    // surrounding behaviour: clear-on-cancel, recovery-overlap accounting, and the cancel-first
-    // contract on `release_descent_prefix_claim`.
+    // At most one outstanding probe per Profile is enforced structurally by the owner state's single
+    // `ProbeSlot` (one owner ⇒ one state variant ⇒ one slot). The tests below pin the surrounding
+    // behaviour: clear-on-cancel, recovery-overlap accounting, and the cancel-first contract on
+    // `release_descent_prefix_claim`.
     // ───────────────────────────────────────────────────────────────────────
 
     /// `refused` descent purge: cancel-then-release ordering disarms the descent slot and emits

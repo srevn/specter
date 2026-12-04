@@ -108,7 +108,7 @@ pub enum ReapTrigger {
 ///   than a Profile-level boolean) structurally bans the illegal "reap-pending while Idle"
 ///   combination.
 ///
-/// I5 (at most one outstanding probe per Profile) is a **representability** property: the in-flight
+/// At most one outstanding probe per Profile is a **representability** property: the in-flight
 /// probe's liveness *and* identity live on the state itself, in the single [`ProbeSlot`] of whichever
 /// carrier the Profile currently is — the `Pending` descent slot, the `Active(PreFire(Verifying))`
 /// slot, or the `Active(PostFire(Rebasing))` slot. One Profile is exactly one of these carriers, so
@@ -123,7 +123,7 @@ pub enum ProfileState {
     /// Anchorless rest — awaiting recovery or operator action. Entered only through the engine's
     /// `park_profile` coordinator (the loss wrappers and the descent-prefix purge); exits only
     /// through a recovery descent (`Parked → Pending`) or detach-reap. Holds no probe slot
-    /// structurally (unit variant), so I5 is untouched.
+    /// structurally (unit variant).
     Parked,
     /// Pending-path descent in flight. The anchor (`Profile.resource`) is `DescentScaffold`-roled
     /// and carries no `watch_demand` from this Profile; `DescentState.current_prefix` does. When
@@ -515,11 +515,10 @@ pub enum DescentWitness {
 ///   component, and descent transitions Pending → Idle on materialization rather than emptying the
 ///   path.
 ///
-/// I5 ("at most one outstanding probe per descent") is a representability property: the descent
-/// probe's liveness *and* identity live in `probe`, a single [`ProbeSlot`] on this payload. An armed
-/// slot is a probe in flight; an empty slot is descent awaiting the next structural event with
-/// nothing out. One descent holds exactly one slot, so two simultaneous descent probes are
-/// unconstructable.
+/// At most one outstanding probe per descent is a representability property: the descent probe's
+/// liveness *and* identity live in `probe`, a single [`ProbeSlot`] on this payload. An armed slot
+/// is a probe in flight; an empty slot is descent awaiting the next structural event with nothing
+/// out. One descent holds exactly one slot, so two simultaneous descent probes are unconstructable.
 #[derive(Debug)]
 pub struct DescentState {
     /// Deepest existing ancestor currently Watched. The Profile contributes `+1` to this Resource's

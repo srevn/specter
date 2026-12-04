@@ -327,7 +327,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
     );
 }
 
-/// T1 — malformed `modified_identity` request leaves the old Sub in place. The validate-then-act
+/// A malformed `modified_identity` request leaves the old Sub in place. The validate-then-act
 /// composition pre-checks the new anchor's parse; on failure the engine emits `AttachPathInvalid`,
 /// the detach never runs, and the live attachment survives unchanged. Structural rollback at the
 /// composition layer.
@@ -442,16 +442,15 @@ fn effect_complete_after_detach_drops_silently() {
     assert_eq!(new_probes, 0);
 }
 
-/// T4 — same-path identity change exercises `modified_identity` against the prepare/commit bug an
-/// earlier plan would have introduced. Sub "A" at `/src` with `recursive=true`; reload edits to
-/// `recursive=false` — same path, different `config_hash` ⇒ the Sub must move to a different Profile.
-/// The composition is validate → detach → attach: the old Profile is reaped (last Sub left) and the
-/// new Sub mints on a fresh Profile.
+/// A same-path identity change through `modified_identity`: Sub "A" at `/src` with `recursive=true`;
+/// reload edits to `recursive=false` — same path, different `config_hash` ⇒ the Sub must move to a
+/// different Profile. The composition is validate → detach → attach: the old Profile is reaped (last
+/// Sub left) and the new Sub mints on a fresh Profile.
 ///
-/// The historical bug was that a prepare/commit split would observe the old Profile's anchor claim
-/// getting released by the detach, reaping the slot mid-operation; the commit then panicked
-/// `expect("resource has no live Tree slot")`. Validate-then-act captures no engine state, so the
-/// attach re-materializes the slot via `ensure_path` and no panic is possible.
+/// A prepare/commit split would see the detach release the old Profile's anchor claim and reap the
+/// slot mid-operation, its commit panicking `expect("resource has no live Tree slot")`.
+/// Validate-then-act captures no engine state, so the attach re-materializes the slot via
+/// `ensure_path` and no panic is possible.
 #[test]
 fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
     let mut e = Engine::new();

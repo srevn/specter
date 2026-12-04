@@ -83,8 +83,8 @@ impl Engine {
             }
         };
 
-        // Find covering Profiles (anchor or any covering ancestor). For P4 single-Profile this
-        // resolves to 0 or 1; P5 multi-Profile dispatches to each in encounter order.
+        // Find covering Profiles (anchor or any covering ancestor); the event dispatches to each in
+        // encounter order.
         let covering = crate::coverage::covering_profiles(
             &self.tree,
             &self.profiles,
@@ -2194,11 +2194,10 @@ mod tests {
         assert!(stale);
     }
 
-    // I5-breach panic/diagnostic tests deleted: the forged "probe armed in non-mint phase" shape
-    // they exercised is structurally unrepresentable once probe correlation lives on a state-resident
-    // `ProbeSlot` — a slot can only be armed via its owning phase's typed transition, so the (state,
-    // phase)-mismatch arm cannot be reached without forging an invalid state. Structural property
-    // tests for `ProbeSlot` live in `specter-core`'s `probe.rs` `#[cfg(test)] mod tests`.
+    // No test forges a probe armed in a phase that mints none: a probe's correlation lives on a
+    // state-resident `ProbeSlot`, armed only through its owning phase's typed transition, so the
+    // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
+    // tests are in `specter-core`'s `probe.rs`.
 
     // ---- Standard burst dispatch ----
 
@@ -3467,7 +3466,7 @@ mod tests {
         assert!(result.diagnostics.iter().any(|d| matches!(d, Diagnostic::WatchOpRejected { .. })));
     }
 
-    // ---- P11.0: WatchOpRejected purges descents at the rejected resource ----
+    // ---- WatchOpRejected purges descents at the rejected resource ----
 
     #[test]
     fn watch_op_rejected_purges_pending_descent_at_rejected_prefix() {
@@ -4184,7 +4183,7 @@ mod tests {
         ));
     }
 
-    // ---- P11.0: anchor_claim drives reap correctness ----
+    // ---- anchor_claim drives reap correctness ----
 
     #[test]
     fn seed_vanished_then_reap_releases_anchor_via_claim() {
@@ -7102,7 +7101,7 @@ mod tests {
                 let _ = e.cancel_all_in_flight_probes();
             }
 
-            /// I5: at most one outstanding ProbeRequest per Profile. Track outstanding probes via
+            /// At most one outstanding ProbeRequest per Profile. Track outstanding probes via
             /// emit/cancel/respond; assert ≤ 1.
             #[test]
             fn prop_at_most_one_outstanding_probe(
@@ -7154,11 +7153,11 @@ mod tests {
 
                     prop_assert!(
                         outstanding <= 1,
-                        "I5: outstanding probes per profile = {} > 1",
+                        "outstanding probes per profile = {} > 1",
                         outstanding,
                     );
 
-                    // Slot-discipline I5: at most one outstanding probe per Profile, expressed as a
+                    // Slot discipline: at most one outstanding probe per Profile, expressed as a
                     // single state-resident probe slot reachable via `pid`. `pending_probe_for`
                     // returns `Option<ProbeCorrelation>` so `<= 1` is trivially true; the assertion
                     // is a regression guard against a future widening of the per-owner slot shape.
@@ -7166,7 +7165,7 @@ mod tests {
                         u32::from(e.pending_probe_for(pid).is_some());
                     prop_assert!(
                         probing_count <= 1,
-                        "I5 representability: a Profile's single state-resident ProbeSlot \
+                        "representability: a Profile's single state-resident ProbeSlot \
                          carries at most one in-flight probe",
                     );
                 }
@@ -7213,8 +7212,7 @@ mod tests {
                 );
             }
 
-            /// `prop_single_profile_never_has_holding_descendant` — the derived I4 floor. A
-            /// single-Profile engine has no covered descendant, so the fresh reconfirm query that
+            /// A single-Profile engine has no covered descendant, so the fresh reconfirm query that
             /// gates `Engine::conclude`'s run (`coverage::has_holding_descendant`) must stay false
             /// after *any* input sequence. This also pins the query's self-exclusion: the lone
             /// Profile is the ancestor under test and must never count itself, through every burst

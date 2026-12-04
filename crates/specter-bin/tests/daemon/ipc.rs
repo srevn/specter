@@ -783,7 +783,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
 
     // Spawn the race-window toucher BEFORE the subscribe write. The thread is scheduled concurrently;
     // the OS may run it before the subscribe lands on the daemon, during its processing, or after
-    // the ack returns. B3 says the ack must reach the wire first in every case.
+    // the ack returns. The ack must reach the wire first in every case.
     let toucher = thread::spawn(move || touch_unique(&anchor, "race"));
 
     writer.write_all(br#"{"op":"subscribe","name":"orderwatch"}"#).expect("write subscribe");
@@ -796,7 +796,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     assert_eq!(
         first_v.get("kind").and_then(serde_json::Value::as_str),
         Some("subscribe_ack"),
-        "B3 ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
+        "ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
     );
 
     // Next line MUST be SubFired. The per-Sub name filter on the broker drops every other variant
@@ -813,7 +813,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
         Some("sub_fired"),
         "second wire line must be SubFired (proves the subscriber \
          was registered ahead of the burst's emission — the \
-         observable shadow of the B3 fence); got {second}",
+         observable shadow of the ack-before-fanout fence); got {second}",
     );
 
     let _ = toucher.join();

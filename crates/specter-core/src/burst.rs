@@ -366,7 +366,7 @@ pub struct PreFireBurst {
 ///
 /// `Batching` holds the read the burst rests for and the timer it rests on, `Verifying` the walk in
 /// flight — a [`ProbeSlot`] with what the walk was sent for and when — so a verify in flight without
-/// a correlation or a target is unconstructable and I5 ("at most one outstanding probe") is a
+/// a correlation or a target is unconstructable and at most one outstanding probe is a
 /// representability property of the single slot. `Draining` holds nothing: its exit is a fresh query
 /// over the live tree ([`crate::Profile::holds_ancestors`]), swept at every `finish_burst_to_idle`.
 #[derive(Debug)]

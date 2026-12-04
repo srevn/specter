@@ -230,13 +230,13 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     assert_eq!(fired, Some(&Some(Forced { by: Unsettled::Event, path: None })));
 }
 
-/// The W1 wedge, closed: a prefix event that *races* the in-flight descent probe — arriving before
-/// its response is processed — must not be dropped. The walk behind that probe may predate the event,
-/// so its response finds the awaited segment still absent and parks; historically that was a
-/// permanent wedge, because the segment's own creation was the dropped event and nothing would
-/// re-probe. The re-probe-owed latch repays it with a postdating probe that observes the segment,
-/// completing the absence→presence appearance witness exactly as the non-racing path does — so the
-/// terminus opens a TRIGGERED Seed that fires.
+/// A prefix event that *races* the in-flight descent probe — arriving before its response is
+/// processed — must not be dropped. The walk behind that probe may predate the event, so its response
+/// finds the awaited segment still absent and parks; dropping the event would wedge the descent for
+/// good, since the segment's own creation was that event and nothing would re-probe. The
+/// re-probe-owed latch repays it with a postdating probe that observes the segment, completing the
+/// absence→presence appearance witness exactly as the non-racing path does — so the terminus opens
+/// a TRIGGERED Seed that fires.
 ///
 /// The racing counterpart of [`pending_path_witnessed_appearance_fires`], where the event arrives
 /// *after* the absent response with the slot already disarmed (no latch involved). Both reach the
@@ -355,14 +355,14 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     let pid = e.subs().get(sid).unwrap().profile();
     assert!(e.pending_probe_for(pid).is_some(), "attach-time descent probe in flight");
 
-    // Sibling churn at /watch while the attach-time probe is in flight: the I5 gate drops the
-    // re-probe and nothing latches — the in-flight response already reflects the change.
+    // Sibling churn at /watch while the attach-time probe is in flight: the in-flight gate drops
+    // the re-probe and nothing latches — the in-flight response already reflects the change.
     let t1 = now + Duration::from_millis(10);
     let out = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t1,
     );
-    assert!(out.probe_ops().is_empty(), "I5: the in-flight probe absorbs the re-probe");
+    assert!(out.probe_ops().is_empty(), "the in-flight probe absorbs the re-probe");
 
     // The response finds `a` present — first observation, no absence half — and advances; the
     // descent's fresh probe at /watch/a is immediately in flight.
@@ -374,7 +374,10 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     // More sibling churn, now at the advanced prefix — same drop, same silence.
     let out =
         e.step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    assert!(out.probe_ops().is_empty(), "I5 again at the deeper prefix");
+    assert!(
+        out.probe_ops().is_empty(),
+        "the in-flight probe absorbs it again at the deeper prefix"
+    );
 
     // The terminus finds `b` present on first observation: a COLD Seed — its window closed, its read
     // at its birth — that pins silently.

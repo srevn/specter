@@ -1122,7 +1122,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     );
 
     // The rename's parent STRUCTURE event drives the discovery burst; the minted Profile's live
-    // descent absorbs the same event (I5 — its probe is already in flight).
+    // descent absorbs the same event (its probe is already in flight).
     let t3 = t2 + Duration::from_millis(1);
     let _ =
         e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);

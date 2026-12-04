@@ -114,7 +114,7 @@ impl ProbeSlot {
     pub fn arm(&mut self, c: ProbeCorrelation) {
         assert!(
             self.inner.is_none(),
-            "I5 violated: ProbeSlot armed while already armed \
+            "ProbeSlot armed while already armed \
              (prior correlation would be orphaned, its response stale-detected)",
         );
         self.inner = Some(c);

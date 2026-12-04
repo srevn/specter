@@ -1,6 +1,6 @@
 //! `specter-engine` — pure step machine.
 
-// I1: zero I/O in engine. `forbid` is compile-time enforcement.
+// `forbid` cannot be lifted at any inner scope, so no unsafe code compiles in the engine.
 #![forbid(unsafe_code)]
 
 mod burst;

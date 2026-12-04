@@ -72,9 +72,9 @@ fn place_file_anchor(e: &mut Engine) -> (ResourceId, ResourceId) {
 
 /// One atomic-replace cycle against a single-Profile file watch: the anchor terminal re-enters
 /// descent (witnessed) inside the loss step; the rename's parent STRUCTURE notification is absorbed
-/// by the in-flight descent (I5); the descent finds the replacement (`inode`) and materialises into
-/// a Seed told the appearance, its read sent at its birth. Returns (the recovery verdict's step,
-/// instant after).
+/// by the descent, whose probe is in flight; the descent finds the replacement (`inode`) and
+/// materialises into a Seed told the appearance, its read sent at its birth. Returns (the recovery
+/// verdict's step, instant after).
 fn replace_cycle(
     e: &mut Engine, pid: ProfileId, parent: ResourceId, inode: u64, now: Instant,
 ) -> (StepOutput, Instant) {
@@ -91,7 +91,7 @@ fn replace_cycle(
         assert!(p.current().is_none());
     }
     // Parent STRUCTURE event (the rename's dir notification): the live descent absorbs it — the latch
-    // is already set and the I5 gate drops the re-probe.
+    // is already set and the in-flight gate drops the re-probe.
     let t2 = t1 + Duration::from_millis(1);
     let _ = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
