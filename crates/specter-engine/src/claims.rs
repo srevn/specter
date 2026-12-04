@@ -285,9 +285,6 @@ mod tests {
     //! Unit tests for `Engine::discard_anchor_state` — pins the helper's contract: which Profile
     //! fields are cleared, which are preserved, idempotence, and invariance of the lifetime-fixed
     //! fields (`events_union`, `has_per_file_fds`).
-    //!
-    //! Goes hand-in-hand with the per-site `dispatch_*_clears_profile_kind` assertions in
-    //! `transitions_tests.rs`, which exercise the helper through each production call site.
 
     #![allow(
         clippy::items_after_statements,

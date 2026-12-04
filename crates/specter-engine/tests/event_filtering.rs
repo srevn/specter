@@ -4,7 +4,7 @@
 //! contribution, and the E2E #3 closure path (`subtree-root × default events ⇒ has_per_file_fds =
 //! true ⇒ per-file FDs on covered Leaves).
 //!
-//! Where the equivalent shape lives in `transitions_tests.rs`, this file is the **integration**
+//! Where the equivalent shape lives in `transitions.rs`'s tests, this file is the **integration**
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
 //! than dispatch handlers in isolation.
 
