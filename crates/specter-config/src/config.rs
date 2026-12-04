@@ -1,3 +1,7 @@
+//! The validated config: `[log]` and each `[[watch]]` checked field by field from the raw TOML, every
+//! refusal in a file gathered into one error, and each watch lowered to the request the engine
+//! attaches.
+
 use crate::action::{Action, lower_to_program};
 use crate::duration::DisplayDuration;
 use crate::error::{ConfigError, IssueKind, ValidationIssue};

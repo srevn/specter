@@ -1,3 +1,6 @@
+//! The command line: `specter run`'s flags and each client verb's arguments, as clap parses them
+//! and prints their help.
+
 use crate::config::{LogDestination, LogLevel};
 use crate::duration;
 use clap::builder::{
