@@ -9,7 +9,7 @@
 //! This test pins the **kernel + watcher + translator** half of the closure: when the watcher
 //! installs both a Dir watch (STRUCTURE) and a per-file watch (CONTENT), an in-place edit fires a
 //! `content` change on the file's FD and nothing on the dir's. The engine half is covered by
-//! `crates/specter-engine/tests/event_filtering.rs`'s
+//! `crates/specter-engine/tests/filtering.rs`'s
 //! `it_ef_1_default_subtree_root_emits_per_file_watch_on_leaves`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its

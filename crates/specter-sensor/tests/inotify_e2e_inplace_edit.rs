@@ -11,7 +11,7 @@
 //! This test pins the **kernel + watcher + translator** half of the closure: with both a STRUCTURE
 //! Dir watch and a CONTENT per-file watch installed, an in-place truncate-and-rewrite fires a
 //! `content` change on the file's wd and (no event) on the dir's wd. The engine half is covered by
-//! `crates/specter-engine/tests/event_filtering.rs`.
+//! `crates/specter-engine/tests/filtering.rs`.
 
 // `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
 // allocation across drain-loop iterations.
