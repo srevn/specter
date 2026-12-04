@@ -1,20 +1,16 @@
 //! Integration tests: hot-reload diff across config-pair scenarios.
 
-use super::fixture;
+use super::load;
 use compact_str::CompactString;
 use specter_config::{Config, diff};
-
-fn load(name: &str) -> Config {
-    Config::from_path(&fixture(name)).expect("fixture parses")
-}
 
 #[test]
 fn three_watches_against_minimal_classifies_each_correctly() {
     // minimal.toml has watch `build` with actions = [{ exec = ["echo"] }]. three-watches.toml has
     // `build` (cmd ["make"]), `lint`, `fmt`. small → big: `build`'s command changed (params-only ⇒
     // modified_params), `lint`+`fmt` are added.
-    let small = load("minimal.toml");
-    let big = load("three-watches.toml");
+    let small = load("minimal.toml").unwrap();
+    let big = load("three-watches.toml").unwrap();
 
     let going_up = diff(&small, &big);
     assert_eq!(going_up.added.len(), 2);
@@ -31,8 +27,8 @@ fn three_watches_against_minimal_classifies_each_correctly() {
 
 #[test]
 fn identical_fixture_yields_no_diff() {
-    let a = load("three-watches.toml");
-    let b = load("three-watches.toml");
+    let a = load("three-watches.toml").unwrap();
+    let b = load("three-watches.toml").unwrap();
     let d = diff(&a, &b);
     assert!(d.added.is_empty());
     assert_eq!(d.removed, [] as [CompactString; 0]);
@@ -42,7 +38,7 @@ fn identical_fixture_yields_no_diff() {
 
 #[test]
 fn reorder_only_yields_no_diff() {
-    let a = load("three-watches.toml");
+    let a = load("three-watches.toml").unwrap();
     let mut b_watches = a.watches.clone();
     b_watches.reverse();
     let b = Config { log: a.log.clone(), watches: b_watches };

@@ -5,11 +5,14 @@ mod diff;
 mod parse;
 mod validation;
 
-use specter_config::{ConfigError, ValidationIssue};
-use std::path::{Path, PathBuf};
+use specter_config::{Config, ConfigError, ValidationIssue};
+use std::path::Path;
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("config").join("fixtures").join(name)
+/// What `fixtures/<name>` loads to, read as the daemon reads its config file; the file's meta is
+/// dropped.
+fn load(name: &str) -> Result<Config, ConfigError> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/config/fixtures").join(name);
+    Config::from_path_with_meta(&path).map(|(config, _)| config)
 }
 
 fn validation_errors(err: ConfigError) -> Vec<ValidationIssue> {

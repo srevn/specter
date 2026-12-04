@@ -293,14 +293,6 @@ impl Config {
         Self::from_str_inner(s, None)
     }
 
-    pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
-        let s = std::fs::read_to_string(path)
-            .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        let cfg = Self::from_str_inner(&s, Some(path))?;
-        log_config_loaded(&cfg, path);
-        Ok(cfg)
-    }
-
     /// Atomic content + filesystem-identity capture: opens `path`, captures [`FileMeta`] from the
     /// bound inode, then reads the content from the same handle. The inode is pinned by `f`, so a
     /// concurrent `rename(2)` over `path` (atomic-save) cannot rotate the meta out from under the
@@ -321,7 +313,18 @@ impl Config {
         f.read_to_string(&mut s)
             .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
         let cfg = Self::from_str_inner(&s, Some(path))?;
-        log_config_loaded(&cfg, path);
+        // `disabled_watches` names the entries `enabled = false` suppressed, `[]` when none rather
+        // than a branch in the format: an operator asking why a watch never fires finds its name in
+        // the log rather than re-reading the TOML. `discovery` counts the dynamic entries, the
+        // operator's "how many patterns" view.
+        let disabled_watches = cfg.disabled_names();
+        tracing::info!(
+            path = %path.display(),
+            watches = cfg.watches.len(),
+            discovery = cfg.dynamic_count(),
+            ?disabled_watches,
+            "config loaded",
+        );
         Ok((cfg, meta))
     }
 
@@ -337,25 +340,6 @@ impl std::str::FromStr for Config {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::from_str_inner(s, None)
     }
-}
-
-/// Emit the `"config loaded"` info-level event with shape shared by [`Config::from_path`] and
-/// [`Config::from_path_with_meta`].
-///
-/// `disabled_watches` carries the names of entries the operator suppressed via `enabled = false`.
-/// The macro renders an empty `Vec` as `[]` — accept the noise for the all-enabled case rather than
-/// branching the format string. Operators triaging "why isn't watch X firing?" can grep the log for
-/// the watch's name in the disabled list rather than re-reading the TOML. `discovery` counts the
-/// dynamic entries — the operator's "how many patterns" view.
-fn log_config_loaded(cfg: &Config, path: &Path) {
-    let disabled_watches = cfg.disabled_names();
-    tracing::info!(
-        path = %path.display(),
-        watches = cfg.watches.len(),
-        discovery = cfg.dynamic_count(),
-        ?disabled_watches,
-        "config loaded",
-    );
 }
 
 fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError> {
@@ -2315,21 +2299,6 @@ mod tests {
             assert_eq!(meta, lstat_meta);
 
             assert_eq!(meta.size, MINIMAL.len() as u64);
-        }
-
-        #[test]
-        fn from_path_with_meta_matches_from_path_on_config_payload() {
-            let dir = TempDir::new().unwrap();
-            let p = dir.path().join("specter.toml");
-            write(&p, MINIMAL.as_bytes());
-
-            let cfg_only = Config::from_path(&p).unwrap();
-            let (cfg_with_meta, _meta) = Config::from_path_with_meta(&p).unwrap();
-
-            // The two entry points must produce identical Config values — `from_path` is the
-            // meta-free path; `from_path_with_meta` additionally returns the inode meta. Divergence
-            // here would mean the two entry points parse the same bytes differently.
-            assert_eq!(cfg_only, cfg_with_meta);
         }
 
         #[test]

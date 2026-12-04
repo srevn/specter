@@ -1,23 +1,22 @@
 //! Integration tests: parse + validate against TOML fixtures.
 
-use super::{fixture, validation_errors};
+use super::{load, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind, WatchTarget};
 use specter_core::program::{BranchTarget, SpawnBody};
 use specter_core::{ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan};
 use std::num::NonZeroU32;
-use std::path::Path;
 use std::time::Duration;
 
 #[test]
 fn minimal_fixture_round_trips() {
-    let cfg = Config::from_path(&fixture("minimal.toml")).unwrap();
+    let cfg = load("minimal.toml").unwrap();
     assert_eq!(cfg.watches.len(), 1);
     assert_eq!(cfg.watches[0].name, "build");
 }
 
 #[test]
 fn full_fixture_round_trips_every_field() {
-    let cfg = Config::from_path(&fixture("full.toml")).unwrap();
+    let cfg = load("full.toml").unwrap();
     assert_eq!(cfg.log.level, specter_config::LogLevel::Debug);
     assert_eq!(cfg.log.destination, specter_config::LogDestination::Stderr);
     assert_eq!(cfg.watches.len(), 1);
@@ -48,7 +47,7 @@ fn full_fixture_round_trips_every_field() {
 
 #[test]
 fn three_watches_preserves_source_order() {
-    let cfg = Config::from_path(&fixture("three-watches.toml")).unwrap();
+    let cfg = load("three-watches.toml").unwrap();
     let names: Vec<&str> = cfg.watches.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(names, vec!["build", "lint", "fmt"]);
     assert_eq!(cfg.watches[2].scope, EffectScope::PerStableFile);
@@ -59,7 +58,7 @@ fn three_watches_preserves_source_order() {
 
 #[test]
 fn unicode_name_preserved_byte_equal() {
-    let cfg = Config::from_path(&fixture("unicode-name.toml")).unwrap();
+    let cfg = load("unicode-name.toml").unwrap();
     assert_eq!(cfg.watches[0].name, "build-🚀");
 }
 
@@ -81,46 +80,40 @@ fn pending_path_round_trips_via_lenient_canonicalization() {
 
 #[test]
 fn invalid_glob_fixture_yields_validate_error() {
-    let err = Config::from_path(&fixture("invalid-glob.toml")).unwrap_err();
+    let err = load("invalid-glob.toml").unwrap_err();
     let errors = validation_errors(err);
     assert!(errors.iter().any(|e| e.kind == IssueKind::InvalidGlob));
 }
 
 #[test]
 fn unknown_placeholder_fixture_yields_validate_error() {
-    let err = Config::from_path(&fixture("unknown-placeholder.toml")).unwrap_err();
+    let err = load("unknown-placeholder.toml").unwrap_err();
     let errors = validation_errors(err);
     assert!(errors.iter().any(|e| e.kind == IssueKind::UnknownPlaceholder));
 }
 
 #[test]
 fn unknown_field_fixture_yields_parse_error() {
-    let err = Config::from_path(&fixture("unknown-field.toml")).unwrap_err();
+    let err = load("unknown-field.toml").unwrap_err();
     assert!(matches!(err, ConfigError::Parse { .. }));
 }
 
 #[test]
 fn duplicate_name_fixture_yields_validate_error() {
-    let err = Config::from_path(&fixture("duplicate-name.toml")).unwrap_err();
+    let err = load("duplicate-name.toml").unwrap_err();
     let errors = validation_errors(err);
     assert!(errors.iter().any(|e| e.kind == IssueKind::DuplicateName));
 }
 
 #[test]
 fn all_defaults_fixture_applies_documented_defaults() {
-    let cfg = Config::from_path(&fixture("all-defaults.toml")).unwrap();
+    let cfg = load("all-defaults.toml").unwrap();
     let w = &cfg.watches[0];
     assert_eq!(w.scan, SubtreeScan::builder().build());
     assert_eq!(w.scope, EffectScope::SubtreeRoot);
     assert_eq!(w.settle, Duration::from_millis(200));
     assert_eq!(w.max_settle, Duration::from_hours(1));
     assert_eq!(w.events, ClassSet::DEFAULT_SUBTREE_ROOT);
-}
-
-#[test]
-fn missing_file_yields_io_error() {
-    let err = Config::from_path(Path::new("/nonexistent/specter-test.toml")).unwrap_err();
-    assert!(matches!(err, ConfigError::Io { .. }));
 }
 
 /// `enabled` is typed as `Option<bool>` in `RawWatch`; toml's standard type-check rejects non-bool
