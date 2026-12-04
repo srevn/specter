@@ -128,16 +128,12 @@ enum DisabledSourceSnap {
     Toml,
 }
 
-/// Minimal `ShowResponse` mirror. Internally tagged on `status`; the `name` field is read off the
-/// `Active` arm by the integration test, and the other arms' fields are kept for `Debug` output on
-/// panic — the `#[allow]` muffles dead-code warnings that the deserializer-side read does not
-/// silence.
+/// `ShowResponse`'s arms the tests read, internally tagged on `status`: an answer of another arm
+/// fails the parse, which names it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-#[allow(dead_code)]
 enum ShowResponseSnap {
     Active { name: String },
-    Disabled { name: String, source: DisabledSourceSnap },
     Unknown { name: String },
 }
 
@@ -431,14 +427,20 @@ actions   = [{{ exec = ["true"] }}]
 // ---------- show client exits 1 on Unknown ---------------------------
 
 /// `specter show <unknown_name>` exits `1` so operator shell scripts can chain `specter show foo &&
-/// do-thing`. Spawn the daemon, then spawn the client binary as a subprocess so we can observe its
-/// exit code through `output()`. The daemon needs no special config for this — the `Unknown` arm
-/// depends only on the in-memory state rejecting the typo.
+/// do-thing`. The daemon's answer is read first, since an `Err` exits `1` too: the exit code alone
+/// would not show the `Unknown` arm reached the client.
 #[test]
 fn show_round_trip_unknown_exit_code() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
+
+    let line = one_shot(&sb.socket, r#"{"op":"show","name":"ghost"}"#).expect("show request");
+    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
+    match resp {
+        ResponseSnap::Show(ShowResponseSnap::Unknown { name }) => assert_eq!(name, "ghost"),
+        other => panic!("expected Show::Unknown, got {other:?}"),
+    }
 
     let bin = env!("CARGO_BIN_EXE_specter");
     let client = Command::new(bin)
