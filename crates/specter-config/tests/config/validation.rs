@@ -56,7 +56,6 @@ fn issue_kind_path_contains_parent_dir() {
 /// routes through [`PathError::Inaccessible`] to [`IssueKind::PathInaccessible`]. Exercises the same
 /// arm `chmod 0` (EACCES) hits, without the root-skip gymnastics; the EACCES surface is verified
 /// manually (we can't drop privileges inside a test process).
-#[cfg(unix)]
 #[test]
 fn issue_kind_path_inaccessible() {
     let td = tempfile::tempdir().unwrap();
@@ -200,7 +199,6 @@ fn duplicate_name_across_enabled_and_disabled_rejected() {
 /// symlink-resolved at lowering exactly like a static path, so a dynamic watch and a static watch
 /// over the *same* symlinked tree anchor the same Tree branch (they compose). The divergent-anchor
 /// advisory that the verbatim regime needed has nothing left to report.
-#[cfg(unix)]
 #[test]
 fn dynamic_prefix_canonicalises_and_composes_with_static() {
     let td = tempfile::tempdir().unwrap();
@@ -237,7 +235,6 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
 /// regular file — fails to load with the same fatal [`IssueKind::PathInaccessible`] a static path
 /// produces. Canonicalisation is symmetric across the static/dynamic split: a prefix that cannot
 /// resolve is a load error, not a silent runtime park.
-#[cfg(unix)]
 #[test]
 fn dynamic_prefix_inaccessible_is_fatal() {
     let td = tempfile::tempdir().unwrap();

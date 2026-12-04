@@ -1215,7 +1215,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn parse_attach_path_non_utf8_rejected() {
         use std::ffi::OsStr;

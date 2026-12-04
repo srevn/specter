@@ -234,14 +234,12 @@ mod tests {
         assert_eq!(result, Path::new("/"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn pending_under_root_uses_root_canonical() {
         let result = canonicalize_lenient(Path::new("/this-component-does-not-exist-xyz")).unwrap();
         assert_eq!(result, Path::new("/this-component-does-not-exist-xyz"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlinked_existing_prefix_resolves_through() {
         use std::os::unix::fs::symlink;
@@ -258,7 +256,6 @@ mod tests {
         assert_eq!(result, target_dir.join("nope").join("leaf"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn broken_symlink_leaf_treated_as_pending() {
         use std::os::unix::fs::symlink;
@@ -272,7 +269,6 @@ mod tests {
         assert_eq!(result, canon.join("dangling"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn dangling_symlink_midpath_treated_as_pending() {
         use std::os::unix::fs::symlink;
@@ -290,7 +286,6 @@ mod tests {
         assert!(result.is_absolute(), "got {}", result.display());
     }
 
-    #[cfg(unix)]
     #[test]
     fn non_directory_traversal_rejected_as_inaccessible() {
         // `/regular-file/missing` triggers ENOTDIR — a non-`NotFound` `io::Error` — which collapses

@@ -70,7 +70,6 @@ impl FsIdentity {
     ///
     /// `MetadataExt::ino`/`dev` read fields already populated by the `stat` the sensor performed;
     /// they are *not* syscalls, so this is consistent with `core`'s no-I/O discipline (I1).
-    #[cfg(unix)]
     #[must_use]
     pub fn from_metadata(meta: &impl std::os::unix::fs::MetadataExt) -> Self {
         Self { inode: meta.ino(), device: meta.dev() }

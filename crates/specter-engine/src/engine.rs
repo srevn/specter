@@ -1240,9 +1240,8 @@ mod tests {
     }
 
     /// End-to-end counterpart for non-UTF-8 paths. The test fabricates a path with a non-UTF-8
-    /// segment via `OsStr::from_bytes` (Unix-only) and confirms the same total-rejection contract:
-    /// no SubId, no Tree slots, no Profile.
-    #[cfg(unix)]
+    /// segment via `OsStr::from_bytes` and confirms the same total-rejection contract: no SubId, no
+    /// Tree slots, no Profile.
     #[test]
     fn attach_with_non_utf8_path_emits_diagnostic_and_no_state() {
         use std::ffi::OsStr;

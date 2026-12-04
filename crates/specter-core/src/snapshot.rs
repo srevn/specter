@@ -111,7 +111,6 @@ impl DirMeta {
     /// The `UNIX_EPOCH` mtime fallback (platform without a usable modified-time) is centralised here
     /// — the single production source of a `DirMeta` mtime, so the sentinel cannot vary across walker
     /// call sites.
-    #[cfg(unix)]
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         Self {
@@ -192,7 +191,6 @@ impl LeafEntry {
     /// here.
     ///
     /// `Metadata` field reads are not syscalls — consistent with `core`'s no-I/O discipline (I1).
-    #[cfg(unix)]
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         Self::from_parts(LeafBody::of(meta), FsIdentity::from_metadata(meta))
@@ -202,7 +200,6 @@ impl LeafEntry {
     /// `lstat` reads — eliding one SipHash24 fold per unchanged leaf in a dirent-bumped directory.
     /// Equal to recomputation: `baseline` was built through `from_parts`, so its hash is what its
     /// fields fold. Same non-directory precondition as [`LeafEntry::from_metadata`].
-    #[cfg(unix)]
     #[must_use]
     pub fn from_metadata_or_inherit(meta: &std::fs::Metadata, baseline: Option<&Self>) -> Self {
         let body = LeafBody::of(meta);
@@ -261,7 +258,6 @@ impl LeafBody {
     }
 
     /// What one `lstat` says a leaf is.
-    #[cfg(unix)]
     fn of(meta: &std::fs::Metadata) -> Self {
         let file_type = meta.file_type();
         Self::new(
@@ -288,7 +284,6 @@ impl LeafBody {
 
 impl Stamp {
     /// The size and mtime one stat read.
-    #[cfg(unix)]
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         Self { size: meta.len(), mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) }
@@ -332,7 +327,6 @@ pub enum EntryStat {
 impl EntryStat {
     /// What `meta` says of its entry, where a watch can be on it: `None` for a symlink or a special
     /// file.
-    #[cfg(unix)]
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
         let file_type = meta.file_type();

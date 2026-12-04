@@ -1974,7 +1974,6 @@ mod tests {
     /// spliced as a `Literal` — never re-parsed into a `Glob` (which would shrink
     /// `literal_prefix_len` and mis-site the anchor). Pins that the full canonicalise → `reanchor`
     /// pipeline never feeds `source` back through `parse`.
-    #[cfg(unix)]
     #[test]
     fn dynamic_prefix_canonical_glob_metachar_segment_stays_literal() {
         let td = tempfile::tempdir().unwrap();
@@ -2285,7 +2284,6 @@ mod tests {
         assert_eq!(spec.literal_prefix_path(), Path::new("/"));
     }
 
-    #[cfg(unix)]
     mod from_path_with_meta {
         use super::super::Config;
         use crate::FileMeta;
