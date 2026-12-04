@@ -468,8 +468,8 @@ fn validate_name(idx: usize, raw_name: &str) -> Result<(), ValidationIssue> {
             "name",
             IssueKind::InvalidName,
             format!(
-                "name `{raw_name}` must not contain `@` (reserved for the \
-                 Subs a dynamic watch mints, named `<watch>@<matched_path>`)",
+                "name `{raw_name}` must not contain `@`: a dynamic watch names each of \
+                 its matches `<watch>@<path>`",
             ),
         ));
     }
@@ -855,7 +855,7 @@ fn validate_settle(
                     format!(
                         "max_settle ({}) must be ≥ 4 × settle ({})",
                         DisplayDuration(v),
-                        DisplayDuration(floor),
+                        DisplayDuration(settle),
                     ),
                 ));
             }
@@ -922,8 +922,8 @@ fn validate_static_path(idx: usize, raw_path: &str) -> Result<PathBuf, Validatio
             PathError::NonUtf8 { resolved } => (
                 IssueKind::NonUtf8Path,
                 format!(
-                    "path `{raw_path}` resolves to a non-UTF-8 buffer `{}` — \
-                     engine requires UTF-8",
+                    "path `{raw_path}` resolves to `{}`, which is not UTF-8: a watched path \
+                     must be",
                     resolved.display(),
                 ),
             ),
@@ -994,8 +994,8 @@ fn dynamic_prefix_issue(
         PathError::NonUtf8 { resolved } => (
             IssueKind::NonUtf8Path,
             format!(
-                "pattern `{raw_path}` cannot anchor: its literal prefix `{shown}` resolves to a \
-                 non-UTF-8 buffer `{}` — engine requires UTF-8",
+                "pattern `{raw_path}` cannot anchor: its literal prefix `{shown}` resolves to \
+                 `{}`, which is not UTF-8",
                 resolved.display(),
             ),
         ),
@@ -1088,7 +1088,7 @@ fn validate_depth(
             Some(idx),
             "max_depth",
             IssueKind::MaxDepthZero,
-            "max_depth must be ≥ 1 or omitted (None = unbounded)".to_owned(),
+            "max_depth must be ≥ 1, or left out for no bound".to_owned(),
         )),
         (true, bound) => Ok(bound.flatten()),
         (false, None | Some(Some(ONE_LEVEL))) => Ok(Some(ONE_LEVEL)),
@@ -1577,8 +1577,12 @@ mod tests {
 
     #[test]
     fn max_settle_below_floor_rejected() {
+        // Each value sits beside its own field: `4 × settle` is the rule, `(100ms)` settle's value.
         let toml = minimal_toml("settle = \"100ms\"\nmax_settle = \"200ms\"\n");
-        assert_only_kind(&toml, IssueKind::MaxSettleTooSmall);
+        let errors = validation_errors(Config::from_str(&toml).unwrap_err());
+        assert_eq!(errors.len(), 1, "expected exactly one issue, got {errors:?}");
+        assert_eq!(errors[0].kind, IssueKind::MaxSettleTooSmall);
+        assert_eq!(errors[0].detail, "max_settle (200ms) must be ≥ 4 × settle (100ms)");
     }
 
     #[test]
