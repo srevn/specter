@@ -7,7 +7,6 @@ use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
 use nix::sys::signal::{Signal, killpg};
 use specter_core::{EffectOutcome, Termination};
 use std::io;
-use std::os::fd::OwnedFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -35,17 +34,17 @@ impl Spawner for OsSpawner {
         // descriptor per watched directory. Each end moves into the `Command` that takes it and
         // closes in the parent when that `Command` drops, at the end of its iteration or on an early
         // return: the parent keeps no copy of a write end, so it never holds a reader's input open.
-        // A child's dup2 onto its fd 0 or 1 clears close-on-exec there only; the parent's end keeps
-        // the flag.
+        // Both ends are close-on-exec, as std opens every descriptor (`CommandExt::exec`): a child's
+        // dup2 onto its fd 0 or 1 clears the flag there only, and the parent's end keeps it.
         let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
-        let mut link: Option<OwnedFd> = None;
+        let mut link: Option<io::PipeReader> = None;
         for (idx, stage) in stages.iter().enumerate() {
             let mut cmd = build_command(stage, cwd, self.open_file_limit);
             if let Some(read) = link.take() {
                 cmd.stdin(read);
             }
             if idx + 1 < stages.len() {
-                let (read, write) = create_cloexec_pipe().inspect_err(|_| rollback(&children))?;
+                let (read, write) = io::pipe().inspect_err(|_| rollback(&children))?;
                 cmd.stdout(write);
                 link = Some(read);
             }
@@ -107,30 +106,6 @@ fn build_command(stage: &StageSpec<'_>, cwd: &Path, open_file_limit: Option<rlim
 fn set_open_file_limit(soft: rlim_t) -> io::Result<()> {
     let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE)?;
     setrlimit(Resource::RLIMIT_NOFILE, soft, hard).map_err(io::Error::from)
-}
-
-/// Create one pipe with both ends CLOEXEC.
-///
-/// Linux gets a single `pipe2(O_CLOEXEC)` syscall — the kernel sets the flag atomically with fd
-/// creation, so a concurrent thread calling `fork+exec` (via `std::process::Command::spawn` from
-/// any non-actuator path) cannot inherit a not-yet-CLOEXEC pipe fd. macOS lacks `pipe2` (and
-/// `nix::unistd::pipe2` is gated off on Apple targets); we fall back to `pipe(2)` + per-fd
-/// `fcntl(F_SETFD, FD_CLOEXEC)`. The fallback retains a brief window between the pipe syscall and
-/// the fcntls in which a concurrent fork+exec could inherit the fds, but no such concurrent spawn
-/// path exists in v1.
-fn create_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    #[cfg(target_os = "linux")]
-    {
-        nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(io::Error::from)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-        let (read_fd, write_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
-        fcntl(&read_fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(io::Error::from)?;
-        fcntl(&write_fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(io::Error::from)?;
-        Ok((read_fd, write_fd))
-    }
 }
 
 /// Kills and reaps every process a spawn that failed at a later stage had started, so none is left
@@ -395,7 +370,7 @@ mod stdio_tests {
     }
 
     fn stdin_from_pipe() {
-        let (read, _write) = create_cloexec_pipe().expect("pipe");
+        let (read, _write) = io::pipe().expect("pipe");
         nix::unistd::dup2_stdin(&read).expect("dup2 onto fd 0");
     }
 
