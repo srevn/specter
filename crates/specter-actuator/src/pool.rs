@@ -1186,7 +1186,7 @@ mod tests {
     #[test]
     fn env_var_present_substitutes_from_injected_snapshot() {
         let mut h = Harness::over(SubprocessActuator {
-            env_snapshot: EnvSnapshot::from_map([("SPECTER_TEST_X", "value-x")]),
+            env_snapshot: EnvSnapshot::from_vars_os([("SPECTER_TEST_X".into(), "value-x".into())]),
             ..actuator(nz(4))
         });
         h.submit(make_effect_perfile_with_program(

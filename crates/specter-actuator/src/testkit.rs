@@ -214,7 +214,7 @@ impl MockSpawner {
 #[cfg(test)]
 pub(crate) fn actuator(concurrency: std::num::NonZeroUsize) -> crate::SubprocessActuator {
     crate::SubprocessActuator {
-        env_snapshot: crate::env::EnvSnapshot::from_map::<_, &str, &str>([]),
+        env_snapshot: crate::env::EnvSnapshot::from_vars_os([]),
         ..crate::SubprocessActuator::new(concurrency, None)
     }
 }

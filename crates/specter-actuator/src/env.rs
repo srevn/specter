@@ -55,15 +55,9 @@ impl EnvSnapshot {
     /// Build a snapshot from any iterator of `(OsString, OsString)` pairs — the same shape
     /// `std::env::vars_os` yields. Non-UTF-8 keys or values are dropped, with one `tracing::warn!`
     /// line per dropped entry naming the offending key (rendered lossily for the key-side drop; UTF-8
-    /// key + non-UTF-8 value renders the key as-is). One-shot at startup; bounded by env size.
-    ///
-    /// Production [`Self::capture`] delegates here; tests reach for this directly when they need to
-    /// exercise the UTF-8 filter deterministically (without touching the ambient process env, which
-    /// would require `unsafe std::env::set_var` and is racy across single-process test runners).
-    /// `from_map` is the lighter test fixture for the common case where the test doesn't care about
-    /// the filter and only needs ASCII keys.
+    /// key + non-UTF-8 value renders the key as-is).
     #[must_use]
-    fn from_vars_os<I>(vars: I) -> Self
+    pub fn from_vars_os<I>(vars: I) -> Self
     where
         I: IntoIterator<Item = (OsString, OsString)>,
     {
@@ -96,26 +90,6 @@ impl EnvSnapshot {
         Self { map }
     }
 
-    /// Test fixture: build a snapshot from an iterator of pairs.
-    ///
-    /// Keys deduplicate via [`BTreeMap`]: a later pair with the same key wins, mirroring
-    /// `std::env::set_var` semantics.
-    ///
-    /// Gated to `cfg(test)` because every call site lives inside `#[cfg(test)]` modules within this
-    /// crate — exposing the fixture on a production build would warn `dead_code` without the gate.
-    /// Tests below this module and in `pool::state::tests` see this via the same `cfg(test)`
-    /// predicate.
-    #[cfg(test)]
-    #[must_use]
-    pub fn from_map<I, K, V>(entries: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: Into<CompactString>,
-        V: Into<CompactString>,
-    {
-        Self { map: entries.into_iter().map(|(k, v)| (k.into(), v.into())).collect() }
-    }
-
     /// Look up an env var by name. Returns `None` if the key is absent.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -126,26 +100,6 @@ impl EnvSnapshot {
 #[cfg(test)]
 mod tests {
     use super::EnvSnapshot;
-
-    #[test]
-    fn from_map_round_trips_entries() {
-        let snap = EnvSnapshot::from_map([("HOME", "/home/op"), ("USER", "op")]);
-        assert_eq!(snap.get("HOME"), Some("/home/op"));
-        assert_eq!(snap.get("USER"), Some("op"));
-        assert_eq!(snap.get("MISSING"), None);
-    }
-
-    #[test]
-    fn from_map_later_overwrites_earlier_on_duplicate_key() {
-        let snap = EnvSnapshot::from_map([("HOME", "/old"), ("HOME", "/new")]);
-        assert_eq!(snap.get("HOME"), Some("/new"));
-    }
-
-    #[test]
-    fn empty_snapshot_returns_none_for_any_key() {
-        let snap = EnvSnapshot::from_map::<_, &str, &str>([]);
-        assert!(snap.get("ANYTHING").is_none());
-    }
 
     /// Exercise the production [`EnvSnapshot::from_vars_os`] pipeline (which [`EnvSnapshot::capture`]
     /// delegates to) on synthetic `(OsString, OsString)` pairs. Pins three behaviors at once:

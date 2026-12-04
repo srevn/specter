@@ -623,10 +623,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    /// Empty env snapshot used by tests that don't exercise `${env.<NAME>}` resolution, threaded
-    /// through the `resolve` helper.
+    /// An env snapshot that holds no variable: every `${env.<NAME>}` reads as unset.
     fn empty_env() -> EnvSnapshot {
-        EnvSnapshot::from_map::<_, &str, &str>([])
+        EnvSnapshot::from_vars_os([])
     }
 
     /// Convenience wrapper for tests that don't exercise `${specter.time}` / `SPECTER_TIME` rendering
@@ -1807,7 +1806,7 @@ mod tests {
     /// below; together they cover both lexer branches in the resolver pass.
     #[test]
     fn resolve_env_var_substitutes_from_snapshot() {
-        let env = EnvSnapshot::from_map([("HOME", "/home/op")]);
+        let env = EnvSnapshot::from_vars_os([("HOME".into(), "/home/op".into())]);
         let e = make_effect(
             "x",
             EffectScope::SubtreeRoot,
@@ -1827,7 +1826,7 @@ mod tests {
     /// `ResolveError::UnsetEnvVar` to `EffectOutcome::Failed`.
     #[test]
     fn resolve_env_var_unset_without_default_returns_unset_env_var_error() {
-        let env = EnvSnapshot::from_map::<_, &str, &str>([]);
+        let env = empty_env();
         let e = make_effect(
             "x",
             EffectScope::SubtreeRoot,
@@ -1847,7 +1846,7 @@ mod tests {
     /// default (`${env.X:-}`) renders empty.
     #[test]
     fn resolve_env_var_unset_with_default_renders_default() {
-        let env = EnvSnapshot::from_map::<_, &str, &str>([]);
+        let env = empty_env();
         let e = make_effect(
             "x",
             EffectScope::SubtreeRoot,
