@@ -311,7 +311,7 @@ impl InotifyConfigWatcher {
 }
 
 impl ConfigWatcher for InotifyConfigWatcher {
-    /// Non-blocking drain-to-empty of the inotify queue. Loops on [`ffi::read_inotify`] (which under
+    /// Non-blocking drain-to-empty of the inotify queue. Loops on `ffi::read_inotify` (which under
     /// `IN_NONBLOCK` returns `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`,
     /// dispatching each record:
     ///
@@ -343,7 +343,7 @@ impl ConfigWatcher for InotifyConfigWatcher {
     /// continuing the drain on a torn-down watch would only consume `IN_IGNORED`-tail stragglers
     /// against an already-doomed state.
     ///
-    /// `EINTR` is retried inside [`ffi::read_inotify`]. Any other `io::Error` propagates verbatim —
+    /// `EINTR` is retried inside `ffi::read_inotify`. Any other `io::Error` propagates verbatim —
     /// the bin's wrapper logs at `error!` and exits the watcher thread; SIGHUP-only operation
     /// continues.
     fn drain_ready(&mut self) -> io::Result<bool> {

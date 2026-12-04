@@ -241,7 +241,7 @@ impl FsWatcher for InotifyWatcher {
         outcome
     }
 
-    /// Let go of `r`'s kernel watch ([`InotifyWatcher::release`]). Idempotent on stale ids.
+    /// Let go of `r`'s kernel watch (`InotifyWatcher::release`). Idempotent on stale ids.
     fn unwatch(&mut self, r: ResourceId) {
         self.read_when_due();
         if let Some(wd) = self.watches.remove(r) {
@@ -263,14 +263,14 @@ impl FsWatcher for InotifyWatcher {
 
     /// Reads the queue to empty (`InotifyWatcher::read_queue`), then makes one event a slot of every
     /// record read since the last drain, inside a call too. A slot whose watch another took is told
-    /// its departure first ([`Watches::place`]). An `IN_Q_OVERFLOW` — the per-instance event queue
+    /// its departure first (`Watches::place`). An `IN_Q_OVERFLOW` — the per-instance event queue
     /// overflowed — lifts to one [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], after
     /// the drain's other events: the engine reseeds every Profile in scope, and a reseed's whole
     /// read covers what they said.
     ///
-    /// **Errors.** `EINTR` retry lives inside [`ffi::read_inotify`]. Any other syscall error
-    /// classifies through [`WatchFailureExt::from_io`] and terminates the drain before it judges a
-    /// record. The caller treats any `Err` as terminal for the watcher.
+    /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error classifies
+    /// through [`WatchFailureExt::from_io`] and terminates the drain before it judges a record. The
+    /// caller treats any `Err` as terminal for the watcher.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
         let before = out.len();
         out.extend(self.watches.take_owed().map(|resource| WatcherEvent::Fs {
