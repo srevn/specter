@@ -1573,6 +1573,7 @@ mod tests {
     )]
 
     use crate::Engine;
+    use crate::testkit::{DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE};
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
@@ -1595,16 +1596,6 @@ mod tests {
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-    const SETTLE: Duration = Duration::from_millis(100);
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
-    /// Default events mask for the shared `engine_with_attached_sub` fixture — `STRUCTURE | CONTENT`
-    /// matches production `EffectScope::SubtreeRoot` Profiles: both classes of a subtree's proof,
-    /// so a closing read reads the chains of what its burst was told. CONTENT also sets
-    /// `has_per_file_fds = true`, so the reconciler emits per-file FD `WatchOp`s for File children.
-    /// Tests that pin "no per-file FDs" opt into `ClassSet::EMPTY` (or a CONTENT-free mask) inline.
-    const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
-    const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 
     fn diff_program() -> Arc<ActionProgram> {
         single_exec_program(

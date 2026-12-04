@@ -400,17 +400,13 @@ fn chain_reaches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::{MAX_SETTLE, NO_EVENTS};
     use specter_core::{
-        ClassSet, GlobPattern, Profile, ProfileIdentity, ProfileMap, ResourceKind, ResourceRole,
-        SubtreeScan, SubtreeScanBuilder,
+        GlobPattern, Profile, ProfileIdentity, ProfileMap, ResourceKind, ResourceRole, SubtreeScan,
+        SubtreeScanBuilder,
     };
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
-
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
-    /// Coverage is orthogonal to the events filter; tests use an empty mask to keep `Profile::new`'s
-    /// `has_per_file_fds` derivation off.
-    const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 
     /// Mark `id`'s `ResourceKind` so the pattern check has a stable answer.
     fn mark(tree: &mut Tree, id: ResourceId, kind: ResourceKind) {

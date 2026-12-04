@@ -17,21 +17,14 @@ use specter_core::{
     Tree, WatchOp,
 };
 use specter_engine::testkit::{
-    anchor_dir, assert_seed_verifying, attach_returning, complete_effect_to_rebasing,
-    first_probe_correlation, rebase_post_fire_to_idle, seed_to_idle,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, assert_seed_verifying,
+    attach_returning, complete_effect_to_rebasing, first_probe_correlation,
+    rebase_post_fire_to_idle, seed_to_idle,
 };
 use specter_engine::{Engine, covers};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-const SETTLE: Duration = Duration::from_millis(100);
-const MAX_SETTLE: Duration = Duration::from_secs(6);
-const NO_EVENTS: ClassSet = ClassSet::EMPTY;
-/// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
-/// so a closing read reads the chains of what its burst was told. Tests whose reads must be whole
-/// opt into `NO_EVENTS` (or a mask that misses a class) inline.
-const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 
 fn cfg_recursive() -> SubtreeScan {
     SubtreeScan::builder().build()

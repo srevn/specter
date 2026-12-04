@@ -19,17 +19,15 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    anchor_dir, assert_seed_verifying, attach, attach_returning, complete_effect_to_rebasing,
-    conclude_with, drain_due, pre_place_dir, seed_to_idle, seed_to_idle_with,
+    MAX_SETTLE, SETTLE, anchor_dir, assert_seed_verifying, attach, attach_returning,
+    complete_effect_to_rebasing, conclude_with, drain_due, pre_place_dir, seed_to_idle,
+    seed_to_idle_with,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-
-const SETTLE: Duration = Duration::from_millis(100);
-const MAX_SETTLE: Duration = Duration::from_secs(6);
 
 // ───────────────────────────────────────────────────────────────────────
 // IT-EF-1 — DEFAULT_SUBTREE_ROOT enables per-file FDs (closes E2E #3)

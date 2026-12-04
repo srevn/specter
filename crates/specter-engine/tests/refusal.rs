@@ -8,12 +8,11 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    SETTLE, attach_returning, attach_seeded, first_probe_correlation, pre_place_dir, seed_to_idle,
+    MAX_SETTLE, SETTLE, attach_returning, attach_seeded, first_probe_correlation, pre_place_dir,
+    seed_to_idle,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-const MAX_SETTLE: Duration = Duration::from_secs(6);
 
 // ───────────────────────────────────────────────────────────────────────
 // Fixtures

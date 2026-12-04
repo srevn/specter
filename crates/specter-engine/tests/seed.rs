@@ -3,10 +3,8 @@
 use specter_core::testkit::dir_snap;
 use specter_core::{Baseline, ClassSet};
 use specter_engine::Engine;
-use specter_engine::testkit::{anchor_dir, attach_structure_only, seed_to_idle};
-use std::time::{Duration, Instant};
-
-const SETTLE: Duration = Duration::from_millis(100);
+use specter_engine::testkit::{SETTLE, anchor_dir, attach_structure_only, seed_to_idle};
+use std::time::Instant;
 
 /// The cold-Seed bypass — the cold-attach latency win preserved on the worst-case mask. A
 /// `STRUCTURE`-only Profile leaves `content` unannounced, so every closing read of a burst on it

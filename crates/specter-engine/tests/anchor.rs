@@ -28,14 +28,11 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    Verify, assert_seed_verifying, attach_returning, complete_effect_to_rebasing, conclude_with,
-    descent_advance, drain_due, fire_standard_once, first_probe_correlation, pre_place_dir,
-    respond_anchor_file, seed_to_idle, seed_to_idle_with,
+    MAX_SETTLE, SETTLE, Verify, assert_seed_verifying, attach_returning,
+    complete_effect_to_rebasing, conclude_with, descent_advance, drain_due, fire_standard_once,
+    first_probe_correlation, pre_place_dir, respond_anchor_file, seed_to_idle, seed_to_idle_with,
 };
 use std::time::{Duration, Instant};
-
-const SETTLE: Duration = Duration::from_millis(100);
-const MAX_SETTLE: Duration = Duration::from_secs(6);
 
 fn first_probe_request(out: &StepOutput) -> Option<&ProbeRequest> {
     out.probe_ops().iter().find_map(|op| match op {

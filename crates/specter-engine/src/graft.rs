@@ -260,6 +260,7 @@ pub(crate) fn graft(
 #[cfg(test)]
 mod tests {
     use super::{Over, claim_created, graft, lookup_descendant, release_deleted};
+    use crate::testkit::MAX_SETTLE;
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::{
@@ -272,8 +273,6 @@ mod tests {
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
-
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
 
     // ---------------------------------------------------------------------------
     // Fixtures

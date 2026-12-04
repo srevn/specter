@@ -1034,6 +1034,7 @@ mod tests {
 
     use super::LOOK_REST;
     use crate::Engine;
+    use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE};
     use crate::transitions::Said;
     use specter_core::testkit::{
         covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
@@ -1048,9 +1049,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
-    const SETTLE: Duration = Duration::from_millis(100);
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
-    const NO_EVENTS: ClassSet = ClassSet::EMPTY;
     /// A mask that announces both classes of a subtree's proof, so a closing read reads the chains
     /// of what the burst was told and owes, rooted at their listed ancestor — the shape the root
     /// and chains pins below lock. A mask that misses a class opts into [`NO_EVENTS`] explicitly.

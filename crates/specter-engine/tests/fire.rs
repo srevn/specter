@@ -29,20 +29,14 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    Verify, anchor_dir, answer_walk, attach_request, attach_structure_only,
-    complete_effect_to_rebasing, conclude_with, descent_advance, drain_due,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, attach_request,
+    attach_structure_only, complete_effect_to_rebasing, conclude_with, descent_advance, drain_due,
     first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-
-const SETTLE: Duration = Duration::from_millis(100);
-const MAX_SETTLE: Duration = Duration::from_secs(6);
-/// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
-/// so a closing read reads the chains of what its burst was told and owes.
-const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 
 /// Single-file directory snapshot with an explicit `size`, so a post-rebase read can carry a
 /// different leaf hash for the same `inode` (an in-place formatter rewrite). The canonical `dir_snap`

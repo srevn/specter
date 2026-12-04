@@ -16,15 +16,13 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    Verify, anchor_dir, answer_walk, conclude_with, drain_due, pid_of, seed_to_idle,
+    MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, conclude_with, drain_due, pid_of,
+    seed_to_idle,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-const SETTLE: Duration = Duration::from_millis(100);
-const MAX_SETTLE: Duration = Duration::from_secs(6);
 
 #[test]
 fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {

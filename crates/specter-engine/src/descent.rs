@@ -932,7 +932,8 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, attach_returning, attach_seeded, descent_advance, pre_place_dir,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
+        descent_advance, pre_place_dir,
     };
     use compact_str::CompactString;
     use specter_core::testkit::{PRESSURE, dir_snap, empty_program, refused};
@@ -944,11 +945,7 @@ mod tests {
         UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
-
-    const SETTLE: Duration = Duration::from_millis(100);
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
-    const NO_EVENTS: ClassSet = ClassSet::EMPTY;
+    use std::time::Instant;
 
     fn cfg() -> SubtreeScan {
         SubtreeScan::builder().build()

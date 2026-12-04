@@ -295,6 +295,7 @@ mod tests {
     )]
 
     use crate::Engine;
+    use crate::testkit::{MAX_SETTLE, SETTLE};
     use specter_core::testkit::{PRESSURE, covered_at, dir_snap_nested, empty_program, refused};
     use specter_core::{
         AnchorClaim, Baseline, ClassSet, DirSnapshot, EffectScope, FsEvent, Input, ProbeOutcome,
@@ -302,10 +303,7 @@ mod tests {
         StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TreeSnapshot, WatchOp,
     };
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    const SETTLE: Duration = Duration::from_millis(100);
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
+    use std::time::Instant;
 
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
     /// verdict to pinned `Idle`, committing `snap` as `current` + `baseline`.
