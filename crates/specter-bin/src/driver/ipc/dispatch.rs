@@ -249,14 +249,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 ControlFlow::Continue(())
             }
             WireRequest::Subscribe { name } => self.handle_subscribe(token, name.as_ref()),
-            WireRequest::Reload => {
-                // Single-source attribution: `ReloadTrigger::Ipc` is constructed AT this call site,
-                // not inferred from a peer pulse. The reload's success rotates the loader and bumps
-                // `driver_state`'s reload counters with this trigger.
-                let outcome = self.dispatch_reload(ReloadTrigger::Ipc, now);
-                self.respond(token, &ResponsePayload::Ok);
-                outcome
-            }
+            WireRequest::Reload => self.handle_reload(token, now),
             WireRequest::Disable { name } => self.handle_disable(token, name, now),
             WireRequest::Enable { name } => self.handle_enable(token, name.as_str(), now),
             WireRequest::Absorb { name, duration_ms } => {
@@ -328,6 +321,28 @@ impl<W: FsWatcher> EngineDriver<W> {
         ControlFlow::Continue(())
     }
 
+    /// Operator-requested reload, attributed to `ipc` ([`Self::dispatch_reload`]): `Ok` once the
+    /// loader took the file, acked after the work as [`Self::handle_disable`] is; a file it refused
+    /// answers [`WireErrorCode::ReloadRefused`] with the loader's message, the running config kept.
+    fn handle_reload(&mut self, token: Token, now: Instant) -> ControlFlow<()> {
+        match self.dispatch_reload(ReloadTrigger::Ipc, now) {
+            Ok(outcome) => {
+                self.respond(token, &ResponsePayload::Ok);
+                outcome
+            }
+            Err(refusal) => {
+                self.respond(
+                    token,
+                    &ResponsePayload::Err {
+                        code: WireErrorCode::ReloadRefused,
+                        error: refusal.to_string(),
+                    },
+                );
+                ControlFlow::Continue(())
+            }
+        }
+    }
+
     /// The Sub a mutating verb addresses by `name` — a declared watch, or a dynamic watch's template
     /// — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownSub`] for a name
     /// no Sub holds, [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for a Sub its template
@@ -376,10 +391,10 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// the detach emission, so a reload running on the same tick refuses to re-attach in the same
     /// pass.
     ///
-    /// The reply is acked unconditionally after the work — matching the [`WireRequest::Reload`] ack
-    /// discipline. State mutations happen before [`Self::forward`], so the `Ok` ack is truthful
-    /// regardless of whether `forward` observes shutdown mid-flight; the [`ControlFlow`] return
-    /// propagates the shutdown signal so the tick can resolve cleanly.
+    /// The reply is acked unconditionally after the work. State mutations happen before
+    /// [`Self::forward`], so the `Ok` ack is truthful regardless of whether `forward` observes
+    /// shutdown mid-flight; the [`ControlFlow`] return propagates the shutdown signal so the tick
+    /// can resolve cleanly.
     fn handle_disable(
         &mut self, token: Token, name: CompactString, now: Instant,
     ) -> ControlFlow<()> {

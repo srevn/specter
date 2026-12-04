@@ -344,12 +344,11 @@ impl<W: FsWatcher> EngineDriver<W> {
         match action {
             SignalAction::None | SignalAction::Shutdown => ControlFlow::Continue(()),
             SignalAction::Reload => {
-                // SIGHUP routes through the same shared apply path every other reload source uses.
-                // `dispatch_reload`'s own error handling logs and continues; the only way out of
-                // `Continue` here is the post-apply `forward` observing shutdown mid-stream — the
-                // `Break` is propagated through this method's return so the outer tick can resolve
-                // to `Shutdown`.
+                // A refused file is said by the log alone: a signal has no one to answer. The only
+                // way out of `Continue` here is the apply's `forward` meeting a shutdown — its
+                // `Break` returns through this method so the outer tick resolves to `Shutdown`.
                 self.dispatch_reload(state::ReloadTrigger::Sighup, now)
+                    .unwrap_or(ControlFlow::Continue(()))
             }
             SignalAction::HardExit => ControlFlow::Break(()),
         }

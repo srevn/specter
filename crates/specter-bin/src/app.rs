@@ -415,7 +415,9 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         && post_meta != initial_meta
     {
         tracing::info!("config changed during startup; running reload now");
-        driver.dispatch_reload(ReloadTrigger::Startup, Instant::now()).is_break()
+        driver
+            .dispatch_reload(ReloadTrigger::Startup, Instant::now())
+            .is_ok_and(|flow| flow.is_break())
     } else {
         false
     };

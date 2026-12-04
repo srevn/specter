@@ -164,6 +164,9 @@ pub(crate) enum WireErrorCode {
     /// `enable` cleared the runtime override but the Sub is also TOML-disabled (or absent from the
     /// file entirely) — the daemon cannot re-attach until the operator edits the config and reloads.
     TomlDisabled,
+    /// `reload` found a config the daemon refuses — unreadable, not TOML, or invalid — and runs on
+    /// the one it holds. `error` is the loader's message, as the log says it.
+    ReloadRefused,
     /// The daemon cannot take the connection: its cap of concurrent operator clients is reached, or
     /// it has no descriptor free.
     Busy,
@@ -206,11 +209,12 @@ pub(crate) enum WireErrorCode {
 impl WireErrorCode {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive, so
     /// `tests::wire_error_code_round_trips_every_variant` can never silently skip a code.
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::UnknownSub,
         Self::MintedSubNoOp,
         Self::NotDisabled,
         Self::TomlDisabled,
+        Self::ReloadRefused,
         Self::Busy,
         Self::ResponseTooBig,
         Self::Malformed,
@@ -233,6 +237,7 @@ impl WireErrorCode {
             Self::MintedSubNoOp => "minted_sub_no_op",
             Self::NotDisabled => "not_disabled",
             Self::TomlDisabled => "toml_disabled",
+            Self::ReloadRefused => "reload_refused",
             Self::Busy => "busy",
             Self::ResponseTooBig => "response_too_big",
             Self::Malformed => "malformed",
@@ -251,11 +256,12 @@ const _: () = {
             WireErrorCode::MintedSubNoOp => WireErrorCode::ALL[1],
             WireErrorCode::NotDisabled => WireErrorCode::ALL[2],
             WireErrorCode::TomlDisabled => WireErrorCode::ALL[3],
-            WireErrorCode::Busy => WireErrorCode::ALL[4],
-            WireErrorCode::ResponseTooBig => WireErrorCode::ALL[5],
-            WireErrorCode::Malformed => WireErrorCode::ALL[6],
-            WireErrorCode::AlreadySubscribed => WireErrorCode::ALL[7],
-            WireErrorCode::ShuttingDown => WireErrorCode::ALL[8],
+            WireErrorCode::ReloadRefused => WireErrorCode::ALL[4],
+            WireErrorCode::Busy => WireErrorCode::ALL[5],
+            WireErrorCode::ResponseTooBig => WireErrorCode::ALL[6],
+            WireErrorCode::Malformed => WireErrorCode::ALL[7],
+            WireErrorCode::AlreadySubscribed => WireErrorCode::ALL[8],
+            WireErrorCode::ShuttingDown => WireErrorCode::ALL[9],
         }
     }
     const _: fn(WireErrorCode) -> WireErrorCode = all_complete;

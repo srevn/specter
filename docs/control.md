@@ -251,10 +251,20 @@ graceful exit.
 
 ### `reload`
 
-Re-read the config file and apply the diff. Equivalent to `SIGHUP`,
-attributed differently in `status`'s `last_reload_via`. The reply
-blocks until apply completes — operators reading `status` immediately
-after `reload` see the new state.
+Read the config file again and apply what changed, as `SIGHUP` does. The
+answer comes once the change is applied, so a `status` read after it sees
+the new state and counts the reload (`via ipc`). A file the daemon refuses —
+unreadable, not TOML, or invalid — answers `reload_refused` with why, and
+the client exits `1`; the running config stays, and `reloads` does not
+count it:
+
+```sh
+$ specter reload
+specter reload: reload_refused: /etc/specter.toml: 1 validation error(s):
+  watch[0].max_settle: max_settle (1s) must be ≥ 4 × settle (500ms) (max-settle-too-small)
+```
+
+A `SIGHUP` or an edit the daemon refuses is said in its log alone.
 
 ### `tail`
 
@@ -410,6 +420,7 @@ A failed verb returns a structured error:
 | `minted_sub_no_op`   | `disable` or `absorb` named a match of a dynamic watch; address the watch by its own name. |
 | `not_disabled`       | `enable` against a watch not in the runtime-disable set, or `disable` against one already in it. |
 | `toml_disabled`      | `enable` cleared the override but the watch is TOML-disabled.    |
+| `reload_refused`     | `reload` found a config the daemon refuses; `error` says why, and the running config stays. |
 | `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
 | `response_too_big`   | Serialized response exceeds the per-conn write cap.              |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |

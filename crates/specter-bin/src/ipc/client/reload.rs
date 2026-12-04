@@ -2,12 +2,9 @@
 //! to a SIGHUP, but with the per-operator attribution surfaced via
 //! [`crate::driver::ReloadTrigger::Ipc`].
 //!
-//! The ack semantics on the server are "pulse accepted", not "reload succeeded": a parse failure on
-//! the daemon logs at `error!` and retains the running config, but still returns
-//! [`crate::ipc::protocol::ResponsePayload::Ok`] here. This matches the SIGHUP / auto-reload contract
-//! — one apply path, one ack shape.
-//!
-//! Exit-code discipline matches the other unit-ack verbs.
+//! The answer is the reload's: `ok` once the daemon took the file, and
+//! [`crate::ipc::protocol::WireErrorCode::ReloadRefused`] with the loader's message for a file it
+//! refused, which exits `1` as every unit-ack verb's error does.
 
 use specter_config::ClientArgs;
 use std::process::ExitCode;

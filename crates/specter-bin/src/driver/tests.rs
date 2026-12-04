@@ -1185,38 +1185,8 @@ actions   = [{{ exec = ["true"] }}]
 }
 
 // ============================================================
-// read_and_parse_config + meta rotation discipline
+// Reload: meta rotation discipline
 // ============================================================
-
-/// `read_and_parse_config` on a valid file returns `Some((Config, FileMeta))` whose meta matches a
-/// fresh path-level lstat.
-#[test]
-fn read_and_parse_config_returns_some_on_valid_file() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let cfg_path = tmp.path().join("specter.toml");
-    std::fs::write(
-        &cfg_path,
-        format!(
-            r#"
-[[watch]]
-name    = "build"
-path    = "{}"
-actions = [{{ exec = ["true"] }}]
-"#,
-            tmp.path().display(),
-        ),
-    )
-    .unwrap();
-    let config = Config::from_str("").expect("empty config parses");
-    let rig = rig_for(config, cfg_path.clone());
-    let (parsed_config, parsed_meta) =
-        rig.driver.read_and_parse_config().expect("valid file parses to Some");
-    assert_eq!(parsed_config.watches.len(), 1);
-    assert_eq!(parsed_config.watches[0].name, "build");
-    let lstat = FileMeta::from_path(&cfg_path).expect("lstat ok");
-    assert_eq!(parsed_meta, lstat);
-    assert_ne!(parsed_meta, dummy_meta());
-}
 
 /// Apply-branch reload rotates `loader.config_meta` to the post-edit lstat AND attaches the added
 /// Sub.
@@ -2708,6 +2678,45 @@ fn ipc_reload_via_pipeline_records_ipc_trigger() {
     assert_eq!(rig.driver.driver_state.reload_count, 1);
     let lr = rig.driver.driver_state.last_reload.expect("IPC reload populated the pair");
     assert_eq!(lr.via, ReloadTrigger::Ipc);
+}
+
+/// IPC `Reload` of a config the loader refuses answers why, as the loader says it, and leaves the
+/// running config in place and uncounted.
+#[test]
+fn ipc_reload_of_a_refused_config_answers_why_and_keeps_the_running_one() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("specter.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            r#"
+[[watch]]
+name       = "build"
+path       = "{}"
+settle     = "500ms"
+max_settle = "1s"
+actions    = [{{ exec = ["true"] }}]
+"#,
+            tmp.path().display(),
+        ),
+    )
+    .expect("write a config under the max_settle floor");
+    let refusal = Config::from_path_with_meta(&cfg_path).expect_err("the floor refuses it");
+    let config = Config::from_str("").expect("empty config parses");
+    let mut rig = rig_for(config.clone(), cfg_path.clone());
+    rig.driver.loader.rotate_meta_only(FileMeta::from_path(&cfg_path).expect("lstat ok"));
+    let mut client = ipc_connect(&rig);
+
+    let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
+    match reply {
+        ResponsePayload::Err { code: WireErrorCode::ReloadRefused, error } => {
+            assert_eq!(error, refusal.to_string());
+        }
+        other => panic!("expected Err(ReloadRefused), got {other:?}"),
+    }
+
+    assert_eq!(rig.driver.loader.current_config(), &config);
+    assert_eq!(rig.driver.driver_state.reload_count, 0);
 }
 
 /// Disable happy path over IPC: removes the Sub from the engine and records the runtime override.

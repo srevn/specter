@@ -9,10 +9,8 @@
 //!   elapsed-since-boot arithmetic; `start_wall` is wall-clock (`SystemTime`) for operator-meaningful
 //!   boot display. Both are sampled inside the constructor so wall and monotonic agree to within
 //!   their own nanosecond resolution.
-//! - **Reload counter** (`reload_count`) — bumped by [`DriverState::record_reload`] on every
-//!   successful reload (i.e., after `read_and_parse_config` returns `Some`; covers both empty-diff
-//!   and apply-diff branches). A parse-fail reload short-circuits upstream of the bump site and never
-//!   reaches the record.
+//! - **Reload counter** (`reload_count`) — bumped by [`DriverState::record_reload`] at each reload
+//!   the loader took, an unchanged file's too; a refused one is never counted.
 //! - **Most-recent reload attribution** (`last_reload`) — wall-clock and trigger lifted into a single
 //!   [`LastReload`] observable; `None` before the first reload fires, `Some` after.
 //! - **Socket path** (`socket_path`) — the UNIX-socket path the IPC server bound to. Set once in
@@ -78,15 +76,10 @@ impl DriverState {
         }
     }
 
-    /// Record a successful reload — counter + attribution move together. Bumps [`Self::reload_count`]
-    /// (with `saturating_add` guarding the practically-unreachable `u64`-overflow case) and stamps
-    /// [`Self::last_reload`] with the wall-clock at *this call* plus the caller's `trigger`, packed
-    /// as one [`LastReload`].
-    ///
-    /// Sole call site is `EngineDriver::dispatch_reload`, immediately after `read_and_parse_config`
-    /// returns `Some`. Both the empty-diff branch (operator re-saved unchanged bytes; pulse still
-    /// honoured) and the apply-diff branch reach the bump. Parse-fail is upstream of this site and
-    /// never reaches the record — the discipline lives at the call site, not as a branch here.
+    /// Record a reload the loader took — counter + attribution move together. Bumps
+    /// [`Self::reload_count`] (with `saturating_add` guarding the practically-unreachable
+    /// `u64`-overflow case) and stamps [`Self::last_reload`] with the wall-clock at *this call* plus
+    /// the caller's `trigger`, packed as one [`LastReload`]. A refused reload never reaches it.
     pub(crate) fn record_reload(&mut self, trigger: ReloadTrigger) {
         self.reload_count = self.reload_count.saturating_add(1);
         self.last_reload = Some(LastReload { at: SystemTime::now(), via: trigger });

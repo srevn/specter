@@ -1,47 +1,24 @@
-//! The reload pipeline — SIGHUP and auto-reload, both on the engine thread (no Mutex).
-//!
-//! [`EngineDriver::dispatch_reload`] is the shared apply path: `obs_handle.reopen_file()` fires first
-//! (so logrotate cadence is independent of the config-parse outcome), then the file is read with an
-//! atomic [`FileMeta`] capture, the name-keyed diff is applied via `Input::ConfigDiff` (the engine
-//! resolves names to ids against its own registries), and `loader`'s config / log / meta commit in
-//! a single post-apply step. The `[log]` block is re-resolved (CLI overrides re-applied) and
-//! `obs_handle` updated in the same pass.
-//!
-//! Two entry points converge here. SIGHUP calls `dispatch_reload` directly. Auto-reload is
-//! settle-debounced: [`super::tick`] arms `config_settle_until` per config-event pulse;
-//! [`EngineDriver::apply_config_settle_expiry`] fires on quiet, filters phantom pulses with a single
-//! `lstat` ([`EngineDriver::config_meta_changed`]) and calls the same `dispatch_reload` on confirmed
-//! [`FileMeta`] drift — so the meta-rotation discipline converges across both pulse sources.
+//! The reload pipeline — the config file read again, refused whole or applied as a diff, whatever
+//! asked for it: a SIGHUP, `specter reload`, the auto-reload's settled edit, or the startup's check
+//! that the file did not move while the daemon came up.
 
 use super::EngineDriver;
 use super::state::ReloadTrigger;
-use specter_config::{Config, FileMeta, LogConfig};
+use specter_config::{Config, ConfigError, FileMeta, LogConfig};
 use specter_core::Input;
 use specter_sensor::FsWatcher;
 use std::ops::ControlFlow;
 use std::time::Instant;
 
 impl<W: FsWatcher> EngineDriver<W> {
-    /// Drive the auto-reload settle deadline forward by one tick.
+    /// The auto-reload's settled edit: once the config's pulses have been quiet past
+    /// `config_settle_until`, reload where the file's lstat moved ([`Self::config_meta_changed`]).
+    /// A sibling's write pulses the watcher on the config's directory and moves nothing, so the
+    /// filter skips its parse. A refused file is said by the log alone: nothing asked that could be
+    /// answered.
     ///
-    /// Called from [`Self::tick`] after the config-event drain. Three branches:
-    ///
-    /// - `config_settle_until == None`: nothing armed; no-op.
-    /// - `now < deadline`: still inside the settle window; no-op (the next pulse may push the
-    ///   deadline forward; a future tick will reach `now >= deadline` if the burst goes quiet).
-    /// - `now >= deadline`: clear the deadline, run the lstat filter ([`Self::config_meta_changed`]),
-    ///   and call [`Self::dispatch_reload`] on drift. The lstat filter is what suppresses no-op
-    ///   pulses — a kqueue parent-dir spillover from a sibling write fires a pulse but doesn't move
-    ///   `loader.config_meta`, so the lstat compares equal and we skip the parse.
-    ///
-    /// `pub(super)` so the driver's own tests can drive the helper directly with a synthetic `now`,
-    /// avoiding real-time sleeps across the settle window. Production callers go through `tick`,
-    /// which always passes `Instant::now()`.
-    ///
-    /// Returns [`ControlFlow::Break`] iff [`Self::dispatch_reload`] observed shutdown (`forward`'s
-    /// outbound `effects_tx` disconnected mid-apply). `dispatch_reload` drains in-flight probes
-    /// internally on `Break`; the tick-layer outer `begin_shutdown` after this returns is redundant
-    /// but idempotent.
+    /// `pub(super)` so the driver's tests pass a synthetic `now` across the window; `tick` passes
+    /// `Instant::now()`. `Break` is [`Self::dispatch_reload`]'s.
     pub(super) fn apply_config_settle_expiry(&mut self, now: Instant) -> ControlFlow<()> {
         let Some(deadline) = self.config_settle_until else {
             return ControlFlow::Continue(());
@@ -52,6 +29,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.config_settle_until = None;
         if self.config_meta_changed() {
             self.dispatch_reload(ReloadTrigger::AutoReload, now)
+                .unwrap_or(ControlFlow::Continue(()))
         } else {
             ControlFlow::Continue(())
         }
@@ -77,79 +55,44 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// Read the config from disk, diff against the running snapshot, apply via `Input::ConfigDiff`
-    /// (the engine resolves names to ids), and commit `loader`'s `current_config` / `current_log` /
-    /// `config_meta` in one post-apply step covering both diff branches. On parse failure, log +
-    /// retain running config + log (preserving the auto-reload retry loop on the next pulse) and
-    /// capture a best-effort post-fail [`FileMeta`] so a recovery edit drives a fresh attempt.
+    /// Read the config file again and apply what moved: `Err` where the loader refuses it —
+    /// unreadable, not TOML, or invalid — logged here, the running config kept; `Ok` once the loader
+    /// took it, an unchanged file too, counted under `trigger`. `Ok` says the loader took the file,
+    /// not that the engine attached each watch it names: a request the engine refuses says so on
+    /// its own line, and the config crate lowers none it would refuse.
     ///
-    /// **Reopen-first.** [`Self::reopen_log_file`] runs at the top of the body, before the parse
-    /// early-return. Logrotate cadence is independent of operator-driven config edits — placing the
-    /// reopen upstream of every branch means a `logrotate -f` + a broken-TOML edit + SIGHUP still
-    /// rotates the log file. The structural position is the contract; no branch below can bypass it.
-    ///
-    /// **Log-side dispatch.** The `[log]` block is re-resolved (CLI overrides re-applied) and applied
-    /// per-field via [`Self::apply_log_reload`]: a level change calls `obs_handle.set_level`; a
-    /// destination / path change logs an `error!` instructing the operator to restart — destinations
-    /// are not hot-reloadable. The actually-applied state rotates into
-    /// [`crate::loader::Loader::current_log`] — so a destination flip-back compares
-    /// runtime-vs-runtime on the next reload and avoids a phantom "restart to apply" warning.
-    ///
-    /// **Meta rotation discipline.** `loader.config_meta` rotates on every observed file state:
-    /// [`crate::loader::Loader::rotate_apply`] on success (both empty-diff and apply-diff branches
-    /// converge there) and [`crate::loader::Loader::rotate_meta_only`] on parse-fail with a
-    /// successful post-fail lstat — the methods carry the per-branch rationale. If the post-fail
-    /// lstat itself fails (parent dir gone, etc.), the existing meta is preserved —
-    /// [`Self::config_meta_changed`]'s "Err = treat as changed" semantics keep the retry loop alive
-    /// on the next pulse.
-    ///
-    /// **Reload-counter discipline.** [`super::state::DriverState::record_reload`] fires immediately
-    /// after a successful parse — covering both the empty-diff and apply-diff branches (the
-    /// operator's pulse is honoured either way; only the engine-side work differs). A parse-fail
-    /// short-circuits *before* this site, so the counters never advance on a failed reload. The
-    /// `trigger` argument carries per-caller attribution (SIGHUP vs auto-reload settle expiry).
-    ///
-    /// Returns the [`ControlFlow`] from the apply-branch `forward` so a shutdown observed mid-apply
-    /// (`forward`'s outbound `effects_tx` disconnect) propagates back to the caller. On `Break` the
-    /// cancel-first probe drain via [`super::EngineDriver::begin_shutdown`] runs internally,
-    /// symmetric with [`super::EngineDriver::run_initial_attach`] — every engine-mutating entry point
-    /// that may arm probes (the diff's `added` Subs enter Seed-Verifying with an armed `ProbeSlot`)
-    /// is responsible for the cleanup of those probes on its own `Break`. A caller that drops the
-    /// driver after observing `Break` cannot trip `ProbeSlot::drop`'s linear-edge tripwire. The
-    /// tick-layer outer drain that also calls `begin_shutdown` on `Break` propagation is redundant
-    /// for this path but idempotent (the cancel-first drain iterates over an already-empty
-    /// in-flight-probe set).
-    ///
-    /// The loader rotation runs even on the `Break` path: the engine has the diff applied, so the
-    /// loader matches the engine on the way out, and the driver is about to shut down anyway —
-    /// keeping the rotation in front of the return is the clearer invariant.
+    /// `Break` is a shutdown the apply's `forward` met; the probes the apply armed are drained before
+    /// it returns, so a caller may drop the driver on it.
     pub(crate) fn dispatch_reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
-    ) -> ControlFlow<()> {
-        // A manual reload (SIGHUP / IPC) supersedes any pending auto-reload settle deadline: the
-        // operator's explicit pulse pre-empts the debounced pulse, and a deadline left armed would
-        // either fire on a freshly-applied config (no-op via `config_meta_changed`'s lstat filter)
-        // or, worse, race a mid-window config edit and trigger a second apply. Clearing the deadline
-        // here is idempotent for the `apply_config_settle_expiry` caller (it cleared the slot before
-        // delegating here) and load-bearing for the other two entry points (`handle_ipc::P::Reload`,
-        // signal-thread SIGHUP).
+    ) -> Result<ControlFlow<()>, ConfigError> {
+        // A SIGHUP or `specter reload` takes the edit the auto-reload's window would have taken; a
+        // deadline left armed would apply it again, or race an edit made inside the window.
         self.config_settle_until = None;
 
+        // First, whatever the file holds: a logrotate's reopen does not wait on a config that parses.
         self.reopen_log_file();
 
-        let Some((new_config, new_meta)) = self.read_and_parse_config() else {
-            if let Ok(post_fail_meta) = FileMeta::from_path(&self.config_path) {
-                self.loader.rotate_meta_only(post_fail_meta);
+        let (new_config, new_meta) = match Config::from_path_with_meta(&self.config_path) {
+            Ok(read) => read,
+            Err(refusal) => {
+                tracing::error!(
+                    error = %refusal,
+                    path = %self.config_path.display(),
+                    "config reload failed; keeping running config",
+                );
+                // The refused file's lstat, where it has one, so a fix of it reads as a change to
+                // the auto-reload (`Loader::rotate_meta_only`); where it has none, the filter takes
+                // the failed lstat itself as a change.
+                if let Ok(post_fail_meta) = FileMeta::from_path(&self.config_path) {
+                    self.loader.rotate_meta_only(post_fail_meta);
+                }
+                return Err(refusal);
             }
-            return ControlFlow::Continue(());
         };
 
-        // Parse succeeded — bump the reload counters. The bump records that the operator's pulse
-        // was acknowledged, not that the engine-side apply succeeded: a shutdown observed mid-apply
-        // (forward returning Break below) still leaves the bump standing, mirroring the
-        // loader-rotation discipline ("we accepted the work; we may not finish it cleanly"). Both
-        // the empty-diff and apply-diff branches converge here for the same reason — an operator
-        // re-save of unchanged bytes is still a reload from the operator's view.
+        // Counted whatever the apply then meets: the loader took the file, an unchanged one too,
+        // and rotates below even where the apply's `forward` meets a shutdown.
         self.driver_state.record_reload(trigger);
 
         let applied_log = self.apply_log_reload(&new_config);
@@ -194,16 +137,12 @@ impl<W: FsWatcher> EngineDriver<W> {
             let _ = self.begin_shutdown();
         }
 
-        outcome
+        Ok(outcome)
     }
 
     /// Re-open the log file destination so `logrotate`'s `copytruncate` / move-then-create rotation
     /// cycles pick up a freshly-opened path without a daemon restart. Errors land at `warn!` — the
     /// rotator may have raced us to the path, in which case the existing fd is still usable.
-    ///
-    /// Sole call site is the top of [`Self::dispatch_reload`]; every branch below it is structurally
-    /// downstream, so a broken-TOML edit landing during a `logrotate` cycle still rotates the log
-    /// file — the reopen does not depend on the parse outcome.
     fn reopen_log_file(&self) {
         if let Err(e) = self.obs_handle.reopen_file() {
             tracing::warn!(
@@ -211,31 +150,6 @@ impl<W: FsWatcher> EngineDriver<W> {
                 path = ?self.obs_handle.file_path().map(|p| p.display().to_string()),
                 "log file reopen failed; keeping existing fd",
             );
-        }
-    }
-
-    /// Read + parse the on-disk config, capturing `FileMeta` atomically alongside the bytes. Returns
-    /// `None` on I/O / parse failure (with an `error!` log); the caller keeps the running config
-    /// rather than aborting.
-    ///
-    /// Sole I/O surface for the reload pipeline — both the SIGHUP path and the auto-reload
-    /// settle-expiry path call here so the failure-handling discipline lives in one place. The
-    /// returned [`FileMeta`] is captured from the same `File` handle that produced the bytes
-    /// ([`Config::from_path_with_meta`]), so a concurrent atomic-save cannot rotate the meta out
-    /// from under the parsed [`Config`]. Callers rotate `loader.config_meta` from this value on every
-    /// successful read — including the empty-diff branch, so the auto-reload settle filter doesn't
-    /// loop on an already-applied edit.
-    pub(super) fn read_and_parse_config(&self) -> Option<(Config, FileMeta)> {
-        match Config::from_path_with_meta(&self.config_path) {
-            Ok(pair) => Some(pair),
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    path = %self.config_path.display(),
-                    "config reload failed; keeping running config",
-                );
-                None
-            }
         }
     }
 
