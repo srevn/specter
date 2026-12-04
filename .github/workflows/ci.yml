@@ -22,10 +22,13 @@ jobs:
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: test
+        if: ${{ !cancelled() }}
         run: cargo nextest run --workspace --all-features --no-fail-fast
       - name: build (no default features)
+        if: ${{ !cancelled() }}
         run: cargo build --workspace --no-default-features
 
   linux:
@@ -40,10 +43,13 @@ jobs:
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: test
+        if: ${{ !cancelled() }}
         run: cargo nextest run --workspace --all-features --no-fail-fast
       - name: build (no default features)
+        if: ${{ !cancelled() }}
         run: cargo build --workspace --no-default-features
 
   deny:
