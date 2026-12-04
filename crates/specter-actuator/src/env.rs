@@ -1,9 +1,5 @@
 //! Captured operator environment for `${env.<NAME>}` resolution.
 //!
-//! `EnvSnapshot::capture` walks `std::env::vars_os` once at actuator startup and freezes the result
-//! into a sorted map. The snapshot lives on `ActuatorState` as `Arc<EnvSnapshot>` and is handed to
-//! the resolver alongside every per-step resolve call.
-//!
 //! # Why a snapshot, not live reads
 //!
 //! Two reasons:
@@ -19,17 +15,14 @@
 //!    per-step resolves would re-pay that cost. The snapshot is read with a `BTreeMap::get` plus a
 //!    string borrow — no allocation on the lookup path.
 //!
-//! Specter never `setenv`s internally, so the snapshot doesn't go stale under our own code. A future
-//! SIGHUP-reload pipeline would capture a fresh `EnvSnapshot` and replace
-//! `ActuatorState.env_snapshot` from the controller thread; no swap point exists today, reload is
-//! v2 work.
+//! Specter never `setenv`s internally, so the snapshot doesn't go stale under our own code.
 //!
-//! Non-UTF-8 entries are dropped at capture time and logged at `tracing::warn!`. The lexer
-//! [`crate::spawner`]'s upstream grammar guarantees placeholder names are ASCII
-//! (`[A-Za-z_][A-Za-z0-9_]*`), and the resolver compares the placeholder name byte-for-byte against
-//! the captured key — UTF-8 lossy keys would never match a well-formed placeholder, so dropping them
-//! costs no behaviour. The warn ensures an operator with a non-UTF-8 `LANG` (or similar) sees one
-//! diagnostic line at startup rather than chasing an opaque `UnsetEnvVar` resolver failure later.
+//! Non-UTF-8 entries are dropped at capture time and logged at `tracing::warn!`. specter-config's
+//! template lexer admits only ASCII placeholder names (`[A-Za-z_][A-Za-z0-9_]*`), and the resolver
+//! compares the placeholder name byte-for-byte against the captured key — UTF-8 lossy keys would
+//! never match a well-formed placeholder, so dropping them costs no behaviour. The warn ensures an
+//! operator with a non-UTF-8 `LANG` (or similar) sees one diagnostic line at startup rather than
+//! chasing an opaque `UnsetEnvVar` resolver failure later.
 
 use compact_str::CompactString;
 use std::collections::BTreeMap;
