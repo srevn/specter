@@ -2,102 +2,17 @@
 //!
 //! The watcher looks at the name first. On the object its descriptor is on, it keeps the watch for
 //! the new classes, registered again via `EV_ADD` where their flags differ from the old ones'; on
-//! another object it places a new watch; where nothing is, it keeps the descriptor it held. macOS /
-//! FreeBSD only.
+//! another object it places a new watch; where nothing is, it keeps the descriptor it held.
 
-#![cfg(any(target_os = "macos", target_os = "freebsd"))]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::{changed_in, drain_for, drain_until};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
-use std::os::fd::{AsFd, AsRawFd};
+use specter_sensor::{FsWatcher, KqueueWatcher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
-
-/// Build a `mio::Poll` registered on the watcher's kqueue fd. The drain helpers block via the
-/// reactor; `drain_ready` is non-blocking by trait.
-fn poll_for(w: &KqueueWatcher) -> Poll {
-    let poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register kqueue fd");
-    poll
-}
-
-/// Push every [`WatcherEvent::Fs`] in `buf` into `out`; `panic!` on [`WatcherEvent::Overflow`]
-/// (kqueue must not emit it under v1).
-fn collect_fs(buf: &mut Vec<WatcherEvent>, out: &mut Vec<(ResourceId, FsEvent)>) {
-    for ev in buf.drain(..) {
-        match ev {
-            WatcherEvent::Fs { resource, event } => out.push((resource, event)),
-            WatcherEvent::Overflow { scope } => {
-                panic!("kqueue must not emit WatcherEvent::Overflow; got scope={scope:?}");
-            }
-        }
-    }
-}
-
-/// Drain at least one event matching `pred` or hit `overall` deadline. Spurious wakes drain to
-/// `Ok(0)` and the loop re-blocks on the next `poll`.
-fn drain_until<F: Fn(&(ResourceId, FsEvent)) -> bool>(
-    w: &mut KqueueWatcher, pred: F, overall: Duration,
-) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + overall;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    let mut buf: Vec<WatcherEvent> = Vec::new();
-    let mut out: Vec<(ResourceId, FsEvent)> = Vec::new();
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        buf.clear();
-        if w.drain_ready(&mut buf).is_err() {
-            break;
-        }
-        collect_fs(&mut buf, &mut out);
-        if out.iter().any(&pred) {
-            return out;
-        }
-    }
-    out
-}
-
-/// Drain every `Fs` event the watcher emits over the next `dur`. Bounded-time drain — the
-/// negative-assertion tests below rely on returning the full window's events so callers can
-/// `assert!(!.iter() .any(...))`.
-fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + dur;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    let mut buf: Vec<WatcherEvent> = Vec::new();
-    let mut out: Vec<(ResourceId, FsEvent)> = Vec::new();
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        buf.clear();
-        if w.drain_ready(&mut buf).is_err() {
-            break;
-        }
-        collect_fs(&mut buf, &mut out);
-    }
-    out
-}
-
-/// Whether `e` is a change in `class`. A real watcher's set holds whatever else the slot's classes
-/// caught with it, so a test asks for the class it provoked, not the whole set.
-const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
-    matches!(e, FsEvent::Changed(classes) if classes.contains(class))
-}
 
 /// Re-watch with a widened mask should make new event classes deliverable. Specifically: a
 /// CONTENT-only registration filters out a `metadata` change; widening to `CONTENT | METADATA` (a
@@ -140,15 +55,8 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o644);
     std::fs::set_permissions(&path, perms).unwrap();
-    let post = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA),
-        Duration::from_secs(2),
-    );
-    assert!(
-        post.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA)),
-        "after re-register with METADATA, chmod should fire a metadata change; got {post:?}"
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA))
+        .expect("after re-register with METADATA, chmod should fire a metadata change");
 
     drop(w);
 }
@@ -169,15 +77,8 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let pre = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA),
-        Duration::from_secs(2),
-    );
-    assert!(
-        pre.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA)),
-        "pre-narrow: chmod should fire a metadata change; got {pre:?}"
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA))
+        .expect("pre-narrow: chmod should fire a metadata change");
 
     let narrowed = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(narrowed, WatchOutcome::Kept(_)), "{narrowed:?}");
@@ -191,15 +92,8 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     );
 
     std::fs::write(&path, "y").unwrap();
-    let written = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
-        Duration::from_secs(2),
-    );
-    assert!(
-        written.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
-        "post-narrow: a write should still fire a content change; got {written:?}"
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+        .expect("post-narrow: a write should still fire a content change");
 }
 
 /// A watch kept by a re-ask keeps the stat its notes are judged against: a truncation queued before
@@ -221,15 +115,8 @@ fn a_truncation_queued_before_a_reask_is_judged_against_the_stat_before_it() {
     let kept = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(kept, WatchOutcome::Kept(_)), "{kept:?}");
 
-    let out = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
-        "the truncation is content: {out:?}"
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+        .expect("the truncation is content");
 }
 
 /// Re-watch with the same mask keeps the watch and registers nothing again: a normal write still
@@ -250,15 +137,8 @@ fn rewatch_with_same_mask_preserves_registration() {
     assert!(matches!(again, WatchOutcome::Kept(_)), "{again:?}");
 
     std::fs::write(&path, "y").unwrap();
-    let out = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
-        "post no-op rewatch, write should still fire a content change; got {out:?}"
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+        .expect("post no-op rewatch, write should still fire a content change");
 
     drop(w);
 }
@@ -284,15 +164,8 @@ fn unwatch_then_watch_starts_fresh() {
     assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
 
     std::fs::write(&path, "y").unwrap();
-    let out = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
-        "post unwatch+watch, write should fire a content change; got {out:?}"
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+        .expect("post unwatch+watch, write should fire a content change");
 
     drop(w);
 }
@@ -326,15 +199,8 @@ fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
     let old_object = drain_for(&mut w, Duration::from_millis(300));
     assert!(old_object.is_empty(), "the old descriptor is let go: {old_object:?}");
     std::fs::write(&path, "w").unwrap();
-    let new_object = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT),
-        Duration::from_secs(2),
-    );
-    assert!(
-        new_object.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT)),
-        "the new object is watched: {new_object:?}",
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+        .expect("the new object is watched");
 }
 
 /// A slot asked again where nothing is at its name answers so, and keeps its descriptor: the
@@ -354,13 +220,6 @@ fn a_slot_asked_where_nothing_is_keeps_its_descriptor() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(w.watch(r, &path, ClassSet::CONTENT), WatchOutcome::Vanished);
 
-    let out = drain_until(
-        &mut w,
-        |(rid, e)| *rid == r && *e == FsEvent::Gone(Departure::Removed),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(rid, e)| *rid == r && *e == FsEvent::Gone(Departure::Removed)),
-        "the removal's note is still drained: {out:?}",
-    );
+    drain_until(&mut w, |(rid, e)| *rid == r && *e == FsEvent::Gone(Departure::Removed))
+        .expect("the removal's note is still drained");
 }

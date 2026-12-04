@@ -6,3 +6,87 @@ mod kqueue;
 
 #[cfg(target_os = "linux")]
 mod inotify;
+
+use mio::unix::SourceFd;
+use mio::{Events, Interest, Poll, Token};
+use specter_core::{ClassSet, FsEvent, ResourceId};
+use specter_sensor::{FsWatcher, WatcherEvent};
+use std::os::fd::{AsFd, AsRawFd};
+use std::time::{Duration, Instant};
+
+/// How long a test waits for a change it caused: the kernel queues a record within the call that
+/// raises it, so only a loaded host comes near this.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// The longest a drain waits on the watcher's descriptor before it drains again.
+const SLICE: Duration = Duration::from_millis(50);
+
+/// What a drain hands back: each change the watcher told, and the slot it told it of, in order.
+type Changes = Vec<(ResourceId, FsEvent)>;
+
+/// The changes `w` drains until one answers `wanted`, within [`PATIENCE`]: `Ok` once one does, `Err`
+/// holding every change drained if none does.
+fn drain_until(
+    w: &mut impl FsWatcher, wanted: impl Fn(&(ResourceId, FsEvent)) -> bool,
+) -> Result<Changes, Changes> {
+    drain(w, PATIENCE, |changes| changes.iter().any(&wanted))
+}
+
+/// Every change `w` drains within `window`.
+fn drain_for(w: &mut impl FsWatcher, window: Duration) -> Changes {
+    let (Ok(changes) | Err(changes)) = drain(w, window, |_| false);
+    changes
+}
+
+/// The changes `w` drains within `within`, ending early once `done` holds of them all: `Ok` once it
+/// does, `Err` if it never did, each holding every change drained. It drains at once, so what the
+/// watcher owes is read before any record wakes its descriptor, then again at each wake or each
+/// [`SLICE`], until `within` passes. A failed drain, or an overflow, which no test here provokes,
+/// fails the test: either would leave a test reading changes that were lost.
+fn drain(
+    w: &mut impl FsWatcher, within: Duration, done: impl Fn(&[(ResourceId, FsEvent)]) -> bool,
+) -> Result<Changes, Changes> {
+    let deadline = Instant::now() + within;
+    let mut poll = poll_for(w);
+    let mut ready = Events::with_capacity(1);
+    let mut changes = Vec::new();
+    loop {
+        let mut drained = Vec::new();
+        w.drain_ready(&mut drained).expect("the watcher drains");
+        changes.extend(drained.into_iter().map(|event| match event {
+            WatcherEvent::Fs { resource, event } => (resource, event),
+            WatcherEvent::Overflow { scope } => panic!("the watcher overflowed: {scope:?}"),
+        }));
+        if done(&changes) {
+            return Ok(changes);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(changes);
+        }
+        poll.poll(&mut ready, Some(left.min(SLICE))).expect("the poll waits");
+    }
+}
+
+/// Whether `w` holds a record, waiting `within` at most.
+fn queued(w: &impl AsFd, within: Duration) -> bool {
+    let mut ready = Events::with_capacity(1);
+    poll_for(w).poll(&mut ready, Some(within)).expect("the poll waits");
+    !ready.is_empty()
+}
+
+/// A poll registered on `w`'s descriptor, readable while it holds a record.
+fn poll_for(w: &impl AsFd) -> Poll {
+    let poll = Poll::new().expect("mio Poll");
+    let raw = w.as_fd().as_raw_fd();
+    poll.registry()
+        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
+        .expect("register the watcher's descriptor");
+    poll
+}
+
+/// Whether `e` is a change in `class`. A real watcher's set holds whatever else the slot's classes
+/// caught with it, so a test asks for the class it provoked, not the whole set.
+const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
+    matches!(e, FsEvent::Changed(classes) if classes.contains(class))
+}

@@ -1,8 +1,6 @@
 //! A watched name whose object is replaced by one of another kind: the slot's watch is on the old
 //! inode, and asking again puts it on what the name holds now.
 
-#![cfg(target_os = "linux")]
-
 use slotmap::SlotMap;
 use specter_core::{ClassSet, EntryStat, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};

@@ -1,4 +1,4 @@
-//! Real-fs E2E #3 closure on Linux (mirror of `kqueue_e2e_inplace_edit.rs`).
+//! An in-place edit on Linux, on a real file system.
 //!
 //! Linux inotify (unlike kqueue) does fire `IN_MODIFY` on the parent directory's inode when its child
 //! file's content changes via an in-place rewrite *if* the directory is registered for `IN_MODIFY`.
@@ -13,79 +13,14 @@
 //! `content` change on the file's wd and (no event) on the dir's wd. The engine half is covered by
 //! `crates/specter-engine/tests/filtering.rs`.
 
-// `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
-// allocation across drain-loop iterations.
-#![allow(clippy::iter_with_drain, clippy::missing_const_for_fn)]
-#![cfg(target_os = "linux")]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::{changed_in, drain_for, drain_until};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
-use std::os::fd::{AsFd, AsRawFd};
+use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
-
-/// Build a `mio::Poll` registered on the watcher's inotify fd. The helper centralises the "register
-/// `as_fd()` for READABLE" boilerplate the drain loops below share — `drain_ready` is non-blocking
-/// by trait, so the caller blocks via the reactor.
-fn poll_for(w: &InotifyWatcher) -> Poll {
-    let poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register inotify fd");
-    poll
-}
-
-fn drain_until<F: Fn(&(ResourceId, FsEvent)) -> bool>(
-    w: &mut InotifyWatcher, pred: F, overall: Duration,
-) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + overall;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    let mut buf: Vec<WatcherEvent> = Vec::new();
-    let mut out: Vec<(ResourceId, FsEvent)> = Vec::new();
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        buf.clear();
-        if w.drain_ready(&mut buf).is_err() {
-            break;
-        }
-        for ev in buf.drain(..) {
-            if let WatcherEvent::Fs { resource, event } = ev {
-                out.push((resource, event));
-            }
-        }
-        if out.iter().any(&pred) {
-            return out;
-        }
-    }
-    out
-}
-
-/// Drain whatever the watcher emits for `dur` into `out`, without asserting on a specific event.
-/// Used by tests that want to collect the raw `WatcherEvent` stream (incl. overflow) over a window.
-fn drain_raw_for(w: &mut InotifyWatcher, dur: Duration, out: &mut Vec<WatcherEvent>) {
-    let deadline = Instant::now() + dur;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        if w.drain_ready(out).is_err() {
-            break;
-        }
-    }
-}
 
 /// E2E #3 closure: an in-place file edit (`>` redirect, no rename) fires a `content` change on the
 /// per-file wd installed by the engine's `has_per_file_fds = true` reconciler gating
@@ -125,17 +60,10 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
     // `content` change.
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    let out = drain_until(
-        &mut w,
-        |(r, e)| *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT)),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(r, e)| {
-            *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
-        }),
-        "per-file wd must fire a content change on in-place edit (E2E #3 closure); got {out:?}",
-    );
+    let out = drain_until(&mut w, |(r, e)| {
+        *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+    })
+    .expect("per-file wd must fire a content change on in-place edit");
 
     // Bonus: per-batch dedup should collapse the kernel's `IN_MODIFY + IN_CLOSE_WRITE` pair to one
     // `content` change per write — count and assert.
@@ -171,27 +99,18 @@ fn in_place_edit_does_not_fire_on_structure_only_dir_watch() {
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
 
     // Drain any registration noise.
-    let mut warmup: Vec<WatcherEvent> = Vec::new();
-    drain_raw_for(&mut w, Duration::from_millis(100), &mut warmup);
+    let _ = drain_for(&mut w, Duration::from_millis(100));
 
     // In-place edit (the symptom case).
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    let mut out: Vec<WatcherEvent> = Vec::new();
-    drain_raw_for(&mut w, Duration::from_millis(300), &mut out);
+    let out = drain_for(&mut w, Duration::from_millis(300));
 
     // The dir's STRUCTURE-only watch must not fire on a child's in-place edit. STRUCTURE on Dir
     // installs only `IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO`; child content modify
     // happens via `IN_MODIFY` on the child's inode, not the parent's.
-    let dir_fired = out.iter().any(|ev| {
-        matches!(
-            ev,
-            WatcherEvent::Fs { resource, event: FsEvent::Changed(c) }
-                if *resource == r_dir && c.contains(ClassSet::STRUCTURE)
-        )
-    });
     assert!(
-        !dir_fired,
+        !out.iter().any(|(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE)),
         "STRUCTURE-only Dir watch must stay silent on a child's in-place edit; got {out:?}",
     );
 

@@ -1,24 +1,20 @@
 //! What the watcher makes of what each operation on a watched regular file raises, under each of
 //! the three registrations that hear a file: the kernel's own records, judged against the file's
-//! own stats. Mirror of `kqueue_notes.rs`, its column the kernel's: a truncation and a modification
-//! time set alone are writes here, and a `touch` raises the attribute record alone. Linux only.
+//! own stats. Mirror of `kqueue::notes`, its column the kernel's: a truncation and a modification
+//! time set alone are writes here, and a `touch` raises the attribute record alone.
 
-#![cfg(target_os = "linux")]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::drain_for;
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::testkit::kernel;
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::fs::{self, FileTimes, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 /// An operation on a watched file `f`, four kilobytes long; `f`'s second name, `f2`, is made before
 /// the watch where the operation removes it.
@@ -96,30 +92,6 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 17] {
         (Op::MapWrite, [content, None, content]),
         (Op::Run, [None, None, None]),
     ]
-}
-
-/// Every `Fs` event the watcher emits over the next `dur`.
-fn drain_for(w: &mut InotifyWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + dur;
-    let mut poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register inotify fd");
-    let mut events = Events::with_capacity(8);
-    let mut out = Vec::new();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        if poll.poll(&mut events, Some(left.min(Duration::from_millis(50)))).is_err() {
-            break;
-        }
-        let mut drained = Vec::new();
-        w.drain_ready(&mut drained).expect("the watcher drains");
-        out.extend(drained.into_iter().map(|ev| match ev {
-            WatcherEvent::Fs { resource, event } => (resource, event),
-            WatcherEvent::Overflow { scope } => panic!("seventeen files overflowed: {scope:?}"),
-        }));
-    }
-    out
 }
 
 /// Each operation on a file of its own, watched under `events`; what its slot drew, against the

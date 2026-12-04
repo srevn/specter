@@ -1,20 +1,16 @@
 //! A delete or a rename note is the watched file's departure only where its name no longer holds
-//! it: the same notes are raised where another of its names is unlinked. macOS / FreeBSD only.
+//! it: the same notes are raised where another of its names is unlinked.
 
-#![cfg(any(target_os = "macos", target_os = "freebsd"))]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::drain_for;
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, KqueueWatcher};
 use std::fs;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What is done to a watched file `f`, alone in its directory.
 #[derive(Clone, Copy, Debug)]
@@ -46,30 +42,6 @@ impl Case {
             Self::DirectoryRenamed => fs::rename(dir, dir.with_extension("renamed")),
         }
     }
-}
-
-/// Every `Fs` event the watcher emits over the next `dur`.
-fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + dur;
-    let mut poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register kqueue fd");
-    let mut events = Events::with_capacity(8);
-    let mut out = Vec::new();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        if poll.poll(&mut events, Some(left.min(Duration::from_millis(50)))).is_err() {
-            break;
-        }
-        let mut drained = Vec::new();
-        w.drain_ready(&mut drained).expect("the watcher drains");
-        out.extend(drained.into_iter().map(|ev| match ev {
-            WatcherEvent::Fs { resource, event } => (resource, event),
-            WatcherEvent::Overflow { scope } => panic!("kqueue never overflows; got {scope:?}"),
-        }));
-    }
-    out
 }
 
 /// Each case on a file of its own, watched for `content` and `metadata`: another name's removal or

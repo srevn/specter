@@ -1,6 +1,5 @@
 //! Real-fs round-trip. Each test sets up a watcher, runs one filesystem operation, and asserts that
-//! the corresponding `FsEvent` arrives via `drain_ready` driven by a `mio::Poll` registered on the
-//! watcher's `AsFd::as_fd`. macOS / FreeBSD only — kqueue is BSD-only.
+//! the corresponding `FsEvent` arrives via `drain_ready`.
 //!
 //! Each test passes the minimum [`ClassSet`] needed to fire the event it asserts on (identity floor +
 //! class-aware mapping):
@@ -10,117 +9,26 @@
 //! - A `content` change on a File needs [`ClassSet::CONTENT`].
 //! - A `metadata` change needs [`ClassSet::METADATA`].
 
-// `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
-// allocation. Required here because the helper reuses the same buffer across the drain-loop's
-// iterations.
-#![allow(clippy::iter_with_drain)]
-#![cfg(any(target_os = "macos", target_os = "freebsd"))]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::{changed_in, drain_for, drain_until};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure, WatcherEvent};
+use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
-use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
-
-/// Build a `mio::Poll` registered on the watcher's kqueue fd. The helper centralises the "register
-/// `as_fd()` for READABLE" boilerplate the drain loops below share — `drain_ready` is non-blocking
-/// by trait, so the caller blocks via the reactor.
-fn poll_for(w: &KqueueWatcher) -> Poll {
-    let poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register kqueue fd");
-    poll
-}
-
-/// Drain events from `w` into a `(ResourceId, FsEvent)` accumulator until at least one matches `pred`
-/// or the deadline elapses. Returns the accumulated events.
-///
-/// Blocks via `mio::Poll` on the watcher's `AsFd::as_fd`; pumps every readable edge through
-/// `drain_ready`. Spurious wakes are harmless — `drain_ready` is idempotent on an empty queue
-/// (`Ok(0)`).
-///
-/// kqueue must not emit [`WatcherEvent::Overflow`] under v1 (`EV_CLEAR` coalesces but never silently
-/// drops at the kernel level); the helper `panic!`s if it sees one so a future regression here
-/// surfaces as a loud test failure rather than silent event loss.
-fn drain_until<F: Fn(&(ResourceId, FsEvent)) -> bool>(
-    w: &mut KqueueWatcher, pred: F, overall: Duration,
-) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + overall;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    let mut buf: Vec<WatcherEvent> = Vec::new();
-    let mut out: Vec<(ResourceId, FsEvent)> = Vec::new();
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        buf.clear();
-        if w.drain_ready(&mut buf).is_err() {
-            break;
-        }
-        for ev in buf.drain(..) {
-            match ev {
-                WatcherEvent::Fs { resource, event } => out.push((resource, event)),
-                WatcherEvent::Overflow { scope } => {
-                    panic!("kqueue must not emit WatcherEvent::Overflow; got scope={scope:?}");
-                }
-            }
-        }
-        if out.iter().any(&pred) {
-            return out;
-        }
-    }
-    out
-}
-
-/// Drain whatever the watcher emits for `dur`. Returns the raw [`WatcherEvent`] sequence (no
-/// `Overflow` panic — late-event tests inspect both variants in `out`).
-fn drain_for(w: &mut KqueueWatcher, dur: Duration) -> Vec<WatcherEvent> {
-    let deadline = Instant::now() + dur;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    let mut out: Vec<WatcherEvent> = Vec::new();
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        if w.drain_ready(&mut out).is_err() {
-            break;
-        }
-    }
-    out
-}
-
-fn fresh_id(sm: &mut SlotMap<ResourceId, ()>) -> ResourceId {
-    sm.insert(())
-}
-
-/// Whether `e` is a change in `class`. A real watcher's set holds whatever else the slot's classes
-/// caught with it, so a test asks for the class it provoked, not the whole set.
-const fn changed_in(e: FsEvent, class: ClassSet) -> bool {
-    matches!(e, FsEvent::Changed(classes) if classes.contains(class))
-}
 
 #[test]
 fn watch_dir_observes_structure_changed_on_create() {
     let tmp = TempDir::new().unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = fresh_id(&mut sm);
+    let r_dir = sm.insert(());
 
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
@@ -128,15 +36,8 @@ fn watch_dir_observes_structure_changed_on_create() {
 
     std::fs::write(tmp.path().join("foo.c"), "x").unwrap();
 
-    let out = drain_until(
-        &mut w,
-        |(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE)),
-        "expected a structure change on dir, got {out:?}"
-    );
+    drain_until(&mut w, |(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE))
+        .expect("expected a structure change on dir");
 
     drop(w);
 }
@@ -149,21 +50,14 @@ fn watch_file_observes_content_changed_on_write() {
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = fresh_id(&mut sm);
+    let r_file = sm.insert(());
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::write(&path, "updated more bytes here").unwrap();
 
-    let out = drain_until(
-        &mut w,
-        |(r, e)| *r == r_file && changed_in(*e, ClassSet::CONTENT),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(r, e)| *r == r_file && changed_in(*e, ClassSet::CONTENT)),
-        "expected a content change on file, got {out:?}"
-    );
+    drain_until(&mut w, |(r, e)| *r == r_file && changed_in(*e, ClassSet::CONTENT))
+        .expect("expected a content change on file");
 
     drop(w);
 }
@@ -176,22 +70,15 @@ fn watch_file_observes_removed_on_unlink() {
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = fresh_id(&mut sm);
+    let r_file = sm.insert(());
     // EMPTY events suffice: NOTE_DELETE is in the identity floor.
     let outcome = w.watch(r_file, &path, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::remove_file(&path).unwrap();
 
-    let out = drain_until(
-        &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Removed),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Removed)),
-        "expected Removed on file, got {out:?}"
-    );
+    drain_until(&mut w, |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Removed))
+        .expect("expected Removed on file");
 
     drop(w);
 }
@@ -205,22 +92,15 @@ fn watch_file_observes_renamed_on_rename() {
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = fresh_id(&mut sm);
+    let r_file = sm.insert(());
     // EMPTY events suffice: NOTE_RENAME is in the identity floor.
     let outcome = w.watch(r_file, &src, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::rename(&src, &dst).unwrap();
 
-    let out = drain_until(
-        &mut w,
-        |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Renamed),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Renamed)),
-        "expected Renamed on file, got {out:?}"
-    );
+    drain_until(&mut w, |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Renamed))
+        .expect("expected Renamed on file");
 
     drop(w);
 }
@@ -233,7 +113,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = fresh_id(&mut sm);
+    let r_file = sm.insert(());
     let outcome = w.watch(r_file, &path, ClassSet::METADATA);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
@@ -241,15 +121,8 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     perms.set_mode(0o600);
     std::fs::set_permissions(&path, perms).unwrap();
 
-    let out = drain_until(
-        &mut w,
-        |(r, e)| *r == r_file && changed_in(*e, ClassSet::METADATA),
-        Duration::from_secs(2),
-    );
-    assert!(
-        out.iter().any(|(r, e)| *r == r_file && changed_in(*e, ClassSet::METADATA)),
-        "expected a metadata change on file, got {out:?}"
-    );
+    drain_until(&mut w, |(r, e)| *r == r_file && changed_in(*e, ClassSet::METADATA))
+        .expect("expected a metadata change on file");
 
     drop(w);
 }
@@ -258,7 +131,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 fn watch_path_with_nul_byte_returns_error() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = fresh_id(&mut sm);
+    let r = sm.insert(());
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
     let bad_path: Arc<Path> = Arc::from(Path::new(bad));
@@ -271,7 +144,7 @@ fn watch_path_with_nul_byte_returns_error() {
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = fresh_id(&mut SlotMap::with_key());
+    let r = SlotMap::<ResourceId, ()>::with_key().insert(());
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
     assert_eq!(w.watch(r, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
 }
@@ -292,7 +165,7 @@ fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
     let mut sm = SlotMap::<ResourceId, ()>::with_key();
     for path in [&link, &socket, &fifo] {
-        let answer = w.watch(fresh_id(&mut sm), &Arc::from(path.as_path()), ClassSet::CONTENT);
+        let answer = w.watch(sm.insert(()), &Arc::from(path.as_path()), ClassSet::CONTENT);
         let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
         assert_eq!(answer, refused, "{path:?}");
     }
@@ -309,7 +182,7 @@ fn a_note_queued_before_an_unwatch_is_never_drained() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = fresh_id(&mut SlotMap::with_key());
+    let r_file = SlotMap::<ResourceId, ()>::with_key().insert(());
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 

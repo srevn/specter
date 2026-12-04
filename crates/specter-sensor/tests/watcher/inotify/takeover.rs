@@ -1,51 +1,16 @@
 //! One slot's add reaching another slot's watch: inotify keeps one watch an inode, whatever names
 //! it has, so an add through a second link to a watched inode hands back the watch of the slot that
-//! holds it — as does an add at a name the watched inode has just been moved to. Linux only.
+//! holds it — as does an add at a name the watched inode has just been moved to.
 
-#![cfg(target_os = "linux")]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::drain_for;
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchFailure, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatchCount, WatcherEvent};
-use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
-
-/// Every `Fs` event the watcher emits over the next `dur`.
-fn drain_for(w: &mut InotifyWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + dur;
-    let mut poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register inotify fd");
-    let mut events = Events::with_capacity(8);
-    let mut out = Vec::new();
-    // The first drain is made before any poll: a departure owed by a takeover is the watcher's, and
-    // no record wakes the poll for it.
-    loop {
-        let mut drained = Vec::new();
-        if w.drain_ready(&mut drained).is_err() {
-            break;
-        }
-        out.extend(drained.into_iter().filter_map(|ev| match ev {
-            WatcherEvent::Fs { resource, event } => Some((resource, event)),
-            WatcherEvent::Overflow { .. } => None,
-        }));
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero()
-            || poll.poll(&mut events, Some(left.min(Duration::from_millis(50)))).is_err()
-        {
-            break;
-        }
-    }
-    out
-}
 
 fn path(tmp: &TempDir, name: &str) -> Arc<Path> {
     Arc::from(tmp.path().join(name))

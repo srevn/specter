@@ -6,55 +6,14 @@
 //! to no slot. A descriptor handed back once the counter wraps is the draining set's to guard, pinned
 //! beside it in the watcher's own tests.
 
-#![allow(clippy::iter_with_drain)]
-#![cfg(target_os = "linux")]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::{drain_for, drain_until};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
-use std::os::fd::{AsFd, AsRawFd};
+use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
-
-/// Build a `mio::Poll` registered on the watcher's inotify fd. The helper centralises the "register
-/// `as_fd()` for READABLE" boilerplate the drain loops below share — `drain_ready` is non-blocking
-/// by trait, so the caller blocks via the reactor.
-fn poll_for(w: &InotifyWatcher) -> Poll {
-    let poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register inotify fd");
-    poll
-}
-
-fn drain_for(w: &mut InotifyWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + dur;
-    let mut poll = poll_for(w);
-    let mut events = Events::with_capacity(8);
-    let mut buf: Vec<WatcherEvent> = Vec::new();
-    let mut out: Vec<(ResourceId, FsEvent)> = Vec::new();
-    while Instant::now() < deadline {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        buf.clear();
-        if w.drain_ready(&mut buf).is_err() {
-            break;
-        }
-        for ev in buf.drain(..) {
-            if let WatcherEvent::Fs { resource, event } = ev {
-                out.push((resource, event));
-            }
-        }
-    }
-    out
-}
 
 #[test]
 fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
@@ -144,20 +103,13 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
 
     // Trigger a guaranteed event on the live r_new and verify attribution.
     std::fs::write(&path, "fresh-event").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut saw_new = false;
-    while Instant::now() < deadline && !saw_new {
-        let evs = drain_for(&mut w, Duration::from_millis(50));
-        if evs.iter().any(|(rid, e)| {
-            *rid == r_new && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
-        }) {
-            saw_new = true;
-        }
-        for (rid, _) in evs {
-            assert_ne!(rid, r_old, "post-rewatch fresh write fired on r_old");
-        }
+    let evs = drain_until(&mut w, |(rid, e)| {
+        *rid == r_new && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+    })
+    .expect("fresh write on r_new must deliver a content change");
+    for (rid, _) in evs {
+        assert_ne!(rid, r_old, "post-rewatch fresh write fired on r_old");
     }
-    assert!(saw_new, "fresh write on r_new must deliver a content change");
 
     drop(w);
 }

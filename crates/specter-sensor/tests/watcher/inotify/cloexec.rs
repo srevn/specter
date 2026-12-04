@@ -10,8 +10,6 @@
 //! string — the kernel-side proc class for the watcher's fd. The child execs `/bin/sleep` with a
 //! brief argument so the introspection window is stable.
 
-#![cfg(target_os = "linux")]
-
 use specter_sensor::InotifyWatcher;
 use std::process::{Command, Stdio};
 use std::thread;

@@ -9,10 +9,6 @@
 //! - If the limit is small enough to exhaust within ~10k watches, do so and assert the failure shape.
 //! - Otherwise, skip cleanly with an informational message — exhausting 500k+ watches is too slow
 //!   and would impact concurrent tests sharing the per-user limit.
-//!
-//! Linux only.
-
-#![cfg(target_os = "linux")]
 
 use slotmap::SlotMap;
 use specter_core::{ClassSet, ResourceId, WatchOutcome};

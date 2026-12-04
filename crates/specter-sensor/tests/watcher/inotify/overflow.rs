@@ -12,20 +12,12 @@
 //! with no drain between, overflows the queue, and [`WatcherEvent::Overflow`] is emitted once, after
 //! the rest of its drain — whether a drain read the overflow, or an ask inside a run of them, which
 //! leaves it to the next drain. Where the cap is too high for a burst to reach, they skip cleanly.
-//!
-//! Linux only.
 
-#![cfg(target_os = "linux")]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
 use specter_core::{ClassSet, OverflowScope, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
-use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// The queue cap past which the tests skip: they would make millions of files, and run for minutes.
@@ -87,47 +79,19 @@ fn massive_event_burst_emits_overflow() {
         return;
     };
 
-    // Register the watcher's inotify fd with mio so the drain loop blocks via the reactor.
-    let mut poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register inotify fd");
-
-    // Drain everything; expect at least one `WatcherEvent::Overflow`.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut events = Events::with_capacity(8);
     let mut buf: Vec<WatcherEvent> = Vec::new();
-    let mut overflow_seen = false;
-    let mut total_events = 0usize;
-    while Instant::now() < deadline && !overflow_seen {
-        let timeout = (deadline - Instant::now()).min(Duration::from_millis(50));
-        if poll.poll(&mut events, Some(timeout)).is_err() {
-            break;
-        }
-        buf.clear();
-        if w.drain_ready(&mut buf).is_err() {
-            break;
-        }
-        total_events += buf.len();
-        let overflows = buf.iter().filter(|ev| matches!(ev, WatcherEvent::Overflow { .. })).count();
-        if overflows > 0 {
-            assert_eq!(overflows, 1, "one overflow a drain: {buf:?}");
-            assert!(
-                matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
-                "a Global overflow, after what its drain heard: {buf:?}"
-            );
-            overflow_seen = true;
-        }
-    }
-
-    assert!(
-        overflow_seen,
-        "expected WatcherEvent::Overflow after a burst past max_queued_events = {queue_cap}; \
-         drained {total_events} events"
+    w.drain_ready(&mut buf).expect("drain");
+    let overflows = buf.iter().filter(|ev| matches!(ev, WatcherEvent::Overflow { .. })).count();
+    assert_eq!(
+        overflows,
+        1,
+        "one overflow, after a burst past max_queued_events = {queue_cap}, in a drain of {} events",
+        buf.len()
     );
-
-    drop(w);
+    assert!(
+        matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
+        "a Global overflow, after what its drain heard: {buf:?}"
+    );
 }
 
 /// An overflow a read inside a run of asks meets is told by the next drain, after the events of the

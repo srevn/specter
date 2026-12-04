@@ -1,14 +1,10 @@
 //! Non-blocking-drain semantics on the inotify watcher.
 //!
 //! The trait contract: [`FsWatcher::drain_ready`] is non-blocking, [`AsFd::as_fd`] is the readiness
-//! substrate, and the caller blocks via a reactor (mio::Poll) on the fd. Linux twin of
-//! `kqueue_wake.rs` — pins the same contract against the kernel-backed inotify fd.
+//! substrate, and the caller blocks via a reactor (mio::Poll) on the fd. Linux twin of `kqueue::wake`
+//! — pins the same contract against the kernel-backed inotify fd.
 
-// `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
-// allocation across drain-loop iterations.
-#![allow(clippy::iter_with_drain)]
-#![cfg(target_os = "linux")]
-
+use crate::queued;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
@@ -41,7 +37,7 @@ fn drain_ready_returns_promptly_on_empty_queue() {
 
 /// A `mio::Poll` registered on the watcher's `AsFd::as_fd()` observes the canonical "register → poll
 /// → drain → idle" sequence the production driver exercises against a real inotify fd. Linux twin
-/// of `kqueue_wake::poll_then_drain_returns_kernel_events`.
+/// of `kqueue::wake::poll_then_drain_returns_kernel_events`.
 #[test]
 fn poll_then_drain_returns_kernel_events() {
     let tmp = TempDir::new().unwrap();
@@ -70,9 +66,9 @@ fn poll_then_drain_returns_kernel_events() {
         poll.poll(&mut events, Some(timeout)).expect("poll");
         buf.clear();
         w.drain_ready(&mut buf).expect("drain");
-        for ev in buf.drain(..) {
+        for ev in &buf {
             if let WatcherEvent::Fs { resource, event: FsEvent::Changed(c) } = ev
-                && resource == r
+                && *resource == r
                 && c.contains(ClassSet::STRUCTURE)
             {
                 saw_event = true;
@@ -146,14 +142,4 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
         );
         assert!(!w.owes(), "handed over once");
     }
-}
-
-/// Whether `w` holds a record, waiting `within` at most.
-fn queued(w: &impl AsFd, within: Duration) -> bool {
-    let mut poll = Poll::new().unwrap();
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry().register(&mut SourceFd(&raw), Token(0), Interest::READABLE).expect("register");
-    let mut events = Events::with_capacity(1);
-    poll.poll(&mut events, Some(within)).expect("poll");
-    !events.is_empty()
 }

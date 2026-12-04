@@ -1,14 +1,9 @@
 //! Non-blocking-drain semantics on the kqueue watcher.
 //!
 //! The trait contract: [`FsWatcher::drain_ready`] is non-blocking, [`AsFd::as_fd`] is the readiness
-//! substrate, and the caller blocks via a reactor (mio::Poll) on the fd. macOS / FreeBSD only —
-//! kqueue is BSD-only.
+//! substrate, and the caller blocks via a reactor (mio::Poll) on the fd.
 
-// `iter_with_drain`: `buf.drain(..)` is the canonical way to consume a `Vec` while preserving its
-// allocation across drain-loop iterations.
-#![allow(clippy::iter_with_drain)]
-#![cfg(any(target_os = "macos", target_os = "freebsd"))]
-
+use crate::queued;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use slotmap::SlotMap;
@@ -74,9 +69,9 @@ fn poll_then_drain_returns_kernel_events() {
         poll.poll(&mut events, Some(timeout)).expect("poll");
         buf.clear();
         w.drain_ready(&mut buf).expect("drain");
-        for ev in buf.drain(..) {
+        for ev in &buf {
             if let WatcherEvent::Fs { resource, event: FsEvent::Changed(c) } = ev
-                && resource == r
+                && *resource == r
                 && c.contains(ClassSet::STRUCTURE)
             {
                 saw_event = true;
@@ -101,7 +96,7 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
     fs::set_permissions(&f, Permissions::from_mode(0o600)).unwrap();
-    queued(&w);
+    assert!(queued(&w, Duration::from_secs(2)), "a record is queued within two seconds");
     let mut buf: Vec<WatcherEvent> = Vec::new();
     assert_eq!(w.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
@@ -141,14 +136,4 @@ fn a_drain_reads_what_is_queued_when_it_is_taken() {
         read
     });
     assert_eq!(read, FILES, "a note a file");
-}
-
-/// Wait, two seconds at most, until `w` holds a record.
-fn queued(w: &impl AsFd) {
-    let mut poll = Poll::new().unwrap();
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry().register(&mut SourceFd(&raw), Token(0), Interest::READABLE).expect("register");
-    let mut events = Events::with_capacity(1);
-    poll.poll(&mut events, Some(Duration::from_secs(2))).expect("poll");
-    assert!(!events.is_empty(), "a record is queued within two seconds");
 }

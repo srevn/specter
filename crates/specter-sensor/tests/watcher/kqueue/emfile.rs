@@ -2,10 +2,7 @@
 //! past its share, before it opens anything, and past the process's open-file limit, where the kernel
 //! refuses the open with `EMFILE` or `ENFILE`.
 //!
-//! The lowered rlimit is the process's; nextest runs each test in a process of its own. macOS /
-//! FreeBSD only.
-
-#![cfg(any(target_os = "macos", target_os = "freebsd"))]
+//! The lowered rlimit is the process's; nextest runs each test in a process of its own.
 
 use nix::sys::resource::{Resource, setrlimit};
 use slotmap::SlotMap;

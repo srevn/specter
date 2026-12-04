@@ -1,21 +1,17 @@
 //! A watched file's departure on inotify: a delete-self always is one; a move-self, or the attribute
 //! record a name unlinked under a held inode raises alone, is one only where the name no longer holds
-//! the file. Mirror of `kqueue_departures.rs`. Linux only.
+//! the file.
 
-#![cfg(target_os = "linux")]
-
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use crate::drain_for;
 use slotmap::SlotMap;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What is done to a watched file `f`, alone in its directory.
 #[derive(Clone, Copy, Debug)]
@@ -55,30 +51,6 @@ impl Case {
         }
         .map(|()| None)
     }
-}
-
-/// Every `Fs` event the watcher emits over the next `dur`.
-fn drain_for(w: &mut InotifyWatcher, dur: Duration) -> Vec<(ResourceId, FsEvent)> {
-    let deadline = Instant::now() + dur;
-    let mut poll = Poll::new().expect("mio Poll");
-    let raw = w.as_fd().as_raw_fd();
-    poll.registry()
-        .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
-        .expect("register inotify fd");
-    let mut events = Events::with_capacity(8);
-    let mut out = Vec::new();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        if poll.poll(&mut events, Some(left.min(Duration::from_millis(50)))).is_err() {
-            break;
-        }
-        let mut drained = Vec::new();
-        w.drain_ready(&mut drained).expect("the watcher drains");
-        out.extend(drained.into_iter().map(|ev| match ev {
-            WatcherEvent::Fs { resource, event } => (resource, event),
-            WatcherEvent::Overflow { scope } => panic!("nine files overflowed: {scope:?}"),
-        }));
-    }
-    out
 }
 
 /// A file made in `dir` under each of `names`, the first watched under `events`.
