@@ -1109,8 +1109,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
         "minted Profile holds the watch_root_parent recovery channel from attach",
     );
     // Minted cold Seed pins silently.
-    let t0 =
-        seed_to_idle_with(&mut e, minted_pid, || anchor_ok(file_leaf(EntryKind::File, 5)), now);
+    let t0 = seed_to_idle_with(&mut e, minted_pid, anchor_ok(file_leaf(EntryKind::File, 5)), now);
 
     // The minted Sub fires once (in-place content change).
     let t1 = fire_standard_once(&mut e, mid, terminus, 6, t0 + SETTLE);
@@ -1823,7 +1822,7 @@ fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
         MAX_SETTLE,
         now,
     );
-    let at = seed_to_idle_with(&mut e, co_pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let at = seed_to_idle_with(&mut e, co_pid, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // The file is written: the operator's command runs.
     let _ = e.step(Input::FsEvent { resource: o, event: FsEvent::Changed(ClassSet::CONTENT) }, at);

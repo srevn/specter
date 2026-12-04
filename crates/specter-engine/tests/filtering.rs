@@ -262,7 +262,7 @@ fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
             let at = SubAttachAnchor::Resource(root);
             let scan = SubtreeScan::builder().build();
             let (_, pid, _) = attach_returning(&mut e, name, at, scan, mask, MAX_SETTLE, t0);
-            let _ = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t0);
+            let _ = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t0);
             pid
         });
 

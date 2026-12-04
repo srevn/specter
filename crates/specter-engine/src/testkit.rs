@@ -291,7 +291,7 @@ pub fn assert_seed_verifying(
 }
 
 /// Drive a fresh cold Seed burst for `pid` through its quiescence verdict to pinned `Idle`, answering
-/// its read at its birth with `make_outcome()`.
+/// its read at its birth with `outcome`.
 ///
 /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline, so
 /// its answer is not sorted, its window is closed, and the fold reaches
@@ -303,14 +303,11 @@ pub fn assert_seed_verifying(
 /// the step instant so the caller rebases later bursts past it. A fresh Seed emits no Effects.
 #[must_use]
 pub fn seed_to_idle_with(
-    e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
+    e: &mut Engine, pid: ProfileId, outcome: ProbeOutcome, start: Instant,
 ) -> Instant {
     let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let at = start + SETTLE;
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: make_outcome() }),
-        at,
-    );
+    let out = e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at);
     assert!(
         out.effects().is_empty(),
         "a fresh Seed never fires an Effect (single Authoritative pin)",
@@ -322,12 +319,12 @@ pub fn seed_to_idle_with(
     at
 }
 
-/// [`seed_to_idle_with`] answering every probe with `proven(snap)` — the Dir-anchor common case.
+/// [`seed_to_idle_with`] answering with `proven(snap)` — the Dir-anchor common case.
 #[must_use]
 pub fn seed_to_idle(
     e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant,
 ) -> Instant {
-    seed_to_idle_with(e, pid, || proven(Arc::clone(snap)), start)
+    seed_to_idle_with(e, pid, proven(Arc::clone(snap)), start)
 }
 
 /// The pre-fire verify dispatch outcome for `pid`: the response [`StepOutput`] and the [`Instant`]
@@ -342,8 +339,7 @@ pub struct Verify {
     pub at: Instant,
 }
 
-/// The pre-fire verify dispatch for `pid`, answering the single in-flight probe with
-/// `make_outcome()`.
+/// The pre-fire verify dispatch for `pid`, answering the single in-flight probe with `proven(snap)`.
 ///
 /// `pid` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer driving
 /// `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window past
@@ -357,27 +353,18 @@ pub struct Verify {
 /// time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`], and the
 /// helper returns that step; the caller drains the window's close and calls [`verify`] again.
 #[must_use]
-pub fn verify_with(
-    e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
-) -> Verify {
-    let corr = e.pending_probe_for(pid).expect("Verifying probe in flight at verify_with entry");
+pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant) -> Verify {
+    let corr = e.pending_probe_for(pid).expect("Verifying probe in flight at verify entry");
     let at = start + SETTLE;
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: corr,
-            outcome: make_outcome(),
+            outcome: proven(Arc::clone(snap)),
         }),
         at,
     );
     Verify { out, at }
-}
-
-/// [`verify_with`] answering the sample with `proven(snap)` — the `Subtree` common case for the
-/// pre-fire verify dispatch.
-#[must_use]
-pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant) -> Verify {
-    verify_with(e, pid, || proven(Arc::clone(snap)), start)
 }
 
 /// Answer `pid`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
@@ -477,7 +464,7 @@ pub fn descent_advance(
 
 /// Answer `pid`'s single in-flight probe with `AnchorOk(file_leaf(File, inode))` at `at`.
 ///
-/// The File-anchor sample primitive, sibling of [`verify_with`] minus the settle-window shift:
+/// The File-anchor sample primitive, sibling of [`verify`] minus the settle-window shift:
 /// replace/recovery fixtures pace their own instants across the loss → descent → Seed hops.
 #[must_use]
 pub fn respond_anchor_file(e: &mut Engine, pid: ProfileId, inode: u64, at: Instant) -> StepOutput {

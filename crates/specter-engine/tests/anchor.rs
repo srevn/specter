@@ -136,7 +136,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
     assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
-    let _ = seed_to_idle_with(&mut e, pid_q, || anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
+    let _ = seed_to_idle_with(&mut e, pid_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
     assert_eq!(e.profiles().get(pid_q).unwrap().kind(), Some(ResourceKind::File));
 
     // P next, its Seed's read in flight from the attach. Attach strictly after Q's two settle
@@ -277,7 +277,7 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
     assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
-    let _ = seed_to_idle_with(&mut e, pid_q, || anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
+    let _ = seed_to_idle_with(&mut e, pid_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
 
     // P attaches strictly after Q's two settle windows, its Seed reading at its birth.
     let t_p = t_q + SETTLE * 3;
@@ -343,7 +343,7 @@ fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
     let now = Instant::now();
     let (sid, pid, _) =
         attach_at(&mut e, "static", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t0 = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // Replace 1 -> 2: the replacement differs from the baseline, so it runs.
     let (verdict, t1) = replace_cycle(&mut e, pid, parent, 2, t0 + SETTLE);
@@ -369,7 +369,7 @@ fn parent_event_before_terminal_still_recovers_and_fires() {
     let now = Instant::now();
     let (sid, pid, _) =
         attach_at(&mut e, "ordering-race", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t0 = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), now);
     let t1 = fire_standard_once(&mut e, sid, anchor, 2, t0 + SETTLE);
 
     // The parent notification lands FIRST: the Profile is still healthy, so nothing moves.
@@ -407,7 +407,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
     let (sid, pid, _) =
         attach_at(&mut e, "descendant-lca", dir, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
     let t0 =
-        seed_to_idle_with(&mut e, pid, || proven(dir_snap(&[("f.txt", EntryKind::File, 1)])), now);
+        seed_to_idle_with(&mut e, pid, proven(dir_snap(&[("f.txt", EntryKind::File, 1)])), now);
     let child =
         e.tree().lookup(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
 
@@ -457,7 +457,7 @@ fn replace_storm_within_settle_window_fires_once() {
     let now = Instant::now();
     let (sid, pid, _) =
         attach_at(&mut e, "storm", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t0 = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // Three replaces 10ms apart — all inside one settle window. The anchor's slot id is stable across
     // replaces ((parent, segment) identity).
@@ -498,7 +498,7 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     let now = Instant::now();
     let (sid, pid, _) =
         attach_at(&mut e, "mid-verify", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t0 = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // First replace: descend, materialize (inode 2) -> the Seed's read in flight from its birth, an
     // armed probe slot.
@@ -562,7 +562,7 @@ fn delete_then_write_parks_narrated_then_recovers() {
         MAX_SETTLE,
         now,
     );
-    let t0 = seed_to_idle_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t0 = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // The delete: the loss step re-enters descent witnessed; the write hasn't landed yet, so the
     // parent listing lacks the segment — the descent parks, narrated.
