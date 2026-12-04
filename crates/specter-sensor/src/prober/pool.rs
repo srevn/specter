@@ -240,13 +240,6 @@ impl WorkerProber {
             .map(|(i, h)| (i, h.join()))
             .collect()
     }
-
-    /// Test-only inspection of the expectation map size; used by the unit tests to assert post-run
-    /// cleanup mechanics.
-    #[cfg(test)]
-    fn expected_len(&self) -> usize {
-        lock_expected(&self.expected).len()
-    }
 }
 
 impl Prober for WorkerProber {
@@ -767,7 +760,7 @@ mod tests {
         assert!(matches!(resp.outcome, ProbeOutcome::AnchorOk(_)));
 
         // Cleanup ran.
-        assert_eq!(prober.expected_len(), 0);
+        assert_eq!(lock_expected(&prober.expected).len(), 0);
 
         let _ = prober.shutdown();
     }
@@ -780,7 +773,7 @@ mod tests {
 
         // Cancel without submit is a no-op — verify no panic.
         prober.cancel(pids[0]);
-        assert_eq!(prober.expected_len(), 0);
+        assert_eq!(lock_expected(&prober.expected).len(), 0);
 
         let _ = prober.shutdown();
     }
