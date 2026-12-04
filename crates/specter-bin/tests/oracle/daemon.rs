@@ -404,7 +404,8 @@ impl Daemon {
     }
 
     /// Wait until every watch is idle or the daemon exits, and say which: `idle`, or `exits` and
-    /// its code.
+    /// its code. Called after a start, or after a change once its watch has left idle: `show` can
+    /// answer idle before a change is stepped.
     pub(super) fn idles_or_exits(&mut self) -> String {
         let deadline = Instant::now() + PATIENCE;
         let mut idle = 0;
