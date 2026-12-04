@@ -22,7 +22,7 @@ pub(crate) fn parse(s: &str) -> Result<Duration, jiff::Error> {
     PARSER.parse_unsigned_duration(s)
 }
 
-/// Renders a [`Duration`] in the grammar [`parse`] accepts (`5s`, `1m 30s`, `1s 500ms`), writing
+/// Renders a [`Duration`] in the grammar `parse` accepts (`5s`, `1m 30s`, `1s 500ms`), writing
 /// straight into the caller's formatter rather than through an intermediate `String`.
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayDuration(pub Duration);
