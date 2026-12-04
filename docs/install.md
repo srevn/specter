@@ -37,7 +37,9 @@ Standard GNU-style overrides honored throughout:
 | `SPECTER_GROUP`   | invoking user's primary group                        |
 | `SPECTER_LOG_DIR` | `~/Library/Logs` (macOS) · `/var/log` (others)       |
 
-`make help` prints the resolved values for the current invocation.
+`make help` prints the targets, and the values `PREFIX`, `DESTDIR`,
+`BINDIR`, `SYSCONFDIR`, `SYSTEMD_DIR` and `LAUNCHD_DIR` resolve to for the
+current invocation.
 
 ## macOS — user vs system scope
 
@@ -62,10 +64,12 @@ they share a common reload contract:
 
 - **Reload** — `SIGHUP` re-reads the config file in-place. systemd's
   `ExecReload=` and FreeBSD's `service specter reload` both send SIGHUP.
-  On launchd, `launchctl kill -s HUP <Label>` does the same. The IPC
-  `specter reload` verb is equivalent.
+  On launchd, `launchctl kill HUP gui/$(id -u)/io.specter` does the same
+  (`system/io.specter` for a system install). `specter reload` does too,
+  and answers a config the daemon refuses with why.
 - **Restart on failure** — systemd: `Restart=on-failure` with 5s backoff.
-  launchd: `KeepAlive=true`. FreeBSD: managed by `daemon(8)`.
+  launchd: `KeepAlive=true`. FreeBSD: not restarted — the rc script runs
+  the daemon under `daemon(8)` without its restart flag.
 - **A daemon killed outright** — a crash or `kill -9` skips the daemon's
   own stop of its commands: systemd stops them with the service; under
   launchd each runs on to its own end.

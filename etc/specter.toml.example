@@ -1,33 +1,33 @@
 # Specter configuration.
 #
 # Top-level sections:
-#   [log]     engine telemetry
-#   [[watch]] one entry per filesystem subscription
+#   [log]     the daemon's log
+#   [[watch]] one entry per watch
 
 [log]
 level       = "info"     # trace | debug | info | warn | error
 destination = "stderr"   # stderr | file  (when "file", path is required)
 # path      = "/var/log/specter.log"
 
-# Replace this example with one [[watch]] block per subscription. The
-# `name`, `path`, and `actions` fields are required; everything else is
-# optional and shown below with its default.
+# Replace this example with one [[watch]] block per watch. The `name`,
+# `path`, and `actions` fields are required; everything else is optional,
+# and each line below shows its default, or an example where it has none.
 [[watch]]
 name    = "example"
-path    = "/srv/data"                         # absolute; lenient — pending paths are OK
+path    = "/srv/data"                         # absolute; need not exist yet
 # A command's stdin, stdout and stderr are /dev/null: logger is what leaves the line.
 actions = [{ exec = ["logger", "-t", "specter", "${specter.watch}: ${specter.path} settled"] }]
 
 # enabled    = true                           # false ⇒ inert at runtime; toggle without deleting
-# settle     = "200ms"                        # quiet window before stable verdict
-# max_settle = "1h"                           # forced-fire deadline
+# settle     = "200ms"                        # how long the tree is quiet before a run
+# max_settle = "1h"                           # or 4 × settle if longer; runs even if changes go on
 # scope      = "subtree-root"                 # | "per-stable-file"
 # events     = ["structure", "content"]       # default depends on scope
-# pattern    = "**/*.{c,h,rs}"
-# exclude    = ["target/**", "node_modules/**"]
+# pattern    = "**/*.{c,h,rs}"                # example; default: every file
+# exclude    = ["target/**", "node_modules/**"]  # example; default: []
 # hidden     = false
 # recursive  = true                           # false lists one level, as max_depth = 1
-# max_depth  = 8                              # ≥ 1; omit for unbounded; > 1 needs recursive
+# max_depth  = 8                              # example; ≥ 1; omit for no bound; > 1 needs recursive
 
 # Placeholders inside an exec argv slot:
 #   ${specter.path}     ${specter.relative}   ${specter.anchor}
