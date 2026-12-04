@@ -11,9 +11,9 @@ specter list                # every watch, and each match of a dynamic one
 specter show <name>         # one watch in detail
 specter disable <name>      # runtime override; persists across reload
 specter enable <name>       # clear the runtime override
-specter absorb <name>       # fold the next change into the baseline, don't fire
-specter reload              # equivalent to SIGHUP
-specter tail                # stream every diagnostic
+specter absorb <name>       # take the next change in, don't run
+specter reload              # read the config file again, as SIGHUP does
+specter tail                # stream the daemon's lines
 specter wait <name>         # block until the named watch fires (or detaches)
 ```
 
@@ -44,19 +44,16 @@ to the first that answers. An explicit `--socket` / `$SPECTER_SOCK` is
 pinned with no fall-through: a stale override is reported, never silently
 retargeted to a different daemon.
 
-Permissions are `0600` — owner-only by construction via an atomic-rename
-bind (`bind(temp)` → `chmod 0600` → `rename(temp, path)`), so the
-operator-facing path never appears at a more permissive mode. The
-daemon detects and recovers from stale socket files left behind by a
-crashed predecessor.
+The socket is its owner's alone (mode `0600`) from the moment its path
+appears. A socket file a crashed daemon left behind is replaced when the
+next one starts.
 
 ## Wire format
 
 JSONL over the UNIX socket: one request per line, one response per line,
 newline-delimited. Every parse is strict — unknown fields and unknown
 verb tags are rejected (`malformed` error code) rather than silently
-ignored. The protocol surface lives entirely inside `specter-bin`; the
-in-tree client is the reference consumer.
+ignored. The `specter` client's own verbs are the reference consumer.
 
 ## Verbs
 
@@ -79,9 +76,10 @@ config              /etc/specter.toml
 socket              /run/user/1000/specter.sock
 ```
 
-`subs … attached` counts every Sub the daemon holds: each static watch,
+`subs … attached` counts every watch the daemon holds: each static watch,
 each dynamic watch, and each of its matches. `profiles … active` counts the
-Profiles at work — a burst in flight, or a pending path awaited.
+watched trees at work — settling, reading or running, or waiting for a
+path not there yet — one for the watches that share a tree.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds. On macOS each holds a file descriptor, and
 the share is what the open-file limit leaves them: past it a watch is
@@ -99,17 +97,19 @@ Every attached watch, each match of a dynamic watch as its own
 one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
 `FIRES`, `LAST_RUN`, `REACTION`, `DISABLED` columns; `--wide` adds
 `PROFILE_ID`, `SUB_ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the
-lossless `ListRow` shape, where a match's row names its template in
-`minted_by`.
+lossless `ListRow` shape, where a match's row carries its dynamic watch's
+number in `minted_by`. [States](#states) says what each `STATE` means.
 
-`LAST_RUN` is how the watch's last run ended: `ok` where every command it
-ran exited 0, `failed` where any failed (`show` says how), and `-` before a
-run has ended.
+`FIRES` counts the commands the watch handed out — one a run, or one a
+file for a per-file watch — and `LAST_FIRED` says when it last did; `wait`
+returns at that moment, before they run. `LAST_RUN` is how the watch's
+last run ended: `ok` where every command it ran exited 0, `failed` where
+any failed (`show` says how), and `-` before a run has ended.
 
 `DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
-settled as its last successful run left it, so nothing ran. Watches that
-share an anchor path and scan config share the count, as they share
-`absorb`'s.
+settled as the watch last left it — its last successful run, an `absorb`,
+or the tree it started from — so nothing ran. Watches on one tree share
+the count ([configuration.md](configuration.md#watches-on-one-tree)).
 
 `REACTION` is `spawn` for a watch or a match that runs actions, and `mint`
 for a dynamic watch's own row: it runs nothing itself, so its fire columns
@@ -126,39 +126,30 @@ A row's `DISABLED` column distinguishes the two disable sources:
 
 One watch in detail. Three outcomes:
 
-- `active` — the full `SubDetails` block: state and what the watch waits
-  for (below), anchor, scope, `settle`, `max_settle`, what the watch wakes
-  for and what holds no kernel watch (below), last-fired, fire / suppress /
-  absorb counters, how the last run ended (`last run <when>  failed: 2 of 4
-  commands (exit 1)`, or `ok: 4 commands`), any live `absorb` window,
-  action program rendering. For a dynamic watch the block says what each
-  match runs (`minted settle`, `minted max_settle`, `minted scope`, `minted
-  events`, `minted program`), how many matches it holds (`minted live`),
-  and while any of them is absorbing, how many and until when (`absorbing
-  2 of 3 matches, until <T> (persist)`).
-  A match's own name shows the match, as any watch, with the dynamic
-  watch's number beside it (`minted_by`).
+- `active` — the watch's block: its state and what it waits for
+  ([States](#states)), anchor, scope, `settle`, `max_settle`, what the
+  watch wakes for and what holds no kernel watch (below), last-fired,
+  fire / suppress / absorb counters, how the last run ended (`last run
+  <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4 commands`), any
+  live `absorb` window, and the actions as it runs them. For a dynamic
+  watch the block says what each match runs (`minted settle`, `minted
+  max_settle`, `minted scope`, `minted events`, `minted program`), how
+  many matches it holds (`minted live`), and while any of them is
+  absorbing, how many and until when (`absorbing 2 of 3 matches, until
+  <T> (persist)`). A match's own name shows the match, as any watch,
+  with the dynamic watch's number beside it (`minted_by`).
 - `disabled` — the watch is operator-declared but not attached; the
   response carries the `source` (`runtime` / `toml`) so the operator
   knows what to do next.
 - `unknown` — no `[[watch]]` block, no runtime disable record, and no match
   of that name.
 
-Beside its state, the block says the one wait that governs it: how long
-the tree has been quiet, of the settle it waits for (`quiet 37s of 2m`),
-or when it next reads, where a read could not be taken (`reads again in
-19s`); how long a read has run (`reading for 3s`); which nested watches
-hold its run back (`held by inner`, one removed while its commands run
-said so); how many of its run's commands have ended (`2 of 5 commands
-ended`); where a parked watch resumes (`resumes at a change in /srv`); and
-which name a pending watch waits for (`waiting for incoming under
-/srv/data`), and what holds that name where no watch can be put on it.
-Before its run it also says when the deadline falls, what last restarted
-the quiet — a change that was reported, or one a read found that nothing
-reported — and where, and each directory it cannot read. An idle watch
-whose last read could not be taken names what it left: that is read at
-the next change. Watches that share a path, a scan, `events` and
-`max_settle` share one quiet window and one run, so each shows both.
+Before its run — `batching`, `verifying`, `draining` — the block also says
+when `max_settle` falls (`deadline in 41m 12s`, or `deadline reached`),
+what last restarted the quiet — a change that was reported, or one a read
+found that nothing reported — and where, and each directory the watch
+cannot read. Watches on one tree share one quiet window and one run, so
+each shows both.
 
 `events` lists the watch's classes as its `[[watch]]` names them: what
 each wakes the watch for, and what a mask without `structure` or `content`
@@ -171,10 +162,12 @@ something else wakes the watch.
 
 ### `disable <name>`
 
-Detach a running watch and add `<name>` to the daemon's runtime-disable
-set. Survives reload as long as the `[[watch]]` entry stays in TOML; if
-the operator removes the entry, the runtime override is implicitly
-cleared on the next reload.
+Stop watching `<name>` until `enable`, and keep the name in the daemon's
+runtime-disable set. The set survives reload as long as the `[[watch]]`
+entry stays in TOML; if the operator removes the entry, it clears at the
+next reload. A command the watch is running runs on to its end, each at
+its own timeout, as after a removal or an edit
+([configuration.md](configuration.md#hot-reload)).
 
 On a dynamic watch it detaches the watch and every match with it; each
 match's `sub_detached` carries `reason=template_detached`. A match's own
@@ -185,7 +178,8 @@ watch holds, `unknown_sub`.
 
 ### `enable <name>`
 
-Clear the runtime override and re-attach the watch. Two failure modes:
+Clear the runtime override and watch `<name>` again, from the tree it
+finds: what changed while it was disabled does not run. Two failure modes:
 
 - `not_disabled` — `<name>` is not in the runtime-disable set (a match's
   name never is).
@@ -198,10 +192,9 @@ it attaches, they do not run its actions.
 
 ### `absorb <name>`
 
-Arm a **fold-without-fire window**: the next change Specter would fire on
-is instead folded silently into the baseline, advancing the settled
-reference without running the watch's actions. The signal for an
-*expected* change — most often a replication echo.
+Take the next change in without running the watch: the watch treats the
+tree it settles on as one it ran on, so a later change runs it as usual.
+The signal for an *expected* change — most often a replication echo.
 
 The motivating case is two daemons watching the same tree on two hosts.
 A's fire `rsync`s the result to B; with no hint, B observes the rsync and
@@ -209,35 +202,33 @@ fires its own redundant reaction. Sent over the same channel as the
 rsync, just ahead of it, `specter absorb <name>` tells B that the next
 change is that expected replication: absorb it, don't echo.
 
-A fold **advances** the baseline — it does not merely suppress one fire —
-so detection stays correct afterwards: a later, genuine change still
-fires.
-
 ```sh
-specter absorb my-watch              # fold the next single change
-specter absorb my-watch --for 30s    # fold every change for the next 30s
+specter absorb my-watch              # absorb the next single change
+specter absorb my-watch --for 30s    # absorb every change for the next 30s
 ```
 
-- **Bare `absorb`** arms a one-shot window: it folds the first change
-  that would have fired, then retires. The window is one settle interval
-  wide, so the expected change must begin within roughly one settle of
-  the signal; if a fold-worthy change never arrives, the window lapses on
-  its own and nothing is folded.
+- **Bare `absorb`** arms a one-shot window: it takes in the first change
+  that would have run the watch, then retires. The window is one settle
+  interval wide, so the expected change must begin within roughly one
+  settle of the signal; if no such change arrives, the window lapses on
+  its own and nothing is taken in.
 - **`absorb --for <dur>`** holds the window open for `dur` (units up to
-  hours — `500ms`, `30s`, `1m30s`, `2h`), folding every change that would
-  have fired in that span. Reach for it when the replication starts after
-  a setup delay longer than the settle window, or spans a run of separate
-  bursts.
+  hours — `500ms`, `30s`, `1m30s`, `2h`), taking in every change that
+  would have run the watch in that span. Reach for it when the
+  replication starts after a setup delay longer than the settle window,
+  or comes as several changes with pauses between them.
 
-A window is **per-watch-Profile**: watches that share an anchor path and
-scan config fold together (the same grouping that shares a settle
-lifecycle), and the fold counter is likewise per-Profile. Re-arming
-replaces the current window outright.
+Watches on one tree share one window and its count
+([configuration.md](configuration.md#watches-on-one-tree)). Arming again
+replaces the window.
 
 While a window is live, `show <name>` adds an `absorbing until <T>
-(<mode>)` line and the `fires` line carries a running `absorbed: <n>`
-counter. On the `tail` stream an arm emits `absorb_armed` and each fold
-emits `quiescence_absorbed`.
+(<mode>)` line; the `fires` line's `absorbed: <n>` counts the changes
+windows have taken in. A change made while the watch's command runs is
+absorbed by the run instead, and counted nowhere
+([configuration.md](configuration.md#when-a-watch-runs)). On the `tail`
+stream an arm emits `absorb_armed` and each change taken in emits
+`quiescence_absorbed`.
 
 On a dynamic watch, `absorb` arms a window on each match it holds when it
 is asked — one `absorb_armed` each — and `show` reports how many are
@@ -310,10 +301,11 @@ Exit codes:
 
 ### `wait <name>`
 
-Block until `<name>` fires (default) or detaches (`--kind detach`).
-One round-trip: the daemon resolves `name → SubId` atomically with
-the subscribe, closing the race between "show says it exists" and
-"subscribe attaches".
+Block until `<name>` fires (default) or detaches (`--kind detach`). A
+watch fires when its commands are handed out: `wait` returns before they
+run, and `show`'s `last run` says, once they end, how they did. The name
+is looked up with the request itself, so a watch `show` names cannot
+leave between the two.
 
 ```sh
 specter wait my-watch                          # block until next fire
@@ -334,6 +326,59 @@ Exit codes:
   coming)
 - `124` — timeout elapsed (POSIX `timeout(1)` convention)
 
+## States
+
+`list`'s `STATE` and `show`'s `state` say what a watch is doing; beside
+it `show` says what the watch waits for.
+
+- **`idle`** — at rest, until a change it hears. Where its last read could
+  not be taken — a directory still unreadable at `max_settle`, or the read
+  after a run — `show` says what it left, read at the next change: `3
+  paths left unread`, the first named, or `the whole tree left unread`.
+- **`pending`** — its path is not there yet: since its attach, since the
+  path was deleted, or while a symlink or a special file holds the name,
+  which `show` names (`a symlink holds the name`). A file or a directory
+  taking the name ends it, and the watch reads it
+  ([configuration.md](configuration.md#when-a-watch-runs)). `show` says
+  `waiting for <name> under <directory>`.
+- **`parked`** — the watch gave up on its path for now: the path's read
+  was denied, its kernel watch refused, or it is gone with no parent left
+  to wait in. An entry made or removed beside it resumes it, as do
+  `disable` and `enable`, a reload that replaces the watch, and the kernel
+  dropping change notices; a repair of the path's permissions alone is not
+  heard. `show` says `resumes at a change in <directory>`.
+- **`batching`** — a change woke the watch, and it rests before its next
+  read. While the quiet window governs, `show` says `quiet 37s of 2m`: the
+  tree has been quiet that long of the `settle` it waits for, and each
+  change it hears starts the count again. Where its next read is due
+  later — a directory it could not read is read again a `settle` later —
+  or no window is open, it says `reads again in 19s`. Its next read ends
+  it, and `max_settle` takes that read at once.
+- **`verifying`** — a read is under way (`reading for 3s`). It ends in a
+  run (`awaiting`), in nothing to run (`idle`), in another wait
+  (`batching`, `draining`), or, its path gone or refused, in `pending` or
+  `parked`. A long one is a large tree, a slow disk, or the reads already
+  running (`--probe-concurrency`).
+- **`draining`** — the tree settled and changed, but a watch on a path
+  inside it is running its commands, or may soon: this one waits, then
+  reads and runs. `show` says `held by inner`, three named and `and 12
+  more`, a removed one `(removed; its commands still run)`; where none
+  holds it any longer, `waits for a nested watch to settle`. A change it
+  hears returns it to `batching`, and `max_settle` reads and runs past the
+  hold.
+- **`awaiting`** — its commands are handed out and not all ended: running,
+  waiting their turn behind the watch's earlier ones, or waiting for a
+  place among `--concurrency`'s. `show` says `2 of 5 commands ended`,
+  counting the commands of every watch on the tree together. What changes
+  meanwhile is absorbed by the run. Only the last command's end ends it,
+  each command bounded by its own timeout. A watch removed meanwhile
+  leaves `list` at once; its commands run on, and a failed one is said by
+  `run_failed`.
+- **`rebasing`** — one read after the run, of what the run may have
+  touched (`reading for 0.01s`); a run that left nothing to read takes
+  none. Then the watch rests, or, where something changed after its
+  commands ended, settles again to run on it.
+
 ## Output formats
 
 `status`, `list`, and `show` accept `-o human` (default, table-style)
@@ -341,9 +386,8 @@ and `-o json` (lossless wire shape, one object). `tail` accepts the
 same flags but for the per-event line shape; `wait` always renders the
 matching event with the human renderer.
 
-`tail -o json` and the daemon's emission share one source — re-parsing
-the human client's JSON output yields the same in-memory structure the
-daemon serialized.
+`-o json` prints each object as the daemon sent it: parsed back, it is
+the same value.
 
 ## Lines
 
@@ -424,7 +468,7 @@ A failed verb returns a structured error:
 | `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
 | `response_too_big`   | Serialized response exceeds the per-conn write cap.              |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |
-| `already_subscribed` | `Subscribe` invoked on a conn already in subscriber mode.        |
+| `already_subscribed` | A connection that had subscribed asked to subscribe again.      |
 | `shutting_down`      | Daemon is winding down; mutating verbs refused, reads still work.|
 
 Read-only verbs (`status`, `list`, `show`, `tail`, `wait`) keep working
@@ -432,21 +476,19 @@ during graceful shutdown so operators can observe the daemon's exit.
 
 ## Subscribe semantics
 
-`tail` and `wait` both flip the connection into **subscriber mode** —
-one-shot per conn (a second `Subscribe` returns `already_subscribed`).
-`wait` carries a `name` field; the daemon resolves it server-side
-before acknowledging, and the ack names the Sub it resolved
-(`{"kind":"subscribe_ack","sub":<id>}`). `tail` carries no name and
-receives every event.
+`tail` and `wait` each turn their connection into a subscription: from
+its answer on, the daemon writes each line it carries to the connection.
+A connection subscribes once: a second subscribe on it answers
+`already_subscribed`. `wait`'s request names a watch, and its answer
+carries the watch's number (`{"kind":"subscribe_ack","sub":<id>}`);
+`tail`'s names none and receives every line.
 
-A subscription by name receives the lines about that watch's Sub and, for
-a dynamic watch, the lines about each of its matches. A line that names
-only a Profile (`absorb_armed`, `quiescence_absorbed`, `probe_failed`, …)
-reaches an unnamed subscription alone. The subscription keeps the Sub it
-resolved: a watch replaced by a config edit goes quiet on it.
+A subscription by name receives the lines about that watch and, for a
+dynamic watch, the lines about each of its matches. A line about a watched
+tree alone (`absorb_armed`, `quiescence_absorbed`, `probe_failed`, …)
+reaches only a subscription that names no watch. A subscription keeps the
+watch it named: an edit that replaces the watch leaves it quiet.
 
-Subscriber registration happens **before** the ack reply is written —
-no diagnostic emitted between request arrival and ack delivery is
-lost. The pattern is "ack-before-stream": the operator sees the
-subscribe complete only after the daemon has wired them into the
-broker's fanout list.
+No line is lost to the subscribe itself: the subscription is in place
+before its answer is written, so every line after the answer reaches it,
+in order.
