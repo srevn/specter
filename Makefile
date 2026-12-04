@@ -112,8 +112,7 @@ clean:
 install-config:
 	@$(INSTALL) -d $(DESTDIR)$(SYSCONFDIR)
 	@if [ ! -e $(DESTDIR)$(SYSCONFDIR)/specter.toml ]; then \
-	    $(INSTALL_DATA) etc/specter.toml.example \
-	        $(DESTDIR)$(SYSCONFDIR)/specter.toml; \
+	    $(INSTALL_DATA) etc/specter.example.toml $(DESTDIR)$(SYSCONFDIR)/specter.toml; \
 	    echo "Installed $(SYSCONFDIR)/specter.toml"; \
 	else \
 	    echo "Preserved existing $(SYSCONFDIR)/specter.toml"; \
@@ -126,8 +125,7 @@ uninstall-config:
 install-systemd:
 	@echo "Installing systemd unit to $(DESTDIR)$(SYSTEMD_DIR)/specter.service"
 	@$(INSTALL) -d $(DESTDIR)$(SYSTEMD_DIR)
-	@$(SUBST) etc/systemd/specter.service \
-	    > $(DESTDIR)$(SYSTEMD_DIR)/specter.service
+	@$(SUBST) etc/systemd/specter.service > $(DESTDIR)$(SYSTEMD_DIR)/specter.service
 	@chmod 0644 $(DESTDIR)$(SYSTEMD_DIR)/specter.service
 	@echo "Next: systemctl daemon-reload && systemctl enable --now specter"
 
@@ -145,8 +143,7 @@ uninstall-systemd:
 install-launchd:
 	@echo "Installing plist to $(DESTDIR)$(LAUNCHD_DIR)/io.specter.plist"
 	@$(INSTALL) -d $(DESTDIR)$(LAUNCHD_DIR) $(DESTDIR)$(SPECTER_LOG_DIR)
-	@$(SUBST) etc/launchd/io.specter.plist \
-	    > $(DESTDIR)$(LAUNCHD_DIR)/io.specter.plist
+	@$(SUBST) etc/launchd/io.specter.plist > $(DESTDIR)$(LAUNCHD_DIR)/io.specter.plist
 	@chmod 0644 $(DESTDIR)$(LAUNCHD_DIR)/io.specter.plist
 	@echo "Next: launchctl bootstrap $(LAUNCHD_DOMAIN) $(LAUNCHD_DIR)/io.specter.plist"
 

@@ -3,7 +3,7 @@
 ```sh
 make build               # cargo build --release
 make install             # → $(BINDIR)/specter
-make install-config      # seeds $(SYSCONFDIR)/specter.toml from etc/specter.toml.example
+make install-config      # seeds $(SYSCONFDIR)/specter.toml from etc/specter.example.toml
 make install-all         # binary + config + host-OS service template (auto-detect)
 ```
 
