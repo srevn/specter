@@ -1558,22 +1558,8 @@ mod tests {
     //! test. Goes hand-in-hand with the integration suite at `tests/integration.rs` which covers
     //! full-lifecycle flows.
 
-    // Tests prioritize readability over the workspace's pedantic style budget.
-    #![allow(
-        clippy::items_after_statements,
-        clippy::manual_let_else,
-        clippy::match_wildcard_for_single_variants,
-        clippy::missing_const_for_fn,
-        clippy::needless_pass_by_value,
-        clippy::option_if_let_else,
-        clippy::redundant_clone,
-        clippy::single_match_else,
-        clippy::too_many_lines,
-        clippy::unnecessary_wraps
-    )]
-
     use crate::Engine;
-    use crate::testkit::{DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE};
+    use crate::testkit::{DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation};
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
@@ -1657,14 +1643,7 @@ mod tests {
             .pending_probe_for(pid)
             .expect("cold-Seed Verifying probe in flight from start_seed_burst(None)");
         let last = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&snap),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
+            Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(snap) }),
             at,
         );
         assert!(
@@ -2251,9 +2230,10 @@ mod tests {
             || proven(Arc::clone(&snap)),
             now + SETTLE + Duration::from_millis(1),
         );
-        let burst = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
-            _ => panic!("expected Active(Awaiting) after firing"),
+        let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
+            e.profiles.get(pid).unwrap().state()
+        else {
+            panic!("expected Active(Awaiting) after firing");
         };
         assert!(
             matches!(&burst.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
@@ -3467,7 +3447,7 @@ mod tests {
         // A Seed reads at its birth: the probe emits during `attach_sub`, not on a timer's expiry.
         let probe_request = attach_out.probe_ops().iter().find_map(|op| match op {
             ProbeOp::Probe { request } => Some(request.clone()),
-            _ => None,
+            ProbeOp::Cancel { .. } => None,
         });
         assert!(
             matches!(probe_request, Some(ProbeRequest::AnchorFile { .. })),
@@ -4644,7 +4624,7 @@ mod tests {
             &mut e,
             pid,
             r,
-            dir_snap(&[("a.rs", EntryKind::File, 7)]),
+            &dir_snap(&[("a.rs", EntryKind::File, 7)]),
             now + Duration::from_millis(10),
         );
         let fired: Vec<&str> = out
@@ -5501,9 +5481,10 @@ mod tests {
             )),
             "Awaiting absorb must emit EventAbsorbedByRun",
         );
-        let burst = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
-            _ => panic!("expected Active(Awaiting)"),
+        let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
+            e.profiles.get(pid).unwrap().state()
+        else {
+            panic!("expected Active(Awaiting)");
         };
         assert!(burst.residual.is_empty(), "the run's, not the residual's: {:?}", burst.residual);
 
@@ -5536,9 +5517,10 @@ mod tests {
             other => panic!("the rebase reads the chain of what the run absorbed; got {other:?}"),
         }
 
-        let burst = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
-            _ => panic!("expected Active(Rebasing)"),
+        let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
+            e.profiles.get(pid).unwrap().state()
+        else {
+            panic!("expected Active(Rebasing)");
         };
         assert!(matches!(burst.phase, PostFirePhase::Rebasing { .. }));
         assert!(burst.residual.is_empty(), "nothing crosses to the burst the rebase restarts");
@@ -6431,14 +6413,14 @@ mod tests {
     /// caller arms the window before this call (birth-latch). The retro-latch path arms mid-Batching
     /// and drives the steps inline.
     fn drive_standard_verdict(
-        e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, snap: Arc<DirSnapshot>,
+        e: &mut Engine, pid: specter_core::ProfileId, root: ResourceId, snap: &Arc<DirSnapshot>,
         fs_event_at: Instant,
     ) -> StepOutput {
         let _ = e.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             fs_event_at,
         );
-        crate::testkit::conclude_with(e, pid, || proven(Arc::clone(&snap)), fs_event_at).out
+        crate::testkit::conclude_with(e, pid, || proven(Arc::clone(snap)), fs_event_at).out
     }
 
     /// `baseline().hash() == current().hash()` for a Dir-anchored Profile — the post-fold evidence
@@ -6468,7 +6450,7 @@ mod tests {
         // A drifted snapshot — a new child the baseline lacks. Unlatched, this burst would run; the
         // fold advances the baseline onto the drift without emitting.
         let drift = dir_snap(&[("echo.rs", EntryKind::File, 7)]);
-        let out = drive_standard_verdict(&mut e, pid, root, Arc::clone(&drift), now);
+        let out = drive_standard_verdict(&mut e, pid, root, &drift, now);
 
         assert!(
             out.effects().is_empty(),
@@ -6568,7 +6550,7 @@ mod tests {
 
         e.step(Input::ArmAbsorb { sub: sid, duration: None }, t0);
         let drift1 = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-        let fold_out = drive_standard_verdict(&mut e, pid, root, drift1, t0);
+        let fold_out = drive_standard_verdict(&mut e, pid, root, &drift1, t0);
         assert!(fold_out.effects().is_empty(), "first episode folds");
         assert!(
             e.profiles.get(pid).unwrap().absorb_window().is_none(),
@@ -6584,7 +6566,7 @@ mod tests {
         // Second, separate episode — no live window ⇒ fires normally.
         let t1 = t0 + SETTLE * 10;
         let drift2 = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        let fire_out = drive_standard_verdict(&mut e, pid, root, drift2, t1);
+        let fire_out = drive_standard_verdict(&mut e, pid, root, &drift2, t1);
         assert_eq!(
             fire_out.effects().len(),
             1,
@@ -6618,7 +6600,7 @@ mod tests {
         e.step(Input::ArmAbsorb { sub: sid, duration: Some(window) }, t0);
 
         let drift1 = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-        let fold1 = drive_standard_verdict(&mut e, pid, root, drift1, t0);
+        let fold1 = drive_standard_verdict(&mut e, pid, root, &drift1, t0);
         assert!(fold1.effects().is_empty(), "first episode folds under PersistUntil");
         assert!(
             e.profiles.get(pid).unwrap().absorb_window().is_some(),
@@ -6628,7 +6610,7 @@ mod tests {
         // Second episode, still inside the window (t0 + SETTLE < expiry).
         let t1 = t0 + SETTLE + Duration::from_millis(1);
         let drift2 = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        let fold2 = drive_standard_verdict(&mut e, pid, root, drift2, t1);
+        let fold2 = drive_standard_verdict(&mut e, pid, root, &drift2, t1);
         assert!(fold2.effects().is_empty(), "second episode folds under PersistUntil");
         assert_eq!(e.profiles.get(pid).unwrap().absorb_count(), 2, "both folds bumped the count");
         assert_eq!(
@@ -6640,7 +6622,7 @@ mod tests {
         // Third episode, born after expiry ⇒ window inert ⇒ fires.
         let t2 = t0 + window + Duration::from_millis(1);
         let drift3 = dir_snap(&[("a.rs", EntryKind::File, 1), ("c.rs", EntryKind::File, 3)]);
-        let fire_out = drive_standard_verdict(&mut e, pid, root, drift3, t2);
+        let fire_out = drive_standard_verdict(&mut e, pid, root, &drift3, t2);
         assert_eq!(fire_out.effects().len(), 1, "a burst born past the PersistUntil expiry fires");
         assert!(
             e.subs
@@ -6707,7 +6689,7 @@ mod tests {
         // The surviving window now covers the first genuinely-fireable burst: a Standard drift burst
         // folds and consumes it.
         let drift = dir_snap(&[("echo.rs", EntryKind::File, 9)]);
-        let fold_out = drive_standard_verdict(&mut e, pid, root, drift, now);
+        let fold_out = drive_standard_verdict(&mut e, pid, root, &drift, now);
         assert!(
             fold_out.effects().is_empty(),
             "the preserved window folds the first fireable burst"
@@ -6935,7 +6917,7 @@ mod tests {
         /// Each property generates a sequence of opaque "actions" for the engine to dispatch, then
         /// asserts a global invariant. We don't generate random `ResourceIds` — the resource always
         /// exists from a fresh attach.
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Copy, Debug)]
         enum Action {
             FsEvent(FsEvent),
             AdvanceTime(u32), // ms to advance
@@ -6994,12 +6976,7 @@ mod tests {
                             },
                             *t,
                         );
-                        for c in s.probe_ops().iter().filter_map(|op| match op {
-                            ProbeOp::Probe { request } => Some(request.correlation()),
-                            _ => None,
-                        }) {
-                            last.probe = Some(c);
-                        }
+                        last.probe = first_probe_correlation(&s).or(last.probe);
                         combined.extend([s]);
                     }
                     combined
@@ -7055,12 +7032,7 @@ mod tests {
                 }
             };
 
-            for c in out.probe_ops().iter().filter_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request.correlation()),
-                _ => None,
-            }) {
-                last.probe = Some(c);
-            }
+            last.probe = first_probe_correlation(&out).or(last.probe);
             if let Some(effect) = out.effects().last() {
                 last.effect = Some(effect.clone());
             }
@@ -7086,10 +7058,7 @@ mod tests {
             let out = e.step(Input::AttachSub(req), now);
             let sid =
                 specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-            let probe = out.probe_ops().iter().find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request.correlation()),
-                _ => None,
-            });
+            let probe = first_probe_correlation(&out);
             (e, sid, r, now, Last { probe, effect: None })
         }
 
