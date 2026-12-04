@@ -24,6 +24,11 @@ jobs:
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: doc
+        if: ${{ !cancelled() }}
+        run: cargo doc --workspace --all-features --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: test
         if: ${{ !cancelled() }}
         run: cargo nextest run --workspace --all-features --no-fail-fast
@@ -45,6 +50,11 @@ jobs:
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: doc
+        if: ${{ !cancelled() }}
+        run: cargo doc --workspace --all-features --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: test
         if: ${{ !cancelled() }}
         run: cargo nextest run --workspace --all-features --no-fail-fast
