@@ -12,36 +12,19 @@
 //! Real `WorkerProber`, real `reopens`: the off-chain in-place write landing between two closing
 //! reads is a surprise (no false quiet), and once the writer stops, the next read reopens nothing.
 
-#![cfg(unix)]
-
-use crossbeam::channel::{Sender, unbounded};
-use slotmap::SlotMap;
+use super::{nz, sink};
+use crossbeam::channel::unbounded;
+use specter_core::testkit::fresh_profile_id;
 use specter_core::{
-    ClassSet, Input, Named, Noted, Owed, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId,
+    ClassSet, Input, Named, Noted, Owed, ProbeCorrelation, ProbeOutcome, ProbeRequest,
     ProofAuthority, ProofObligation, Reopened, ScanConfig, SubtreeScan, TreeSnapshot, Unsettled,
     diff_dir_pair, reopens,
 };
-use specter_sensor::{ProbeResponse, Prober, ProberResponseSender, SendError, WorkerProber};
-use std::num::NonZeroUsize;
+use specter_sensor::{Prober, WorkerProber};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-
-fn fresh_profile_id() -> ProfileId {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    sm.insert(())
-}
-
-struct TestProberSink {
-    tx: Sender<Input>,
-}
-
-impl ProberResponseSender for TestProberSink {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
-    }
-}
 
 fn recv_snapshot(
     rx: &crossbeam::channel::Receiver<Input>,
@@ -64,7 +47,7 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     std::fs::create_dir(root.join("incoming")).unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(Arc::new(TestProberSink { tx }), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
     let p = fresh_profile_id();
     let scan_config = Arc::new(ScanConfig::from(SubtreeScan::builder().build()));
     let target: Arc<Path> = Arc::from(root.to_path_buf());
@@ -147,8 +130,4 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     assert_eq!(sorted(&s2, &s3, &told), None, "a quiet tree reopens nothing");
 
     let _ = prober.shutdown();
-}
-
-const fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).expect("non-zero literal in test fixture")
 }

@@ -2,46 +2,13 @@
 //! through a `Barrier`-coordinated probe — but the prober is a black box, so we use a *real-fs* slow
 //! probe (a deeply-recursive walk) instead of a test seam.
 
-#![cfg(unix)]
-
-use crossbeam::channel::{Sender, unbounded};
-use slotmap::SlotMap;
-use specter_core::{Input, ProbeCorrelation, ProbeRequest, ProfileId};
-use specter_sensor::{ProbeResponse, Prober, ProberResponseSender, SendError, WorkerProber};
-use std::num::NonZeroUsize;
-use std::path::PathBuf;
-use std::sync::Arc;
+use super::{anchor_request, nz, sink};
+use crossbeam::channel::unbounded;
+use specter_core::testkit::fresh_profile_ids;
+use specter_core::{Input, ProbeCorrelation};
+use specter_sensor::{Prober, WorkerProber};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
-
-fn fresh_profile_ids(n: usize) -> Vec<ProfileId> {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    (0..n).map(|_| sm.insert(())).collect()
-}
-
-/// Mirror of the bin's `DriverProberSender` — wraps a single `Sender<Input>` clone and rewraps each
-/// `ProbeResponse` as `Input::ProbeResponse(_)` on the wire.
-struct TestProberSink {
-    tx: Sender<Input>,
-}
-
-impl ProberResponseSender for TestProberSink {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
-    }
-}
-
-fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
-    Arc::new(TestProberSink { tx })
-}
-
-fn anchor_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
-    ProbeRequest::AnchorFile {
-        owner: profile,
-        correlation: ProbeCorrelation::from(correlation),
-        target_path: Arc::from(target_path),
-    }
-}
 
 #[test]
 fn single_worker_drains_more_than_concurrency_serially() {
@@ -50,8 +17,7 @@ fn single_worker_drains_more_than_concurrency_serially() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober =
-        WorkerProber::new(sink(tx), NonZeroUsize::new(1).expect("1 is non-zero")).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
     let pids = fresh_profile_ids(5);
 
     for (i, p) in pids.iter().enumerate() {
@@ -88,8 +54,7 @@ fn pool_with_four_workers_handles_burst() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober =
-        WorkerProber::new(sink(tx), NonZeroUsize::new(4).expect("4 is non-zero")).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), nz(4)).unwrap();
     let pids = fresh_profile_ids(20);
 
     for (i, p) in pids.iter().enumerate() {

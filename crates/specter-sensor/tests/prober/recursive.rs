@@ -1,47 +1,20 @@
 //! Real-fs recursive walks with `max_depth`, `exclude`, `pattern`, `hidden`. Pins the walker
 //! semantics through the `WorkerProber` → `engine_inbound` channel surface.
 
-#![cfg(unix)]
-
-use crossbeam::channel::{Sender, unbounded};
-use slotmap::SlotMap;
+use super::{nz, sink};
+use crossbeam::channel::unbounded;
+use specter_core::testkit::fresh_profile_id;
 use specter_core::{
     ChildEntry, DirChild, DirSnapshot, GlobPattern, Input, ProbeCorrelation, ProbeOutcome,
-    ProbeRequest, ProfileId, ProofObligation, ScanConfig, SubtreeScan,
+    ProbeRequest, ProofObligation, ScanConfig, SubtreeScan,
 };
-use specter_sensor::{ProbeResponse, Prober, ProberResponseSender, SendError, WorkerProber};
+use specter_sensor::{Prober, WorkerProber};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-
-fn fresh_profile_id() -> ProfileId {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    sm.insert(())
-}
-
-const fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).expect("non-zero literal in test fixture")
-}
-
-/// Mirror of the bin's `DriverProberSender` — wraps a single `Sender<Input>` clone and rewraps each
-/// `ProbeResponse` as `Input::ProbeResponse(_)` on the wire.
-struct TestProberSink {
-    tx: Sender<Input>,
-}
-
-impl ProberResponseSender for TestProberSink {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
-    }
-}
-
-fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
-    Arc::new(TestProberSink { tx })
-}
 
 fn segments(
     prober: &WorkerProber, rx: &crossbeam::channel::Receiver<Input>, anchor: PathBuf,

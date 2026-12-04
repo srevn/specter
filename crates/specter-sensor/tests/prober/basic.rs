@@ -1,53 +1,18 @@
 //! `WorkerProber` round-trip smoke tests against real `tempfile::TempDir` fixtures: AnchorFile and
 //! Subtree probes, Vanished on missing/kind-mismatch.
 
-#![cfg(unix)]
-
-use crossbeam::channel::{Sender, unbounded};
-use slotmap::SlotMap;
+use super::{anchor_request, nz, sink};
+use crossbeam::channel::unbounded;
+use specter_core::testkit::fresh_profile_id;
 use specter_core::{
     EntryKind, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId, ProofObligation,
     ScanConfig, Stamp, SubtreeScan,
 };
-use specter_sensor::{ProbeResponse, Prober, ProberResponseSender, SendError, WorkerProber};
-use std::num::NonZeroUsize;
+use specter_sensor::{Prober, WorkerProber};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-
-fn fresh_profile_id() -> ProfileId {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    sm.insert(())
-}
-
-const fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).expect("non-zero literal in test fixture")
-}
-
-/// Mirror of the bin's `DriverProberSender` — wraps a single `Sender<Input>` clone and rewraps each
-/// `ProbeResponse` as `Input::ProbeResponse(_)` on the wire.
-struct TestProberSink {
-    tx: Sender<Input>,
-}
-
-impl ProberResponseSender for TestProberSink {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
-    }
-}
-
-fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
-    Arc::new(TestProberSink { tx })
-}
-
-fn anchor_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
-    ProbeRequest::AnchorFile {
-        owner: profile,
-        correlation: ProbeCorrelation::from(correlation),
-        target_path: Arc::from(target_path),
-    }
-}
 
 fn subtree_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
     let target_path: Arc<Path> = Arc::from(target_path);
