@@ -724,36 +724,6 @@ impl Hub {
             self.terminate_conn(token);
         }
     }
-
-    /// Test-only read of the conn-map size. Used to assert "accept happened" / "terminate happened"
-    /// without observing the wire (the wire-side assertion is the load-bearing one; this is
-    /// belt-and-braces for tests where the conn lifecycle is the subject and the wire payload is
-    /// incidental).
-    #[cfg(test)]
-    pub(in crate::driver) fn conn_count(&self) -> usize {
-        self.conns.len()
-    }
-
-    /// Test-only: deregister `token`'s stream out-of-band so the next
-    /// [`Self::arm_writable_interests`] call observes a stale kernel-side registration and routes
-    /// that conn through the defer-terminate path. The conn entry stays in the map until
-    /// `arm_writable_interests` runs `terminate_conn` against it.
-    ///
-    /// Used by
-    /// [`super::super::tests::arm_writable_interests_per_conn_failure_terminates_only_failing_conn`]
-    /// to exercise the per-conn failure-isolation contract on Linux, where `EPOLL_CTL_MOD` returns
-    /// `ENOENT` for an unregistered fd. macOS's kqueue `EV_ADD | EV_CLEAR` is add-or-modify and would
-    /// succeed on the same surface, so the behavioral test is Linux-gated; the cross-platform
-    /// contract is enforced by the signature change ([`Self::arm_writable_interests`] returns `()`,
-    /// not `io::Result`, so per-conn failures cannot propagate to daemon shutdown structurally).
-    #[cfg(all(test, target_os = "linux"))]
-    pub(in crate::driver) fn force_deregister_conn_for_test(&mut self, token: Token) {
-        let conn = self
-            .conns
-            .get_mut(&token)
-            .expect("force_deregister_conn_for_test: token must be in map");
-        self.registry.deregister(&mut conn.stream).expect("test: deregister against live Poll");
-    }
 }
 
 /// A descriptor on `/dev/null`, to give up for an accept; none where no descriptor is free.

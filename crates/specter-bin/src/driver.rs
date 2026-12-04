@@ -970,7 +970,7 @@ settle    = "50ms"
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, cfg_path);
 
-        let clients: Vec<_> = (0..N_CLIENTS).map(|_| ipc_connect(&rig)).collect();
+        let mut clients: Vec<_> = (0..N_CLIENTS).map(|_| ipc_connect(&rig)).collect();
 
         // Drive a bounded number of ticks; the cap-hit re-arm guarantees forward progress within
         // O(N_CLIENTS / MAX_IPC_CONNS) ticks. Generous deadline because mio's poll latency varies
@@ -982,26 +982,36 @@ settle    = "50ms"
             spins += 1;
         }
 
-        // Conn map is bounded by MAX_IPC_CONNS — extra accepts went through the Busy-then-drop path.
-        assert!(
-            rig.driver.ipc.conn_count() <= MAX_IPC_CONNS,
-            "conn count {} exceeds cap {}",
-            rig.driver.ipc.conn_count(),
-            MAX_IPC_CONNS,
-        );
-        // At least one accept landed — the burst wasn't entirely refused.
-        assert!(rig.driver.ipc.conn_count() > 0, "no accepts landed");
+        // The conns the hub holds, of the tokens the burst's accepts could mint.
+        let held = |rig: &TestRig| {
+            (0..N_CLIENTS)
+                .filter(|&i| rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE + i)).is_some())
+                .count()
+        };
+        assert_eq!(held(&rig), MAX_IPC_CONNS, "the cap's worth taken, and none past it");
+        // A listener queues its clients first in, first out (xnu `bsd/kern/uipc_socket2.c` and
+        // FreeBSD `sys/kern/uipc_socket.c` `soisconnected`, Linux `net/unix/af_unix.c`
+        // `unix_stream_connect`), so each client past the cap's worth is told it is refused: the
+        // last eight once the bound's re-arm brings the listener back, since no client connects after
+        // the first tick to report it.
+        for client in &mut clients[MAX_IPC_CONNS..] {
+            let reply = run_until_response(&mut rig, client);
+            assert!(
+                matches!(reply, Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })),
+                "a client past the cap is refused busy: {reply:?}",
+            );
+        }
 
         // Drop all clients; surviving conns terminate via EOF detection.
         drop(clients);
         for _ in 0..16 {
             arm_zero_timeout(&mut rig);
             let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_count() == 0 {
+            if held(&rig) == 0 {
                 break;
             }
         }
-        assert_eq!(rig.driver.ipc.conn_count(), 0, "all conns drained after client disconnect");
+        assert_eq!(held(&rig), 0, "all conns drained after client disconnect");
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1036,7 +1046,10 @@ settle    = "50ms"
             ),
             "the client is told it was refused",
         );
-        assert_eq!(rig.driver.ipc.conn_count(), 0);
+        assert!(
+            rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).is_none(),
+            "the refused client holds no conn",
+        );
 
         drop(held);
         let mut next = ipc_connect(&rig);
@@ -1108,10 +1121,10 @@ settle    = "50ms"
     #[cfg(target_os = "linux")]
     #[test]
     fn arm_writable_interests_per_conn_failure_terminates_only_failing_conn() {
-        // Linux-only: relies on `EPOLL_CTL_MOD` returning ENOENT for an unregistered fd. macOS's
-        // kqueue `EV_ADD | EV_CLEAR` is add-or-modify (silently succeeds), so the failure path is
-        // unreachable there via deregister-then-rearm. The cross-platform contract is enforced by
-        // the signature change pinned by
+        // Linux-only: there the kernel fails the rearm in any build, `EPOLL_CTL_MOD` answering ENOENT
+        // for a descriptor no longer registered (`fs/eventpoll.c do_epoll_ctl_file`). kqueue's
+        // `EV_ADD` registers it again, so on macOS only mio's debug-build association check would
+        // fail it. The cross-platform contract is the signature pinned by
         // `arm_writable_interests_signature_returns_unit_not_io_result`.
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
@@ -1122,25 +1135,25 @@ settle    = "50ms"
         let _client_b = ipc_connect(&rig);
         arm_zero_timeout(&mut rig);
         let _ = rig.driver.tick();
-        assert_eq!(rig.driver.ipc.conn_count(), 2, "both clients accepted");
 
         let token_a = mio::Token(TOKEN_CONN_BASE);
         let token_b = mio::Token(TOKEN_CONN_BASE + 1);
 
         // Push bytes so both conns are eligible for the rearm pass.
-        rig.driver.ipc.conn_mut(token_a).expect("A in map").write_queue.push_back(b'x');
-        rig.driver.ipc.conn_mut(token_b).expect("B in map").write_queue.push_back(b'x');
+        rig.driver.ipc.conn_mut(token_a).expect("A accepted").write_queue.push_back(b'x');
+        rig.driver.ipc.conn_mut(token_b).expect("B accepted").write_queue.push_back(b'x');
 
-        // Force a registry inconsistency on conn A: deregister its stream out-of-band, leaving the
-        // conn entry in the map. The next `reregister` syscall returns ENOENT, exercising the
-        // defer-terminate path.
-        rig.driver.ipc.force_deregister_conn_for_test(token_a);
+        // Force a registry inconsistency on conn A: deregister its stream out-of-band, through a
+        // registry on the reactor's selector, leaving the conn entry in the map. The next
+        // `reregister` fails, exercising the defer-terminate path.
+        let registry = rig.driver.reactor.registry_clone().expect("registry clone");
+        let stream_a = &mut rig.driver.ipc.conn_mut(token_a).expect("A accepted").stream;
+        registry.deregister(stream_a).expect("deregister A");
 
         rig.driver.ipc.arm_writable_interests();
 
         assert!(rig.driver.ipc.conn_ref(token_a).is_none(), "conn A terminated on rearm failure");
         assert!(rig.driver.ipc.conn_ref(token_b).is_some(), "conn B unaffected by A's failure");
-        assert_eq!(rig.driver.ipc.conn_count(), 1, "only conn A removed");
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -2756,7 +2769,6 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     /// Subscribe { name: None } enqueues an unfiltered-tail ack and flips the conn role to `Sub`.
-    /// The `conn_count` reflects the surviving conn (one entry).
     #[test]
     fn ipc_subscribe_unfiltered_acks_and_registers_subscriber() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2770,9 +2782,9 @@ actions   = [{{ exec = ["true"] }}]
             ResponsePayload::SubscribeAck { sub: None } => {}
             other => panic!("expected SubscribeAck(None), got {other:?}"),
         }
-        // The Sub-role conn is still in the conn map — the new subscriber storage (one ConnRole::Sub
-        // conn ≡ one subscriber).
-        assert_eq!(rig.driver.ipc.conn_count(), 1);
+        // One ConnRole::Sub conn is one subscriber.
+        let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
+        assert!(matches!(conn.role, ConnRole::Sub { filter: None, missed: MissedWindow::Closed }));
     }
 
     /// Subscribe { name: Some("nope") } against an empty engine returns `Err { code:
@@ -2800,8 +2812,9 @@ actions   = [{{ exec = ["true"] }}]
             }
             other => panic!("expected Err(WireErrorCode::UnknownSub), got {other:?}"),
         }
-        // The conn stays alive as a Reqs conn (no role flip happened), so conn_count is still 1.
-        assert_eq!(rig.driver.ipc.conn_count(), 1);
+        // The conn stays alive as a Reqs conn: no role flip happened.
+        let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
+        assert!(matches!(conn.role, ConnRole::Reqs));
     }
 
     /// Subscribe { name: Some("build") } against a config with a `build` watch attached resolves
@@ -2828,7 +2841,10 @@ actions   = [{{ exec = ["true"] }}]
             }
             other => panic!("expected SubscribeAck(Some), got {other:?}"),
         }
-        assert_eq!(rig.driver.ipc.conn_count(), 1);
+        let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
+        assert!(
+            matches!(conn.role, ConnRole::Sub { filter: Some(sid), .. } if sid == expected_sid)
+        );
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -2991,9 +3007,8 @@ actions   = [{{ exec = ["true"] }}]
         // the run_until_response polling loop.
         arm_zero_timeout(&mut rig);
         let _ = rig.driver.tick();
-        assert_eq!(rig.driver.ipc.conn_count(), 1, "client accepted on the first tick");
-
         let token = mio::Token(TOKEN_CONN_BASE);
+        assert!(rig.driver.ipc.conn_ref(token).is_some(), "client accepted on the first tick");
 
         let padding = "x".repeat(ACCEPT_CAP + 1);
         let huge = ResponsePayload::Err { code: WireErrorCode::Busy, error: padding };
@@ -3006,14 +3021,11 @@ actions   = [{{ exec = ["true"] }}]
 
         // Convergence: conn lives, queue holds the structured ResponseTooBig Err line,
         // close_after_flush is armed.
-        assert_eq!(
-            rig.driver.ipc.conn_count(),
-            1,
-            "conn lives — the Err line populates the reserve so the queue \
-             is not empty when try_terminate_if_idle runs",
-        );
         {
-            let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
+            let conn = rig.driver.ipc.conn_ref(token).expect(
+                "conn lives — the Err line populates the reserve so the queue is not empty when \
+                 try_terminate_if_idle runs",
+            );
             assert!(conn.close_after_flush, "close armed by the Refused arm");
             assert!(
                 !conn.write_queue.is_empty(),
@@ -3045,16 +3057,14 @@ actions   = [{{ exec = ["true"] }}]
         for _ in 0..5 {
             arm_zero_timeout(&mut rig);
             let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_count() == 0 {
+            if rig.driver.ipc.conn_ref(token).is_none() {
                 break;
             }
         }
-        assert_eq!(
-            rig.driver.ipc.conn_count(),
-            0,
-            "flushed-then-terminated within a handful of ticks"
+        assert!(
+            rig.driver.ipc.conn_ref(token).is_none(),
+            "flushed-then-terminated within a handful of ticks",
         );
-        assert!(rig.driver.ipc.conn_ref(token).is_none(), "conn removed from map");
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3091,9 +3101,8 @@ actions   = [{{ exec = ["true"] }}]
 
         // Inline-terminate did NOT fire — queue still holds the small response. close_after_flush
         // is armed for the next drain.
-        assert_eq!(rig.driver.ipc.conn_count(), 1, "conn lives, queue non-empty");
         {
-            let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
+            let conn = rig.driver.ipc.conn_ref(token).expect("conn lives, queue non-empty");
             assert!(conn.close_after_flush, "armed");
             assert!(!conn.write_queue.is_empty(), "small response queued");
         }
@@ -3103,14 +3112,13 @@ actions   = [{{ exec = ["true"] }}]
         for _ in 0..5 {
             arm_zero_timeout(&mut rig);
             let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_count() == 0 {
+            if rig.driver.ipc.conn_ref(token).is_none() {
                 break;
             }
         }
-        assert_eq!(
-            rig.driver.ipc.conn_count(),
-            0,
-            "flushed-then-terminated within a handful of ticks"
+        assert!(
+            rig.driver.ipc.conn_ref(token).is_none(),
+            "flushed-then-terminated within a handful of ticks",
         );
 
         let _ = rig.driver.begin_shutdown();
@@ -3668,11 +3676,8 @@ actions    = [{{ exec = ["true"] }}]
     ///
     /// Sequencing:
     /// 1. Client writes Subscribe.
-    /// 2. Drive ticks until the conn is accepted AND `handle_subscribe` has run (ack bytes enqueued,
-    ///    role flipped to Sub). We detect this by polling `ipc.conn_count() == 1` AND a per-tick
-    ///    check on the role through the wire (the ack bytes must be queued — not yet flushed if
-    ///    WRITABLE hasn't fired, but the role is the structural witness). Easier surrogate: drive
-    ///    ticks until the client's `read` returns the ack bytes.
+    /// 2. Drive ticks until the client's `read` returns the ack bytes: the handler enqueues them
+    ///    before it flips the role to Sub, so their arrival proves the flip.
     /// 3. Once the ack is on the wire (so the role HAS flipped), `forward` the diagnostic. The diag's
     ///    bytes land after the ack bytes that were just consumed; they enter the conn's empty
     ///    write_queue.
