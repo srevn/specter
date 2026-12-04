@@ -27,9 +27,9 @@ use specter_config::{Config, FileMeta, LogConfig};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
     ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
-    ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel,
-    StepOutput, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure, WatchOp,
-    WatchOutcome,
+    OverflowScope, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
+    Stamp, StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure,
+    WatchOp, WatchOutcome,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -3299,6 +3299,39 @@ fn fs_event_and_effect_complete_both_drain_in_one_tick() {
     arm_zero_timeout(&mut rig);
     let outcome = rig.driver.tick();
     assert_eq!(outcome, TickOutcome::Continue);
+}
+
+/// An overflow the watcher reads reaches the engine in the tick that drains it: the watch it puts in
+/// doubt reads its tree again.
+#[test]
+fn an_overflow_the_watcher_reads_reseeds_the_watch_it_puts_in_doubt() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut rig = rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+    let engine = &mut rig.driver.engine;
+    let anchor = pre_place_dir(engine, &["w"]);
+    // Seeded in the past, so the tick steps the overflow after the Seed's answer.
+    let start = Instant::now().checked_sub(SETTLE * 2).expect("the clock reads two settles");
+    let (_, pid, _) = attach_seeded(
+        engine,
+        "w",
+        SubAttachAnchor::Resource(anchor),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        &dir_snap(&[]),
+        start,
+    );
+    rig.driver.reactor.watcher_mut().inject_overflow(OverflowScope::Global);
+
+    arm_zero_timeout(&mut rig);
+    assert_eq!(rig.driver.tick(), TickOutcome::Continue);
+
+    let walks = rig.prober.take_submitted();
+    assert!(
+        matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == pid),
+        "w reads its tree again: {walks:?}",
+    );
+    let _ = rig.driver.begin_shutdown();
 }
 
 // ============================================================
