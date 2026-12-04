@@ -10,7 +10,7 @@ use super::walk::{probe_anchor_file, probe_descent, probe_subtree};
 use crate::{Prober, ProberResponseSender, SendError};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, Sender, unbounded};
-use slotmap::SlotMap;
+use specter_core::testkit::fresh_profile_ids;
 use specter_core::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, GlobPattern, Input,
     LeafEntry, NonEmptyPathSet, PatternSpec, ProbeCorrelation, ProbeFailure, ProbeOutcome,
@@ -52,11 +52,6 @@ impl ProberResponseSender for TestProberSink {
 }
 
 // ---------------------------------------------------------------- helpers
-
-fn fresh_profile_ids(n: usize) -> Vec<ProfileId> {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    (0..n).map(|_| sm.insert(())).collect()
-}
 
 fn req_anchor(profile: ProfileId, correlation: u64) -> ProbeRequest {
     ProbeRequest::AnchorFile {
