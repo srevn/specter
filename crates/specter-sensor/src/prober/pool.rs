@@ -93,7 +93,7 @@ pub const fn default_concurrency() -> NonZeroUsize {
 /// and every worker thread; the `Mutex` body holds for ~10ns (`BTreeMap` lookup + insert/remove on
 /// a short map), so contention is negligible at v1's expected probe rates. Visible to sibling tests
 /// so they can drive `run_worker` directly with a hand-seeded map.
-pub(super) type ExpectedMap = Arc<Mutex<BTreeMap<ProfileId, ProbeCorrelation>>>;
+type ExpectedMap = Arc<Mutex<BTreeMap<ProfileId, ProbeCorrelation>>>;
 
 /// Lock the expectation map, recovering from `Mutex` poisoning by extracting the inner state via
 /// `PoisonError::into_inner`.
@@ -109,7 +109,7 @@ pub(super) type ExpectedMap = Arc<Mutex<BTreeMap<ProfileId, ProbeCorrelation>>>;
 /// [`run_worker`] handles probe panics; this helper handles lock-acquisition panics. Together they
 /// keep a worker thread alive across any local panic — probe, allocator, or any future allocation
 /// we add inside the lock.
-pub(super) fn lock_expected(
+fn lock_expected(
     expected: &ExpectedMap,
 ) -> std::sync::MutexGuard<'_, BTreeMap<ProfileId, ProbeCorrelation>> {
     expected.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -241,10 +241,10 @@ impl WorkerProber {
             .collect()
     }
 
-    /// Test-only inspection of the expectation map size; used by sibling unit tests to assert
-    /// post-run cleanup mechanics.
+    /// Test-only inspection of the expectation map size; used by the unit tests to assert post-run
+    /// cleanup mechanics.
     #[cfg(test)]
-    pub(super) fn expected_len(&self) -> usize {
+    fn expected_len(&self) -> usize {
         lock_expected(&self.expected).len()
     }
 }
@@ -314,7 +314,7 @@ impl Drop for WorkerProber {
 
 /// Production probe-runner: dispatch on the `ProbeRequest` variant. Pure-IO; no awareness of the
 /// worker loop or the expectation map.
-pub(super) fn run_probe(req: &ProbeRequest) -> ProbeOutcome {
+fn run_probe(req: &ProbeRequest) -> ProbeOutcome {
     match req {
         ProbeRequest::AnchorFile { target_path, .. } => probe_anchor_file(target_path),
         ProbeRequest::Subtree {
@@ -340,11 +340,11 @@ pub(super) fn run_probe(req: &ProbeRequest) -> ProbeOutcome {
 /// The worker loop body, parameterized over the probe runner so unit tests can inject panics or
 /// canned results without touching the production [`run_probe`] path.
 ///
-/// Production [`WorkerProber::new`] passes [`run_probe`] directly; tests in `prober/tests.rs` pass
-/// closures that `panic!()`, simulate concurrent expectation-map writes, etc. The closure is invoked
-/// from inside `catch_unwind(AssertUnwindSafe(...))`, so a test-injected panic is recovered exactly
-/// as a production panic would be.
-pub(super) fn run_worker<F>(
+/// Production [`WorkerProber::new`] passes [`run_probe`] directly; its tests pass closures that
+/// `panic!()`, simulate concurrent expectation-map writes, etc. The closure is invoked from inside
+/// `catch_unwind(AssertUnwindSafe(...))`, so a test-injected panic is recovered exactly as a
+/// production panic would be.
+fn run_worker<F>(
     rx: &Receiver<ProbeRequest>, out: &dyn ProberResponseSender, expected: &ExpectedMap, probe: F,
 ) where
     F: Fn(&ProbeRequest) -> ProbeOutcome,
@@ -388,4 +388,586 @@ pub(super) fn run_worker<F>(
         }
     }
     // `Err(Disconnected)`: queue sender dropped (clean shutdown).
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests drive `run_worker` directly with synchronous crossbeam channels and a custom probe
+    //! closure: that's how cancellation, panic recovery, and post-run cleanup get deterministic
+    //! coverage without relying on multi-thread scheduling.
+
+    use super::{ExpectedMap, WorkerProber, lock_expected, run_probe, run_worker};
+    use crate::{Prober, ProberResponseSender, SendError};
+    use compact_str::CompactString;
+    use crossbeam::channel::{Receiver, Sender, unbounded};
+    use specter_core::testkit::fresh_profile_ids;
+    use specter_core::{
+        EntryKind, Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
+        ProbeResponse, ProfileId, ProofObligation, ScanConfig, SubtreeScan,
+    };
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    const fn nz(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).expect("non-zero literal in test fixture")
+    }
+
+    fn fresh_expected() -> ExpectedMap {
+        Arc::new(Mutex::new(BTreeMap::new()))
+    }
+
+    fn seed(map: &ExpectedMap, p: ProfileId, c: u64) {
+        map.lock().unwrap().insert(p, ProbeCorrelation::from(c));
+    }
+
+    /// Test-side [`ProberResponseSender`] — wraps a single `Sender<Input>` clone and forwards each
+    /// `ProbeResponse` wrapped in `Input::ProbeResponse(_)`, mirroring the bin's
+    /// `DriverProberSender`. Sender refcount is identical to production: one clone per sink, no
+    /// per-worker fan-out.
+    struct TestProberSink {
+        tx: Sender<Input>,
+    }
+
+    impl ProberResponseSender for TestProberSink {
+        fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
+            self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    fn req_anchor(profile: ProfileId, correlation: u64) -> ProbeRequest {
+        ProbeRequest::AnchorFile {
+            owner: profile,
+            correlation: ProbeCorrelation::from(correlation),
+            target_path: Arc::from(Path::new("/dev/null")),
+        }
+    }
+
+    // ---------------------------------------------------------------- run_probe dispatch
+    //
+    // `run_probe` is the variant-dispatch glue between `WorkerProber` and the three walker entry
+    // points. The cases below pin that each variant reaches the right walker.
+
+    #[test]
+    fn run_probe_dispatches_anchor_file_to_probe_anchor_file() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+        let tmp = TempDir::new().unwrap();
+        let file_path = tmp.path().join("foo.c");
+        std::fs::write(&file_path, b"hi").unwrap();
+
+        let leaf_req = ProbeRequest::AnchorFile {
+            owner: p,
+            correlation: ProbeCorrelation::from(1),
+            target_path: Arc::from(file_path.as_path()),
+        };
+        assert!(matches!(run_probe(&leaf_req), ProbeOutcome::AnchorOk(_)));
+
+        // AnchorFile against a directory: kind mismatch ⇒ Vanished.
+        let dir_req = ProbeRequest::AnchorFile {
+            owner: p,
+            correlation: ProbeCorrelation::from(2),
+            target_path: Arc::from(tmp.path()),
+        };
+        assert!(matches!(run_probe(&dir_req), ProbeOutcome::Vanished));
+    }
+
+    #[test]
+    fn run_probe_dispatches_descent_to_probe_descent() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("alpha"), b"x").unwrap();
+
+        let req = ProbeRequest::Descent {
+            owner: p,
+            correlation: ProbeCorrelation::from(1),
+            target_path: Arc::from(tmp.path()),
+            segment: CompactString::new("alpha"),
+        };
+        assert!(
+            matches!(
+                run_probe(&req),
+                ProbeOutcome::SegmentObserved { kind: Some(EntryKind::File) }
+            ),
+            "the wire's named segment reaches probe_descent and is observed present",
+        );
+    }
+
+    // ---------------------------------------------------------------- run_worker
+
+    /// Drive a synchronous run of `run_worker` until `rx` disconnects; returns every `ProbeResponse`
+    /// shipped through the sink. The helper moves `out_tx` into a [`TestProberSink`] that survives
+    /// `run_worker`, then explicitly drops the sink before draining `out_rx` so the receive loop
+    /// terminates on `Disconnected` rather than blocking on a still-live sender.
+    fn drain_worker_with<F>(
+        rx: &Receiver<ProbeRequest>, out_tx: Sender<Input>, out_rx: &Receiver<Input>,
+        expected: &ExpectedMap, probe: F,
+    ) -> Vec<ProbeResponse>
+    where
+        F: Fn(&ProbeRequest) -> ProbeOutcome,
+    {
+        let sink = TestProberSink { tx: out_tx };
+        run_worker(rx, &sink, expected, probe);
+        drop(sink);
+        let mut responses = Vec::new();
+        while let Ok(input) = out_rx.recv() {
+            if let Input::ProbeResponse(r) = input {
+                responses.push(r);
+            }
+        }
+        responses
+    }
+
+    #[test]
+    fn run_worker_skips_when_correlation_does_not_match() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+
+        // Pre-seed expected with a different correlation than the request carries — simulates "cancel
+        // ran between submit and dequeue".
+        seed(&expected, p, 99);
+
+        in_tx.send(req_anchor(p, 1)).unwrap();
+        drop(in_tx);
+
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let probe_calls_clone = Arc::clone(&probe_calls);
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_req| {
+            probe_calls_clone.fetch_add(1, Ordering::SeqCst);
+            ProbeOutcome::Vanished
+        });
+
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 0, "probe must be skipped");
+        assert!(responses.is_empty(), "no response on pre-run cancel");
+    }
+
+    #[test]
+    fn run_worker_runs_when_correlation_matches() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+
+        seed(&expected, p, 7);
+        in_tx.send(req_anchor(p, 7)).unwrap();
+        drop(in_tx);
+
+        let responses =
+            drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| ProbeOutcome::Vanished);
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].owner, p);
+        assert_eq!(responses[0].correlation, ProbeCorrelation::from(7));
+        assert!(matches!(responses[0].outcome, ProbeOutcome::Vanished));
+    }
+
+    #[test]
+    fn run_worker_panic_in_probe_emits_failed_eio() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+        seed(&expected, p, 1);
+
+        in_tx.send(req_anchor(p, 1)).unwrap();
+        drop(in_tx);
+
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| {
+            panic!("simulated probe panic");
+        });
+        assert_eq!(responses.len(), 1);
+        assert!(matches!(
+            responses[0].outcome,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })
+        ));
+    }
+
+    #[test]
+    fn run_worker_panic_does_not_kill_loop() {
+        let pids = fresh_profile_ids(2);
+
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+        seed(&expected, pids[0], 1);
+        seed(&expected, pids[1], 2);
+
+        in_tx.send(req_anchor(pids[0], 1)).unwrap();
+        in_tx.send(req_anchor(pids[1], 2)).unwrap();
+        drop(in_tx);
+
+        let panic_for = pids[0];
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |req| {
+            assert!(req.owner() != panic_for, "simulated panic on first request");
+            ProbeOutcome::Vanished
+        });
+        // First panicked → Failed(Denied{EIO}); second succeeded → Vanished. Both arrive — the worker
+        // survived the panic.
+        assert_eq!(responses.len(), 2);
+        assert!(matches!(
+            responses[0].outcome,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })
+        ));
+        assert!(matches!(responses[1].outcome, ProbeOutcome::Vanished));
+    }
+
+    #[test]
+    fn run_worker_post_run_cleanup_removes_entry() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+        seed(&expected, p, 5);
+
+        in_tx.send(req_anchor(p, 5)).unwrap();
+        drop(in_tx);
+
+        let inner = Arc::clone(&expected);
+        let responses =
+            drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| ProbeOutcome::Vanished);
+        assert_eq!(responses.len(), 1);
+        // Cleanup removed the entry.
+        assert_eq!(inner.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn run_worker_post_run_cleanup_preserves_resubmit() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+        seed(&expected, p, 1);
+
+        in_tx.send(req_anchor(p, 1)).unwrap();
+        drop(in_tx);
+
+        let inner = Arc::clone(&expected);
+        let inner_for_probe = Arc::clone(&inner);
+        // Inside the probe, simulate a fresh `submit(c2)` that overwrites the expectation. Post-run
+        // cleanup must NOT clobber c2.
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_req| {
+            inner_for_probe.lock().unwrap().insert(p, ProbeCorrelation::from(2));
+            ProbeOutcome::Vanished
+        });
+        assert_eq!(responses.len(), 1);
+        assert_eq!(inner.lock().unwrap().get(&p).copied(), Some(ProbeCorrelation::from(2)));
+    }
+
+    // ---------------------------------------------------------------- run_worker sink disconnect
+    //
+    // The `out.send` failure path is a single branch — log at `debug!` and unwind the worker loop.
+    // The bin owns whatever shutdown-cause logging the operator needs (signal, panic, IPC error) at
+    // the appropriate severity, on its own thread; the prober's exit is a structural consequence,
+    // not a place that decides severity.
+
+    #[test]
+    fn run_worker_exits_cleanly_when_sink_disconnects() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+        let (in_tx, in_rx) = unbounded::<ProbeRequest>();
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let expected = fresh_expected();
+        seed(&expected, p, 1);
+
+        in_tx.send(req_anchor(p, 1)).unwrap();
+        drop(in_tx);
+        // Close the receiver before the worker tries to ship its response.
+        drop(out_rx);
+
+        let sink = TestProberSink { tx: out_tx };
+        run_worker(&in_rx, &sink, &expected, |_| ProbeOutcome::Vanished);
+        // Clean return from `run_worker` is the assertion — the worker observed sink disconnect and
+        // exited.
+    }
+
+    // ---------------------------------------------------------------- lock_expected
+    //
+    // `lock_expected` is the prober's single panic-recovery primitive for the expectation map. The
+    // test pins poison resilience: a worker that panics while holding the lock must not bring down
+    // the rest of the pool — surviving callers re-lock the map and continue.
+
+    #[test]
+    fn lock_expected_recovers_from_poisoned_mutex() {
+        let map: ExpectedMap = Arc::new(Mutex::new(BTreeMap::new()));
+        // Poison the mutex by panicking with the guard held.
+        let map_clone = Arc::clone(&map);
+        let _ = std::thread::spawn(move || {
+            let _guard = map_clone.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(map.is_poisoned(), "panic-in-lock must leave the mutex in poisoned state");
+
+        // The helper recovers the inner state and hands back a usable guard; the caller writes
+        // through it normally.
+        let pid = fresh_profile_ids(1)[0];
+        {
+            let mut guard = lock_expected(&map);
+            guard.insert(pid, ProbeCorrelation::from(42));
+        }
+
+        // A second call observes the post-poison write — the map is structurally consistent across
+        // the recovery boundary. Lift the value out so the guard drops at end-of-statement.
+        let recovered = lock_expected(&map).get(&pid).copied();
+        assert_eq!(recovered, Some(ProbeCorrelation::from(42)));
+    }
+
+    // ---------------------------------------------------------------- WorkerProber
+
+    /// One-call wrapper that builds the production-shaped sink the `WorkerProber` constructor
+    /// expects. Sibling tests instantiate it inline (the bin's `DriverProberSender` is the structural
+    /// twin), so keeping the helper local to the test module avoids a testkit-feature dependency
+    /// for one type.
+    fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
+        Arc::new(TestProberSink { tx })
+    }
+
+    #[test]
+    fn worker_prober_submit_records_expectation_and_runs_probe() {
+        let pids = fresh_profile_ids(1);
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("file.c");
+        std::fs::write(&path, b"x").unwrap();
+
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+
+        let request = ProbeRequest::AnchorFile {
+            owner: pids[0],
+            correlation: ProbeCorrelation::from(42),
+            target_path: Arc::from(path.as_path()),
+        };
+        prober.submit(request);
+
+        let resp =
+            match out_rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout") {
+                Input::ProbeResponse(r) => r,
+                other => panic!("unexpected: {other:?}"),
+            };
+        assert_eq!(resp.owner, pids[0]);
+        assert_eq!(resp.correlation, ProbeCorrelation::from(42));
+        assert!(matches!(resp.outcome, ProbeOutcome::AnchorOk(_)));
+
+        // Cleanup ran.
+        assert_eq!(prober.expected_len(), 0);
+
+        let _ = prober.shutdown();
+    }
+
+    #[test]
+    fn worker_prober_cancel_removes_expectation() {
+        let pids = fresh_profile_ids(1);
+        let (out_tx, _out_rx) = unbounded::<Input>();
+        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+
+        // Cancel without submit is a no-op — verify no panic.
+        prober.cancel(pids[0]);
+        assert_eq!(prober.expected_len(), 0);
+
+        let _ = prober.shutdown();
+    }
+
+    #[test]
+    fn worker_prober_shutdown_returns_indexed_join_results() {
+        let (out_tx, _out_rx) = unbounded::<Input>();
+        let mut prober = WorkerProber::new(sink(out_tx), nz(4)).expect("spawn 4 workers");
+        let results = prober.shutdown();
+        assert_eq!(results.len(), 4);
+        let indices: Vec<usize> = results.iter().map(|(i, _)| *i).collect();
+        assert_eq!(
+            indices,
+            vec![0, 1, 2, 3],
+            "shutdown must hand back workers in spawn order so each index \
+             lines up with its `sp-prober-N` thread name",
+        );
+        for (i, r) in results {
+            r.unwrap_or_else(|_| panic!("worker {i} panicked during clean shutdown"));
+        }
+    }
+
+    #[test]
+    fn worker_prober_resubmit_after_cancel_runs() {
+        let pids = fresh_profile_ids(1);
+        let p = pids[0];
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("file.c");
+        std::fs::write(&path, b"x").unwrap();
+
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+
+        // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
+        // deterministically (its expectation is fresh and won't be cleared by anything before the
+        // worker pops it).
+        let mk_req = |c: u64| ProbeRequest::AnchorFile {
+            owner: p,
+            correlation: ProbeCorrelation::from(c),
+            target_path: Arc::from(path.as_path()),
+        };
+        prober.submit(mk_req(1));
+        prober.cancel(p);
+        prober.submit(mk_req(2));
+
+        let mut got_c2 = false;
+        let mut total = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && !got_c2 {
+            if let Ok(Input::ProbeResponse(r)) = out_rx.recv_timeout(Duration::from_millis(200)) {
+                total += 1;
+                if r.correlation == ProbeCorrelation::from(2) {
+                    got_c2 = true;
+                }
+            }
+        }
+        assert!(got_c2, "expected c2's response (got {total} total)");
+
+        let _ = prober.shutdown();
+    }
+
+    #[test]
+    fn worker_prober_concurrent_submit_is_safe() {
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let prober = Arc::new(WorkerProber::new(sink(out_tx), nz(2)).unwrap());
+        let tmp = Arc::new(TempDir::new().unwrap());
+        let path = tmp.path().join("f.c");
+        std::fs::write(&path, b"x").unwrap();
+
+        // Three sender threads × 5 submits each = 15 total. Allocate the ProfileIds up front from a
+        // single SlotMap so each request hits a distinct expectation slot — fresh per-thread SlotMaps
+        // would hand out colliding keys (each starts from `(0, 1)`).
+        let pids = fresh_profile_ids(15);
+        let pid_chunks: Vec<Vec<ProfileId>> = pids.chunks(5).map(<[ProfileId]>::to_vec).collect();
+
+        let mut senders = Vec::new();
+        let counter = Arc::new(Mutex::new(0u64));
+        for chunk in pid_chunks {
+            let prober = Arc::clone(&prober);
+            let path = path.clone();
+            let counter = Arc::clone(&counter);
+            senders.push(std::thread::spawn(move || {
+                for p in chunk {
+                    let c = {
+                        let mut g = counter.lock().unwrap();
+                        *g += 1;
+                        *g
+                    };
+                    prober.submit(ProbeRequest::AnchorFile {
+                        owner: p,
+                        correlation: ProbeCorrelation::from(c),
+                        target_path: Arc::from(path.as_path()),
+                    });
+                }
+            }));
+        }
+        for t in senders {
+            t.join().unwrap();
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut received = 0;
+        while std::time::Instant::now() < deadline && received < 15 {
+            if let Ok(Input::ProbeResponse(_)) = out_rx.recv_timeout(Duration::from_millis(200)) {
+                received += 1;
+            }
+        }
+        assert_eq!(received, 15, "all submits delivered");
+        let mut prober = Arc::try_unwrap(prober).expect("only one strong ref");
+        let _ = prober.shutdown();
+    }
+
+    // ---------------------------------------------------------------- deep-tree worker stack
+    //
+    // The subtree walker recurses one frame per directory level, bounded by PATH_MAX.
+    // `PROBER_WORKER_STACK` (32 MiB) sizes each worker so the deepest legal tree walks without a
+    // stack-overflow abort, in an unoptimized build too.
+
+    #[test]
+    fn deep_tree_walks_on_worker_without_stack_overflow() {
+        // Build the deepest absolute-path tree the filesystem allows (to the ENAMETOOLONG wall),
+        // then walk it on a real `WorkerProber` worker. A PATH_MAX-deep recursive walk would overflow
+        // the default 2 MiB thread stack and abort the process; this pins that the production worker
+        // stack absorbs the deepest tree the absolute-path walker can encounter. The walk MUST run
+        // on the worker (not this test thread) for the stack under test to be exercised. Meaningful
+        // on Linux (PATH_MAX ~4096 ⇒ ~2000 levels, ~2.6 MiB of stack unoptimized); a shallower smoke
+        // test on macOS (PATH_MAX 1024, ~500 levels).
+        let tmp = TempDir::new().unwrap();
+        let mut path = tmp.path().to_path_buf();
+        let mut depth = 0u32;
+        // Nest single-char dirs until the path outgrows PATH_MAX. The 6000 cap is a runaway backstop
+        // well above any real PATH_MAX.
+        while depth < 6000 {
+            let next = path.join("d");
+            match std::fs::create_dir(&next) {
+                Ok(()) => {
+                    path = next;
+                    depth += 1;
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => break,
+                Err(_) => break,
+            }
+        }
+        assert!(
+            depth > 64,
+            "fixture must be deep enough to exercise the recursion (got depth {depth})",
+        );
+
+        let (out_tx, out_rx) = unbounded::<Input>();
+        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+        let p = fresh_profile_ids(1)[0];
+        let root: Arc<Path> = Arc::from(tmp.path());
+        prober.submit(ProbeRequest::Subtree {
+            owner: p,
+            correlation: ProbeCorrelation::from(1),
+            target_path: Arc::clone(&root),
+            anchor_path: root,
+            scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
+            captured_with: 0,
+            prior: None,
+            obligation: ProofObligation::WholeSubtree,
+        });
+
+        let recv_result = out_rx.recv_timeout(Duration::from_secs(20));
+        let _ = prober.shutdown();
+        // Tear the deep chain down bottom-up (iteratively) so neither TempDir's drop nor std's
+        // recursive remove_dir_all recurses PATH_MAX levels on this modest test-thread stack.
+        while path.as_path() != tmp.path() {
+            let _ = std::fs::remove_dir(&path);
+            if !path.pop() {
+                break;
+            }
+        }
+
+        let resp = match recv_result {
+            Ok(Input::ProbeResponse(r)) => r,
+            Ok(other) => panic!("unexpected input: {other:?}"),
+            Err(e) => panic!(
+                "deep-tree probe did not complete ({e:?}); a worker stack overflow \
+                 aborts the whole process, so reaching this means the walk is wedged \
+                 rather than overflowed",
+            ),
+        };
+        assert!(
+            matches!(resp.outcome, ProbeOutcome::SubtreeProven { .. }),
+            "deep recursive walk completes on the 32 MiB worker stack; got {:?}",
+            resp.outcome,
+        );
+    }
 }

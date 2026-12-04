@@ -421,7 +421,7 @@ impl ProbeOp {
 }
 
 #[cfg(test)]
-mod non_empty_path_set_tests {
+mod tests {
     use super::NonEmptyPathSet;
     use std::collections::BTreeSet;
     use std::path::Path;

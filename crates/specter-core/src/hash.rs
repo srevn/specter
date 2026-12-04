@@ -161,7 +161,7 @@ pub fn put_systemtime_into<H: Hasher>(t: SystemTime, h: &mut StableHasher<H>) {
 }
 
 #[cfg(test)]
-mod seam_tests {
+mod tests {
     use super::{hasher, hasher_128, put_systemtime_into};
     use siphasher::sip::SipHasher24 as RawSip64;
     use siphasher::sip128::Hasher128;

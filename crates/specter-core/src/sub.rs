@@ -1489,140 +1489,139 @@ mod tests {
             "a minted Sub's history stands",
         );
     }
-}
 
-#[cfg(test)]
-mod class_set_tests {
-    use super::ClassSet;
+    mod class_set {
+        use super::super::ClassSet;
 
-    #[test]
-    fn empty_is_default() {
-        assert_eq!(ClassSet::default(), ClassSet::EMPTY);
-        assert_eq!(ClassSet::EMPTY.bits(), 0);
-        assert!(ClassSet::EMPTY.is_empty());
-    }
+        #[test]
+        fn empty_is_default() {
+            assert_eq!(ClassSet::default(), ClassSet::EMPTY);
+            assert_eq!(ClassSet::EMPTY.bits(), 0);
+            assert!(ClassSet::EMPTY.is_empty());
+        }
 
-    #[test]
-    fn distinct_bit_positions() {
-        // All four named values pairwise distinct: each occupies its own bit position (verifies the
-        // constants haven't drifted).
-        let all = [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
-        for (i, a) in all.iter().enumerate() {
-            for (j, b) in all.iter().enumerate() {
-                if i != j {
-                    assert_ne!(a, b, "bit constants must be pairwise distinct");
+        #[test]
+        fn distinct_bit_positions() {
+            // All four named values pairwise distinct: each occupies its own bit position (verifies
+            // the constants haven't drifted).
+            let all = [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
+            for (i, a) in all.iter().enumerate() {
+                for (j, b) in all.iter().enumerate() {
+                    if i != j {
+                        assert_ne!(a, b, "bit constants must be pairwise distinct");
+                    }
                 }
             }
         }
-    }
 
-    #[test]
-    fn or_combines_bits() {
-        let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-        assert!(s.intersects(ClassSet::STRUCTURE));
-        assert!(s.intersects(ClassSet::CONTENT));
-        assert!(!s.intersects(ClassSet::METADATA));
-    }
-
-    #[test]
-    fn or_assign_combines_in_place() {
-        let mut s = ClassSet::STRUCTURE;
-        s |= ClassSet::CONTENT;
-        assert_eq!(s, ClassSet::STRUCTURE | ClassSet::CONTENT);
-    }
-
-    #[test]
-    fn and_intersects_bits() {
-        let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-        assert_eq!(s & ClassSet::STRUCTURE, ClassSet::STRUCTURE);
-        assert_eq!(s & ClassSet::METADATA, ClassSet::EMPTY);
-    }
-
-    #[test]
-    fn and_assign_intersects_in_place() {
-        let mut s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-        s &= ClassSet::CONTENT | ClassSet::METADATA;
-        assert_eq!(s, ClassSet::CONTENT);
-    }
-
-    #[test]
-    fn contains_requires_full_membership() {
-        let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-        assert!(s.contains(ClassSet::STRUCTURE));
-        assert!(s.contains(ClassSet::CONTENT));
-        assert!(s.contains(ClassSet::STRUCTURE | ClassSet::CONTENT));
-        assert!(!s.contains(ClassSet::METADATA));
-        assert!(!s.contains(ClassSet::CONTENT | ClassSet::METADATA));
-    }
-
-    /// `contains(EMPTY)` returns `false` — guards against the bitflags footgun where
-    /// `contains(EMPTY) == true` for every set.
-    #[test]
-    fn contains_empty_is_false() {
-        assert!(!ClassSet::EMPTY.contains(ClassSet::EMPTY));
-        assert!(!ClassSet::STRUCTURE.contains(ClassSet::EMPTY));
-        let full = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        assert!(!full.contains(ClassSet::EMPTY));
-    }
-
-    #[test]
-    fn intersects_empty_is_false() {
-        assert!(!ClassSet::EMPTY.intersects(ClassSet::EMPTY));
-        assert!(!ClassSet::EMPTY.intersects(ClassSet::STRUCTURE));
-        assert!(!ClassSet::STRUCTURE.intersects(ClassSet::EMPTY));
-    }
-
-    #[test]
-    fn intersects_overlap_is_true() {
-        let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-        assert!(s.intersects(ClassSet::STRUCTURE));
-        assert!(s.intersects(ClassSet::STRUCTURE | ClassSet::METADATA));
-        assert!(!s.intersects(ClassSet::METADATA));
-    }
-
-    /// A set debugs as the names of its classes, the way a log line shows an event's.
-    #[test]
-    fn a_set_debugs_as_its_classes_by_name() {
-        assert_eq!(format!("{:?}", ClassSet::EMPTY), "ClassSet(EMPTY)");
-        assert_eq!(format!("{:?}", ClassSet::CONTENT), "ClassSet(CONTENT)");
-        let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        assert_eq!(format!("{all:?}"), "ClassSet(STRUCTURE | CONTENT | METADATA)");
-    }
-
-    #[test]
-    fn bits_round_trip_through_or() {
-        // Each case pairs a `ClassSet` with an *independently spelled* bitmask. Asserting the exact
-        // `u8` (not popcount) catches a bit-position swap in the constants or `BitOr` — an
-        // equal-popcount pair such as 0b011 / 0b101 would hide it.
-        let cases: [(ClassSet, u8); 8] = [
-            (ClassSet::EMPTY, 0b000),
-            (ClassSet::STRUCTURE, 0b001),
-            (ClassSet::CONTENT, 0b010),
-            (ClassSet::METADATA, 0b100),
-            (ClassSet::STRUCTURE | ClassSet::CONTENT, 0b011),
-            (ClassSet::CONTENT | ClassSet::METADATA, 0b110),
-            (ClassSet::STRUCTURE | ClassSet::METADATA, 0b101),
-            (ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA, 0b111),
-        ];
-        for (set, expected) in cases {
-            assert_eq!(set.bits(), expected, "{set:?} must encode as {expected:#05b}");
+        #[test]
+        fn or_combines_bits() {
+            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert!(s.intersects(ClassSet::STRUCTURE));
+            assert!(s.intersects(ClassSet::CONTENT));
+            assert!(!s.intersects(ClassSet::METADATA));
         }
-    }
 
-    /// Pinned defaults — drift here is a user-facing semantic change.
-    #[test]
-    fn defaults_pin_expected_classes() {
-        assert_eq!(
-            ClassSet::DEFAULT_SUBTREE_ROOT,
-            ClassSet::STRUCTURE | ClassSet::CONTENT,
-            "subtree-root default must include STRUCTURE+CONTENT \
-             (CONTENT drives the per-file FDs that surface in-place edits)"
-        );
-        assert_eq!(
-            ClassSet::DEFAULT_PER_FILE,
-            ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
-            "per-stable-file default must include STRUCTURE+CONTENT+METADATA \
-             (STRUCTURE hears a file arrive)"
-        );
+        #[test]
+        fn or_assign_combines_in_place() {
+            let mut s = ClassSet::STRUCTURE;
+            s |= ClassSet::CONTENT;
+            assert_eq!(s, ClassSet::STRUCTURE | ClassSet::CONTENT);
+        }
+
+        #[test]
+        fn and_intersects_bits() {
+            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert_eq!(s & ClassSet::STRUCTURE, ClassSet::STRUCTURE);
+            assert_eq!(s & ClassSet::METADATA, ClassSet::EMPTY);
+        }
+
+        #[test]
+        fn and_assign_intersects_in_place() {
+            let mut s = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            s &= ClassSet::CONTENT | ClassSet::METADATA;
+            assert_eq!(s, ClassSet::CONTENT);
+        }
+
+        #[test]
+        fn contains_requires_full_membership() {
+            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert!(s.contains(ClassSet::STRUCTURE));
+            assert!(s.contains(ClassSet::CONTENT));
+            assert!(s.contains(ClassSet::STRUCTURE | ClassSet::CONTENT));
+            assert!(!s.contains(ClassSet::METADATA));
+            assert!(!s.contains(ClassSet::CONTENT | ClassSet::METADATA));
+        }
+
+        /// `contains(EMPTY)` returns `false` — guards against the bitflags footgun where
+        /// `contains(EMPTY) == true` for every set.
+        #[test]
+        fn contains_empty_is_false() {
+            assert!(!ClassSet::EMPTY.contains(ClassSet::EMPTY));
+            assert!(!ClassSet::STRUCTURE.contains(ClassSet::EMPTY));
+            let full = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
+            assert!(!full.contains(ClassSet::EMPTY));
+        }
+
+        #[test]
+        fn intersects_empty_is_false() {
+            assert!(!ClassSet::EMPTY.intersects(ClassSet::EMPTY));
+            assert!(!ClassSet::EMPTY.intersects(ClassSet::STRUCTURE));
+            assert!(!ClassSet::STRUCTURE.intersects(ClassSet::EMPTY));
+        }
+
+        #[test]
+        fn intersects_overlap_is_true() {
+            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert!(s.intersects(ClassSet::STRUCTURE));
+            assert!(s.intersects(ClassSet::STRUCTURE | ClassSet::METADATA));
+            assert!(!s.intersects(ClassSet::METADATA));
+        }
+
+        /// A set debugs as the names of its classes, the way a log line shows an event's.
+        #[test]
+        fn a_set_debugs_as_its_classes_by_name() {
+            assert_eq!(format!("{:?}", ClassSet::EMPTY), "ClassSet(EMPTY)");
+            assert_eq!(format!("{:?}", ClassSet::CONTENT), "ClassSet(CONTENT)");
+            let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
+            assert_eq!(format!("{all:?}"), "ClassSet(STRUCTURE | CONTENT | METADATA)");
+        }
+
+        #[test]
+        fn bits_round_trip_through_or() {
+            // Each case pairs a `ClassSet` with an *independently spelled* bitmask. Asserting the
+            // exact `u8` (not popcount) catches a bit-position swap in the constants or `BitOr` —
+            // an equal-popcount pair such as 0b011 / 0b101 would hide it.
+            let cases: [(ClassSet, u8); 8] = [
+                (ClassSet::EMPTY, 0b000),
+                (ClassSet::STRUCTURE, 0b001),
+                (ClassSet::CONTENT, 0b010),
+                (ClassSet::METADATA, 0b100),
+                (ClassSet::STRUCTURE | ClassSet::CONTENT, 0b011),
+                (ClassSet::CONTENT | ClassSet::METADATA, 0b110),
+                (ClassSet::STRUCTURE | ClassSet::METADATA, 0b101),
+                (ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA, 0b111),
+            ];
+            for (set, expected) in cases {
+                assert_eq!(set.bits(), expected, "{set:?} must encode as {expected:#05b}");
+            }
+        }
+
+        /// Pinned defaults — drift here is a user-facing semantic change.
+        #[test]
+        fn defaults_pin_expected_classes() {
+            assert_eq!(
+                ClassSet::DEFAULT_SUBTREE_ROOT,
+                ClassSet::STRUCTURE | ClassSet::CONTENT,
+                "subtree-root default must include STRUCTURE+CONTENT \
+                 (CONTENT drives the per-file FDs that surface in-place edits)"
+            );
+            assert_eq!(
+                ClassSet::DEFAULT_PER_FILE,
+                ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
+                "per-stable-file default must include STRUCTURE+CONTENT+METADATA \
+                 (STRUCTURE hears a file arrive)"
+            );
+        }
     }
 }

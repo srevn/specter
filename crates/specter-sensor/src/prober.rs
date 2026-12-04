@@ -37,8 +37,5 @@ mod walk;
 /// should never run deserves.
 const PROBER_FAULT: ProbeFailure = ProbeFailure::Denied { errno: libc::EIO };
 
-#[cfg(test)]
-mod tests;
-
 pub use pool::{WorkerProber, default_concurrency};
 pub use walk::WALK_DESCRIPTORS;

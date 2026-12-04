@@ -199,321 +199,335 @@ fn signal_group(pid: u32, sig: Signal) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod child_tests {
-    //! A real child, waited on by its pid and signalled as its group.
-
-    use super::*;
-    use crate::testkit::{in_time, stage};
-    use nix::sys::wait::{WaitPidFlag, waitpid};
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    /// A child killed and waited on is reaped: the wait answers the kill, and no child of that number
-    /// is left to wait on.
-    #[test]
-    fn a_child_killed_and_waited_on_is_reaped() {
-        let children = OsSpawner { open_file_limit: None }
-            .spawn(&[stage(&["/bin/sleep", "30"])], Path::new("/tmp"))
-            .expect("spawn /bin/sleep");
-        let child = &children[0];
-        child.signal_kill().expect("SIGKILL");
-        assert_eq!(child.wait().expect("wait"), EffectOutcome::Failed(Termination::Signal(9)));
-        assert_eq!(
-            waitpid(pid_from_u32(child.pid()), Some(WaitPidFlag::WNOHANG)),
-            Err(Errno::ECHILD),
-            "the wait reaped it",
-        );
-    }
-
-    /// A pipe's first stage, a shell whose `sleep` holds the link's write end, is sent SIGTERM: the
-    /// shell and its `sleep` end together, so the second stage reads to the end of its input and
-    /// exits 0. Sent to the shell's pid alone, the signal would leave the `sleep` holding the link
-    /// for its 30 s; sent to a group the whole pipe shared, it would stop the reader too.
-    #[test]
-    fn a_stop_reaches_what_the_stage_started_and_no_other_stage() {
-        let dir = tempfile::tempdir().expect("a scratch directory");
-        let forked = dir.path().join("forked");
-        let shell = r#"sleep 30 & : > "$0"; wait"#;
-        let stages = [
-            stage(&["/bin/sh", "-c", shell, forked.to_str().expect("a UTF-8 path")]),
-            stage(&["/bin/cat"]),
-        ];
-        let children =
-            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
-        // A stop before the shell forks its `sleep` would end the shell and the link with it, so
-        // the reader would drain whatever the signal reached.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !forked.exists() {
-            assert!(Instant::now() < deadline, "the shell forks its sleep");
-            thread::sleep(Duration::from_millis(10));
-        }
-        children[0].signal_term().expect("SIGTERM");
-        let ended = in_time(move || {
-            children.iter().map(|child| child.wait().expect("wait")).collect::<Vec<_>>()
-        });
-        assert_eq!(ended, [EffectOutcome::Failed(Termination::Signal(15)), EffectOutcome::Ok]);
-    }
-}
-
-#[cfg(test)]
-mod pipe_tests {
-    //! Real fork+exec exercise for [`OsSpawner::spawn`] over a pipe's stages: the `pipe(2)` + CLOEXEC
-    //! fd plumbing, the descriptors a spawn holds, the SIGPIPE chain across real children, and the
-    //! partial-spawn rollback that reaps stages 0..K when stage K's exec fails. Each stage is waited
-    //! on in turn; a pipe's fold is `crate::pipe`'s, tested there over the mock.
-
-    use super::*;
-    use crate::testkit::stage;
-    use std::time::{Duration, Instant};
-
-    /// Two real stages wired stdout→stdin: `echo hello | cat`. Both run to their end, `cat` reading
-    /// to the end of its input, which comes once `echo` exits and the parent holds no copy of the
-    /// link's write end.
-    #[test]
-    fn pipe_echo_then_cat_completes_ok() {
-        let stages = [stage(&["/bin/echo", "hello"]), stage(&["/bin/cat"])];
-        let children =
-            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
-        assert_eq!(children.len(), 2);
-        for child in &children {
-            assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
-        }
-    }
-
-    /// A spawn holds no more than [`SPAWN_DESCRIPTORS`] at once: a pipe of three stages spawns with
-    /// that many free, and fails with none.
-    #[test]
-    fn a_pipe_spawns_with_its_descriptors_free() {
-        let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
-        setrlimit(Resource::RLIMIT_NOFILE, 128, hard).expect("setrlimit");
-        let spawn_with_free = |free: usize| {
-            let mut held: Vec<std::fs::File> =
-                std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
-            held.truncate(held.len() - free);
-            let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| stage(&["/bin/cat"]));
-            let spawned = OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp"));
-            drop(held);
-            spawned.map(|children| {
-                children.iter().all(|child| matches!(child.wait(), Ok(EffectOutcome::Ok)))
-            })
-        };
-        assert!(matches!(spawn_with_free(SPAWN_DESCRIPTORS), Ok(true)), "the pipe spawns and ends");
-        assert!(spawn_with_free(0).is_err(), "no descriptor free");
-    }
-
-    /// Every stage of a three-stage pipe finds fds 3–9 closed: a link's ends close on exec, so a
-    /// stage inherits only its own stdin and stdout. A stage holding another link's write end would
-    /// keep that link's reader from ever seeing end of input.
-    #[test]
-    fn pipe_stage_inherits_no_other_link() {
-        let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| {
-            stage(&[
-                "/bin/sh",
-                "-c",
-                "for fd in 3 4 5 6 7 8 9; do [ -e /dev/fd/$fd ] && exit 1; done; cat >/dev/null",
-            ])
-        });
-        let children =
-            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
-        for child in &children {
-            assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
-        }
-    }
-
-    /// Partial-spawn rollback: stage 0 spawns a long-running `/bin/sleep 30`; stage 1's argv points
-    /// at a nonexistent binary so `Command::spawn` returns ENOENT. The pipe must roll back: SIGKILL
-    /// and reap stage 0 so no zombie remains.
-    ///
-    /// **Timing assertion.** The test verifies the call returns in well under the 30-second sleep
-    /// window — the only way is if the rollback's SIGKILL took effect before returning. We don't
-    /// pin the exact duration (kernel scheduling slop) but a 5-second upper bound is a generous
-    /// proxy: a real bug would return after 30s (waiting for sleep to exit naturally).
-    #[test]
-    fn pipe_partial_spawn_failure_rolls_back_prior_stages() {
-        let spawner = OsSpawner { open_file_limit: None };
-        let sleeper = stage(&["/bin/sleep", "30"]);
-        // ENOENT — exec(2) returns ENOENT, std::process::Command surfaces it as io::Error with kind
-        // NotFound. Use a path that's guaranteed not to exist on any sane host.
-        let missing = stage(&["/no/such/binary/specter-pipe-test"]);
-        let stages = [sleeper, missing];
-        let cwd = Path::new("/tmp");
-
-        let start = Instant::now();
-        let result = spawner.spawn(&stages, cwd);
-        let elapsed = start.elapsed();
-
-        assert!(result.is_err(), "stage-1 spawn must fail and propagate");
-        // ENOENT manifests as io::ErrorKind::NotFound from std's spawn (or kind Other on older Rust).
-        // We don't pin the exact kind — what matters is that the call returns an Err and that the
-        // rollback completed inside it.
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "rollback must complete inside the call, not wait for sleep to exit naturally \
-             (elapsed = {elapsed:?})",
-        );
-    }
-}
-
-#[cfg(test)]
-mod stdio_tests {
-    //! What a child finds on stdin, stdout and stderr: `/dev/null`, save where a pipe links two
-    //! stages. Each test first points its own fd 0 at a pipe: nextest hands every test `/dev/null`
-    //! as stdin, where a child that inherited fd 0 would pass for one handed `/dev/null`. The dup2
-    //! is process-wide, and no other test in this binary reads stdin.
-
-    use super::*;
-    use crate::testkit::stage;
-
-    /// `null <path>`: whether the descriptor `path` names is `/dev/null` itself, tried three times.
-    /// macOS keeps one `/dev/fd/N` vnode for every process and retypes it at each lookup, unlocked,
-    /// so its stat fails `EBADF` now and then while another process looks the same number up
-    /// (`bsd/miscfs/devfs/devfs_fdesc_support.c fdesc_allocvp`, `bsd/vfs/vfs_vnops.c
-    /// vn_stat_noauth`); a descriptor that is not `/dev/null` fails all three.
-    const NULL: &str = "null() { [ $1 -ef /dev/null ] || [ $1 -ef /dev/null ] \
-                        || [ $1 -ef /dev/null ]; }";
-
-    fn sh(script: &str) -> StageSpec<'static> {
-        stage(&["/bin/sh", "-c", &format!("{NULL}; {script}")])
-    }
-
-    fn stdin_from_pipe() {
-        let (read, _write) = io::pipe().expect("pipe");
-        nix::unistd::dup2_stdin(&read).expect("dup2 onto fd 0");
-    }
-
-    #[test]
-    fn spawn_puts_stdin_stdout_and_stderr_on_dev_null() {
-        stdin_from_pipe();
-        let check = sh("null /dev/stdin && null /dev/stdout && null /dev/stderr");
-        let children =
-            OsSpawner { open_file_limit: None }.spawn(&[check], Path::new("/tmp")).expect("spawn");
-        assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
-    }
-
-    /// Three stages: a token crosses both links, so the middle stage reads one and writes the other.
-    #[test]
-    fn spawn_rewires_only_the_links_between_stages() {
-        stdin_from_pipe();
-        let stages = [
-            sh("null /dev/stdin && null /dev/stderr && echo specter-link"),
-            sh("read l && [ \"$l\" = specter-link ] && null /dev/stderr && echo \"$l\""),
-            sh("read l && [ \"$l\" = specter-link ] && null /dev/stdout && null /dev/stderr"),
-        ];
-        let children =
-            OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
-        for child in &children {
-            assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
-        }
-    }
-}
-
-#[cfg(test)]
-mod limit_tests {
-    //! The open-file limit a child starts with: the one its spawner sets back, else the daemon's.
-
-    use super::*;
-    use crate::testkit::stage;
-    use nix::sys::resource::RLIM_INFINITY;
-
-    /// How a command run under `open_file_limit` ends, its script exiting 0 where its own soft limit
-    /// reads `shown`, as `ulimit -n` shows it.
-    fn starts_with(open_file_limit: Option<rlim_t>, shown: &str) -> EffectOutcome {
-        let check = format!(r#"[ "$(ulimit -n)" = {shown} ]"#);
-        let children = OsSpawner { open_file_limit }
-            .spawn(&[stage(&["/bin/sh", "-c", &check])], Path::new("/tmp"))
-            .expect("spawn");
-        children[0].wait().expect("wait")
-    }
-
-    #[test]
-    fn a_command_starts_with_the_limit_set_back_or_else_the_daemons() {
-        assert_eq!(starts_with(Some(200), "200"), EffectOutcome::Ok, "the limit set back");
-        let (own, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("the test's own limit");
-        let own = if own == RLIM_INFINITY { String::from("unlimited") } else { own.to_string() };
-        assert_eq!(starts_with(None, &own), EffectOutcome::Ok, "the daemon's own");
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
 mod tests {
-    #![allow(unsafe_code)] // opens descriptors as the kqueue watcher does, and reads the limit.
+    mod child {
+        //! A real child, waited on by its pid and signalled as its group.
 
-    use super::*;
-    use crate::testkit::stage;
-    use std::os::fd::OwnedFd;
+        use super::super::*;
+        use crate::testkit::{in_time, stage};
+        use nix::sys::wait::{WaitPidFlag, waitpid};
+        use std::thread;
+        use std::time::{Duration, Instant};
 
-    /// macOS `posix_spawn` returns `EBADF` once the parent process holds more than ~10,200 open file
-    /// descriptors (the kernel's `OPEN_MAX = 10240`). Specter's kqueue watcher opens one `O_EVTONLY`
-    /// fd per watched directory, so trees with ~10k+ directories trip this limit on the first Effect
-    /// spawn — the user-visible symptom is "deep tree, file changed, command silently never runs".
-    /// The fix routes spawn through fork+exec via a `pre_exec` hook, installed there whatever it
-    /// sets.
-    ///
-    /// This test pre-opens enough `O_EVTONLY` fds to push the process across the `OPEN_MAX` boundary,
-    /// then asserts that `OsSpawner::spawn` succeeds. macOS-only: Linux/glibc `posix_spawn` is
-    /// implemented as fork+exec under the hood and has no equivalent cap, so the test would be a
-    /// no-op there (and would simply burn ~10k fds).
-    #[test]
-    fn spawn_succeeds_above_macos_posix_spawn_open_max() {
-        // The kernel's `OPEN_MAX` is 10240 on every supported macOS version. Open `OPEN_MAX +
-        // headroom` fds so we are unambiguously past the failure threshold for the posix_spawn path;
-        // even if a future macOS update raises the limit, this test still exercises the fork+exec
-        // route at scale.
-        const FDS_TO_OPEN: usize = 10_500;
-
-        // The process's `RLIMIT_NOFILE` may be lower than what we need; skip cleanly if so rather
-        // than failing for an environment reason unrelated to the spawn behavior we want to assert.
-        // CI on macOS typically allows 16k or more.
-        let nofile_soft = unsafe {
-            let mut rlim: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rlim) != 0 {
-                return;
-            }
-            rlim.rlim_cur
-        };
-        if nofile_soft < FDS_TO_OPEN as u64 + 256 {
-            eprintln!(
-                "skipping spawn_succeeds_above_macos_posix_spawn_open_max: \
-                 RLIMIT_NOFILE soft = {nofile_soft}, need >= {}",
-                FDS_TO_OPEN + 256,
+        /// A child killed and waited on is reaped: the wait answers the kill, and no child of that
+        /// number is left to wait on.
+        #[test]
+        fn a_child_killed_and_waited_on_is_reaped() {
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&[stage(&["/bin/sleep", "30"])], Path::new("/tmp"))
+                .expect("spawn /bin/sleep");
+            let child = &children[0];
+            child.signal_kill().expect("SIGKILL");
+            assert_eq!(child.wait().expect("wait"), EffectOutcome::Failed(Termination::Signal(9)));
+            assert_eq!(
+                waitpid(pid_from_u32(child.pid()), Some(WaitPidFlag::WNOHANG)),
+                Err(Errno::ECHILD),
+                "the wait reaped it",
             );
-            return;
         }
 
-        // Open `FDS_TO_OPEN` directory fds as the kqueue watcher does: event-only, closed on exec.
-        // We stat any always-present path; the fd count is what matters, not what's behind it.
-        let cstr = std::ffi::CString::new("/").unwrap();
-        let mut fds: Vec<OwnedFd> = Vec::with_capacity(FDS_TO_OPEN);
-        for _ in 0..FDS_TO_OPEN {
-            let raw = unsafe { libc::open(cstr.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
-            if raw < 0 {
-                // If we couldn't open enough fds (RLIMIT_NOFILE, EMFILE), skip — the test's premise
-                // (cross OPEN_MAX) hasn't been met.
+        /// A pipe's first stage, a shell whose `sleep` holds the link's write end, is sent SIGTERM:
+        /// the shell and its `sleep` end together, so the second stage reads to the end of its input
+        /// and exits 0. Sent to the shell's pid alone, the signal would leave the `sleep` holding
+        /// the link for its 30 s; sent to a group the whole pipe shared, it would stop the reader
+        /// too.
+        #[test]
+        fn a_stop_reaches_what_the_stage_started_and_no_other_stage() {
+            let dir = tempfile::tempdir().expect("a scratch directory");
+            let forked = dir.path().join("forked");
+            let shell = r#"sleep 30 & : > "$0"; wait"#;
+            let stages = [
+                stage(&["/bin/sh", "-c", shell, forked.to_str().expect("a UTF-8 path")]),
+                stage(&["/bin/cat"]),
+            ];
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&stages, Path::new("/tmp"))
+                .expect("spawn");
+            // A stop before the shell forks its `sleep` would end the shell and the link with it,
+            // so the reader would drain whatever the signal reached.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !forked.exists() {
+                assert!(Instant::now() < deadline, "the shell forks its sleep");
+                thread::sleep(Duration::from_millis(10));
+            }
+            children[0].signal_term().expect("SIGTERM");
+            let ended = in_time(move || {
+                children.iter().map(|child| child.wait().expect("wait")).collect::<Vec<_>>()
+            });
+            assert_eq!(ended, [EffectOutcome::Failed(Termination::Signal(15)), EffectOutcome::Ok]);
+        }
+    }
+
+    mod pipe {
+        //! Real fork+exec exercise for [`OsSpawner::spawn`] over a pipe's stages: the `pipe(2)` +
+        //! CLOEXEC fd plumbing, the descriptors a spawn holds, the SIGPIPE chain across real
+        //! children, and the partial-spawn rollback that reaps stages 0..K when stage K's exec fails.
+        //! Each stage is waited on in turn; a pipe's fold is `crate::pipe`'s, tested there over the
+        //! mock.
+
+        use super::super::*;
+        use crate::testkit::stage;
+        use std::time::{Duration, Instant};
+
+        /// Two real stages wired stdout→stdin: `echo hello | cat`. Both run to their end, `cat`
+        /// reading to the end of its input, which comes once `echo` exits and the parent holds no
+        /// copy of the link's write end.
+        #[test]
+        fn pipe_echo_then_cat_completes_ok() {
+            let stages = [stage(&["/bin/echo", "hello"]), stage(&["/bin/cat"])];
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&stages, Path::new("/tmp"))
+                .expect("spawn");
+            assert_eq!(children.len(), 2);
+            for child in &children {
+                assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
+            }
+        }
+
+        /// A spawn holds no more than [`SPAWN_DESCRIPTORS`] at once: a pipe of three stages spawns
+        /// with that many free, and fails with none.
+        #[test]
+        fn a_pipe_spawns_with_its_descriptors_free() {
+            let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+            setrlimit(Resource::RLIMIT_NOFILE, 128, hard).expect("setrlimit");
+            let spawn_with_free = |free: usize| {
+                let mut held: Vec<std::fs::File> =
+                    std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+                held.truncate(held.len() - free);
+                let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| stage(&["/bin/cat"]));
+                let spawned = OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp"));
+                drop(held);
+                spawned.map(|children| {
+                    children.iter().all(|child| matches!(child.wait(), Ok(EffectOutcome::Ok)))
+                })
+            };
+            assert!(
+                matches!(spawn_with_free(SPAWN_DESCRIPTORS), Ok(true)),
+                "the pipe spawns and ends"
+            );
+            assert!(spawn_with_free(0).is_err(), "no descriptor free");
+        }
+
+        /// Every stage of a three-stage pipe finds fds 3–9 closed: a link's ends close on exec, so
+        /// a stage inherits only its own stdin and stdout. A stage holding another link's write end
+        /// would keep that link's reader from ever seeing end of input.
+        #[test]
+        fn pipe_stage_inherits_no_other_link() {
+            let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| {
+                stage(&[
+                    "/bin/sh",
+                    "-c",
+                    "for fd in 3 4 5 6 7 8 9; do [ -e /dev/fd/$fd ] && exit 1; done; \
+                     cat >/dev/null",
+                ])
+            });
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&stages, Path::new("/tmp"))
+                .expect("spawn");
+            for child in &children {
+                assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
+            }
+        }
+
+        /// Partial-spawn rollback: stage 0 spawns a long-running `/bin/sleep 30`; stage 1's argv
+        /// points at a nonexistent binary so `Command::spawn` returns ENOENT. The pipe must roll
+        /// back: SIGKILL and reap stage 0 so no zombie remains.
+        ///
+        /// **Timing assertion.** The test verifies the call returns in well under the 30-second sleep
+        /// window — the only way is if the rollback's SIGKILL took effect before returning. We don't
+        /// pin the exact duration (kernel scheduling slop) but a 5-second upper bound is a generous
+        /// proxy: a real bug would return after 30s (waiting for sleep to exit naturally).
+        #[test]
+        fn pipe_partial_spawn_failure_rolls_back_prior_stages() {
+            let spawner = OsSpawner { open_file_limit: None };
+            let sleeper = stage(&["/bin/sleep", "30"]);
+            // ENOENT — exec(2) returns ENOENT, std::process::Command surfaces it as io::Error with
+            // kind NotFound. Use a path that's guaranteed not to exist on any sane host.
+            let missing = stage(&["/no/such/binary/specter-pipe-test"]);
+            let stages = [sleeper, missing];
+            let cwd = Path::new("/tmp");
+
+            let start = Instant::now();
+            let result = spawner.spawn(&stages, cwd);
+            let elapsed = start.elapsed();
+
+            assert!(result.is_err(), "stage-1 spawn must fail and propagate");
+            // ENOENT manifests as io::ErrorKind::NotFound from std's spawn (or kind Other on older
+            // Rust). We don't pin the exact kind — what matters is that the call returns an Err and
+            // that the rollback completed inside it.
+            assert!(
+                elapsed < Duration::from_secs(5),
+                "rollback must complete inside the call, not wait for sleep to exit naturally \
+                 (elapsed = {elapsed:?})",
+            );
+        }
+    }
+
+    mod stdio {
+        //! What a child finds on stdin, stdout and stderr: `/dev/null`, save where a pipe links two
+        //! stages. Each test first points its own fd 0 at a pipe: nextest hands every test
+        //! `/dev/null` as stdin, where a child that inherited fd 0 would pass for one handed
+        //! `/dev/null`. The dup2 is process-wide, and no other test in this binary reads stdin.
+
+        use super::super::*;
+        use crate::testkit::stage;
+
+        /// `null <path>`: whether the descriptor `path` names is `/dev/null` itself, tried three
+        /// times. macOS keeps one `/dev/fd/N` vnode for every process and retypes it at each lookup,
+        /// unlocked, so its stat fails `EBADF` now and then while another process looks the same
+        /// number up (`bsd/miscfs/devfs/devfs_fdesc_support.c fdesc_allocvp`, `bsd/vfs/vfs_vnops.c
+        /// vn_stat_noauth`); a descriptor that is not `/dev/null` fails all three.
+        const NULL: &str = "null() { [ $1 -ef /dev/null ] || [ $1 -ef /dev/null ] \
+                            || [ $1 -ef /dev/null ]; }";
+
+        fn sh(script: &str) -> StageSpec<'static> {
+            stage(&["/bin/sh", "-c", &format!("{NULL}; {script}")])
+        }
+
+        fn stdin_from_pipe() {
+            let (read, _write) = io::pipe().expect("pipe");
+            nix::unistd::dup2_stdin(&read).expect("dup2 onto fd 0");
+        }
+
+        #[test]
+        fn spawn_puts_stdin_stdout_and_stderr_on_dev_null() {
+            stdin_from_pipe();
+            let check = sh("null /dev/stdin && null /dev/stdout && null /dev/stderr");
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&[check], Path::new("/tmp"))
+                .expect("spawn");
+            assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
+        }
+
+        /// Three stages: a token crosses both links, so the middle stage reads one and writes the
+        /// other.
+        #[test]
+        fn spawn_rewires_only_the_links_between_stages() {
+            stdin_from_pipe();
+            let stages = [
+                sh("null /dev/stdin && null /dev/stderr && echo specter-link"),
+                sh("read l && [ \"$l\" = specter-link ] && null /dev/stderr && echo \"$l\""),
+                sh("read l && [ \"$l\" = specter-link ] && null /dev/stdout && null /dev/stderr"),
+            ];
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&stages, Path::new("/tmp"))
+                .expect("spawn");
+            for child in &children {
+                assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
+            }
+        }
+    }
+
+    mod limit {
+        //! The open-file limit a child starts with: the one its spawner sets back, else the daemon's.
+
+        use super::super::*;
+        use crate::testkit::stage;
+        use nix::sys::resource::RLIM_INFINITY;
+
+        /// How a command run under `open_file_limit` ends, its script exiting 0 where its own soft
+        /// limit reads `shown`, as `ulimit -n` shows it.
+        fn starts_with(open_file_limit: Option<rlim_t>, shown: &str) -> EffectOutcome {
+            let check = format!(r#"[ "$(ulimit -n)" = {shown} ]"#);
+            let children = OsSpawner { open_file_limit }
+                .spawn(&[stage(&["/bin/sh", "-c", &check])], Path::new("/tmp"))
+                .expect("spawn");
+            children[0].wait().expect("wait")
+        }
+
+        #[test]
+        fn a_command_starts_with_the_limit_set_back_or_else_the_daemons() {
+            assert_eq!(starts_with(Some(200), "200"), EffectOutcome::Ok, "the limit set back");
+            let (own, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("the test's own limit");
+            let own =
+                if own == RLIM_INFINITY { String::from("unlimited") } else { own.to_string() };
+            assert_eq!(starts_with(None, &own), EffectOutcome::Ok, "the daemon's own");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    mod macos {
+        #![allow(unsafe_code)] // opens descriptors as the kqueue watcher does, and reads the limit.
+
+        use super::super::*;
+        use crate::testkit::stage;
+        use std::os::fd::OwnedFd;
+
+        /// macOS `posix_spawn` returns `EBADF` once the parent process holds more than ~10,200 open
+        /// file descriptors (the kernel's `OPEN_MAX = 10240`). Specter's kqueue watcher opens one
+        /// `O_EVTONLY` fd per watched directory, so trees with ~10k+ directories trip this limit on
+        /// the first Effect spawn — the user-visible symptom is "deep tree, file changed, command
+        /// silently never runs". The fix routes spawn through fork+exec via a `pre_exec` hook,
+        /// installed there whatever it sets.
+        ///
+        /// This test pre-opens enough `O_EVTONLY` fds to push the process across the `OPEN_MAX`
+        /// boundary, then asserts that `OsSpawner::spawn` succeeds. macOS-only: Linux/glibc
+        /// `posix_spawn` is implemented as fork+exec under the hood and has no equivalent cap, so
+        /// the test would be a no-op there (and would simply burn ~10k fds).
+        #[test]
+        fn spawn_succeeds_above_macos_posix_spawn_open_max() {
+            // The kernel's `OPEN_MAX` is 10240 on every supported macOS version. Open `OPEN_MAX +
+            // headroom` fds so we are unambiguously past the failure threshold for the posix_spawn
+            // path; even if a future macOS update raises the limit, this test still exercises the
+            // fork+exec route at scale.
+            const FDS_TO_OPEN: usize = 10_500;
+
+            // The process's `RLIMIT_NOFILE` may be lower than what we need; skip cleanly if so rather
+            // than failing for an environment reason unrelated to the spawn behavior we want to
+            // assert. CI on macOS typically allows 16k or more.
+            let nofile_soft = unsafe {
+                let mut rlim: libc::rlimit = std::mem::zeroed();
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rlim) != 0 {
+                    return;
+                }
+                rlim.rlim_cur
+            };
+            if nofile_soft < FDS_TO_OPEN as u64 + 256 {
                 eprintln!(
                     "skipping spawn_succeeds_above_macos_posix_spawn_open_max: \
-                     open() failed at fd #{} (errno={})",
-                    fds.len(),
-                    std::io::Error::last_os_error(),
+                     RLIMIT_NOFILE soft = {nofile_soft}, need >= {}",
+                    FDS_TO_OPEN + 256,
                 );
                 return;
             }
-            fds.push(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) });
+
+            // Open `FDS_TO_OPEN` directory fds as the kqueue watcher does: event-only, closed on
+            // exec. We stat any always-present path; the fd count is what matters, not what's behind
+            // it.
+            let cstr = std::ffi::CString::new("/").unwrap();
+            let mut fds: Vec<OwnedFd> = Vec::with_capacity(FDS_TO_OPEN);
+            for _ in 0..FDS_TO_OPEN {
+                let raw = unsafe { libc::open(cstr.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
+                if raw < 0 {
+                    // If we couldn't open enough fds (RLIMIT_NOFILE, EMFILE), skip — the test's
+                    // premise (cross OPEN_MAX) hasn't been met.
+                    eprintln!(
+                        "skipping spawn_succeeds_above_macos_posix_spawn_open_max: \
+                         open() failed at fd #{} (errno={})",
+                        fds.len(),
+                        std::io::Error::last_os_error(),
+                    );
+                    return;
+                }
+                fds.push(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) });
+            }
+            assert!(fds.len() >= FDS_TO_OPEN, "must open enough fds to trip OPEN_MAX");
+
+            // The actual assertion: `OsSpawner::spawn` must succeed. Without the `pre_exec` hook,
+            // Rust std would route through posix_spawn and fail with EBADF here. With the hook,
+            // fork+exec is used and succeeds.
+            let spawner = OsSpawner { open_file_limit: None };
+            let cwd = Path::new("/tmp");
+            let children = spawner
+                .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], cwd)
+                .expect("spawn must succeed under high fd pressure (fork+exec route)");
+            let outcome = children[0].wait().expect("wait must succeed for a spawned child");
+            assert_eq!(outcome, EffectOutcome::Ok, "child exited cleanly; outcome should be Ok");
+
+            // Drop the OwnedFds explicitly; closing 10k+ fds at end-of-test adds visible time to
+            // the test runner output and we'd rather log the close-time once than have it linger in
+            // `Drop`.
+            drop(fds);
         }
-        assert!(fds.len() >= FDS_TO_OPEN, "must open enough fds to trip OPEN_MAX");
-
-        // The actual assertion: `OsSpawner::spawn` must succeed. Without the `pre_exec` hook, Rust
-        // std would route through posix_spawn and fail with EBADF here. With the hook, fork+exec is
-        // used and succeeds.
-        let spawner = OsSpawner { open_file_limit: None };
-        let cwd = Path::new("/tmp");
-        let children = spawner
-            .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], cwd)
-            .expect("spawn must succeed under high fd pressure (fork+exec route)");
-        let outcome = children[0].wait().expect("wait must succeed for a spawned child");
-        assert_eq!(outcome, EffectOutcome::Ok, "child exited cleanly; outcome should be Ok");
-
-        // Drop the OwnedFds explicitly; closing 10k+ fds at end-of-test adds visible time to the
-        // test runner output and we'd rather log the close-time once than have it linger in `Drop`.
-        drop(fds);
     }
 }
