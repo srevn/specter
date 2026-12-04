@@ -2,44 +2,39 @@
 
 Specter watches paths and fires commands when the tree settles — not
 when "something happened," but when **nothing has happened for long
-enough** that the tree is observably stable, or when changes have gone
-on for `max_settle` and run it anyway. Each run covers every change up
-to the moment the tree settled.
+enough** that the tree is observably stable. Each run covers every
+change since the one before it.
 
 Conventional file-watch tools fire on every kernel event. The result
 is a flurry of redundant runs against partially-written files. Specter
 inverts that contract:
 
-- **Coarse file-tree settling** — no double-fires on `git checkout`,
-  multi-file editor saves, or build outputs writing dozens of artifacts,
-  so long as no pause inside them reaches `settle`.
-- **Cost follows the change** — a watch reads what a change touched, not
-  the whole tree: on a watch that hears both `structure` and `content`,
-  what it reads grows with the change, not with the tree. A watch that
-  hears only one reads its whole tree each time it settles, and an entry
-  the kernel would not watch costs a read of its directory at every
-  run's end.
-- **Self-event absorption** — the reaction itself usually writes inside
-  the watched tree; nothing that changes while it runs fires it again —
-  its own writes or another program's — and a change made after it exits
-  fires it once more.
+- **Coarse file-tree settling** — a `git checkout`, a multi-file editor
+  save or a build writing dozens of artifacts fires once, when it falls
+  quiet; a tree that never falls quiet still fires, at a deadline.
+- **Cost follows the change** — with the default events, Specter reads
+  what a change touched rather than the whole tree, so a small change in
+  a large tree stays cheap.
+- **Self-event absorption** — a command that writes inside its own tree
+  does not fire itself: whatever changes while it runs is taken in, and a
+  change made after it exits fires it once more.
 - **Hot config reload** — SIGHUP, an operator IPC verb, or edit-and-save
   against a watched config path.
-- **Watching non-existent paths** — a watched path, and a dynamic
-  watch's prefix, need not exist at startup: Specter waits for it to
-  appear, and watches it from then on.
+- **Watching non-existent paths** — a watch can name a path that isn't
+  there yet: Specter waits for it to appear, and watches it from then on.
 - **Operator control surface** — nine client verbs over a UNIX socket
   (`status`, `list`, `show`, `disable`, `enable`, `absorb`, `reload`,
   `tail`, `wait`) for live inspection and runtime overrides.
 
-Specter runs on Linux (inotify), and on macOS and FreeBSD (kqueue).
+Under the hood, a pure engine drives a kqueue/inotify sensor (BSD,
+macOS, Linux) and a subprocess actuator over channels.
 
 ## Quick start
 
 ```sh
 make install-all                 # binary + config + host-OS service template
 $EDITOR /usr/local/etc/specter.toml   # ~/.config/specter/specter.toml on macOS
-# start the service as the install's last line says
+# then start the service, as the install printed
 specter status                   # confirm it's up
 ```
 
@@ -60,8 +55,8 @@ and an `actions` array. Optional knobs cover settle window, scope
 (subtree vs per-file), glob filters, event mask, and recursion. The
 actions array supports sequences, pipes (`a | b | c` with pipefail-on),
 and conditionals (`when` / `then` / `else`). Argv slots accept
-`${specter.*}` and `${env.*}` placeholders; the child process receives
-a `SPECTER_*` environment set beside them.
+`${specter.*}` and `${env.*}` placeholders, and the child process
+receives a `SPECTER_*` environment set.
 
 See:
 
@@ -79,9 +74,9 @@ specter list                        # every watch + state
 specter show <name>                 # one watch in detail
 specter disable <name>              # runtime override (survives reload)
 specter enable <name>               # clear the runtime override
-specter absorb <name> [--for …]     # take the next change(s) in, don't run
-specter reload                      # read the config again, as SIGHUP does
-specter tail [--filter <tag> …]     # stream the daemon's lines
+specter absorb <name> [--for …]     # fold the next change(s) instead of firing
+specter reload                      # equivalent to SIGHUP
+specter tail [--filter <tag> …]     # stream diagnostics
 specter wait <name> [--timeout …]   # block until the watch fires (or detaches)
 ```
 
@@ -110,7 +105,7 @@ crates/
   specter-actuator  # subprocess pool, a queue a watch, env vars
   specter-config    # TOML + CLI parse / validate / diff
   specter-bin       # wiring, signals, hot reload, IPC surface
-etc/                # systemd / launchd / FreeBSD rc.d templates
+etc/                # sample config; systemd / launchd / FreeBSD rc.d templates
 docs/               # operator-facing reference
 Makefile            # build + install conventions
 ```
