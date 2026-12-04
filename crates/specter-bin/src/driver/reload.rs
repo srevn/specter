@@ -205,7 +205,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 Ok(()) => {
                     tracing::info!(
                         new_level = ?requested.level,
-                        "log level updated via SIGHUP",
+                        "log level updated",
                     );
                     requested.level
                 }
