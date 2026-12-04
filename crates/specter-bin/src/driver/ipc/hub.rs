@@ -31,12 +31,6 @@
 //! 5. **`next_conn_token`** drops — a plain `usize`; no resource implications.
 //! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
 //!    neither registered.
-//!
-//! # Visibility
-//!
-//! Every export is `pub(in crate::driver)` or `pub(crate)`. The crate-visible surface is [`Hub::new`]
-//! (called by `App::run`); every other method is `pub(in crate::driver)` — only the surrounding
-//! `driver` module reaches them.
 
 use super::conns::{self, ConnRole, ConnState, DiagSub, PushOutcome};
 use crate::ipc::framing::{InfallibleSerialize, MAX_LINE_BYTES, encode_line};
