@@ -1341,45 +1341,6 @@ fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
     let _ = sid;
 }
 
-/// Terminal events on the anchor route through `on_anchor_terminal_event` regardless of the Profile's
-/// `events_union`. Anchor is a Dir, events = EMPTY: the kqexec class for `Removed` on a Dir is
-/// STRUCTURE — not in the EMPTY mask — but anchor events bypass the filter. After the call,
-/// `anchor_claim` is cleared to `None` and `baseline` / `current` are dropped.
-#[test]
-fn fs_event_anchor_terminal_bypasses_class_filter() {
-    let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
-    complete_seed_burst(&mut e, pid);
-    assert_eq!(
-        e.profiles.get(pid).unwrap().anchor_claim(),
-        AnchorClaim::Held,
-        "anchor_claim set to Held after attach_sub_inner",
-    );
-
-    let out = e.step(
-        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-        Instant::now(),
-    );
-    assert!(
-        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
-        "anchor terminal events bypass the class filter",
-    );
-
-    let p = e.profiles.get(pid).unwrap();
-    assert_eq!(
-        p.anchor_claim(),
-        AnchorClaim::None,
-        "anchor_claim cleared by on_anchor_terminal_event",
-    );
-    assert_eq!(
-        p.baseline(),
-        &Baseline::Snapshot(TreeSnapshot::Dir(dir_tree_snap(vec![]))),
-        "baseline kept across the loss",
-    );
-    assert!(p.current().is_none());
-    // Root anchor — no recovery parent, so the observed-loss wrapper's fallback parks.
-    assert!(matches!(p.state(), ProfileState::Parked));
-}
-
 #[test]
 fn fs_event_for_unwatched_resource_emits_diagnostic() {
     let mut e = Engine::new();
@@ -1452,13 +1413,15 @@ fn fs_event_removed_at_anchor_active_terminates() {
 #[test]
 fn fs_event_removed_at_anchor_idle_releases_watch_and_keeps_baseline() {
     // A departure (Removed/Renamed/Revoked) on an idle-but-anchored profile transitions idempotently.
-    // We additionally release the watch contribution and drop the view — it refers to a now-vanished
-    // slot — while the baseline stays, for the anchor's return to be measured against. This root
-    // anchor has no recovery parent, so the loss wrapper's fallback parks the Profile; the `Parked`
-    // state is what the event-scan recovery arm selects on later activity at the slot.
+    // We additionally release the watch contribution, clearing the claim so that a later reap
+    // releases nothing twice, and drop the view — it refers to a now-vanished slot — while the
+    // baseline stays, for the anchor's return to be measured against. This root anchor has no
+    // recovery parent, so the loss wrapper's fallback parks the Profile; the `Parked` state is what
+    // the event-scan recovery arm selects on later activity at the slot.
     let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
     complete_seed_burst(&mut e, pid);
     assert_eq!(e.tree.get(root).unwrap().watch_demand(), 1);
+    assert_eq!(e.profiles.get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
     assert!(e.profiles.get(pid).unwrap().current().is_some());
 
     let _ = e.step(
@@ -1468,9 +1431,10 @@ fn fs_event_removed_at_anchor_idle_releases_watch_and_keeps_baseline() {
 
     // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
     assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Parked));
-    // watch_demand released; the view dropped, the baseline kept.
+    // watch_demand and the claim released; the view dropped, the baseline kept.
     assert_eq!(e.tree.get(root).unwrap().watch_demand(), 0);
     let p = e.profiles.get(pid).unwrap();
+    assert_eq!(p.anchor_claim(), AnchorClaim::None);
     assert_eq!(
         p.baseline(),
         &Baseline::Snapshot(TreeSnapshot::Dir(dir_tree_snap(vec![]))),
@@ -2646,28 +2610,6 @@ fn seed_vanished_then_reap_releases_anchor_via_claim() {
         .iter()
         .any(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == r));
     assert!(saw_unwatch, "Unwatch for the anchor emitted on reap (anchor_claim drove the release)");
-}
-
-#[test]
-fn anchor_terminal_event_clears_anchor_claim() {
-    // After on_anchor_terminal_event releases the anchor, a subsequent reap must NOT double-release
-    // it (the claim is cleared to None).
-    let (mut e, pid, _sid, r, _now) = engine_with_attached_sub();
-    complete_seed_burst(&mut e, pid);
-    assert_eq!(e.profiles.get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
-
-    // Inject a Removed event at the anchor: the terminal event releases the anchor's contribution
-    // and clears the claim.
-    let _ = e.step(
-        Input::FsEvent { resource: r, event: FsEvent::Gone(Departure::Removed) },
-        Instant::now(),
-    );
-    assert_eq!(
-        e.profiles.get(pid).unwrap().anchor_claim(),
-        AnchorClaim::None,
-        "anchor_claim cleared by terminal event",
-    );
-    assert_eq!(e.tree.get(r).unwrap().watch_demand(), 0, "anchor's watch_demand released");
 }
 
 // ---- detach_sub ----
