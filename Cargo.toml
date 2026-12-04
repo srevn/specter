@@ -38,7 +38,7 @@ toml               = "1"
 clap               = { version = "4", features = ["derive", "env", "wrap_help"] }
 anstyle            = "1"
 anstyle-query      = "1"
-tracing            = "0.1"
+tracing            = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender   = "0.2"
 signal-hook        = "0.4"
