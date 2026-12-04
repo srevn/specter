@@ -61,10 +61,10 @@ pub use scan::{
     DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, SubtreeScan,
     SubtreeScanBuilder,
 };
-pub use snapshot::EntryKind;
-pub use snapshot::tree::{
-    ChildEntry, DirChild, DirMeta, DirSnapshot, EntryStat, LeafEntry, PriorDir, SpliceResult,
-    Stamp, TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, keeping, splice, subtree_at_dir,
+pub use snapshot::{
+    ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
+    SpliceResult, Stamp, TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, keeping, splice,
+    subtree_at_dir,
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintEntry, MintNarration, MintSpec, MintState, Reaction,

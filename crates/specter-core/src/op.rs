@@ -3,8 +3,7 @@
 use crate::ids::{ProbeCorrelation, ProfileId, ResourceId};
 use crate::resource::ContribKey;
 use crate::scan::ScanConfig;
-use crate::snapshot::EntryKind;
-use crate::snapshot::tree::{DirSnapshot, EntryStat, LeafEntry};
+use crate::snapshot::{DirSnapshot, EntryKind, EntryStat, LeafEntry};
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use std::collections::BTreeSet;

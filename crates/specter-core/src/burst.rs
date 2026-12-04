@@ -8,8 +8,7 @@ use crate::ids::{CorrelationId, ResourceId, TimerId};
 use crate::input::FsEvent;
 use crate::op::{ProofAuthority, ProofObligation};
 use crate::probe::ProbeSlot;
-use crate::snapshot::EntryKind;
-use crate::snapshot::tree::{ChildEntry, LeafEntry, TreeSnapshot};
+use crate::snapshot::{ChildEntry, EntryKind, LeafEntry, TreeSnapshot};
 use crate::sub::ClassSet;
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -1915,9 +1914,9 @@ mod tests {
         use super::super::{Named, Noted, Owed, Reopened, Unsettled, reopens};
         use crate::diff::Diff;
         use crate::inode::FsIdentity;
-        use crate::snapshot::EntryKind;
-        use crate::snapshot::tree::{
-            ChildEntry, DirChild, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot, diff_dir_pair,
+        use crate::snapshot::{
+            ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, LeafEntry, TreeSnapshot,
+            diff_dir_pair,
         };
         use crate::sub::ClassSet;
         use compact_str::CompactString;

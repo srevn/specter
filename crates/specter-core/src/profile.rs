@@ -15,7 +15,7 @@ use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId
 use crate::probe::ProbeSlot;
 use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::scan::{ProfileIdentity, ScanConfig};
-use crate::snapshot::tree::TreeSnapshot;
+use crate::snapshot::TreeSnapshot;
 use crate::sub::ClassSet;
 use crate::tree::Tree;
 use compact_str::CompactString;
@@ -996,7 +996,7 @@ impl Baseline {
                     Self::Snapshot(TreeSnapshot::Dir(earlier)) => Some(earlier),
                     Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
                 };
-                match crate::snapshot::tree::keeping(&listing, earlier, kept, base) {
+                match crate::snapshot::keeping(&listing, earlier, kept, base) {
                     Some(listing) => TreeSnapshot::Dir(listing),
                     None => return,
                 }
@@ -1024,10 +1024,10 @@ enum AnchorClassification {
     /// Kind not yet known, or cleared at anchor loss.
     Unclassified,
     File {
-        current: Option<crate::snapshot::tree::LeafEntry>,
+        current: Option<crate::snapshot::LeafEntry>,
     },
     Dir {
-        current: Option<Arc<crate::snapshot::tree::DirSnapshot>>,
+        current: Option<Arc<crate::snapshot::DirSnapshot>>,
     },
 }
 
@@ -1282,7 +1282,7 @@ impl Profile {
     /// kind guard routes it through `finalize_anchor_lost` (which clears to `Unclassified`) before
     /// any commit, so the case is dead; `debug_assert!` flags a future bypass, and release builds
     /// re-classify rather than construct an illegal pair.
-    pub fn install_dir_current(&mut self, snapshot: Arc<crate::snapshot::tree::DirSnapshot>) {
+    pub fn install_dir_current(&mut self, snapshot: Arc<crate::snapshot::DirSnapshot>) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::File { .. }),
             "install_dir_current: kind mismatch (File-kinded Profile received a Dir view — \
@@ -1296,7 +1296,7 @@ impl Profile {
 
     /// Install `leaf` as the File view — the file twin of [`Self::install_dir_current`], a first
     /// view pinning as the baseline, a `Dir`-kinded Profile the dead dispatcher breach.
-    pub fn install_file_current(&mut self, leaf: crate::snapshot::tree::LeafEntry) {
+    pub fn install_file_current(&mut self, leaf: crate::snapshot::LeafEntry) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::Dir { .. }),
             "install_file_current: kind mismatch (Dir-kinded Profile received a File view — \
@@ -1663,7 +1663,7 @@ impl Profile {
     /// Borrow the baseline's listing where it is a directory's — discovery's prior, symmetric with
     /// [`Self::current_dir`].
     #[must_use]
-    pub const fn baseline_dir(&self) -> Option<&Arc<crate::snapshot::tree::DirSnapshot>> {
+    pub const fn baseline_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
         match &self.baseline {
             Baseline::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
             Baseline::Snapshot(TreeSnapshot::File(_)) | Baseline::Absent | Baseline::Unset => None,
@@ -1689,12 +1689,12 @@ impl Profile {
             return Diff::default();
         };
         match (&self.baseline, &view) {
-            (Baseline::Snapshot(tree), view) => crate::snapshot::tree::diff_tree(tree, view),
+            (Baseline::Snapshot(tree), view) => crate::snapshot::diff_tree(tree, view),
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::Dir(listing)) => {
                 Diff::all_created(listing)
             }
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::File(leaf)) => {
-                crate::snapshot::tree::diff_leaf(None, leaf)
+                crate::snapshot::diff_leaf(None, leaf)
             }
         }
     }
@@ -1716,7 +1716,7 @@ impl Profile {
     /// `Arc::clone`, not an owned `TreeSnapshot` re-wrap. `None` for File-kinded, Unclassified, or
     /// view-less anchors.
     #[must_use]
-    pub const fn current_dir(&self) -> Option<&Arc<crate::snapshot::tree::DirSnapshot>> {
+    pub const fn current_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
         match &self.anchor {
             AnchorClassification::Dir { current: Some(arc) } => Some(arc),
             _ => None,
@@ -1726,7 +1726,7 @@ impl Profile {
     /// Borrow the live File view — the [`Self::current_dir`] of a file anchor. `None` for Dir-kinded,
     /// Unclassified, or view-less anchors.
     #[must_use]
-    pub const fn current_file(&self) -> Option<&crate::snapshot::tree::LeafEntry> {
+    pub const fn current_file(&self) -> Option<&crate::snapshot::LeafEntry> {
         match &self.anchor {
             AnchorClassification::File { current: Some(leaf) } => Some(leaf),
             _ => None,
@@ -1740,7 +1740,7 @@ impl Profile {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
             AnchorClassification::File { current } => {
-                current.as_ref().map(crate::snapshot::tree::LeafEntry::leaf_hash)
+                current.as_ref().map(crate::snapshot::LeafEntry::leaf_hash)
             }
             AnchorClassification::Dir { current } => current.as_ref().map(|dir| dir.dir_hash()),
         }
@@ -2183,7 +2183,7 @@ mod tests {
     use crate::scan::compute_config_hash;
     use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
-    use crate::snapshot::tree::{ChildEntry, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
+    use crate::snapshot::{ChildEntry, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
     use crate::tree::Tree;
     use compact_str::CompactString;
     use std::collections::BTreeMap;

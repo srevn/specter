@@ -117,7 +117,7 @@ pub(crate) fn classify(
     // so the walk reaches `anchor` or bottoms out at a root (`None`) in at most `depth(target)`
     // steps. Intentionally not depth-bounded — a defensive cap here would mask a real
     // `Tree`-construction cycle bug instead of surfacing it (mirrors
-    // `snapshot::tree::ancestor_chain`).
+    // `snapshot::ancestor_chain`).
     let mut rev: SmallVec<[&str; 8]> = SmallVec::new();
     let mut cur = target;
     loop {
