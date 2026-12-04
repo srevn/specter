@@ -1203,7 +1203,7 @@ mod tests {
         }
     }
 
-    /// What scripts read of a `show` and a `list` answer, the oracle's daemon rows among them
+    /// What scripts read of a `show` and a `list` answer, the oracle's daemon tests among them
     /// (`tests/oracle/daemon.rs Shown`), parsed as they parse it: by key, at the top of the answer
     /// and of each row, past every key they do not read.
     #[test]

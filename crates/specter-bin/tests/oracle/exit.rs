@@ -9,7 +9,7 @@ fn triggered(events: ClassSet) -> Scenario {
     w(events).with(Op::write("w/a", 1)).at(1000, Op::write("w/trig", 1))
 }
 
-/// C1, F1: a command that writes nothing.
+/// A command that writes nothing.
 #[test]
 fn a_quiet_command() {
     triggered(DEFAULT).run().pins(
@@ -22,7 +22,6 @@ fn a_quiet_command() {
     );
 }
 
-/// C2, F1.
 #[test]
 fn a_quiet_command_structure_only() {
     triggered(STRUCTURE).run().pins(
@@ -35,7 +34,7 @@ fn a_quiet_command_structure_only() {
     );
 }
 
-/// C3, F1, H6: the command makes a file and exits; nothing follows.
+/// The command makes a file and exits; nothing follows.
 #[test]
 fn the_command_makes_a_file() {
     triggered(DEFAULT).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
@@ -48,7 +47,6 @@ fn the_command_makes_a_file() {
     );
 }
 
-/// C3, F1, H6.
 #[test]
 fn the_command_makes_a_file_structure_only() {
     triggered(STRUCTURE).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
@@ -102,7 +100,7 @@ fn a_delete_after_the_exit() {
         );
 }
 
-/// C4: a quiet run; `x` made a millisecond after its exit.
+/// A quiet run; `x` made a millisecond after its exit.
 #[test]
 fn a_create_just_after_a_quiet_exit() {
     triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
@@ -117,7 +115,7 @@ fn a_create_just_after_a_quiet_exit() {
     );
 }
 
-/// C4: `locked/`, which the command never touches, is unreadable from its exit to 5 ms after it; an
+/// `locked/`, which the command never touches, is unreadable from its exit to 5 ms after it; an
 /// append lands 490 ms after the exit.
 #[test]
 fn a_change_after_a_directory_unreadable_across_a_quiet_exit() {
@@ -195,7 +193,7 @@ fn locked_before_the_exit() -> Scenario {
         .at(At::fire(1, 1900), Op::chmod("w/a", 0o000))
 }
 
-/// C6, F7: `a/` readable again 500 ms after the exit, and `trig` appended 200 ms later.
+/// `a/` readable again 500 ms after the exit, and `trig` appended 200 ms later.
 #[test]
 fn a_change_after_a_refused_exit_read() {
     locked_before_the_exit()
@@ -214,7 +212,7 @@ fn a_change_after_a_refused_exit_read() {
         );
 }
 
-/// C6, C12: `a/` left unreadable, and `trig` appended 700 ms after the exit.
+/// `a/` left unreadable, and `trig` appended 700 ms after the exit.
 #[test]
 fn a_change_after_a_refused_exit_read_left_locked() {
     locked_before_the_exit().at(At::exit(1, 700), Op::append("w/trig", 1)).run().pins(
@@ -229,8 +227,8 @@ fn a_change_after_a_refused_exit_read_left_locked() {
     );
 }
 
-/// C6: `a/`, the branch the run wrote, unreadable from a millisecond after the exit, before the
-/// exit's walk reads, to 500 ms after it; `trig` appended 200 ms later.
+/// `a/`, the branch the run wrote, unreadable from a millisecond after the exit, before the exit's
+/// walk reads, to 500 ms after it; `trig` appended 200 ms later.
 #[test]
 fn the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
     writing_one_branch()
@@ -250,8 +248,8 @@ fn the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
         );
 }
 
-/// C6: `w` unsearchable (mode 0600) from a millisecond after the exit, before the exit's walk reads,
-/// to 500 ms after it; `trig` appended 200 ms later.
+/// `w` unsearchable (mode 0600) from a millisecond after the exit, before the exit's walk reads, to
+/// 500 ms after it; `trig` appended 200 ms later.
 #[test]
 fn the_anchor_made_unsearchable_before_the_exits_read() {
     writing_one_branch()
@@ -271,7 +269,7 @@ fn the_anchor_made_unsearchable_before_the_exits_read() {
         );
 }
 
-/// C7, F3: `a/n` made a millisecond after the exit, in the branch the run wrote.
+/// `a/n` made a millisecond after the exit, in the branch the run wrote.
 #[test]
 fn a_create_the_exits_walk_reads() {
     writing_one_branch().at(At::exit(1, 1), Op::write("w/a/n", 1)).run().pins(
@@ -285,7 +283,7 @@ fn a_create_the_exits_walk_reads() {
     );
 }
 
-/// C7's control: `a/n` made two milliseconds after the exit.
+/// `a_create_the_exits_walk_reads`'s control: `a/n` made two milliseconds after the exit.
 #[test]
 fn a_create_the_exits_walk_does_not_read() {
     writing_one_branch().at(At::exit(1, 2), Op::write("w/a/n", 1)).run().pins(
@@ -304,8 +302,8 @@ fn appended_after_the_exit(after: u64) -> Scenario {
     writing_one_branch().with(Op::write("w/a/e", 1)).at(At::exit(1, after), Op::append("w/a/e", 1))
 }
 
-/// C7, F3, C14: the append lands before the exit's walk reads, and the burst it restarts counts its
-/// window from the append.
+/// The append lands before the exit's walk reads, and the burst it restarts counts its window from
+/// the append.
 #[test]
 fn an_append_the_exits_walk_reads() {
     appended_after_the_exit(1).run().pins(
@@ -319,7 +317,7 @@ fn an_append_the_exits_walk_reads() {
     );
 }
 
-/// C7's control: the append lands after the exit's walk read.
+/// `an_append_the_exits_walk_reads`'s control: the append lands after the exit's walk read.
 #[test]
 fn an_append_the_exits_walk_does_not_read() {
     appended_after_the_exit(2).run().pins(
@@ -514,7 +512,6 @@ fn a_create_in_a_directory_the_run_made_structure_only() {
         );
 }
 
-/// C11, F9.
 #[test]
 fn a_failed_run_then_a_change() {
     triggered(DEFAULT)
@@ -534,7 +531,6 @@ fn a_failed_run_then_a_change() {
         );
 }
 
-/// C11, F9: a failed run, then a change that nets to nothing.
 #[test]
 fn a_failed_run_then_a_net_zero_change_structure_only() {
     primed(w(STRUCTURE))
@@ -618,7 +614,6 @@ fn unreadable_after_the_exit() -> Scenario {
         .at(At::exit(1, 7000), Op::write("w/out/late.txt", 1))
 }
 
-/// C12, F8.
 #[test]
 fn the_exits_read_unreadable_to_the_ceiling_structure_only() {
     unreadable_after_the_exit().until(15_000).run().pins(
@@ -632,7 +627,6 @@ fn the_exits_read_unreadable_to_the_ceiling_structure_only() {
     );
 }
 
-/// C12, F8: and a change the tree hears, later.
 #[test]
 fn the_exits_read_unreadable_then_a_later_change_structure_only() {
     unreadable_after_the_exit()
@@ -666,7 +660,7 @@ fn nested(events: ClassSet) -> Scenario {
         .until(16_000)
 }
 
-/// C13, F14: the outer watch through the inner's tail.
+/// The outer watch through the inner's tail.
 #[test]
 fn an_inner_watchs_tail_under_an_outer() {
     nested(DEFAULT).run().pins(
@@ -683,7 +677,6 @@ fn an_inner_watchs_tail_under_an_outer() {
     );
 }
 
-/// C13, F14.
 #[test]
 fn an_inner_watchs_tail_under_an_outer_structure_only() {
     nested(STRUCTURE).run().pins(
@@ -733,8 +726,8 @@ fn a_net_zero_change_before_the_exits_read() {
     );
 }
 
-/// F5: the command's last act appends to `d/f` in its exit's instant, after the drain, so the note
-/// is stepped after the completion.
+/// The command's last act appends to `d/f` in its exit's instant, after the drain, so the note is
+/// stepped after the completion.
 #[test]
 fn the_commands_last_write_heard_after_its_exit() {
     running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)))
@@ -792,7 +785,6 @@ fn a_create_after_the_exit_in_a_directory_the_run_made_structure_only() {
         );
 }
 
-/// F9, C11: a per-file Sub's run fails, then a change.
 #[test]
 fn a_failed_per_file_run_then_a_change() {
     on(Watch::at("w").per_file().events(DEFAULT))
@@ -877,7 +869,6 @@ fn a_forced_fire_the_writer_going_on() {
     );
 }
 
-/// F10, A13, H14.
 #[test]
 fn a_forced_fire_the_writer_going_on_structure_only() {
     forced(STRUCTURE, 24).run().pins(
@@ -907,8 +898,8 @@ fn an_entry_made_just_after_the_forced_walks_read() {
     );
 }
 
-/// F11, F10: `f15` lands at 5002, after the forced walk's read, and the writer goes on every 300 ms
-/// to 7402, while the command writes `out` 50 ms into its run.
+/// `f15` lands at 5002, after the forced walk's read, and the writer goes on every 300 ms to 7402,
+/// while the command writes `out` 50 ms into its run.
 #[test]
 fn an_entry_made_just_after_the_forced_walks_read_the_writer_going_on() {
     forced(DEFAULT, 14)
@@ -1007,7 +998,7 @@ fn an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
         );
 }
 
-/// B6's command writes as it dies, 5 ms after its stop: the write is the run's, read by the read
+/// `hung`'s command writes as it dies, 5 ms after its stop: the write is the run's, read by the read
 /// after the run's last completion, and the run failed, so its input stays out of the reference.
 #[test]
 fn the_command_writes_as_it_dies() {

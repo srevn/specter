@@ -14,7 +14,7 @@ fn created_and_filled(events: ClassSet) -> Scenario {
     )
 }
 
-/// A1, E1: the control.
+/// The control.
 #[test]
 fn an_append_to_a_covered_file() {
     w(DEFAULT)
@@ -31,7 +31,6 @@ fn an_append_to_a_covered_file() {
         );
 }
 
-/// A1 on a structure-only mask.
 #[test]
 fn an_append_to_a_covered_file_structure_only() {
     w(STRUCTURE)
@@ -46,7 +45,6 @@ fn an_append_to_a_covered_file_structure_only() {
         );
 }
 
-/// A3, E2.
 #[test]
 fn a_file_created_and_filled_past_settle() {
     created_and_filled(DEFAULT).run().pins(
@@ -71,7 +69,6 @@ fn a_file_filled_past_a_command_that_outlasts_it() {
     );
 }
 
-/// A5, E3.
 #[test]
 fn a_directory_created_and_filled_past_settle() {
     creates(w(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
@@ -96,9 +93,9 @@ fn a_file_created_and_filled_structure_only() {
     );
 }
 
-/// A6, E13: ten bytes a file, from 1100. `d/` is the view from the look at 1000, so each file made
-/// in it is heard and read by a look as it lands: the last's commit, at 6902, reopens the window,
-/// and the read a `settle` on concludes.
+/// Ten bytes a file, from 1100. `d/` is the view from the look at 1000, so each file made in it is
+/// heard and read by a look as it lands: the last's commit, at 6902, reopens the window, and the
+/// read a `settle` on concludes.
 #[test]
 fn a_directory_created_and_filled_structure_only() {
     w(STRUCTURE)
@@ -257,7 +254,6 @@ fn a_create_just_before_the_close_structure_only() {
     );
 }
 
-/// A11, E12.
 #[test]
 fn a_single_create_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/x", 1)).run().pins(
@@ -307,7 +303,7 @@ fn a_writer_past_max_settle_structure_only() {
         );
 }
 
-/// A13's writer goes on to 15 000, past three `max_settle`s.
+/// `a_writer_past_max_settle_structure_only`'s writer goes on to 15 000, past three `max_settle`s.
 #[test]
 fn a_writer_past_max_settle_three_times_structure_only() {
     on(Watch::at("w").events(STRUCTURE).max_settle(4000))
@@ -338,7 +334,7 @@ fn deadline() -> Scenario {
         .at(3999, Op::append("w/log.txt", 1))
 }
 
-/// A14, A15: the walk the deadline falls inside is the burst's last, and met its window closed.
+/// The walk the deadline falls inside is the burst's last, and met its window closed.
 #[test]
 fn the_deadline_inside_a_walk() {
     deadline().run().pins(
@@ -351,8 +347,8 @@ fn the_deadline_inside_a_walk() {
     );
 }
 
-/// A14: no append cancels a walk, so each burst's deadline bounds it, and the run after the last
-/// append is unforced.
+/// No append cancels a walk, so each burst's deadline bounds it, and the run after the last append
+/// is unforced.
 #[test]
 fn the_deadline_inside_a_walk_then_an_append_every_400_ms() {
     deadline().every(5001, 11_801, 400, &Op::append("w/log.txt", 1)).run().pins(

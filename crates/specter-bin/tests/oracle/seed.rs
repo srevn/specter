@@ -26,7 +26,7 @@ fn an_event_inside_a_per_file_watchs_first_read() {
         );
 }
 
-/// H1's control: nothing inside the first read.
+/// `an_event_inside_a_per_file_watchs_first_read`'s control: nothing inside the first read.
 #[test]
 fn arrivals_after_a_per_file_watchs_first_read() {
     per_file()

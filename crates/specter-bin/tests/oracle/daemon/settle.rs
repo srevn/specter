@@ -27,8 +27,8 @@ fn runs_a_settle_after_the_last_write(d: &Daemon) {
     );
 }
 
-/// H9: a writer that never pauses, on a mask with `content`, for two seconds: one run, on the whole
-/// file, a `settle` after its last write.
+/// A writer that never pauses, on a mask with `content`, for two seconds: one run, on the whole file,
+/// a `settle` after its last write.
 #[test]
 fn a_writer_that_never_pauses() {
     let d = one_file();
@@ -45,7 +45,7 @@ fn a_writer_that_never_pauses() {
     d.stop().pins(&format!("#1 held {{f={bytes}}}\nend: idle; fired 1"));
 }
 
-/// H9's control: a lone write from rest runs a `settle` after it.
+/// `a_writer_that_never_pauses`'s control: a lone write from rest runs a `settle` after it.
 #[test]
 fn a_lone_write_from_rest() {
     let d = one_file();

@@ -1,8 +1,8 @@
 //! Engine-level integration tests for the event-filtering primitive. Each test exercises the
 //! user-facing invariants without spinning up a real kqueue: the entry filter, the mask-fork (mask
 //! ∈ `config_hash`), the anchor's departure past the filter, the descent-prefix STRUCTURE-only
-//! contribution, and the E2E #3 closure path (`subtree-root × default events ⇒ has_per_file_fds =
-//! true ⇒ per-file FDs on covered Leaves).
+//! contribution, and the per-file watches a default mask asks for (`subtree-root` × default events
+//! ⇒ `has_per_file_fds` ⇒ a watch on each covered Leaf).
 //!
 //! Where the equivalent shape lives in `transitions.rs`'s tests, this file is the **integration**
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-1 — DEFAULT_SUBTREE_ROOT enables per-file FDs (closes E2E #3)
+// DEFAULT_SUBTREE_ROOT enables per-file FDs
 //
 // `echo 'test' > file.txt` inside a subtree-root watched dir receives an event on the per-file FD
 // (CONTENT class drives the translator to emit `NOTE_WRITE | NOTE_EXTEND` on every covered Leaf),
@@ -91,7 +91,7 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     });
     assert!(
         saw_per_file_watch,
-        "covered file leaf gets a Watch with the Profile's mask (closes E2E #3); got watch_ops = {:?}",
+        "covered file leaf gets a Watch with the Profile's mask; got watch_ops = {:?}",
         seed_out.watch_ops,
     );
 }
@@ -140,7 +140,7 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-2 — Two Subs with different masks fork separate Profiles
+// Two Subs with different masks fork separate Profiles
 //
 // `events` folds into `ProfileIdentity::config_hash`, so two Subs at the same resource that differ
 // only on `events` partition into two distinct Profiles. This guards against the "Profile-union
@@ -187,7 +187,7 @@ fn two_subs_different_masks_fork_separate_profiles() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-2b — Profile.events() is invariant across multi-Sub churn
+// Profile.events() is invariant across multi-Sub churn
 //
 // Two Subs at the same resource with identical (config, max_settle, events) share ONE Profile. The
 // Profile's mask is fixed at construction and survives both a sibling join (the join does not
@@ -284,7 +284,7 @@ fn chmod_only_fires_metadata_profile_not_content_profile() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-3 — Descent prefix carries STRUCTURE-only mask
+// Descent prefix carries STRUCTURE-only mask
 //
 // Descent prefix watches register `events = {STRUCTURE}` regardless of the Sub's mask. The prefix
 // is not the user's anchor; it's a transient artifact of the engine's descent state machine.
@@ -331,7 +331,7 @@ fn descent_prefix_contributes_structure_only() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-4 — Anchor terminal events bypass the class filter
+// Anchor terminal events bypass the class filter
 //
 // A `events = ["content"]` Sub on a Dir anchor: `Removed` at the anchor folds to STRUCTURE per
 // `departure_class`. STRUCTURE is NOT in the Profile's mask. Without the anchor-bypass, the class
@@ -409,7 +409,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-6 — a `metadata` change on a CONTENT-only Sub does not fire
+// A `metadata` change on a CONTENT-only Sub does not fire
 //
 // Descendant `metadata` changes on a Sub whose mask excludes METADATA drop with `EventClassDropped`
 // and tell neither the pre-fire nor the post-fire burst anything (the class filter sits before the
@@ -548,7 +548,7 @@ fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-7 — proof-object routing guard (`EventOutsideProofObject`)
+// Proof-object routing guard (`EventOutsideProofObject`)
 //
 // The mask filter admits a change at a boundary Dir; the proof object cannot see it, since the shape
 // doesn't descend into the Dir and only its identity in the parent's enumeration is observed.
@@ -656,8 +656,8 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// IT-EF-5 — second Profile attaches at the same resource ⇒ engine emits fresh `WatchOp::Watch` with
-// the widened union mask
+// A second Profile attaches at the same resource ⇒ engine emits fresh `WatchOp::Watch` with the
+// widened union mask
 //
 // The union mask can change without the refcount changing — when a second Profile starts covering a
 // Resource, its mask contribution may expand the union. The empty→non-empty edge alone is

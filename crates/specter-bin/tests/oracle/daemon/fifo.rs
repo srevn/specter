@@ -22,7 +22,6 @@ fn fifo_made_then_an_append(watch: Watch) -> Daemon {
     d
 }
 
-/// E17: a FIFO in the watched tree.
 #[test]
 fn a_fifo_made_in_the_watched_tree() {
     fifo_made_then_an_append(Watch::at("w")).stop().pins(
@@ -52,9 +51,9 @@ fn a_fifo_in_the_watched_tree_at_the_attach() {
     d.stop().pins("end: idle; fired 0");
 }
 
-/// E17's anchor: a watch named at a FIFO waits for a file or a directory at its name, holding no
-/// reader of the FIFO. The FIFO removed, and a directory made at its name, the watch is found: the
-/// directory's making runs it, and a file made in it runs it again.
+/// A watch named at a FIFO waits for a file or a directory at its name, holding no reader of the
+/// FIFO. The FIFO removed, and a directory made at its name, the watch is found: the directory's
+/// making runs it, and a file made in it runs it again.
 #[test]
 fn a_watch_named_at_a_fifo() {
     let d = Sandbox::new().with(&Op::fifo("p")).watch(Watch::at("p")).start();

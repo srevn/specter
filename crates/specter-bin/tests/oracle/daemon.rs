@@ -1,8 +1,8 @@
-//! The rows the stepped world cannot hold — those that turn on the kernel's limits or on a command
-//! that runs — as tests of the built daemon in real time, each in a sandbox of its own: the tree it
-//! watches, its config, its socket and its log. A run is known by its stamp, the line its command
-//! writes as it starts, saying what the watch's tree held then; a watch by what `show` says of it.
-//! The log is printed when a row fails, and decides nothing.
+//! The scenarios the stepped world cannot hold — those that turn on the kernel's limits or on a
+//! command that runs — as tests of the built daemon in real time, each in a sandbox of its own: the
+//! tree it watches, its config, its socket and its log. A run is known by its stamp, the line its
+//! command writes as it starts, saying what the watch's tree held then; a watch by what `show` says
+//! of it. The log is printed when a test fails, and decides nothing.
 
 mod anchor;
 mod exit;
@@ -31,7 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
-/// How long a row waits on the daemon before it calls the daemon stuck.
+/// How long a test waits on the daemon before it calls the daemon stuck.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 const POLL: Duration = Duration::from_millis(10);
@@ -40,7 +40,7 @@ const POLL: Duration = Duration::from_millis(10);
 /// the daemon a change, so that a change made before the wait is seen inside it.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// A row's sandbox before its daemon starts: the tree under `tree/`, and beside it what the daemon
+/// A test's sandbox before its daemon starts: the tree under `tree/`, and beside it what the daemon
 /// is handed — each watch's command, the config, the socket — and what it leaves: the runs each
 /// command stamps, the log.
 pub(super) struct Sandbox {
@@ -289,7 +289,7 @@ impl Watch {
     }
 }
 
-/// The daemon, started; killed if a row ends without stopping it.
+/// The daemon, started; killed if a test ends without stopping it.
 pub(super) struct Daemon {
     child: Child,
     sandbox: Sandbox,
@@ -468,7 +468,7 @@ impl Daemon {
         }
     }
 
-    /// Wait for the socket's file; a daemon that exits first fails the row.
+    /// Wait for the socket's file; a daemon that exits first fails the test.
     fn bound(&mut self) {
         let socket = self.sandbox.root.join("s.sock");
         let deadline = Instant::now() + PATIENCE;

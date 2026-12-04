@@ -19,7 +19,7 @@ use std::path::Path;
 /// view and its reference against a fresh whole read, `=` where they are that read, `~` where they
 /// hold its names and sizes and not its stamps or identities. The trace holds how the engine reaches
 /// it — a line a forward, the refusals its loop stepped folded in, every walk and diagnostic — and
-/// moves with the engine where a row does not.
+/// moves with the engine where a pin does not.
 #[derive(Debug)]
 pub struct Answer {
     pub(super) lines: Vec<String>,

@@ -2,7 +2,7 @@
 //! directory, one simulated millisecond at a time in the driver's order.
 //!
 //! A [`Scenario`] says what the world holds and what happens to it; its [`Answer`] is what the daemon
-//! did, and the oracle's rows pin it.
+//! did, and the oracle's tests pin it.
 //!
 //! # What it mirrors, and what it does not
 //!
@@ -16,10 +16,10 @@
 //! it has a permit free. A command's completion is stepped when the scenario says it ends, or, where
 //! it would run past the deadline its watch's program sets, as it dies of its stop there
 //! ([`Command`]). A Sub fires only once its last command has ended: a refused anchor watch, parking
-//! its Profile mid-run, is the one way past that, and no row makes one, so a fire that meets its
-//! Sub's command still running panics. An overflow is the scenario's ([`Scenario::overflow`]), and
-//! the notes it loses have passed through the watcher first: what the watcher takes from a note for
-//! itself, an inotify descriptor's release, is never lost with it. The reactor's wake is not
+//! its Profile mid-run, is the one way past that, and no scenario makes one, so a fire that meets
+//! its Sub's command still running panics. An overflow is the scenario's ([`Scenario::overflow`]),
+//! and the notes it loses have passed through the watcher first: what the watcher takes from a note
+//! for itself, an inotify descriptor's release, is never lost with it. The reactor's wake is not
 //! modelled: a note is stepped in the instant it was raised. A walk emitted at t is read by the
 //! walker at t + 1 and answered at t + 2; one cancelled or displaced before its read is never read,
 //! and one read before its cancel is answered, for the engine's response gate to drop.
@@ -885,7 +885,8 @@ impl Root {
 
 impl Drop for Root {
     fn drop(&mut self) {
-        // A row may leave a directory its owner cannot list; give each one back before the removal.
+        // A scenario may leave a directory its owner cannot list; give each one back before the
+        // removal.
         let mut dirs = vec![self.0.clone()];
         while let Some(dir) = dirs.pop() {
             let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));

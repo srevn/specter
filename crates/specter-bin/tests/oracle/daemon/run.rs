@@ -9,9 +9,10 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// B6's actuator half: a command that never reports — it takes SIGTERM and lives on — is stopped at
-/// its deadline, four `max_settle` after it starts: one SIGTERM there, and SIGKILL a grace later.
-/// The watch awaits it while it lives, and rests once it is dead.
+/// The actuator's half of the stepped world's `the_command_never_reports`: a command that never
+/// reports — it takes SIGTERM and lives on — is stopped at its deadline, four `max_settle` after it
+/// starts: one SIGTERM there, and SIGKILL a grace later. The watch awaits it while it lives, and
+/// rests once it is dead.
 #[test]
 fn the_command_never_reports() {
     let d = Sandbox::new()
@@ -39,7 +40,7 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
     assert_eq!(d.show("w").map(|shown| shown.state).as_deref(), Some("awaiting"));
 
     // A process its stop killed still answers `kill` until it is reaped. The wait ends long before
-    // the command's own twenty seconds, so a stop that missed fails the row instead of ending.
+    // the command's own twenty seconds, so a stop that missed fails the test instead of ending.
     let deadline = Instant::now() + Duration::from_secs(12);
     while kill(pid, None) != Err(Errno::ESRCH) {
         assert!(Instant::now() < deadline, "the command dies of its SIGKILL");

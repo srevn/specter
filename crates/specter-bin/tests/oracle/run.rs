@@ -168,8 +168,8 @@ fn a_command_saving_the_file_it_watches() {
     );
 }
 
-/// E8 inside the run: `sub/wo.log` may not be opened (mode 0200), so its watch is refused; the
-/// command appends to it 100 and 500 ms in.
+/// `sub/wo.log` may not be opened (mode 0200), so its watch is refused; the command appends to it
+/// 100 and 500 ms in.
 #[test]
 fn a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory() {
     running_for_two_seconds(
@@ -191,7 +191,7 @@ fn a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory() {
     );
 }
 
-/// E8 inside the run, at the top level: `wo.log`, appended to 100 ms in.
+/// `wo.log`, appended to 100 ms in.
 #[test]
 fn a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() {
     running_for_two_seconds(
@@ -209,9 +209,9 @@ fn a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() {
     );
 }
 
-/// E9 inside the run: the command makes `ro` 100 ms in, takes its read permission away 10 ms later
-/// and appends to it 200 ms after that; another program appends to it 400 ms after the exit, which
-/// nothing tells while the watch rests.
+/// The command makes `ro` 100 ms in, takes its read permission away 10 ms later and appends to it
+/// 200 ms after that; another program appends to it 400 ms after the exit, which nothing tells while
+/// the watch rests.
 #[test]
 fn a_command_making_a_file_whose_watch_is_refused() {
     running_for_two_seconds(w(DEFAULT))
@@ -230,7 +230,7 @@ fn a_command_making_a_file_whose_watch_is_refused() {
         );
 }
 
-/// E15 inside the run: the command opens `d/a.txt` with `O_TRUNC` 100 ms in, and writes nothing.
+/// The command opens `d/a.txt` with `O_TRUNC` 100 ms in, and writes nothing.
 #[test]
 fn a_command_truncating_a_file() {
     running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/a.txt", 13)))
@@ -262,8 +262,8 @@ fn a_command_touching_a_file() {
         );
 }
 
-/// E10 inside the run: `d/t` in `scenario`'s tree; 100 ms in, the command writes `tmp`, and renames
-/// it over `d/t` a millisecond later.
+/// `d/t` in `scenario`'s tree; 100 ms in, the command writes `tmp`, and renames it over `d/t` a
+/// millisecond later.
 fn renamed_over_a_watched_file(scenario: Scenario, tmp: &str) -> Scenario {
     running_for_two_seconds(scenario.with(Op::mkdir("w/d")).with(Op::write("w/d/t", 1)))
         .at(At::fire(1, 100), Op::write(tmp, 5))
@@ -306,8 +306,7 @@ fn a_command_renaming_over_a_watched_file_from_outside_the_tree() {
     );
 }
 
-/// E16 inside the run: the command moves `s1/a` to `s2/a` 100 ms in, and appends to it 300 and 500
-/// ms in.
+/// The command moves `s1/a` to `s2/a` 100 ms in, and appends to it 300 and 500 ms in.
 #[test]
 fn a_command_moving_a_file_across_directories() {
     running_for_two_seconds(
@@ -901,7 +900,7 @@ fn five_long_commands(watch: Watch) -> Scenario {
         .until(20_000)
 }
 
-/// B7: `f6` made at 15000. Every file runs, each command its own deadline from its own start.
+/// `f6` made at 15000. Every file runs, each command its own deadline from its own start.
 #[test]
 fn a_per_file_run_longer_than_four_max_settle() {
     five_long_commands(Watch::at("w")).at(15_000, Op::write("w/f6", 1)).run().pins(

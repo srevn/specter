@@ -126,7 +126,8 @@ fn rebuilt(watches: impl IntoIterator<Item = Watch>) -> Scenario {
         .until(13_000)
 }
 
-/// H10's control: the rebuilt directory under its own watch alone.
+/// `a_watched_directory_rebuilt_under_an_outer_watch`'s control: the rebuilt directory under its
+/// own watch alone.
 #[test]
 fn a_watched_directory_rebuilt() {
     rebuilt([Watch::at("w/build").named("inner").settle(500)]).run().pins(
@@ -207,7 +208,7 @@ fn sibling_first() -> [Op; 5] {
     ]
 }
 
-/// H10: the anchor alone in its parent, the parent made again two seconds before the anchor.
+/// The anchor alone in its parent, the parent made again two seconds before the anchor.
 #[test]
 fn a_watched_path_made_again_under_its_parent_claim() {
     made_again(true, &[Op::remove_all("x/build")], 7500).run().pins(

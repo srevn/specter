@@ -175,7 +175,7 @@ fn a_write_between_the_walks_read_and_the_watch_structure_only() {
     );
 }
 
-/// E11's pin: a file the cold Seed reads, appended before its answer binds the file's watch.
+/// A file the cold Seed reads, appended before its answer binds the file's watch.
 #[test]
 fn a_write_between_a_cold_seeds_read_and_the_watch() {
     w(DEFAULT)
@@ -485,7 +485,7 @@ fn rotated(watches: impl IntoIterator<Item = Watch>) -> Scenario {
         .until(12_000)
 }
 
-/// H10's control: the rotated name under one watch.
+/// The control: the rotated name under one watch.
 #[test]
 fn a_rotated_log_under_one_watch() {
     rotated([Watch::at("w").settle(500)]).run().pins(
@@ -711,8 +711,8 @@ fn directory_made_again(again: u64) -> Scenario {
 
 /// Where `d` is made again under its freed number, the look's commit shows nothing at `d` and the
 /// burst rests a walk sooner than where `d` is first seen. On a file system that hands the number
-/// back (ext4), whether `d` takes it is not the row's to say: another test's allocation between the
-/// removal and the making can take it first.
+/// back (ext4), whether `d` takes it is not the test's to say: another test's allocation between
+/// the removal and the making can take it first.
 #[test]
 fn a_watched_directory_made_again_at_once_per_file() {
     let answer = directory_made_again(1000).run();

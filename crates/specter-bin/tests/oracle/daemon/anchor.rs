@@ -25,7 +25,8 @@ fn rebuilt(watches: impl IntoIterator<Item = Watch>) -> Answer {
     d.stop()
 }
 
-/// H10's control: the rebuilt directory under its own watch alone.
+/// `a_watched_directory_rebuilt_under_an_outer_watch`'s control: the rebuilt directory under its
+/// own watch alone.
 #[test]
 fn a_watched_directory_rebuilt() {
     rebuilt([Watch::at("w/build").named("inner")]).pins(
@@ -76,9 +77,9 @@ fn made_again(remake: impl FnOnce(&Daemon)) -> Answer {
     d.stop()
 }
 
-/// H10's control: the path made again at once, under the parent claim the anchor's loss kept — made
-/// beside it and moved to its name, so that no descent's look can fall between the parent and the
-/// anchor.
+/// `a_watched_path_made_again_under_its_parent_claim`'s control: the path made again at once, under
+/// the parent claim the anchor's loss kept — made beside it and moved to its name, so that no
+/// descent's look can fall between the parent and the anchor.
 #[test]
 fn a_watched_path_made_again_at_once_under_its_parent_claim() {
     made_again(|d| {

@@ -136,7 +136,7 @@ impl Scenario {
     }
 }
 
-/// One `[[watch]]`: a path or a pattern, with every knob a row turns.
+/// One `[[watch]]`: a path or a pattern, with every knob a scenario turns.
 #[derive(Debug, Clone)]
 pub struct Watch {
     pub(super) name: CompactString,

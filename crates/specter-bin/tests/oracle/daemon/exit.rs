@@ -30,7 +30,6 @@ fn triggers(d: &Daemon, n: usize) {
     }
 }
 
-/// F2: the command's last act a write in its own tree, appended.
 #[test]
 fn the_commands_last_write_appends_to_its_tree() {
     let d = triggered(Watch::at("w").then(r#"printf x >> "$TREE/w/out.log""#));
@@ -64,9 +63,9 @@ fn the_commands_last_write_creates_in_its_tree() {
     );
 }
 
-/// F13's actuator half: a command that writes as it dies, 300 ms after the SIGTERM its deadline
-/// sends. The write is the run's, read by the read after the command's exit, and runs nothing again.
-/// The command dies so on its first run alone.
+/// The actuator's half of the stepped world's `the_command_writes_as_it_dies`: a command that writes
+/// as it dies, 300 ms after the SIGTERM its deadline sends. The write is the run's, read by the read
+/// after the command's exit, and runs nothing again. The command dies so on its first run alone.
 #[test]
 fn the_command_writes_as_it_dies() {
     let d = Sandbox::new()
@@ -93,8 +92,8 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
     );
 }
 
-/// F15: the actuator's diff file, on a watch that holds the daemon's `TMPDIR`: each run's file is
-/// made before it starts and unlinked before its completion is sent, so a trigger runs once.
+/// The actuator's diff file, on a watch that holds the daemon's `TMPDIR`: each run's file is made
+/// before it starts and unlinked before its completion is sent, so a trigger runs once.
 #[test]
 fn the_diff_file_on_a_watch_holding_tmpdir() {
     let d = Sandbox::new()
@@ -109,8 +108,8 @@ fn the_diff_file_on_a_watch_holding_tmpdir() {
     d.stop().pins("end: idle; fired 5");
 }
 
-/// F16: a command that leaves a writer behind, on its first run; the writer appends 300 ms after
-/// the command exits, well after the exit's read, and runs the watch again.
+/// The writer, left behind on the first run alone, appends 300 ms after the command exits, well after
+/// the exit's read, and runs the watch again.
 #[test]
 fn a_command_that_leaves_a_writer_behind() {
     let d = triggered(Watch::at("w").then(
@@ -128,8 +127,8 @@ fn a_command_that_leaves_a_writer_behind() {
     );
 }
 
-/// F16, by a signal: a wrapper that starts a child and waits for it, stopped at its `timeout`. The
-/// stop reaches the wrapper's group, and the child dies with it.
+/// A wrapper that starts a child and waits for it, stopped at its `timeout`. The stop reaches the
+/// wrapper's group, and the child dies with it.
 #[test]
 fn a_wrapper_stopped_at_its_timeout() {
     let d = Sandbox::new()
@@ -147,7 +146,7 @@ wait"#,
     let child = fs::read_to_string(d.kept("w", "child")).expect("the child's pid");
     let child = Pid::from_raw(child.trim().parse().expect("a pid"));
     // A child the stop killed still answers `kill` until its new parent reaps it. The wait is far
-    // shorter than the child's own 30 s, so one the stop missed fails the row instead of ending.
+    // shorter than the child's own 30 s, so one the stop missed fails the test instead of ending.
     let deadline = Instant::now() + Duration::from_secs(5);
     while kill(child, None) != Err(Errno::ESRCH) {
         assert!(Instant::now() < deadline, "the child dies with its wrapper's stop");

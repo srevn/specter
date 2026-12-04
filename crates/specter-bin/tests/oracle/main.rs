@@ -38,12 +38,12 @@ fn on(watch: Watch) -> Scenario {
     Scenario::new().with(Op::mkdir("w")).watch(watch)
 }
 
-/// `prime.txt` made at 1000: the watch runs once, and has fired, before the row begins.
+/// `prime.txt` made at 1000: the watch runs once, and has fired, before the scenario begins.
 fn primed(scenario: Scenario) -> Scenario {
     scenario.at(1000, Op::write("w/prime.txt", 1))
 }
 
-/// A row's pin where the platform's watcher decides it: kqueue's, or inotify's.
+/// A pin where the platform's watcher decides it: kqueue's, or inotify's.
 fn per_watcher<T>(kqueue: T, inotify: T) -> T {
     if cfg!(target_os = "linux") { inotify } else { kqueue }
 }

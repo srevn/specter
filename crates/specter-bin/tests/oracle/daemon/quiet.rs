@@ -28,7 +28,7 @@ fn rotated(watches: impl IntoIterator<Item = Watch>) -> Answer {
     d.stop()
 }
 
-/// H10's control: the rotated name under one watch.
+/// The control: the rotated name under one watch.
 #[test]
 fn a_rotated_log_under_one_watch() {
     rotated([Watch::at("w")]).pins(
