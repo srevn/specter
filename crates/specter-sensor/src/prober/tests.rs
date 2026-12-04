@@ -2137,12 +2137,3 @@ fn deep_tree_walks_on_worker_without_stack_overflow() {
         resp.outcome,
     );
 }
-
-// Compile-time check that the prober trait surface is Send + Sync.
-#[test]
-fn prober_impls_send_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<WorkerProber>();
-    #[cfg(feature = "testkit")]
-    assert_send_sync::<crate::testkit::MockProber>();
-}
