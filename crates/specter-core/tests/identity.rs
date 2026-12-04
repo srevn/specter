@@ -1,4 +1,4 @@
-//! Cross-module integration: shared Profile via `config_hash`, distinct Profile across
+//! The identity tiers together: shared Profile via `config_hash`, distinct Profile across
 //! `max_settle`/`pattern`, detach clears both indices, slot semantics under Profile anchoring.
 //!
 //! These tests intentionally exercise the Sub addition flow (find then attach if absent) so any

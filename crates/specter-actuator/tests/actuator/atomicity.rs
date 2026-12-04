@@ -12,9 +12,7 @@
 
 #![cfg(unix)]
 
-mod common;
-
-use common::*;
+use super::{Harness, literal_multi_program, next_corr, nz, perfile_effect_with_program};
 use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
 

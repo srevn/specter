@@ -1,11 +1,10 @@
-//! Cross-module integration tests for `specter-engine`.
+//! One Profile's lifecycle, and the `covers` predicate, end to end.
 //!
 //! Two suites:
 //! - **Coverage**: the `covers` predicate against a real `Tree` + `ProfileMap`. Its transitive
 //!   derivation (`nearest_covering_ancestor`) and the reconfirm query built on it
 //!   (`has_holding_descendant`) are engine-internal, so their units live inline in `coverage::tests`;
-//!   a `Draining` burst's release is exercised end-to-end through the burst lifecycle in
-//!   `tests/profiles.rs`.
+//!   a `Draining` burst's release is exercised end-to-end through the burst lifecycle in `profiles`.
 //! - **The lifecycle**: full `Idle ↔ Active(Burst)` flows driven through `Engine::step`, each read
 //!   off the `StepOutput` it returns.
 

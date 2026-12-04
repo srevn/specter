@@ -1555,7 +1555,7 @@ const fn departure_class(kind: ResourceKind) -> ClassSet {
 #[cfg(test)]
 mod tests {
     //! Per-input dispatch tests. Each `(state, input)` cell of the transition table gets a focused
-    //! test. Goes hand-in-hand with the integration suite at `tests/integration.rs` which covers
+    //! test. Goes hand-in-hand with the integration suite at `tests/engine/lifecycle.rs` which covers
     //! full-lifecycle flows.
 
     use crate::Engine;

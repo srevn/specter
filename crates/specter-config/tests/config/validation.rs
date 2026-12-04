@@ -1,15 +1,9 @@
 //! Integration tests: every `IssueKind` produced by an explicit fixture.
 
-use specter_config::{Config, ConfigError, IssueKind, ValidationIssue, WatchTarget};
+use super::validation_errors;
+use specter_config::{Config, IssueKind, WatchTarget};
 
 const ROOT: &str = "/";
-
-fn validation_errors(err: ConfigError) -> Vec<ValidationIssue> {
-    match err {
-        ConfigError::Validate { errors, .. } => errors,
-        other => panic!("expected Validate, got {other:?}"),
-    }
-}
 
 fn assert_kinds(toml: &str, expected: &[IssueKind]) {
     let err = Config::from_str(toml).unwrap_err();

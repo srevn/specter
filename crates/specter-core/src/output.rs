@@ -20,8 +20,9 @@
 //!
 //! Residual discipline: every `StepOutput`-returning entry point calls
 //! [`StepOutput::sort_for_emission`] before returning, and so does taking a later step's output in
-//! (`StepOutput`'s [`Extend`]). Pinned at the engine boundary by `tests/integration.rs` —
-//! `step_output_is_sorted` and `cancel_all_in_flight_probes_returns_sealed_output`.
+//! (`StepOutput`'s [`Extend`]). Pinned at the engine boundary by
+//! `crates/specter-engine/tests/engine/lifecycle.rs` — `step_output_is_sorted` and
+//! `cancel_all_in_flight_probes_returns_sealed_output`.
 
 use crate::diag::Diagnostic;
 use crate::effect::Effect;

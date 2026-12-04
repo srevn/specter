@@ -1,19 +1,15 @@
-//! Shared test fixtures for the integration suite: the actuator as the bin runs it, real subprocesses
-//! and all.
+//! The actuator end to end, with real subprocesses: each module submits Effects to a
+//! `SubprocessActuator` as the bin runs it and reads the completions it sends the engine.
 
-#![allow(
-    dead_code,
-    clippy::manual_assert,
-    clippy::missing_panics_doc,
-    clippy::module_name_repetitions,
-    clippy::needless_pass_by_value,
-    clippy::redundant_clone,
-    clippy::useless_conversion,
-    clippy::wildcard_enum_match_arm
-)]
+mod atomicity;
+mod concurrency;
+mod env;
+mod failures;
+mod pipe;
+mod shutdown;
 
 use compact_str::CompactString;
-use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
+use crossbeam::channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
 use specter_actuator::{
     EffectCompleteSender, RunWiring, SendError as ActSendError, SubprocessActuator,
 };
@@ -47,44 +43,43 @@ impl EffectCompleteSender for TestEngineIn {
 /// the actuator's `(pid, correlation)`-keyed tmp file path.
 static NEXT_CORR: AtomicU64 = AtomicU64::new(0xdead_0000);
 
-pub fn next_corr() -> u64 {
+fn next_corr() -> u64 {
     NEXT_CORR.fetch_add(1, Ordering::SeqCst)
 }
 
-pub const fn nz(n: usize) -> NonZeroUsize {
+const fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("non-zero literal in test fixture")
 }
 
-pub fn unique_sub_id(seed: u64) -> SubId {
+fn unique_sub_id(seed: u64) -> SubId {
     use slotmap::KeyData;
     SubId::from(KeyData::from_ffi(seed))
 }
 
-pub fn unique_resource_id(seed: u64) -> ResourceId {
+fn unique_resource_id(seed: u64) -> ResourceId {
     use slotmap::KeyData;
     ResourceId::from(KeyData::from_ffi(seed))
 }
 
-pub fn unique_profile_id(seed: u64) -> ProfileId {
+fn unique_profile_id(seed: u64) -> ProfileId {
     use slotmap::KeyData;
     ProfileId::from(KeyData::from_ffi(seed))
 }
 
-pub struct Harness {
-    pub effects_tx: Sender<Effect>,
-    pub shutdown_tx: Sender<()>,
-    pub hard_shutdown_tx: Sender<()>,
-    pub hard_shutdown_done_rx: Receiver<()>,
-    pub engine_in: Receiver<Input>,
-    pub join: Option<thread::JoinHandle<()>>,
+struct Harness {
+    effects_tx: Sender<Effect>,
+    shutdown_tx: Sender<()>,
+    engine_in: Receiver<Input>,
+    join: Option<thread::JoinHandle<()>>,
 }
 
 impl Harness {
-    pub fn new(concurrency: NonZeroUsize) -> Self {
+    fn new(concurrency: NonZeroUsize) -> Self {
         let (effects_tx, effects_rx) = unbounded::<Effect>();
         let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
-        let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
-        let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
+        // No test stops the actuator hard: its hard stop is `never()`, not a channel whose sender
+        // is dropped, which `run` reads as a hard stop. So the pulse that ends one has no reader.
+        let (hard_shutdown_done_tx, _) = bounded::<()>(1);
         let (engine_tx, engine_rx) = unbounded::<Input>();
         let engine_in = TestEngineIn(engine_tx);
         let join = thread::Builder::new()
@@ -92,46 +87,40 @@ impl Harness {
             .spawn(move || {
                 let a = SubprocessActuator::new(concurrency, None);
                 a.run(
-                    RunWiring { effects_rx, shutdown_rx, hard_shutdown_rx, hard_shutdown_done_tx },
+                    RunWiring {
+                        effects_rx,
+                        shutdown_rx,
+                        hard_shutdown_rx: never(),
+                        hard_shutdown_done_tx,
+                    },
                     &engine_in,
                 );
             })
             .expect("spawn controller");
-        Self {
-            effects_tx,
-            shutdown_tx,
-            hard_shutdown_tx,
-            hard_shutdown_done_rx,
-            engine_in: engine_rx,
-            join: Some(join),
-        }
+        Self { effects_tx, shutdown_tx, engine_in: engine_rx, join: Some(join) }
     }
 
-    pub fn submit(&self, e: Effect) {
+    fn submit(&self, e: Effect) {
         self.effects_tx.send(e).expect("submit");
     }
 
-    pub fn shutdown(&mut self) {
+    fn shutdown(&mut self) {
         let _ = self.shutdown_tx.send(());
         if let Some(j) = self.join.take() {
             j.join().expect("controller join");
         }
     }
 
-    pub fn wait_for_effect_completes(&self, n: usize, dur: Duration) -> Vec<Input> {
+    fn wait_for_effect_completes(&self, n: usize, dur: Duration) -> Vec<Input> {
         let deadline = Instant::now() + dur;
         let mut received = Vec::new();
         while received.len() < n {
-            let now = Instant::now();
-            if now >= deadline {
-                panic!("expected {n} EffectCompletes; saw {}", received.len());
-            }
-            match self.engine_in.recv_timeout(deadline - now) {
+            match self.engine_in.recv_deadline(deadline) {
                 Ok(i) => received.push(i),
-                Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
-                    panic!("timeout waiting for EffectCompletes; saw {}", received.len())
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("expected {n} EffectCompletes; saw {}", received.len())
                 }
-                Err(crossbeam::channel::RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         received
@@ -162,7 +151,7 @@ fn literal_program(argv: Vec<String>) -> Arc<ActionProgram> {
 /// Wrap a sequence of literal argvs as a multi-op [`ActionProgram`] — one `Exec` op per inner vec,
 /// chained on `on_ok = Continue` with the final op `on_ok = Escape`; every `on_failed` is
 /// `Terminate`. The actuator walks them sequentially with stop-on-failure semantics.
-pub fn literal_multi_program(steps: Vec<Vec<String>>) -> Arc<ActionProgram> {
+fn literal_multi_program(steps: Vec<Vec<String>>) -> Arc<ActionProgram> {
     assert!(!steps.is_empty(), "literal_multi_program requires >=1 step");
     let mut b = ProgramBuilder::new();
     let mut prev: Option<specter_core::program::OpHandle> = None;
@@ -188,7 +177,7 @@ pub fn literal_multi_program(steps: Vec<Vec<String>>) -> Arc<ActionProgram> {
 /// PerFile Effect with an arbitrary (possibly multi-instruction) program. Mirrors [`perfile_effect`]
 /// but lets the caller supply a pre-built `Arc<ActionProgram>` directly — needed for tests that need
 /// to assert program-snapshot invariants by re-using the same `Arc` across multiple fixtures.
-pub fn perfile_effect_with_program(
+fn perfile_effect_with_program(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
     cwd: PathBuf,
 ) -> Effect {
@@ -216,7 +205,7 @@ pub fn perfile_effect_with_program(
 /// `cwd` is mapped onto `anchor_path` with `anchor_kind = Dir`, so the actuator's `compute_cwd`
 /// returns the same path. The Effect's per-file segment is empty; a test asserting on `SPECTER_PATH`
 /// gives it one.
-pub fn perfile_effect(
+fn perfile_effect(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: PathBuf,
 ) -> Effect {
     let resource = unique_resource_id(res_seed);
@@ -240,7 +229,7 @@ pub fn perfile_effect(
 /// The actuator does not consult `target`; the field is set to a stable per-Profile sentinel
 /// (`unique_resource_id(profile_seed)`) so fixtures remain comparable across calls without leaking
 /// engine-internal anchor identity into the actuator's tests.
-pub fn subtree_effect(
+fn subtree_effect(
     sub_seed: u64, profile_seed: u64, corr: u64, argv: Vec<String>, cwd: PathBuf,
 ) -> Effect {
     let common = EffectCommon {

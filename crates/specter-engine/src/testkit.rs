@@ -1,9 +1,9 @@
 //! Engine-driving test harness.
 //!
-//! Gated behind the `testkit` feature (and `cfg(test)` for inline unit tests). Written against the
-//! **public** `Engine` surface only, so one body serves both the integration suite (`tests/*.rs`)
-//! and the inline unit tests (`src/*_tests.rs`) — touching no `pub(crate)` internals, it crosses no
-//! access wall that would force two divergent copies of every driver.
+//! Gated behind the `testkit` feature. Written against the **public** `Engine` surface only, so one
+//! body serves both the integration suite (`tests/engine/`) and the inline unit tests — touching no
+//! `pub(crate)` internals, it crosses no access wall that would force two divergent copies of every
+//! driver.
 //!
 //! Discipline: a fn drives the engine and returns what its caller reads next; it asserts only what
 //! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the

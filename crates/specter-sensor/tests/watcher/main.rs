@@ -2,10 +2,34 @@
 //! directories and reads what the kernel tells its watcher.
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-mod kqueue;
+mod kqueue {
+    mod basic;
+    mod departures;
+    mod edit;
+    mod emfile;
+    mod notes;
+    mod rewatch;
+    mod save;
+    mod wake;
+}
 
 #[cfg(target_os = "linux")]
-mod inotify;
+mod inotify {
+    mod basic;
+    mod cloexec;
+    mod departures;
+    mod edit;
+    mod enospc;
+    mod ignored;
+    mod notes;
+    mod overflow;
+    mod reuse;
+    mod rewatch;
+    mod save;
+    mod swap;
+    mod takeover;
+    mod wake;
+}
 
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};

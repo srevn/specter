@@ -481,12 +481,10 @@ mod tests {
             let deadline = Instant::now() + dur;
             let mut received = Vec::new();
             while received.len() < n {
-                let now = Instant::now();
-                assert!(now < deadline, "expected {n} EffectCompletes; saw {}", received.len());
-                match self.engine_in.recv_timeout(deadline - now) {
+                match self.engine_in.recv_deadline(deadline) {
                     Ok(i) => received.push(i),
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
-                        panic!("timeout waiting for EffectCompletes; saw {}", received.len())
+                        panic!("expected {n} EffectCompletes; saw {}", received.len())
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Disconnected) => break,
                 }

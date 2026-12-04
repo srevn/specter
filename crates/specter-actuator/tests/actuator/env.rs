@@ -2,9 +2,7 @@
 
 #![cfg(unix)]
 
-mod common;
-
-use common::*;
+use super::{Harness, next_corr, nz, perfile_effect, subtree_effect};
 use compact_str::CompactString;
 use smallvec::smallvec;
 use specter_core::{

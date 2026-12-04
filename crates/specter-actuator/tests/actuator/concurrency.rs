@@ -4,9 +4,7 @@
 #![cfg(unix)]
 #![allow(clippy::redundant_clone, clippy::useless_conversion)]
 
-mod common;
-
-use common::*;
+use super::{Harness, nz, perfile_effect};
 use specter_core::Input;
 use std::time::{Duration, Instant};
 

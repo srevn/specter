@@ -1,26 +1,12 @@
 //! Integration tests: parse + validate against TOML fixtures.
 
+use super::{fixture, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind, WatchTarget};
 use specter_core::program::{BranchTarget, SpawnBody};
 use specter_core::{ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
-
-fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures")
-}
-
-fn fixture(name: &str) -> PathBuf {
-    fixtures_dir().join(name)
-}
-
-fn validation_errors(err: ConfigError) -> Vec<specter_config::ValidationIssue> {
-    match err {
-        ConfigError::Validate { errors, .. } => errors,
-        other => panic!("expected Validate, got {other:?}"),
-    }
-}
 
 #[test]
 fn minimal_fixture_round_trips() {

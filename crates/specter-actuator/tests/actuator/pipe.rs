@@ -2,9 +2,7 @@
 //! upstream of it, the stages after it read what it wrote, and the pipe ends as its rightmost failed
 //! stage did. `pipe::tests` pins the same rule over stub stages.
 
-mod common;
-
-use common::{Harness, next_corr, nz, perfile_effect_with_program, unique_sub_id};
+use super::{Harness, next_corr, nz, perfile_effect_with_program, unique_sub_id};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, EffectOutcome, ExecAction, Input, Termination,

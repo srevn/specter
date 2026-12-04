@@ -1,15 +1,11 @@
 //! Integration tests: hot-reload diff across config-pair scenarios.
 
+use super::fixture;
 use compact_str::CompactString;
 use specter_config::{Config, diff};
-use std::path::{Path, PathBuf};
-
-fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures")
-}
 
 fn load(name: &str) -> Config {
-    Config::from_path(&fixtures_dir().join(name)).expect("fixture parses")
+    Config::from_path(&fixture(name)).expect("fixture parses")
 }
 
 #[test]

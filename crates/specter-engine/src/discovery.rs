@@ -349,7 +349,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     //! Unit pins for the pass's walk ([`MatchSet::resolve`]) and the pass over a Profile with no
-    //! Dir `current`. The end-to-end lifecycle lives in `tests/discovery.rs`.
+    //! Dir `current`. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
     use crate::Engine;

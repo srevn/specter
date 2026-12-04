@@ -2,9 +2,7 @@
 
 #![cfg(unix)]
 
-mod common;
-
-use common::*;
+use super::{Harness, nz, perfile_effect};
 use specter_core::{EffectOutcome, Input, Termination};
 use std::time::{Duration, Instant};
 
