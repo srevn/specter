@@ -1,6 +1,6 @@
 //! inotify-backed `FsWatcher` + `ConfigWatcher` — Linux only.
 //!
-//! Layered (mirror of [`crate::kqueue`]):
+//! Layered (mirror of `crate::kqueue`):
 //! - [`ffi`]: thin libc wrappers (the only `unsafe` surface).
 //! - [`record`]: parser for the `inotify_event` record format.
 //! - [`translate`]: `(ClassSet, Kind) → mask`.

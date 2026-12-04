@@ -32,24 +32,26 @@
 //!   are documented restart-required limitations.
 //!
 //! Unlike kqueue, inotify's parent records carry the basename of the affected child. The watcher
-//! compares each parent record's `name` field to the cached [`Self::config_basename`]; sibling
-//! activity drops at the watcher edge with no extra syscall — strictly more efficient than the kqueue
-//! branch, where the driver's lstat filter is the only suppression point for unrelated parent
-//! traffic.
+//! compares each parent record's `name` field to the cached
+//! [`InotifyConfigWatcher::config_basename`]; sibling activity drops at the watcher edge with no
+//! extra syscall — strictly more efficient than the kqueue branch, where the driver's lstat filter
+//! is the only suppression point for unrelated parent traffic.
 //!
 //! # Opportunistic re-open
 //!
-//! After the drain-to-empty loop completes, [`Self::drain_ready`] runs [`Self::try_reopen`] iff a
-//! basename-matched parent record was observed *and* the final `file_wd` state is `None`. The
-//! decision is post-loop-of-loops, so the intra-batch ordering of the parent's `IN_MOVED_TO` /
-//! `IN_CREATE` and the file's `IN_IGNORED` (the kernel reap of the old wd) is irrelevant, and so is
-//! the kernel splitting one logical atomic-save burst across two `read_inotify` calls within a single
-//! `drain_ready` invocation — every ordering converges on the same post-loop state.
+//! After the drain-to-empty loop completes, [`InotifyConfigWatcher::drain_ready`] runs
+//! [`InotifyConfigWatcher::try_reopen`] iff a basename-matched parent record was observed *and* the
+//! final `file_wd` state is `None`. The decision is post-loop-of-loops, so the intra-batch ordering
+//! of the parent's `IN_MOVED_TO` / `IN_CREATE` and the file's `IN_IGNORED` (the kernel reap of the
+//! old wd) is irrelevant, and so is the kernel splitting one logical atomic-save burst across two
+//! `read_inotify` calls within a single `drain_ready` invocation — every ordering converges on the
+//! same post-loop state.
 //!
-//! Post-loop is also a borrow-checker concession: [`record::parse`] borrows [`Self::read_buf`] for
-//! the iterator's lifetime; a `&mut self` method invocation inside the loop would conflict with that
-//! borrow. Disjoint-field NLL handles the field-level mutation on `file_wd` (Copy `Option<i32>`)
-//! inline; the post-loop `try_reopen` call runs after the borrow ends.
+//! Post-loop is also a borrow-checker concession: [`record::parse`] borrows
+//! [`InotifyConfigWatcher::read_buf`] for the iterator's lifetime; a `&mut self` method invocation
+//! inside the loop would conflict with that borrow. Disjoint-field NLL handles the field-level
+//! mutation on `file_wd` (Copy `Option<i32>`) inline; the post-loop `try_reopen` call runs after
+//! the borrow ends.
 //!
 //! `saw_basename_parent` (not bare `real_seen`) gates the recovery because file-side records nulling
 //! `file_wd` mid-drain are not a recovery signal *unless* a parent event also confirms "the basename
@@ -79,8 +81,7 @@
 //! A stale wd on a third path (record's wd matches neither `file_wd` nor `parent_wd`) is dropped
 //! silently. This watcher holds at most one `file_wd` at a time and never explicitly reuses it; the
 //! kernel's wd-allocator returns a fresh integer on every successful `inotify_add_watch`, so no
-//! wd-routing table is required (cf. [`crate::inotify::watcher::InotifyWatcher`]'s `draining_wds`,
-//! which only matters when multiple resources can share the wd-namespace).
+//! wd-routing table is required.
 //!
 //! # Drop semantics
 //!

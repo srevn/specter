@@ -1,6 +1,6 @@
 //! Thin libc wrappers over the inotify syscalls — the lone `unsafe` surface in this module. Each
 //! function below is a direct syscall; module-level `#[allow(unsafe_code)]` keeps the audit boundary
-//! at the file edge, mirroring [`crate::kqueue::ffi`].
+//! at the file edge, mirroring `crate::kqueue::ffi`.
 //!
 //! ## CLOEXEC discipline
 //!
@@ -60,10 +60,6 @@ pub(super) fn inotify_init() -> io::Result<OwnedFd> {
 ///   updated (and `IN_MASK_CREATE` is not used)."
 /// - The returned `wd` is non-negative on success; on update of an existing path the kernel returns
 ///   the same `wd`, on a path resolving to a different inode it returns a fresh `wd`.
-///
-/// The watcher's [`super::watcher::InotifyWatcher::watch`] uses the wd-equality check to detect inode
-/// swaps under an atomic rename of the watched path — the load-bearing race the `/proc/self/fd/N`
-/// install is designed to close.
 pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Result<c_int> {
     let cstr = path_to_cstring(path)?;
     uninterrupted(|| {
@@ -84,9 +80,9 @@ pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Res
 /// renames at the original pathname.
 ///
 /// Stack-formats the procfs path into a fixed-size buffer — no heap allocation on the hot path. The
-/// magic-symlink resolution is an FFI concern (mirror of
-/// [`super::super::kqueue::ffi::register_vnode`]'s fd-bound registration), not a watcher concern;
-/// callers hand over the `O_PATH` fd plus mask and read back the watch descriptor.
+/// magic-symlink resolution is an FFI concern (mirror of `crate::kqueue::ffi::register_vnode`'s
+/// fd-bound registration), not a watcher concern; callers hand over the `O_PATH` fd plus mask and
+/// read back the watch descriptor.
 ///
 /// Returns the watch descriptor on success, matching [`inotify_add_watch`]'s contract, the call made
 /// again where interrupted. The realistic error set is `EACCES` (no `inotify(7)` permission on the
