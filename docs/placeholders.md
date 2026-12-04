@@ -17,7 +17,7 @@ Single-value placeholders render one string into the surrounding argv slot.
 | `${specter.relative}` | Path relative to the watch anchor (empty for `subtree-root`) |
 | `${specter.anchor}`   | Absolute path of the watch's anchor                    |
 | `${specter.parent}`   | Parent of `${specter.path}` (empty only for a subtree-root anchored at `/`) |
-| `${specter.watch}`    | Watch name (the `[[watch]] name` field)                |
+| `${specter.watch}`    | The watch's name (`[[watch]] name`); a dynamic watch's match is handed `<name>@<path>` |
 | `${specter.time}`     | Wall-clock immediately before spawn, RFC 3339 UTC, second-precision (`2026-05-10T12:34:56Z`) |
 
 Multi-value placeholders produce **one argv slot per value**, with any
@@ -28,14 +28,23 @@ the entire surrounding slot.
 |----------------------------|----------------------------------------------|
 | `${specter.created}`       | New entries (anchor-relative segments)       |
 | `${specter.deleted}`       | Deleted entries                              |
-| `${specter.modified}`      | Entries with changed content                 |
+| `${specter.modified}`      | Entries whose size or modification time moved, or that another file replaced |
 | `${specter.renamed_from}`  | Source side of each rename                   |
 | `${specter.renamed_to}`    | Target side of each rename                   |
 | `${specter.excluded}`      | The watch's `exclude` patterns               |
 
 The five change lists say what changed since the watch's last successful
-run — before its first, since the tree it found when it attached. A
-watched path that appears lists everything it holds as created.
+run — before its first, since the tree it found when it attached; an
+`absorb` moves that point too. A watched path that appears lists
+everything it holds as created. A per-file watch's command for each file
+is handed the run's whole lists, not its own file's, and watches on one
+tree keep one record of what last ran
+([configuration.md](configuration.md#watches-on-one-tree)).
+
+The lists are filled where the command's argv names one of the five, or
+the watch is per-file; otherwise each is empty, in argv and environment
+alike. A script that reads the lists from its environment names one of
+them in its command.
 
 Example — `rsync` with one `--exclude=` per pattern:
 
@@ -54,21 +63,20 @@ use a wrapper script.
 
 Substitutes the operator's own environment (sampled **once at startup**,
 not per spawn). The reference is **strict**: a missing variable with no
-default fails the plan with a clear log line — Specter never silently
-renders the empty string for a misconfigured TOML. Opt into lenient
-explicitly with a `:-` default.
+default fails the run, and the log's error line names the watch and the
+variable — Specter never silently renders the empty string for a
+misconfigured TOML. Opt into lenient explicitly with a `:-` default.
 
 | Form                          | Behaviour                                                 |
 |-------------------------------|-----------------------------------------------------------|
-| `${env.HOME}`                 | strict: unset ⇒ plan fails                                |
+| `${env.HOME}`                 | strict: unset ⇒ the run fails                             |
 | `${env.HOME:-/tmp}`           | unset ⇒ render `/tmp`                                     |
 | `${env.HOME:-}`               | unset ⇒ render empty string (explicit lenient opt-in)     |
 
 Names must match `[A-Za-z_][A-Za-z0-9_]*`; defaults are frozen literals
-(no nested placeholders). The captured snapshot is immutable for the
-actuator's lifetime — `SIGHUP` does **not** re-read the environment.
-Use `${env.<NAME>}` only when the operator-side env genuinely doesn't
-change at runtime.
+(no nested placeholders). The daemon reads its environment once, at
+start — a reload does **not** read it again. Use `${env.<NAME>}` only when
+the operator-side env genuinely doesn't change at runtime.
 
 ## Child environment
 
@@ -82,17 +90,25 @@ inherited parent environment.
 | `SPECTER_ANCHOR`        | mirrors `${specter.anchor}`                                          |
 | `SPECTER_PARENT`        | mirrors `${specter.parent}`                                          |
 | `SPECTER_WATCH`         | mirrors `${specter.watch}`                                           |
-| `SPECTER_TIME`          | mirrors `${specter.time}` (same instant — resolver samples once per spawn) |
+| `SPECTER_TIME`          | mirrors `${specter.time}` (the same instant: read once per command)  |
 | `SPECTER_EXCLUDED`      | mirrors `${specter.excluded}` (newline-separated, no trailing newline) |
-| `SPECTER_CREATED`       | mirrors `${specter.created}` (newline-separated, empty when no diff) |
-| `SPECTER_DELETED`       | mirrors `${specter.deleted}` (newline-separated, empty when no diff) |
-| `SPECTER_MODIFIED`      | mirrors `${specter.modified}` (newline-separated, empty when no diff) |
-| `SPECTER_RENAMED_FROM`  | mirrors `${specter.renamed_from}` (newline-separated, empty when no diff) |
-| `SPECTER_RENAMED_TO`    | mirrors `${specter.renamed_to}` (newline-separated, empty when no diff) |
+| `SPECTER_CREATED`       | mirrors `${specter.created}` (newline-separated; filled where argv names a change list or the watch is per-file) |
+| `SPECTER_DELETED`       | mirrors `${specter.deleted}` (newline-separated; filled where argv names a change list or the watch is per-file) |
+| `SPECTER_MODIFIED`      | mirrors `${specter.modified}` (newline-separated; filled where argv names a change list or the watch is per-file) |
+| `SPECTER_RENAMED_FROM`  | mirrors `${specter.renamed_from}` (newline-separated; filled where argv names a change list or the watch is per-file) |
+| `SPECTER_RENAMED_TO`    | mirrors `${specter.renamed_to}` (newline-separated; filled where argv names a change list or the watch is per-file) |
 | `SPECTER_EVENT_KIND`    | `dir-subtree` or `file`                                              |
-| `SPECTER_FORCED`        | `0` or `1` — `1` when the tree was still changing at `max_settle`    |
-| `SPECTER_CORRELATION`   | per-Effect monotonic decimal id                                      |
-| `SPECTER_DIFF_PATH`     | tab-separated diff file (set only when the watch's actions reference diff-derived placeholders or `scope = "per-stable-file"`; shared across every step of a multi-step plan; removed once the plan exits) |
+| `SPECTER_FORCED`        | `0` or `1` — `1` where `max_settle` ran the command before the tree settled; `sub_fired`'s `forced` says what last changed |
+| `SPECTER_CORRELATION`   | this command's number, rising; a line about a command no run awaits names it (`correlation`) |
+| `SPECTER_DIFF_PATH`     | a file listing the run's changes (below), set where the lists are filled; the same file through each action of one list, removed when its last action ends |
+
+The diff file holds one change a line, tab-separated: its kind
+(`created`, `deleted`, `modified`, or a rename as a `renamed_from` line
+and a `renamed_to` line), its path relative to the anchor, and its inode
+number. A name holding a newline or a tab breaks both this file's lines
+and the lists' variables. On Linux the kernel refuses a command one of
+whose variables passes 128 KiB: the run fails, and so does each later
+one while its list stays that long.
 
 ## Escape rules
 
