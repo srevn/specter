@@ -43,7 +43,7 @@ const QUIET: Duration = Duration::from_millis(500);
 /// A test's sandbox before its daemon starts: the tree under `tree/`, and beside it what the daemon
 /// is handed — each watch's command, the config, the socket — and what it leaves: the runs each
 /// command stamps, the log.
-pub(super) struct Sandbox {
+struct Sandbox {
     root: PathBuf,
     watches: Vec<Watch>,
     /// What `ulimit` is told before the daemon starts: an open-file limit, and which.
@@ -54,7 +54,7 @@ pub(super) struct Sandbox {
 }
 
 impl Sandbox {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         let dir = TempDir::new().expect("a scratch directory");
         let root = fs::canonicalize(dir.path()).expect("the scratch directory resolves");
         assert!(!root.to_string_lossy().contains('\''), "the scripts quote the root in ''");
@@ -64,44 +64,44 @@ impl Sandbox {
     }
 
     /// The tree holds `op`'s result before the daemon starts.
-    pub(super) fn with(self, op: &Op) -> Self {
+    fn with(self, op: &Op) -> Self {
         make(&self.root, op);
         self
     }
 
-    pub(super) fn watch(mut self, watch: Watch) -> Self {
+    fn watch(mut self, watch: Watch) -> Self {
         self.watches.push(watch);
         self
     }
 
     /// Start the daemon under an open-file limit of `n`, soft and hard.
-    pub(super) fn limit(mut self, n: u32) -> Self {
+    fn limit(mut self, n: u32) -> Self {
         self.ulimit = Some(format!("-n {n}"));
         self
     }
 
     /// Start the daemon under a soft open-file limit of `n`, its hard one the runner's.
-    pub(super) fn soft_limit(mut self, n: u32) -> Self {
+    fn soft_limit(mut self, n: u32) -> Self {
         self.ulimit = Some(format!("-S -n {n}"));
         self
     }
 
     /// Start the daemon with `TMPDIR` at `dir` in the tree, where its actuator writes each diff file.
-    pub(super) const fn tmpdir(mut self, dir: &'static str) -> Self {
+    const fn tmpdir(mut self, dir: &'static str) -> Self {
         self.tmpdir = Some(dir);
         self
     }
 
     /// Start the daemon at the head of a process group of its own. nextest gives each test one, and
     /// the daemon starts in it otherwise: a signal to the daemon's group would reach the test.
-    pub(super) const fn own_group(mut self) -> Self {
+    const fn own_group(mut self) -> Self {
         self.own_group = true;
         self
     }
 
     /// Start the daemon, and wait for its socket to be bound: the file alone, never a connection,
     /// so that a daemon a client would stop is not stopped by the wait.
-    pub(super) fn start(self) -> Daemon {
+    fn start(self) -> Daemon {
         for watch in &self.watches {
             assert!(
                 !watch.name.contains('/'),
@@ -209,7 +209,7 @@ printf 'held {{%s}}%s\n' "${{held% }}" "${{SPECTER_RELATIVE_PATH:+ per-file[$SPE
 /// One `[[watch]]`, named for its path; `settle` 200 ms and the default `max_settle`, and a command
 /// that stamps its run.
 #[derive(Debug, Clone)]
-pub(super) struct Watch {
+struct Watch {
     name: &'static str,
     path: &'static str,
     events: Option<ClassSet>,
@@ -231,7 +231,7 @@ enum Action {
 
 impl Watch {
     /// A watch at `path`, relative to the tree.
-    pub(super) const fn at(path: &'static str) -> Self {
+    const fn at(path: &'static str) -> Self {
         Self {
             name: path,
             path,
@@ -244,86 +244,86 @@ impl Watch {
         }
     }
 
-    pub(super) const fn named(mut self, name: &'static str) -> Self {
+    const fn named(mut self, name: &'static str) -> Self {
         self.name = name;
         self
     }
 
-    pub(super) const fn events(mut self, events: ClassSet) -> Self {
+    const fn events(mut self, events: ClassSet) -> Self {
         self.events = Some(events);
         self
     }
 
-    pub(super) const fn settle(mut self, ms: u64) -> Self {
+    const fn settle(mut self, ms: u64) -> Self {
         self.settle = ms;
         self
     }
 
-    pub(super) const fn max_settle(mut self, ms: u64) -> Self {
+    const fn max_settle(mut self, ms: u64) -> Self {
         self.max_settle = Some(ms);
         self
     }
 
-    pub(super) const fn per_file(mut self) -> Self {
+    const fn per_file(mut self) -> Self {
         self.per_file = true;
         self
     }
 
     /// After its stamp, the command runs `sh`, where `$TREE` is the tree and `$RUNS` the watch's
     /// runs file, beside which the command may keep files of its own.
-    pub(super) const fn then(mut self, sh: &'static str) -> Self {
+    const fn then(mut self, sh: &'static str) -> Self {
         self.action = Action::Stamp { then: sh };
         self
     }
 
     /// The command is `argv`, and stamps nothing.
-    pub(super) const fn exec(mut self, argv: &'static [&'static str]) -> Self {
+    const fn exec(mut self, argv: &'static [&'static str]) -> Self {
         self.action = Action::Exec(argv);
         self
     }
 
     /// The command's `timeout`: the daemon stops it `ms` after it starts.
-    pub(super) const fn timeout(mut self, ms: u64) -> Self {
+    const fn timeout(mut self, ms: u64) -> Self {
         self.timeout = Some(ms);
         self
     }
 }
 
 /// The daemon, started; killed if a test ends without stopping it.
-pub(super) struct Daemon {
+struct Daemon {
     child: Child,
     sandbox: Sandbox,
 }
 
 /// What `show` says of a watch.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
-pub(super) struct Shown {
-    pub(super) state: String,
-    pub(super) fire_count: u64,
-    pub(super) dedup_suppressed_count: u64,
+struct Shown {
+    state: String,
+    fire_count: u64,
+    dedup_suppressed_count: u64,
 }
 
 impl Shown {
     /// Whether no burst of the watch is in flight: it is idle, or waits for its anchor.
-    pub(super) fn rests(&self) -> bool {
+    fn rests(&self) -> bool {
         matches!(self.state.as_str(), "idle" | "pending" | "parked")
     }
 }
 
 impl Daemon {
     /// The path of `rel` in the tree.
-    pub(super) fn path(&self, rel: &str) -> PathBuf {
+    fn path(&self, rel: &str) -> PathBuf {
         self.sandbox.root.join("tree").join(rel)
     }
 
     /// Make `op` on the tree, now.
-    pub(super) fn make(&self, op: &Op) {
+    fn make(&self, op: &Op) {
         make(&self.sandbox.root, op);
     }
 
     /// What `show` says of the watch `name`, or nothing where the daemon does not answer: it closes
     /// the connection unanswered, or cannot be reached.
-    pub(super) fn show(&self, name: &str) -> Option<Shown> {
+    fn show(&self, name: &str) -> Option<Shown> {
         let mut stream = UnixStream::connect(self.sandbox.root.join("s.sock")).ok()?;
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
         let request = serde_json::json!({ "op": "show", "name": name });
@@ -339,7 +339,7 @@ impl Daemon {
     }
 
     /// Wait until `show` says of the watch `name` what `reached` asks, and return it.
-    pub(super) fn until(&self, name: &str, reached: impl Fn(&Shown) -> bool) -> Shown {
+    fn until(&self, name: &str, reached: impl Fn(&Shown) -> bool) -> Shown {
         let deadline = Instant::now() + PATIENCE;
         loop {
             match self.show(name) {
@@ -357,7 +357,7 @@ impl Daemon {
     /// Wait until nothing moves for a quiet window — four times the longest `settle`, and no less
     /// than [`QUIET`]: every watch rests and none runs. A change made before the wait opens a burst
     /// well inside that window, and so ends the wait only once its runs have ended.
-    pub(super) fn settles(&self) {
+    fn settles(&self) {
         let longest = self.sandbox.watches.iter().map(|w| w.settle).max().unwrap_or_default();
         let window = Duration::from_millis(4 * longest).max(QUIET);
         let deadline = Instant::now() + PATIENCE;
@@ -382,7 +382,7 @@ impl Daemon {
     }
 
     /// The runs the watch `name` stamped, in the order they ran.
-    pub(super) fn runs(&self, name: &str) -> Vec<String> {
+    fn runs(&self, name: &str) -> Vec<String> {
         match fs::read_to_string(self.runs_file(name)) {
             Ok(runs) => runs.lines().map(String::from).collect(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -391,24 +391,24 @@ impl Daemon {
     }
 
     /// The runs file of the watch `name`; its stamp is the last run's start.
-    pub(super) fn runs_file(&self, name: &str) -> PathBuf {
+    fn runs_file(&self, name: &str) -> PathBuf {
         self.sandbox.root.join("runs").join(name)
     }
 
     /// `$RUNS.<what>`: a file the command of the watch `name` keeps beside its runs.
-    pub(super) fn kept(&self, name: &str, what: &str) -> PathBuf {
+    fn kept(&self, name: &str, what: &str) -> PathBuf {
         self.sandbox.root.join("runs").join(format!("{name}.{what}"))
     }
 
     /// The daemon's exit status, where it has exited.
-    pub(super) fn exited(&mut self) -> Option<ExitStatus> {
+    fn exited(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().expect("the daemon's status reads")
     }
 
     /// Wait until every watch is idle or the daemon exits, and say which: `idle`, or `exits` and
     /// its code. Called after a start, or after a change once its watch has left idle: `show` can
     /// answer idle before a change is stepped.
-    pub(super) fn idles_or_exits(&mut self) -> String {
+    fn idles_or_exits(&mut self) -> String {
         let deadline = Instant::now() + PATIENCE;
         let mut idle = 0;
         while idle < self.sandbox.watches.len() {
@@ -430,7 +430,7 @@ impl Daemon {
 
     /// Stop the daemon, and answer what it did: each watch's runs, then where each rests and how
     /// often it ran — and was suppressed, where it was.
-    pub(super) fn stop(mut self) -> Answer {
+    fn stop(mut self) -> Answer {
         let named = self.sandbox.watches.len() > 1;
         let mut lines = Vec::new();
         for watch in &self.sandbox.watches {
@@ -455,7 +455,7 @@ impl Daemon {
     }
 
     /// Send the daemon SIGTERM and wait for it to exit.
-    pub(super) fn terminate(&mut self) -> ExitStatus {
+    fn terminate(&mut self) -> ExitStatus {
         kill(Pid::from_raw(self.child.id().cast_signed()), Signal::SIGTERM)
             .expect("the daemon is signalled");
         let deadline = Instant::now() + PATIENCE;
@@ -504,7 +504,7 @@ impl Drop for Daemon {
 /// What the daemon did: each watch's runs, each with what its tree held as it started, then where
 /// each watch rests and how often it ran.
 #[derive(Debug)]
-pub(super) struct Answer {
+struct Answer {
     lines: Vec<String>,
     log: String,
 }
@@ -512,7 +512,7 @@ pub(super) struct Answer {
 impl Answer {
     /// Assert the answer is `pin`, read a line at a time with its indentation and blank lines
     /// dropped.
-    pub(super) fn pins(&self, pin: &str) {
+    fn pins(&self, pin: &str) {
         let pin: Vec<&str> = pin.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         assert_eq!(
             self.lines.join("\n"),
@@ -535,7 +535,7 @@ fn json(value: &(impl serde::Serialize + ?Sized)) -> String {
 
 /// Whether the FIFO at `path` has a reader: a writer's non-blocking open of it fails with `ENXIO`
 /// where it has none.
-pub(super) fn has_reader(path: &Path) -> bool {
+fn has_reader(path: &Path) -> bool {
     match OpenOptions::new().write(true).custom_flags(OFlag::O_NONBLOCK.bits()).open(path) {
         Ok(_) => true,
         Err(e) if e.raw_os_error() == Some(Errno::ENXIO as i32) => false,
@@ -545,7 +545,7 @@ pub(super) fn has_reader(path: &Path) -> bool {
 
 /// Assert that `later` was stamped within `bounds` after `earlier`, both on the sandbox's volume,
 /// whose stamps a kernel may keep by the tick. The gap is printed first, for the harness to show.
-pub(super) fn stamped_after(earlier: &Path, later: &Path, bounds: Range<Duration>) {
+fn stamped_after(earlier: &Path, later: &Path, bounds: Range<Duration>) {
     let stamp = |path: &Path| -> SystemTime {
         fs::metadata(path)
             .and_then(|meta| meta.modified())
