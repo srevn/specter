@@ -65,7 +65,7 @@ impl AttachPathError {
             Self::NonUtf8 => "non-UTF-8 path segment (engine requires UTF-8)",
             Self::EmptyComponent => "empty path segment",
             Self::Relative => "non-canonical attach path (`.`/`..`); canonicalize before attach",
-            Self::WindowsPrefix => "Windows path prefix not supported on Unix v1",
+            Self::WindowsPrefix => "Windows path prefix not supported",
         }
     }
 }

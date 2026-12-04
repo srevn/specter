@@ -24,7 +24,7 @@
 
 #[cfg(target_pointer_width = "32")]
 compile_error!(
-    "specter-sensor: 32-bit Linux is unsupported in v1 — kept uniform \
+    "specter-sensor: 32-bit Linux is unsupported — kept uniform \
      with the kqueue branch; see the module docs."
 );
 

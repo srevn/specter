@@ -84,9 +84,7 @@ pub enum PatternError {
 impl fmt::Display for PatternError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GlobstarUnsupported => {
-                f.write_str("`**` (recursive glob) is not supported in v1")
-            }
+            Self::GlobstarUnsupported => f.write_str("`**` (recursive glob) is not supported"),
             Self::InvalidGlob { source, message } => {
                 write!(f, "invalid glob segment `{source}`: {message}")
             }

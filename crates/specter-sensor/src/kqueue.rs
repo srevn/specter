@@ -12,7 +12,7 @@
 //! a per-module exception.)
 #[cfg(target_pointer_width = "32")]
 compile_error!(
-    "specter-sensor: 32-bit targets are unsupported in v1 — `kqueue::udata` \
+    "specter-sensor: 32-bit targets are unsupported — `kqueue::udata` \
      would lose 32 bits of `ResourceId.as_ffi()`."
 );
 

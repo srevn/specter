@@ -99,7 +99,7 @@ impl fmt::Display for TemplateError {
                     f,
                     "default `{default_repr}` contains reserved separator `:-` \
                      in `${{env.<NAME>:-<default>}}` (defaults containing `:-` are \
-                     unrepresentable in v1; wrap with shell for composition)",
+                     unrepresentable; wrap with shell for composition)",
                 )
             }
         }

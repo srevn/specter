@@ -1379,7 +1379,7 @@ fn diff_same_name(
                 debug_assert!(
                     false,
                     "diff_same_name: a same-fs_id coverage flip other than \
-                     (Denied, Covered) is v1-unreachable — the shape's gates \
+                     (Denied, Covered) is unreachable — the shape's gates \
                      are config-frozen, and a listing stands in for its own \
                      denied directory",
                 );
@@ -3172,7 +3172,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(
-        expected = "same-fs_id coverage flip other than (Denied, Covered) is v1-unreachable"
+        expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
     )]
     fn diff_same_name_coverage_flip_trips_debug_assert() {
         let (a, b) = coverage_flip_same_fs_id_pair();
@@ -3270,7 +3270,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(
-        expected = "same-fs_id coverage flip other than (Denied, Covered) is v1-unreachable"
+        expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
     )]
     fn diff_same_name_listing_turned_denied_trips_debug_assert() {
         let _ = diff_dir_pair(&holding(Some(listed(5)), 1), &holding(Some(denied(5)), 2));

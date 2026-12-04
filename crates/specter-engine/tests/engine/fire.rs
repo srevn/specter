@@ -934,7 +934,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // No second Effect — the rebase path never emits; the user's edit folded into baseline silently.
     assert!(
         r.finish.effects().is_empty(),
-        "v1 loss-of-fidelity: user edit during the run does not fire its own Effect",
+        "loss of fidelity: a user edit during the run does not fire its own Effect",
     );
     // baseline reflects the post-edit tree.
     let Baseline::Snapshot(baseline) = e.profiles().get(pid).unwrap().baseline() else {

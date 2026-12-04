@@ -592,7 +592,7 @@ fn validate_one_action(
     if is_conditional {
         return validate_conditional(watch_idx, path, raw, depth, default_timeout);
     }
-    unreachable!("variants_set ∈ {{1}} and exec/pipe/conditional are exhaustive in v1")
+    unreachable!("variants_set ∈ {{1}} and exec/pipe/conditional are exhaustive")
 }
 
 /// Validate the `pipe = [{ exec = [...], timeout = "..." }, ...]` variant of a [`RawAction`].
