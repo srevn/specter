@@ -152,13 +152,13 @@ impl PatternSpec {
     /// match; [`Self::literal_prefix_path`] on the result reconstructs `canonical_prefix` exactly,
     /// so the discovery anchor *is* the resolved path with no second source.
     ///
-    /// Each canonical segment is spliced as a [`PatternComponent::Literal`] **unconditionally**,
-    /// never re-classified through [`Self::is_dynamic`]: a symlink target may legitimately contain
-    /// a glob metacharacter (a directory literally named `weird[x]`), and re-parsing the rebuilt
-    /// `source` would misread it as a `Glob` and corrupt `literal_prefix_len`. The tail's first
-    /// component is a `Glob` (the parse invariant: `literal_prefix_len` counts *every* leading
-    /// `Literal`), so the result's leading-`Literal` run is exactly the canonical prefix and the
-    /// `literal_prefix_len < components.len()` invariant carries over from the non-empty tail.
+    /// Each canonical segment is spliced as a `PatternComponent::Literal` **unconditionally**, never
+    /// re-classified through [`Self::is_dynamic`]: a symlink target may legitimately contain a glob
+    /// metacharacter (a directory literally named `weird[x]`), and re-parsing the rebuilt `source`
+    /// would misread it as a `Glob` and corrupt `literal_prefix_len`. The tail's first component is
+    /// a `Glob` (the parse invariant: `literal_prefix_len` counts *every* leading `Literal`), so
+    /// the result's leading-`Literal` run is exactly the canonical prefix and the `literal_prefix_len
+    /// < components.len()` invariant carries over from the non-empty tail.
     ///
     /// Precondition (caller-guaranteed): `canonical_prefix` is an absolute, UTF-8 path — it is the
     /// output of `canonicalize_lenient`, whose UTF-8 enforcement and `..`/`.` resolution run before
