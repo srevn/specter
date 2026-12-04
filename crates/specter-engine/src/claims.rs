@@ -286,53 +286,15 @@ mod tests {
     //! fields are cleared, which are preserved, idempotence, and invariance of the lifetime-fixed
     //! fields (`events_union`, `has_per_file_fds`).
 
-    #![allow(
-        clippy::items_after_statements,
-        clippy::manual_let_else,
-        clippy::missing_const_for_fn,
-        clippy::needless_pass_by_value,
-        clippy::too_many_lines
-    )]
-
     use crate::Engine;
-    use crate::testkit::{MAX_SETTLE, SETTLE};
+    use crate::testkit::{MAX_SETTLE, SETTLE, seed_to_idle};
     use specter_core::testkit::{PRESSURE, covered_at, dir_snap_nested, empty_program, refused};
     use specter_core::{
-        AnchorClaim, Baseline, ClassSet, DirSnapshot, EffectScope, FsEvent, Input, ProbeOutcome,
-        ProbeResponse, ProfileId, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
-        StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TreeSnapshot, WatchOp,
+        AnchorClaim, Baseline, ClassSet, EffectScope, FsEvent, Input, ProfileId, ResourceId,
+        ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubId,
+        SubtreeScan, TreeSnapshot, WatchOp,
     };
-    use std::sync::Arc;
     use std::time::Instant;
-
-    /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
-    /// verdict to pinned `Idle`, committing `snap` as `current` + `baseline`.
-    ///
-    /// The cold Seed burst pins on the first `Authoritative` sample: a first read is the baseline,
-    /// so its answer is not sorted, its window is closed, and the fold reaches
-    /// `Stable(StableReason::Natural)` over a view equal to its baseline, which pins and finishes
-    /// to Idle. A Seed reads at its birth, so this helper answers that read directly — no settle
-    /// expiry step.
-    fn drive_fresh_seed_to_idle(
-        e: &mut Engine, pid: ProfileId, snap: Arc<DirSnapshot>, t0: Instant,
-    ) {
-        let corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&snap),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            t0 + SETTLE,
-        );
-        assert!(
-            matches!(e.profiles().get(pid).unwrap().state(), specter_core::ProfileState::Idle),
-            "a first read pins the baseline → Idle",
-        );
-    }
 
     /// Build an Engine + a Profile materialised at `root`. Returns the `(SubId, ProfileId, anchor_id,
     /// parent_id)` tuple. The anchor sits under a parent slot so `watch_root_parent` is set; both
@@ -365,7 +327,7 @@ mod tests {
 
         // Drive the cold Seed through its quiescence proof so `current` and `baseline` pin to the
         // empty-dir observation.
-        drive_fresh_seed_to_idle(&mut e, pid, dir_snap_nested(&[]), t0);
+        let _ = seed_to_idle(&mut e, pid, &dir_snap_nested(&[]), t0);
 
         (e, sid, pid, anchor, parent)
     }
@@ -519,12 +481,7 @@ mod tests {
         let sid =
             specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
         let pid = e.subs().get(sid).unwrap().profile();
-        drive_fresh_seed_to_idle(
-            &mut e,
-            pid,
-            dir_snap_nested(&[("nested", covered_at(1, &[]))]),
-            t0,
-        );
+        let _ = seed_to_idle(&mut e, pid, &dir_snap_nested(&[("nested", covered_at(1, &[]))]), t0);
 
         // Confirm the child slot is materialised + watched.
         let nested_id = e.tree().lookup(Some(anchor), "nested").expect("child slot");
@@ -582,7 +539,7 @@ mod tests {
 
         // Seed-Ok response materialises descendant /a/b as a Dir.
         let seeded = dir_snap_nested(&[("b", covered_at(7, &[]))]);
-        drive_fresh_seed_to_idle(&mut e, pid, Arc::clone(&seeded), t0);
+        let _ = seed_to_idle(&mut e, pid, &seeded, t0);
         let b_id = e.tree().lookup(Some(anchor), "b").expect("b materialised");
         assert_eq!(
             e.tree().get(b_id).unwrap().watch_demand(),
