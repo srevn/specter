@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Send one IPC request line + read one response line. The connection is closed at the end of the
-/// call; the daemon's per-connection thread terminates on EOF.
+/// Send one request on a connection of its own and read its answer. The daemon answers a request
+/// once its work is done, so a request sent after the answer sees that work.
 fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -32,6 +32,14 @@ fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     Ok(line)
+}
+
+fn status(socket: &Path) -> StatusResponseSnap {
+    let line = one_shot(socket, r#"{"op":"status"}"#).expect("status request");
+    match serde_json::from_str(line.trim_end()).expect("parse status") {
+        ResponseSnap::Status(s) => s,
+        other => panic!("expected Status, got {other:?}"),
+    }
 }
 
 /// Mirror of the bin's `StatusResponse` shape — defined here as a minimal `Deserialize` so the test
@@ -144,32 +152,18 @@ fn status_round_trip() {
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let line = one_shot(&sb.socket, r#"{"op":"status"}"#).expect("status request");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::Status(s) => {
-            assert_eq!(s.sub_total, 0, "empty config ⇒ zero attached");
-            assert_eq!(s.sub_disabled_toml, 0);
-            assert_eq!(s.sub_disabled_runtime, 0);
-            assert_eq!(s.profile_active, 0);
-            assert_eq!(s.discovery_active, 0);
-            assert_eq!(s.reload_count, 0, "no reload triggered yet");
-            assert!(
-                s.last_reload.is_none(),
-                "no reload yet ⇒ paired last_reload absent on the wire",
-            );
-            assert!(
-                !s.start_wall.is_empty(),
-                "start_wall projection writes a non-empty RFC 3339 token",
-            );
-            assert_eq!(s.config_path, sb.cfg, "projection reports config path");
-            // uptime_secs can legitimately be 0 on a fast machine. The test only proves the
-            // projection ran; the value's monotonicity is covered by the project_tests fixture.
-            let _: u64 = s.uptime_secs;
-            assert_eq!(s.socket_path, sb.socket, "projection reports bound path");
-        }
-        other => panic!("expected Status, got {other:?}"),
-    }
+    let s = status(&sb.socket);
+    assert_eq!(s.sub_total, 0, "empty config ⇒ zero attached");
+    assert_eq!(s.sub_disabled_toml, 0);
+    assert_eq!(s.sub_disabled_runtime, 0);
+    assert_eq!(s.profile_active, 0);
+    assert_eq!(s.discovery_active, 0);
+    assert_eq!(s.reload_count, 0, "no reload triggered yet");
+    assert!(s.last_reload.is_none(), "no reload yet ⇒ paired last_reload absent on the wire");
+    assert!(!s.start_wall.is_empty(), "start_wall projection writes a non-empty RFC 3339 token");
+    assert_eq!(s.config_path, sb.cfg, "projection reports config path");
+    assert!(s.uptime_secs < 60, "the daemon started moments ago, in seconds");
+    assert_eq!(s.socket_path, sb.socket, "projection reports bound path");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -193,9 +187,7 @@ fn stale_socket_recovery() {
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon failed to recover stale path");
 
     // Connect to confirm the new listener is live (not the orphan).
-    let line = one_shot(&sb.socket, r#"{"op":"status"}"#).expect("status against recovered socket");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    assert!(matches!(resp, ResponseSnap::Status(_)), "expected Status, got {resp:?}");
+    status(&sb.socket);
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -316,27 +308,15 @@ fn reload_via_ipc_increments_counters() {
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    // First snapshot: reload_count == 0.
-    let first = one_shot(&sb.socket, r#"{"op":"status"}"#).expect("first status");
-    let first_snap: ResponseSnap = serde_json::from_str(first.trim_end()).expect("parse");
-    let initial_reloads = match first_snap {
-        ResponseSnap::Status(s) => s.reload_count,
-        other => panic!("expected Status, got {other:?}"),
-    };
-    assert_eq!(initial_reloads, 0);
+    assert_eq!(status(&sb.socket).reload_count, 0, "no reload yet");
 
-    // Trigger a reload via IPC.
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
     let reply_snap: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
     assert!(matches!(reply_snap, ResponseSnap::Ok), "got {reply_snap:?}");
 
-    // Wait for the reload to be observed (the engine thread processes the IPC drain on its tick,
-    // and `record_reload` bumps `reload_count` inside `handle_reload`). One short retry loop covers
-    // the tick latency; the polled status carries the full post-reload attribution.
-    let final_status =
-        poll_status_until(&sb.socket, |s| s.reload_count > initial_reloads, Duration::from_secs(5))
-            .unwrap_or_else(|| panic!("reload_count never advanced beyond {initial_reloads}"));
-    let lr = final_status.last_reload.as_ref().expect("successful reload stamps `last_reload`");
+    let after = status(&sb.socket);
+    assert_eq!(after.reload_count, 1, "the reload is counted");
+    let lr = after.last_reload.as_ref().expect("successful reload stamps `last_reload`");
     assert_eq!(
         lr.last_reload_via,
         ReloadTriggerSnap::Ipc,
@@ -937,12 +917,6 @@ fn wait_race_window_closed_via_reload() {
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
     let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
     assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
-    // Wait for the daemon to surface the detach in the log so we know the reload's prune pass ran
-    // before we subscribe.
-    assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub_detached"), Duration::from_secs(5)).is_some(),
-        "daemon never logged the detach following reload",
-    );
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["gone"]);
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
@@ -1055,30 +1029,6 @@ actions = [{{ exec = ["true"] }}]
 // Each test spawns the daemon against a config carrying one or two `[[watch]]` blocks, drives the
 // operator-mutation verbs via raw IPC (`one_shot`) or as a subprocess client, and asserts the
 // observable state changes through subsequent `status` snapshots.
-//
-// `one_shot` returns synchronously once the daemon acks: the daemon's IPC drain processes a request
-// to completion before writing the reply line, so consecutive `one_shot` calls compose without
-// inter-operation polling.
-
-/// Helper: poll status until the response matches a predicate, or timeout. Useful when an async
-/// operation (initial attach, reload settle) needs to propagate through the daemon's tick before
-/// the projection reflects it.
-fn poll_status_until<F: Fn(&StatusResponseSnap) -> bool>(
-    socket: &Path, pred: F, deadline: Duration,
-) -> Option<StatusResponseSnap> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if let Ok(line) = one_shot(socket, r#"{"op":"status"}"#)
-            && let Ok(ResponseSnap::Status(s)) =
-                serde_json::from_str::<ResponseSnap>(line.trim_end())
-            && pred(&s)
-        {
-            return Some(s);
-        }
-        thread::sleep(POLL);
-    }
-    None
-}
 
 /// Helper: poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches
 /// through its own ticks, such as a minted Sub's Seed pinning.
@@ -1126,8 +1076,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Initial state: foo attached, no runtime overrides.
-    let initial = poll_status_until(&sb.socket, |s| s.sub_total == 1, Duration::from_secs(5))
-        .expect("initial attach reflected in status");
+    let initial = status(&sb.socket);
+    assert_eq!(initial.sub_total, 1, "engine attached foo");
     assert_eq!(initial.sub_disabled_runtime, 0);
 
     // Disable.
@@ -1135,9 +1085,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse disable");
     assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
 
-    let post_disable =
-        poll_status_until(&sb.socket, |s| s.sub_disabled_runtime == 1, Duration::from_secs(5))
-            .expect("status reflects disable");
+    let post_disable = status(&sb.socket);
+    assert_eq!(post_disable.sub_disabled_runtime, 1, "status reflects disable");
     assert_eq!(post_disable.sub_total, 0, "engine detached foo");
 
     // Enable.
@@ -1145,12 +1094,7 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse enable");
     assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
 
-    let post_enable = poll_status_until(
-        &sb.socket,
-        |s| s.sub_disabled_runtime == 0 && s.sub_total == 1,
-        Duration::from_secs(5),
-    )
-    .expect("status reflects enable");
+    let post_enable = status(&sb.socket);
     assert_eq!(post_enable.sub_disabled_runtime, 0);
     assert_eq!(post_enable.sub_total, 1, "engine re-attached foo");
 
@@ -1181,20 +1125,11 @@ fn disable_suppresses_fires_enable_restores_them() {
     let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
 
-    // Disable. `one_shot` returns once the daemon's IPC drain has detached the Sub (the reply rides
-    // on the same step the detach ran on); the subsequent status-poll proves the engine-side detach
-    // landed before the test proceeds.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"cycler"}"#).expect("disable");
     assert!(matches!(
         serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
         ResponseSnap::Ok,
     ));
-    poll_status_until(
-        &sb.socket,
-        |s| s.sub_disabled_runtime == 1 && s.sub_total == 0,
-        Duration::from_secs(5),
-    )
-    .expect("disable propagated through engine");
 
     // Touch while disabled. The Sub is gone from the engine; the Profile is reaped; the kqueue /
     // inotify watch FD is closed by the dispatched `Unwatch` op. No fire path can reach the broker.
@@ -1221,12 +1156,6 @@ fn disable_suppresses_fires_enable_restores_them() {
         serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
         ResponseSnap::Ok,
     ));
-    poll_status_until(
-        &sb.socket,
-        |s| s.sub_disabled_runtime == 0 && s.sub_total == 1,
-        Duration::from_secs(5),
-    )
-    .expect("enable propagated through engine");
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     touch_unique(&anchor, "after-enable");
@@ -1401,9 +1330,7 @@ enabled   = false
     assert!(matches!(resp, ResponseSnap::Ok));
 
     // After reload, override still recorded (TOML-disabled retention).
-    let post_reload =
-        poll_status_until(&sb.socket, |s| s.reload_count >= 1, Duration::from_secs(5))
-            .expect("reload propagated");
+    let post_reload = status(&sb.socket);
     assert_eq!(post_reload.sub_disabled_runtime, 1, "TOML-disabled retention kept the override");
 
     // Step 3: enable returns toml_disabled.
@@ -1460,8 +1387,7 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
         ResponseSnap::Ok,
     ));
 
-    let post = poll_status_until(&sb.socket, |s| s.reload_count >= 1, Duration::from_secs(5))
-        .expect("reload propagated");
+    let post = status(&sb.socket);
     assert_eq!(post.sub_disabled_runtime, 0, "prune dropped the override whose TOML row vanished");
 
     // Sanity: subsequent enable returns not_disabled (proves the override is gone, not merely hidden
@@ -1518,8 +1444,7 @@ enabled   = false
         ResponseSnap::Ok,
     ));
 
-    let post = poll_status_until(&sb.socket, |s| s.reload_count >= 1, Duration::from_secs(5))
-        .expect("reload propagated");
+    let post = status(&sb.socket);
     assert_eq!(
         post.sub_disabled_runtime, 1,
         "TOML-disabled row anchors the override; prune retains it",
@@ -1559,8 +1484,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
         ResponseSnap::Ok,
     ));
 
-    let post = poll_status_until(&sb.socket, |s| s.reload_count >= 1, Duration::from_secs(5))
-        .expect("reload propagated");
+    let post = status(&sb.socket);
     assert_eq!(post.sub_total, 0, "foo stays detached across the reload");
     assert_eq!(
         post.sub_disabled_runtime, 1,
