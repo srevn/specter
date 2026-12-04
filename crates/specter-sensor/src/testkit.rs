@@ -1,13 +1,13 @@
 //! Test fixtures: pure-Rust mocks of the watcher and the prober, and [`kernel`], what a test makes
 //! the kernel do that `std` has no call for.
 //!
-//! The mock watcher records every mutator call into a `Vec<WatcherCall>`; tests inject events for
-//! `drain_ready` to deliver synchronously. It owns a `UnixStream::pair()` readiness substrate: every
-//! `inject` / `inject_overflow` writes one byte to the write side, making the read side (the `AsFd`
-//! surface) readable; `drain_ready` reads the substrate to empty before draining the queued events.
-//! This pins the edge-triggered readiness contract `FsWatcher` requires — a reactor (mio::Poll,
-//! libc::poll, etc.) registering [`AsFd::as_fd`] observes the same drain-or-stall semantics as a
-//! real kqueue / inotify fd.
+//! The mock watcher holds the watches it installed; tests inject events for `drain_ready` to deliver
+//! synchronously. It owns a `UnixStream::pair()` readiness substrate: every `inject` /
+//! `inject_overflow` writes one byte to the write side, making the read side (the `AsFd` surface)
+//! readable; `drain_ready` reads the substrate to empty before draining the queued events. This pins
+//! the edge-triggered readiness contract `FsWatcher` requires — a reactor (mio::Poll, libc::poll,
+//! etc.) registering [`AsFd::as_fd`] observes the same drain-or-stall semantics as a real kqueue /
+//! inotify fd.
 //!
 //! The mocks hold no FFI, no kqueue and no platform gates — they compile on every Unix target (Linux
 //! CI, macOS dev, FreeBSD prod). Production builds opt out via the `testkit` Cargo feature.
@@ -35,15 +35,8 @@ use std::time::{Duration, SystemTime};
 pub const UNSERVED_STAT: EntryStat =
     EntryStat::Dir(DirMeta::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
 
-/// One recorded call into the watcher's mutator surface.
-#[derive(Debug, Clone)]
-pub enum WatcherCall {
-    Watch { resource: ResourceId, path: PathBuf, events: ClassSet },
-    Unwatch { resource: ResourceId },
-}
-
 /// Live record of a watch the mock holds. One entry per resource a `watch()` kept or placed; cleared
-/// on `unwatch()`. Tests inspect this for the post-install state without walking the call log.
+/// on `unwatch()`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MockEntry {
     pub path: PathBuf,
@@ -52,9 +45,6 @@ pub struct MockEntry {
 
 #[derive(Debug)]
 pub struct MockFsWatcher {
-    /// Append-only log of every mutator call. Ordering is the order of invocation — useful for
-    /// asserting cross-step sequences.
-    pub calls: Vec<WatcherCall>,
     /// The watches the mock holds: `r ∈ installed` ⇔ a `watch(r)` kept or placed one and no
     /// `unwatch(r)` has cleared it since — an answer that keeps or places nothing leaves the slot
     /// as it was, as a watcher's does.
@@ -100,7 +90,6 @@ impl MockFsWatcher {
         read_fd.set_nonblocking(true).expect("MockFsWatcher: O_NONBLOCK on read side");
         write_fd.set_nonblocking(true).expect("MockFsWatcher: O_NONBLOCK on write side");
         Self {
-            calls: Vec::new(),
             installed: SecondaryMap::new(),
             queued_events: Vec::new(),
             queued_overflow: Vec::new(),
@@ -156,29 +145,6 @@ impl MockFsWatcher {
         self.stats.insert(path.into(), stat);
     }
 
-    /// Currently-registered event-class mask for `r`, derived from the last lifecycle op in `calls`:
-    ///
-    /// - Returns `Some(events)` if the most recent op for `r` is a `Watch` (regardless of whether
-    ///   that `Watch` succeeded — see [`fail_next_watch`](Self::fail_next_watch)).
-    /// - Returns `None` if the most recent op is `Unwatch` or if `r` has no lifecycle ops in the
-    ///   call log.
-    ///
-    /// The engine emits a fresh `WatchOp::Watch` whenever `Resource.events_union` widens or narrows,
-    /// so the latest `Watch` reflects the engine's current per-Resource union.
-    #[must_use]
-    pub fn registered_events(&self, r: ResourceId) -> Option<ClassSet> {
-        for c in self.calls.iter().rev() {
-            match c {
-                WatcherCall::Watch { resource, events, .. } if *resource == r => {
-                    return Some(*events);
-                }
-                WatcherCall::Unwatch { resource } if *resource == r => return None,
-                _ => {}
-            }
-        }
-        None
-    }
-
     /// Write one byte to `write_fd` to drive a readability edge on `read_fd`. Best-effort: a
     /// saturated socket buffer would surface as `WouldBlock`, but at test scale (single-digit bytes
     /// between drains, socket buffer ≥ 4 KiB) the path is unreachable. Failure is silently ignored
@@ -203,7 +169,6 @@ impl FsWatcher for MockFsWatcher {
     /// A slot the mock holds is kept, any other placed, each with the stat served for its path; an
     /// answer a test set for this call overrides it.
     fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.calls.push(WatcherCall::Watch { resource: r, path: path.to_path_buf(), events });
         let stat = self.stats.get(path.as_ref()).copied().unwrap_or(UNSERVED_STAT);
         let answer = self.answers.pop_front().unwrap_or_else(|| {
             if self.installed.contains_key(r) {
@@ -219,7 +184,6 @@ impl FsWatcher for MockFsWatcher {
     }
 
     fn unwatch(&mut self, r: ResourceId) {
-        self.calls.push(WatcherCall::Unwatch { resource: r });
         self.installed.remove(r);
     }
 
@@ -346,85 +310,5 @@ impl Prober for MockProber {
 
     fn cancel(&self, owner: ProfileId) {
         self.cancelled.lock().expect("MockProber poisoned").push(owner);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::MockFsWatcher;
-    use crate::{FsWatcher, WatchFailure};
-    use slotmap::SlotMap;
-    use specter_core::{ClassSet, ResourceId, WatchOutcome};
-    use std::path::Path;
-    use std::sync::Arc;
-
-    fn fresh_resource_ids(n: usize) -> Vec<ResourceId> {
-        let mut sm = SlotMap::<ResourceId, ()>::with_key();
-        (0..n).map(|_| sm.insert(())).collect()
-    }
-
-    // ---------------------------------------------------------------- registered_events
-
-    /// `registered_events` reads the events on the latest `Watch` call. The engine emits a fresh
-    /// `Watch` whenever `Resource.events_union` changes, so the latest call reflects the current
-    /// per-Resource union.
-    #[test]
-    fn registered_events_returns_latest_watch_mask() {
-        let ids = fresh_resource_ids(1);
-        let mut w = MockFsWatcher::new();
-        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
-
-        let first = w.watch(ids[0], &path, ClassSet::CONTENT);
-        assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-        assert_eq!(w.registered_events(ids[0]), Some(ClassSet::CONTENT));
-
-        let second = w.watch(ids[0], &path, ClassSet::CONTENT | ClassSet::METADATA);
-        assert!(matches!(second, WatchOutcome::Kept(_)), "{second:?}");
-        assert_eq!(
-            w.registered_events(ids[0]),
-            Some(ClassSet::CONTENT | ClassSet::METADATA),
-            "second Watch should overshadow the first"
-        );
-    }
-
-    #[test]
-    fn registered_events_returns_none_after_unwatch() {
-        let ids = fresh_resource_ids(1);
-        let mut w = MockFsWatcher::new();
-        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
-
-        let outcome = w.watch(ids[0], &path, ClassSet::STRUCTURE);
-        assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
-        w.unwatch(ids[0]);
-        assert_eq!(w.registered_events(ids[0]), None);
-    }
-
-    #[test]
-    fn registered_events_returns_none_for_never_watched() {
-        let ids = fresh_resource_ids(2);
-        let mut w = MockFsWatcher::new();
-        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
-
-        let outcome = w.watch(ids[0], &path, ClassSet::EMPTY);
-        assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
-        // ids[1] was never watched; registered_events should return None.
-        assert_eq!(w.registered_events(ids[1]), None);
-    }
-
-    #[test]
-    fn registered_events_after_rewatch_returns_new_mask_even_if_failed() {
-        // The latest `Watch` op's events are returned regardless of whether the call succeeded —
-        // `installed` tracks success, but the helper consumes the call log directly. This documents
-        // the contract for tests that arm `fail_next_watch` to simulate FD-pressure on a re-register.
-        let ids = fresh_resource_ids(1);
-        let mut w = MockFsWatcher::new();
-        let path: Arc<Path> = Arc::from(Path::new("/tmp/a"));
-
-        let first = w.watch(ids[0], &path, ClassSet::CONTENT);
-        assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-        w.fail_next_watch(WatchFailure::Pressure { errno: libc::EMFILE });
-        let _ = w.watch(ids[0], &path, ClassSet::CONTENT | ClassSet::METADATA);
-        // Helper reads the call log — sees the failed Watch attempt with the widened mask.
-        assert_eq!(w.registered_events(ids[0]), Some(ClassSet::CONTENT | ClassSet::METADATA));
     }
 }
