@@ -447,8 +447,8 @@ fn dispatch_signal_inner<F: FnOnce(i32)>(
                 //     running child.
                 //   - `Err(Disconnected)` — actuator thread already exited (sender dropped); kernel
                 //     reap pending, parent safe to die.
-                //   - `Err(Timeout)` — fallback bound for a wedged actuator; parent dies, kernel
-                //     reaps on exit.
+                //   - `Err(Timeout)` — a wedged actuator: the daemon exits, and a command the fanout
+                //     missed runs on, reparented.
                 let _ = io.hard_shutdown_done_rx.recv_timeout(HARD_SHUTDOWN_CONFIRM_TIMEOUT);
                 exit_fn(HARD_EXIT_CODE);
                 SignalAction::HardExit

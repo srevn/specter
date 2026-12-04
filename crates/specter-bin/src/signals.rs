@@ -38,18 +38,14 @@ pub(crate) const HARD_EXIT_WINDOW: Duration = Duration::from_secs(2);
 /// Exit code conventionally used for "killed by SIGINT" (128 + 2).
 pub(crate) const HARD_EXIT_CODE: i32 = 130;
 
-/// Upper bound on how long the signal thread waits for the actuator's phase 3 confirmation pulse
-/// before calling `exit_fn` regardless.
+/// How long the hard exit waits for the actuator's phase 3 pulse, its SIGKILL sent to every running
+/// command, before it exits regardless.
 ///
-/// Healthy phase 3 fanout is microseconds per child (a `kill(2)` syscall); the pulse arrives well
-/// inside this window. The timeout is the bound for a *wedged* actuator — a wait thread deadlocked,
-/// a panic during the fanout, etc. — past which the parent must die even without confirmation: the
-/// kernel reaps surviving children on parent exit, and an orphan window > a few hundred milliseconds
-/// is already operator-visible.
-///
-/// `200ms` is 4× the historical 50ms sleep heuristic, generous enough for cross-thread hop + SIGKILL
-/// syscalls on a large child set under scheduler contention, tight enough to keep double-Ctrl-C
-/// responsive.
+/// A healthy fanout is a `kill(2)` a command, so the pulse comes well inside the bound: 200 ms leaves
+/// the cross-thread hop and many commands' signals room under scheduler contention, and keeps a
+/// double Ctrl-C prompt. The bound is for a *wedged* actuator — a deadlocked wait thread, a panic
+/// in the fanout — and a command the fanout missed then outlives the daemon, reparented, which the
+/// bound accepts.
 pub(crate) const HARD_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Owner of the signal-pipeline's reactor-visible surface.
