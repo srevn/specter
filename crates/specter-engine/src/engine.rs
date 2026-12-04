@@ -955,7 +955,7 @@ pub(crate) enum AttachSite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specter_core::testkit::{MockSensor, dir_snap, proven};
+    use specter_core::testkit::{PRESSURE, dir_snap, proven, refused};
     use specter_core::{
         ClassSet, EffectCompletion, EffectKey, EffectOutcome, FsEvent, Input, ProbeCorrelation,
         ProbeOutcome, ProbeResponse, ProfileId, ResourceId, StepOutput, SubId, SubRegistryDiff,
@@ -1047,24 +1047,12 @@ mod tests {
     fn step_watch_op_rejected_emits_diagnostic_for_stale_resource() {
         // Stale ResourceId or already-Unwatched resource yields a Diagnostic + no other ops.
         let mut e = Engine::new();
-        let out = e.step(
-            MockSensor::refused(
-                ResourceId::default(),
-                specter_core::WatchFailure::Pressure { errno: 24 },
-            ),
-            Instant::now(),
-        );
+        let out = e.step(refused(ResourceId::default(), PRESSURE), Instant::now());
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
         assert!(out.effects().is_empty());
         let has_diag = out.diagnostics.iter().any(|d| {
-            matches!(
-                d,
-                specter_core::Diagnostic::WatchOpRejected {
-                    failure: specter_core::WatchFailure::Pressure { errno: 24 },
-                    ..
-                }
-            )
+            matches!(d, specter_core::Diagnostic::WatchOpRejected { failure: PRESSURE, .. })
         });
         assert!(has_diag);
     }

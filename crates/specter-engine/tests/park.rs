@@ -5,11 +5,11 @@
 //! descent, a re-attach re-arms recovery, and a detach reaps. A signal-bearing descent probe that
 //! fails for want of a resource re-latches a bounded retry rather than dropping the consumed signal.
 
-use specter_core::testkit::{MockSensor, dir_snap};
+use specter_core::testkit::{PRESSURE, dir_snap, refused};
 use specter_core::{
     AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent, Input,
     OverflowScope, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel,
-    SubAttachAnchor, SubtreeScan, WatchFailure, WatchOp,
+    SubAttachAnchor, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -61,11 +61,12 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
 
     // Park P via a path-fatal probe failure: Standard burst → Verifying → Failed(Denied).
     let t2 = t_p + SETTLE * 4;
-    let _ = e.step(MockSensor::fs_event(log, FsEvent::Changed(ClassSet::CONTENT)), t2);
+    let _ =
+        e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
     let _ = drain_due(&mut e, t2 + SETTLE * 2);
     let corr = e.pending_probe_for(pid_p).expect("standard verify probe in flight");
     let _ = e.step(
-        MockSensor::probe_response(ProbeResponse {
+        Input::ProbeResponse(ProbeResponse {
             owner: pid_p,
             correlation: corr,
             outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
@@ -84,7 +85,8 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     // Ordinary STRUCTURE churn at the parked anchor (the slot is still kernel-watched via R): the
     // anchor-slot recovery channel re-enters descent at P's watch_root_parent.
     let t3 = t2 + SETTLE * 10;
-    let _ = e.step(MockSensor::fs_event(log, FsEvent::Changed(ClassSet::STRUCTURE)), t3);
+    let _ =
+        e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
     assert!(
         matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)),
         "event at the parked anchor re-enters recovery descent",
@@ -140,7 +142,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
 
     // Park via kernel watch rejection on the anchor.
     let t1 = t_seeded + SETTLE;
-    let _ = e.step(MockSensor::refused(src, WatchFailure::Pressure { errno: 24 }), t1);
+    let _ = e.step(refused(src, PRESSURE), t1);
     {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
@@ -193,7 +195,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
         t0,
     );
     let t1 = t_seeded + SETTLE;
-    let _ = e.step(MockSensor::refused(src, WatchFailure::Pressure { errno: 24 }), t1);
+    let _ = e.step(refused(src, PRESSURE), t1);
     let t2 = t1 + SETTLE;
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     // The overflow's recovery descent observes the awaited segment absent — the descent parks
@@ -204,7 +206,8 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     // The parent slot still holds P's watch_root_parent claim → the event passes the head guard and
     // drives a fresh descent probe.
     let t3 = t2 + SETTLE * 2;
-    let out = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t3);
+    let out = e
+        .step(Input::FsEvent { resource: watch, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
 
     let p = e.profiles().get(pid).unwrap();
     assert!(
@@ -241,7 +244,7 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
 
     // Kernel rejects the descent-prefix watch → purge → channel-less park.
     let t1 = t0 + SETTLE;
-    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t1);
+    let _ = e.step(refused(watch, PRESSURE), t1);
     {
         let p = e.profiles().get(pid_a).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
@@ -292,7 +295,7 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
         t0,
     );
     let t1 = t0 + SETTLE;
-    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t1);
+    let _ = e.step(refused(watch, PRESSURE), t1);
     assert!(matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Parked));
 
     // Sub C: same path, different identity (max_settle folds into config_hash) → fresh Profile.
@@ -343,12 +346,13 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
 
     // A prefix event races the in-flight probe → latches reprobe_owed.
     let t1 = t0 + SETTLE;
-    let _ = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t1);
+    let _ = e
+        .step(Input::FsEvent { resource: watch, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
 
     // The in-flight probe fails under pressure → repay hook emits the postdating probe.
     let t2 = t1 + SETTLE;
     let repay_out = e.step(
-        MockSensor::probe_response(ProbeResponse {
+        Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: corr0,
             outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
@@ -360,7 +364,7 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     // The repay probe ALSO fails under pressure — the signal is now consumed and gone.
     let t3 = t2 + SETTLE;
     let _ = e.step(
-        MockSensor::probe_response(ProbeResponse {
+        Input::ProbeResponse(ProbeResponse {
             owner: pid,
             correlation: corr1,
             outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
@@ -416,7 +420,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
         if let Some(corr) = e.pending_probe_for(pid) {
             t += SETTLE;
             let _ = e.step(
-                MockSensor::probe_response(ProbeResponse {
+                Input::ProbeResponse(ProbeResponse {
                     owner: pid,
                     correlation: corr,
                     outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
@@ -439,7 +443,8 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
 
     // Parent churn at the watch_root_parent — the recoveries arm must not select this Profile.
     let t1 = t + SETTLE;
-    let _ = e.step(MockSensor::fs_event(watch, FsEvent::Changed(ClassSet::STRUCTURE)), t1);
+    let _ = e
+        .step(Input::FsEvent { resource: watch, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
 
     let p = e.profiles().get(pid).unwrap();
     let kidnapped =
@@ -485,7 +490,10 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
 
     // The next delivered event runs the debug recount tripwire against the maintained count.
     let src = e.tree().lookup(Some(watch), "src").expect("materialized");
-    let _ = e.step(MockSensor::fs_event(src, FsEvent::Changed(ClassSet::CONTENT)), t0 + SETTLE * 2);
+    let _ = e.step(
+        Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) },
+        t0 + SETTLE * 2,
+    );
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -512,11 +520,12 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
 
     // Park via a path-fatal probe failure: Standard burst → Verifying → Failed(Denied).
     let t1 = t_seeded + SETTLE * 4;
-    let _ = e.step(MockSensor::fs_event(src, FsEvent::Changed(ClassSet::CONTENT)), t1);
+    let _ =
+        e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let _ = drain_due(&mut e, t1 + SETTLE * 2);
     let corr = e.pending_probe_for(pid_a).expect("standard verify probe");
     let _ = e.step(
-        MockSensor::probe_response(ProbeResponse {
+        Input::ProbeResponse(ProbeResponse {
             owner: pid_a,
             correlation: corr,
             outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
@@ -573,7 +582,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
 
     // Kernel rejects the descent-prefix watch → channel-less park.
     let t1 = t0 + SETTLE;
-    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t1);
+    let _ = e.step(refused(watch, PRESSURE), t1);
     {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
@@ -598,7 +607,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
 
     // The kernel rejects again — the purge re-parks, probe cancelled. Bounded by overflow rate.
     let t3 = t2 + SETTLE;
-    let _ = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t3);
+    let _ = e.step(refused(watch, PRESSURE), t3);
     let p = e.profiles().get(pid).unwrap();
     assert!(matches!(p.state(), ProfileState::Parked), "re-rejection re-parks");
     assert!(e.pending_probe_for(pid).is_none(), "descent probe cancelled by the purge");
@@ -623,7 +632,7 @@ fn park_narrates_counts_as_carrier_and_detach_reaps_to_zero() {
         t0,
     );
 
-    let out = e.step(MockSensor::refused(watch, WatchFailure::Pressure { errno: 24 }), t0 + SETTLE);
+    let out = e.step(refused(watch, PRESSURE), t0 + SETTLE);
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,

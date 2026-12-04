@@ -295,7 +295,9 @@ mod tests {
     )]
 
     use crate::Engine;
-    use specter_core::testkit::{MockSensor, covered_at, dir_snap_nested, single_exec_program};
+    use specter_core::testkit::{
+        PRESSURE, covered_at, dir_snap_nested, refused, single_exec_program,
+    };
     use specter_core::{
         ActionProgram, AnchorClaim, ArgPart, ArgTemplate, Baseline, ClassSet, DirSnapshot,
         EffectScope, FsEvent, Input, ProbeOutcome, ProbeResponse, ProfileId, ProofAuthority,
@@ -631,10 +633,7 @@ mod tests {
         // WatchOpRejected on the anchor: the abnormal-end path through finalize_anchor_lost →
         // discard_anchor_state → release_descendant_claim → release_watch(b); the test reaching its
         // asserts is itself the no-panic witness.
-        let purge_out = e.step(
-            MockSensor::refused(anchor, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let purge_out = e.step(refused(anchor, PRESSURE), Instant::now());
 
         // Clean reap: the single-contributor descendant slot is gone.
         assert!(e.tree().get(b_id).is_none(), "descendant b reaped after delete_child + try_reap");

@@ -1576,7 +1576,7 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        MockSensor, covered_at, dir_snap_nested, proven, single_exec_program,
+        PRESSURE, covered_at, dir_snap_nested, proven, refused, single_exec_program, watch_response,
     };
     use specter_core::{
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
@@ -3524,10 +3524,7 @@ mod tests {
     fn watch_op_rejected_already_unwatched_emits_diagnostic_only() {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("x", ResourceRole::User);
-        let result = e.step(
-            MockSensor::refused(r, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let result = e.step(refused(r, PRESSURE), Instant::now());
         assert!(result.watch_ops.is_empty());
         assert!(result.diagnostics.iter().any(|d| matches!(d, Diagnostic::WatchOpRejected { .. })));
     }
@@ -3564,10 +3561,7 @@ mod tests {
         assert_eq!(initial_demand, 1);
 
         // Inject WatchOpRejected (e.g., EMFILE) for the descent prefix.
-        let result = e.step(
-            MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let result = e.step(refused(foo, PRESSURE), Instant::now());
 
         // The clamp zeroed watch_demand; the descent has been purged.
         assert_eq!(e.tree.get(foo).unwrap().watch_demand(), 0);
@@ -3589,7 +3583,7 @@ mod tests {
                 } if *profile == pid
                     && *claim == ClaimKind::DescentPrefix
                     && *resource == foo
-                    && *failure == specter_core::WatchFailure::Pressure { errno: 24 })),
+                    && *failure == PRESSURE)),
             "ProfileClaimPurged{{DescentPrefix}} diagnostic emitted",
         );
 
@@ -3614,10 +3608,7 @@ mod tests {
         // Materialized Profile, WatchOpRejected at its anchor — emits ProfileClaimPurged{Anchor} +
         // WatchOpRejected.
         let (mut e, pid, _sid, r, _now) = engine_with_attached_sub();
-        let result = e.step(
-            MockSensor::refused(r, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let result = e.step(refused(r, PRESSURE), Instant::now());
         assert!(
             result.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
                 profile, claim, resource, ..
@@ -3676,10 +3667,7 @@ mod tests {
         assert!(e.descent_state(pid_b).is_some());
         assert_eq!(e.tree.get(foo).unwrap().watch_demand(), 2);
 
-        let result = e.step(
-            MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let result = e.step(refused(foo, PRESSURE), Instant::now());
 
         assert!(e.descent_state(pid_a).is_none());
         assert!(e.descent_state(pid_b).is_none());
@@ -4167,7 +4155,7 @@ mod tests {
         let gone = FsEvent::Gone(Departure::Removed);
         let _ = e.step(Input::FsEvent { resource: departed, event: gone }, at);
         let unwatchable = specter_core::WatchFailure::Unwatchable { errno: 13 };
-        let _ = e.step(MockSensor::refused(refused, unwatchable), at);
+        let _ = e.step(specter_core::testkit::refused(refused, unwatchable), at);
         let asked = |out: &StepOutput| -> Vec<(ResourceId, Option<specter_core::ContribKey>)> {
             out.watch_ops
                 .iter()
@@ -4219,7 +4207,7 @@ mod tests {
                 FsIdentity::synthetic(inode, 0),
             ))
         };
-        let answer = |outcome| MockSensor::watch_response(w, None, outcome);
+        let answer = |outcome| watch_response(w, None, outcome);
 
         let _ = e.step(answer(specter_core::WatchOutcome::Kept(dir(0))), at);
         assert_eq!(e.pending_probe_for(pid), Some(reseed), "a kept watch leaves the walk standing");
@@ -4247,7 +4235,7 @@ mod tests {
         ));
 
         let _ = e.step(
-            MockSensor::watch_response(root, None, specter_core::WatchOutcome::Placed(other)),
+            watch_response(root, None, specter_core::WatchOutcome::Placed(other)),
             now + SETTLE * 3,
         );
 
@@ -5741,7 +5729,7 @@ mod tests {
         };
         let own = Some(specter_core::ContribKey::ProfileDescendant(pid));
         let _ = e.step(
-            MockSensor::watch_response(a, own, specter_core::WatchOutcome::Kept(moved)),
+            watch_response(a, own, specter_core::WatchOutcome::Kept(moved)),
             now + SETTLE * 2,
         );
         e.step(Input::ArmAbsorb { sub: sid, duration: None }, now + SETTLE * 2);
@@ -5779,7 +5767,7 @@ mod tests {
                 fs_id: FsIdentity::synthetic(inode, 0),
                 stamp: specter_core::Stamp::synthetic(size, UNIX_EPOCH),
             };
-            MockSensor::watch_response(a, None, specter_core::WatchOutcome::Placed(stat))
+            watch_response(a, None, specter_core::WatchOutcome::Placed(stat))
         };
         let absorbed = |e: &Engine| -> Vec<Arc<std::path::Path>> {
             let post = e.profiles.get(pid).unwrap().post_fire_burst().expect("past its fire");
@@ -5875,7 +5863,7 @@ mod tests {
             stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
         };
         let _ = e.step(
-            MockSensor::watch_response(a, None, specter_core::WatchOutcome::Placed(moved)),
+            watch_response(a, None, specter_core::WatchOutcome::Placed(moved)),
             now + SETTLE * 3,
         );
         let (baseline_before, current_before) = (baseline_hash(&e, pid), current_hash(&e, pid));

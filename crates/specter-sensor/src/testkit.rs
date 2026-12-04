@@ -309,8 +309,7 @@ impl AsFd for PacedMockFsWatcher {
 /// Pure-Rust [`Prober`] test fixture.
 ///
 /// Records every `submit` and `cancel` call into `Mutex<Vec<...>>`s for assertion. Does *not*
-/// synthesize `ProbeResponse`s — engine tests inject responses via
-/// `core::testkit::sensor::MockSensor`'s `probe_response` constructor directly.
+/// synthesize `ProbeResponse`s: a test that needs an answer steps its `Input::ProbeResponse`.
 ///
 /// `MockProber` is the right fixture for *bin / integration* tests that need to assert "the engine
 /// emitted these probe operations to the prober" without spinning up a real `WorkerProber` against

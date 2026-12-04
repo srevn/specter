@@ -1,8 +1,10 @@
-use specter_core::testkit::{MockSensor, covered_at, dir_snap, dir_snap_nested, empty_program};
+use specter_core::testkit::{
+    PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, refused,
+};
 use specter_core::{
     AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, EffectScope, FsEvent,
     Input, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind,
-    ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchFailure, WatchOp,
+    ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -53,8 +55,7 @@ fn anchor_claim_purged_then_detach_no_panic() {
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
 
     // Reject the kernel watch on the anchor.
-    let purge_out =
-        e.step(MockSensor::refused(root, WatchFailure::Pressure { errno: 24 }), Instant::now());
+    let purge_out = e.step(refused(root, PRESSURE), Instant::now());
 
     // Anchor claim cleared; counter zeroed.
     assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::None);
@@ -101,7 +102,7 @@ fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
     assert_eq!(e.profiles().get(pid_p).unwrap().kind(), Some(ResourceKind::Dir));
     assert_eq!(e.profiles().get(pid_q).unwrap().kind(), Some(ResourceKind::Dir));
 
-    let _ = e.step(MockSensor::refused(root, WatchFailure::Pressure { errno: 24 }), Instant::now());
+    let _ = e.step(refused(root, PRESSURE), Instant::now());
 
     assert!(
         e.profiles().get(pid_p).unwrap().kind().is_none(),
@@ -135,8 +136,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     let _ = seed_to_idle(&mut e, pid_q, &dir_snap(&[]), t_q);
 
     // Reject the kernel watch.
-    let purge_out =
-        e.step(MockSensor::refused(root, WatchFailure::Pressure { errno: 24 }), Instant::now());
+    let purge_out = e.step(refused(root, PRESSURE), Instant::now());
 
     // Both claims cleared.
     assert_eq!(e.profiles().get(pid_p).unwrap().anchor_claim(), AnchorClaim::None);
@@ -196,8 +196,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
 
     // Reject the kernel watch on the parent (not the anchor).
-    let purge_out =
-        e.step(MockSensor::refused(parent, WatchFailure::Pressure { errno: 24 }), Instant::now());
+    let purge_out = e.step(refused(parent, PRESSURE), Instant::now());
 
     // Parent's flag cleared on the Profile; anchor stays watched.
     assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), None);
@@ -249,8 +248,7 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
     // Reject the kernel watch on the descent prefix.
-    let purge_out =
-        e.step(MockSensor::refused(foo, WatchFailure::Pressure { errno: 24 }), Instant::now());
+    let purge_out = e.step(refused(foo, PRESSURE), Instant::now());
 
     // The descent's claim purged — the Profile parks (no recovery channel).
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
@@ -318,7 +316,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
         start,
     );
 
-    let out = e.step(MockSensor::refused(w, WatchFailure::Pressure { errno: 24 }), at);
+    let out = e.step(refused(w, PRESSURE), at);
 
     assert!(
         !out.watch_ops

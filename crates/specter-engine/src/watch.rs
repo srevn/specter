@@ -469,12 +469,14 @@ mod tests {
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
         descent_advance, pre_place_dir, respond_anchor_file, verify_walk,
     };
-    use specter_core::testkit::{MockSensor, covered_at, dir_snap, dir_snap_nested, file_leaf};
+    use specter_core::testkit::{
+        PRESSURE, covered_at, dir_snap, dir_snap_nested, file_leaf, refused, watch_response,
+    };
     use specter_core::{
         ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMeta,
         EntryKind, EntryStat, FsEvent, FsIdentity, Input, ProbeOutcome, ProbeResponse, ProfileId,
         Resource, ResourceId, ResourceRole, Stamp, StateLabel, StepOutput, SubAttachAnchor,
-        SubtreeScan, Tree, WatchFailure, WatchOp, WatchOutcome,
+        SubtreeScan, Tree, WatchOp, WatchOutcome,
     };
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -555,11 +557,7 @@ mod tests {
         );
         let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
         let kept = |stat| {
-            MockSensor::watch_response(
-                d,
-                Some(ContribKey::ProfileDescendant(pid)),
-                WatchOutcome::Kept(stat),
-            )
+            watch_response(d, Some(ContribKey::ProfileDescendant(pid)), WatchOutcome::Kept(stat))
         };
 
         let as_read = e.step(kept(dir(2, 0)), at);
@@ -606,7 +604,7 @@ mod tests {
             start,
         );
 
-        let out = e.step(MockSensor::watch_response(w, None, WatchOutcome::Placed(dir(9, 0))), at);
+        let out = e.step(watch_response(w, None, WatchOutcome::Placed(dir(9, 0))), at);
 
         assert_eq!(label(&e, inner), StateLabel::Pending, "the inner anchor is lost");
         assert_eq!(
@@ -640,7 +638,7 @@ mod tests {
         let _ = respond_anchor_file(&mut e, pid, 7, now);
         assert_eq!(label(&e, pid), StateLabel::Idle);
         let f = e.profiles().get(pid).expect("the watch's Profile").resource();
-        let placed = |stat| MockSensor::watch_response(f, None, WatchOutcome::Placed(stat));
+        let placed = |stat| watch_response(f, None, WatchOutcome::Placed(stat));
 
         let as_read = e.step(placed(file(7, 0)), now);
         assert_eq!(unread(&as_read), []);
@@ -674,7 +672,7 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let _ = e.step(MockSensor::refused(a, WatchFailure::Pressure { errno: 24 }), now);
+        let _ = e.step(refused(a, PRESSURE), now);
         assert_eq!(label(&e, parked), StateLabel::Parked);
         let (_, asker, _) = attach_returning(
             &mut e,
@@ -688,7 +686,7 @@ mod tests {
         let walking = e.pending_probe_for(asker).expect("the descent walks at q");
 
         let _ = e.step(
-            MockSensor::watch_response(
+            watch_response(
                 q,
                 Some(ContribKey::ProfileDescent(asker)),
                 WatchOutcome::Placed(dir(4, 0)),
@@ -733,7 +731,7 @@ mod tests {
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == foo && *key == asker
         )));
 
-        let out = e.step(MockSensor::watch_response(foo, Some(asker), WatchOutcome::Vanished), now);
+        let out = e.step(watch_response(foo, Some(asker), WatchOutcome::Vanished), now);
 
         assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(root));
         assert!(!out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileParked { .. })));
@@ -811,7 +809,7 @@ mod tests {
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == w && *key == asker
         )));
 
-        let _ = e.step(MockSensor::watch_response(w, Some(asker), WatchOutcome::Vanished), now);
+        let _ = e.step(watch_response(w, Some(asker), WatchOutcome::Vanished), now);
 
         assert_eq!(label(&e, pid), StateLabel::Pending);
         assert_eq!(e.descent_state(pid).map(DescentState::witness), Some(DescentWitness::Appeared));
@@ -836,7 +834,7 @@ mod tests {
         );
         let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
 
-        let out = e.step(MockSensor::watch_response(d, None, WatchOutcome::Vanished), at);
+        let out = e.step(watch_response(d, None, WatchOutcome::Vanished), at);
 
         assert_eq!(unread(&out), [(pid, d)]);
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");

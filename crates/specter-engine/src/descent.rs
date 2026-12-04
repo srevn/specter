@@ -917,7 +917,7 @@ impl crate::Engine {
 #[cfg(test)]
 mod tests {
     //! Tests for `engine::descent` — pending-path scenarios that exercise `DescentState` lifecycle
-    //! in isolation. Tests compose `Engine` with `MockSensor`-style direct ProbeResponse injection.
+    //! in isolation.
 
     #![allow(
         clippy::items_after_statements,
@@ -935,7 +935,7 @@ mod tests {
         DEFAULT_EVENTS, attach_returning, attach_seeded, descent_advance, pre_place_dir,
     };
     use compact_str::CompactString;
-    use specter_core::testkit::{MockSensor, dir_snap, single_exec_program};
+    use specter_core::testkit::{PRESSURE, dir_snap, refused, single_exec_program};
     use specter_core::{
         ActionProgram, AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState,
         DescentWitness, Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input,
@@ -2225,10 +2225,7 @@ mod tests {
         let foo = lookup_foo(&e);
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
-        let _ = e.step(
-            MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let _ = e.step(refused(foo, PRESSURE), Instant::now());
 
         // Purge parks the torn-down descent; descent_state agrees.
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
@@ -2260,10 +2257,7 @@ mod tests {
         assert!(e.pending_probe_for(pid).is_some(), "descent probe in flight after attach");
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
-        let out = e.step(
-            MockSensor::refused(foo, specter_core::WatchFailure::Pressure { errno: 24 }),
-            Instant::now(),
-        );
+        let out = e.step(refused(foo, PRESSURE), Instant::now());
 
         // Field-discipline: slot disarmed atomically with the purge.
         assert!(e.pending_probe_for(pid).is_none(), "slot disarmed by cancel-before-release");

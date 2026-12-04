@@ -1,13 +1,13 @@
 //! Cross-module integration tests for `specter-engine`.
 //!
 //! Two suites:
-//! - **P3-era primitives**: the `covers` predicate against a real `Tree` + `ProfileMap`. Its
-//!   transitive derivation (`nearest_covering_ancestor`) and the reconfirm query built on it
+//! - **Coverage**: the `covers` predicate against a real `Tree` + `ProfileMap`. Its transitive
+//!   derivation (`nearest_covering_ancestor`) and the reconfirm query built on it
 //!   (`has_holding_descendant`) are engine-internal, so their units live inline in `coverage::tests`;
 //!   a `Draining` burst's release is exercised end-to-end through the burst lifecycle in
 //!   `tests/profiles.rs`.
-//! - **P4 lifecycle**: full `Idle ↔ Active(Burst)` flows driven through `Engine::attach_sub` and
-//!   `Engine::step` against a `MockSensor`-style harness (assertions read from `StepOutput`).
+//! - **The lifecycle**: full `Idle ↔ Active(Burst)` flows driven through `Engine::step`, each read
+//!   off the `StepOutput` it returns.
 
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{

@@ -16,7 +16,7 @@
 
 use compact_str::CompactString;
 use specter_core::testkit::{
-    MockSensor, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven,
+    PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven, refused,
 };
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
@@ -25,7 +25,7 @@ use specter_core::{
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, RunEnd, StepOutput, Sub,
     SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, Termination, TreeSnapshot,
-    Unsettled, WatchFailure,
+    Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -492,7 +492,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
     // Past the instant `drive_to_awaiting` fired at, whose reads take at most eight rounds.
     let parked_at = seed_done + SETTLE * 40;
-    let _ = e.step(MockSensor::refused(r, WatchFailure::Pressure { errno: 24 }), parked_at);
+    let _ = e.step(refused(r, PRESSURE), parked_at);
     let parked = e.profiles().get(pid).unwrap();
     assert!(matches!(parked.state(), ProfileState::Parked), "the refused anchor parks mid-run");
     assert_eq!(
