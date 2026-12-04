@@ -1,19 +1,13 @@
-//! Integration tests for the operator IPC surface.
-//!
-//! Each test spawns the `specter` binary as a subprocess against a per-test sandbox tempdir, then
-//! drives client behaviour over real `UnixStream` pairs. Concurrent nextest runs are isolated by
-//! binding each daemon at `--socket <sandbox>/specter.sock`, so its socket lands inside that test's
-//! own scratch space rather than the shared per-platform convention path.
-//!
-//! Tests mirror the discipline established in `config_auto_reload.rs`: one process per test, log-file
-//! polling for observation, SIGTERM-then-await for clean shutdown.
+//! Integration tests for the operator IPC surface: each test drives client behaviour over real
+//! `UnixStream` pairs, or through the `specter` client verbs as subprocesses.
 
-#![cfg(unix)]
-
+use super::{
+    PATIENCE, POLL, Sandbox, await_exit, one_watch_config, spawn_specter, terminate, wait_for_log,
+    wait_for_socket, watched_anchor,
+};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde::Deserialize;
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -23,168 +17,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
-
-/// Wall-clock budget for "the daemon has come up and bound its socket."
-const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
-
-/// Wall-clock budget for shutdown after SIGTERM. Matches the established convention from
-/// `config_auto_reload.rs`.
-const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
-
-/// Poll cadence shared with `config_auto_reload.rs`.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Tempdir-bound sandbox for one IPC integration test. Holds the config + log paths and the socket
-/// path the daemon binds via `--socket` — the same path the client raw-connects to.
-struct Sandbox {
-    _tmp: TempDir,
-    dir: PathBuf,
-    cfg: PathBuf,
-    log: PathBuf,
-    socket: PathBuf,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let tmp = TempDir::new().expect("tempdir");
-        let dir = tmp.path().to_path_buf();
-        let cfg = dir.join("specter.toml");
-        let log = dir.join("specter.log");
-        let socket = dir.join("specter.sock");
-        // Minimal valid config — no watches. Tests that need watches write a richer TOML themselves.
-        fs::write(&cfg, "").expect("write empty config");
-        Self { _tmp: tmp, dir, cfg, log, socket }
-    }
-
-    /// Full daemon log contents, for failure messages. A timeline-bearing assert that dumps the
-    /// daemon's own log at panic time turns a flaky CI line into a self-contained diagnosis —
-    /// re-running rarely reproduces what the log already recorded.
-    fn log_contents(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default()
-    }
-}
-
-/// Kill-on-drop guard for a spawned daemon. A failing assert unwinds the test before its
-/// `terminate(...)` call, and `std::process::Child` does nothing on drop — the unwind would orphan
-/// a live daemon on the machine. The guard SIGKILLs and reaps the child on drop instead; the orderly
-/// paths defuse it by taking the child out ([`Self::take`], `terminate`'s entry) or by observing
-/// the exit first ([`Self::child_mut`] + `await_exit`, after which the drop's `try_wait` sees a
-/// reaped child and skips the kill).
-struct Daemon(Option<Child>);
-
-impl Daemon {
-    /// The live child, for tests that drive the daemon's lifecycle directly (manual signals,
-    /// natural-exit observation). The guard stays armed.
-    const fn child_mut(&mut self) -> &mut Child {
-        self.0.as_mut().expect("daemon child already taken")
-    }
-
-    /// Defuse the guard and hand the child to the caller.
-    fn take(mut self) -> Child {
-        self.0.take().expect("daemon child already taken")
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let Some(mut child) = self.0.take() else {
-            return;
-        };
-        // Kill only a still-running child: after a reap the pid may be recycled, and SIGKILLing a
-        // recycled pid would hit an unrelated process.
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL);
-        }
-        let _ = child.wait();
-    }
-}
-
-/// Spawn the workspace's `specter` binary against `sb`. `--socket sb.socket` pins the daemon's bind
-/// path inside the per-test sandbox, so concurrent nextest runs never collide on the shared
-/// per-platform convention path.
-fn spawn_specter<I, S>(sb: &Sandbox, extra: I) -> Daemon
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let bin = env!("CARGO_BIN_EXE_specter");
-    Daemon(Some(
-        Command::new(bin)
-            .arg("run")
-            .arg("--config")
-            .arg(&sb.cfg)
-            .arg("--socket")
-            .arg(&sb.socket)
-            .args(["--log-destination", "file"])
-            .arg("--log-path")
-            .arg(&sb.log)
-            .args(["--log-level", "info"])
-            .args(extra)
-            .env_remove("SPECTER_NO_CONFIG_WATCH")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| panic!("spawn specter: {e}")),
-    ))
-}
-
-/// Wait until the daemon's socket file appears on disk. The bin's init order guarantees the socket
-/// exists by the time the engine driver starts the main loop — `bind_socket_atomic` runs before
-/// `run_initial_attach` in `App::run`.
-fn wait_for_socket(socket: &Path, deadline: Duration) -> bool {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if socket.exists() {
-            // Belt-and-braces: confirm we can also actually connect. The daemon may have bound the
-            // listener but not yet spawned the accept thread; one rapid connect-and-drop proves both.
-            if let Ok(_s) = UnixStream::connect(socket) {
-                return true;
-            }
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
-    false
-}
-
-/// Wait for a log line to appear in the daemon's log file. Mirrors the helper from
-/// `config_auto_reload.rs`.
-fn wait_for_log<F: Fn(&str) -> bool>(log: &Path, pred: F, deadline: Duration) -> Option<String> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if let Ok(s) = fs::read_to_string(log)
-            && pred(&s)
-        {
-            return Some(s);
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
-    None
-}
-
-/// Wait for `child` to exit, polling at [`POLL_INTERVAL`] up to [`SHUTDOWN_DEADLINE`].
-fn await_exit(child: &mut Child) -> io::Result<std::process::ExitStatus> {
-    let stop = Instant::now() + SHUTDOWN_DEADLINE;
-    while Instant::now() < stop {
-        match child.try_wait()? {
-            Some(s) => return Ok(s),
-            None => thread::sleep(POLL_INTERVAL),
-        }
-    }
-    let pid = Pid::from_raw(child.id().cast_signed());
-    let _ = kill(pid, Signal::SIGKILL);
-    let _ = child.wait();
-    Err(io::Error::new(io::ErrorKind::TimedOut, "child did not exit on SIGTERM"))
-}
-
-/// SIGTERM the daemon and await clean exit. Defuses the kill-on-drop guard: from here the child is
-/// either reaped by `await_exit`'s happy path or SIGKILL-reaped by its timeout path.
-fn terminate(daemon: Daemon) -> std::process::ExitStatus {
-    let mut child = daemon.take();
-    let pid = Pid::from_raw(child.id().cast_signed());
-    kill(pid, Signal::SIGTERM).expect("SIGTERM");
-    await_exit(&mut child).expect("clean exit on SIGTERM")
-}
 
 /// Send one IPC request line + read one response line. The connection is closed at the end of the
 /// call; the daemon's per-connection thread terminates on EOF.
@@ -310,7 +142,7 @@ enum ShowResponseSnap {
 fn status_round_trip() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"status"}"#).expect("status request");
     let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
@@ -358,7 +190,7 @@ fn stale_socket_recovery() {
     assert!(sb.socket.exists());
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon failed to recover stale path");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon failed to recover stale path");
 
     // Connect to confirm the new listener is live (not the orphan).
     let line = one_shot(&sb.socket, r#"{"op":"status"}"#).expect("status against recovered socket");
@@ -378,7 +210,7 @@ fn stale_socket_recovery() {
 fn live_socket_conflict() {
     let sb = Sandbox::new();
     let first = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "first daemon failed to come up");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "first daemon failed to come up");
 
     // Spawn a second daemon on the same sandbox (same --socket ⇒ same socket path). It must exit
     // non-zero.
@@ -398,7 +230,7 @@ fn live_socket_conflict() {
 fn socket_mode_is_0600() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let meta = fs::metadata(&sb.socket).expect("lstat bound socket");
     let mode = meta.permissions().mode() & 0o777;
@@ -417,7 +249,7 @@ fn socket_mode_is_0600() {
 fn unlink_guard_clears_on_graceful_shutdown() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -433,7 +265,7 @@ fn unlink_guard_clears_on_graceful_shutdown() {
 fn malformed_request_returns_err() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, "not json").expect("send malformed");
     let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
@@ -456,7 +288,7 @@ fn malformed_request_returns_err() {
 fn unknown_op_returns_err() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"frobnicate"}"#).expect("send unknown op");
     let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
@@ -480,7 +312,7 @@ fn unknown_op_returns_err() {
 fn reload_via_ipc_increments_counters() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     // First snapshot: reload_count == 0.
     let first = one_shot(&sb.socket, r#"{"op":"status"}"#).expect("first status");
@@ -560,7 +392,7 @@ enabled   = false
     fs::write(&sb.cfg, &cfg).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"list"}"#).expect("list request");
     let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
@@ -599,7 +431,7 @@ actions   = [{{ exec = ["true"] }}]
     fs::write(&sb.cfg, &cfg).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"show","name":"watched"}"#).expect("show request");
     let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
@@ -624,7 +456,7 @@ actions   = [{{ exec = ["true"] }}]
 fn show_round_trip_unknown_exit_code() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let bin = env!("CARGO_BIN_EXE_specter");
     let client = Command::new(bin)
@@ -650,41 +482,14 @@ fn show_round_trip_unknown_exit_code() {
 // ---------- Tail / wait integration helpers --------------------------
 //
 // `tail` and `wait` are subscribe-arm verbs — the client subscribes, the daemon streams events
-// line-by-line over the connection's lifetime. The tests below need three streaming-specific helpers
-// beyond the read-verb surface:
+// line-by-line over the connection's lifetime. The tests below watch the sandbox's `watched_anchor`
+// and need two streaming-specific helpers beyond the read-verb surface:
 //
-// 1. `watched_anchor` — a subdirectory of the sandbox the daemon does NOT itself write to. The
-//    sandbox root carries the daemon's own log + socket, so watching it directly would surface log
-//    writes as fs events; isolating the watch anchor underneath keeps the burst trigger crisp.
-// 2. `spawn_client_stream` — spawns one client subprocess (`tail` / `wait`) with its stdout piped
+// 1. `spawn_client_stream` — spawns one client subprocess (`tail` / `wait`) with its stdout piped
 //    through a `mpsc::Receiver<String>` populated by a background reader thread. Lets the main test
 //    thread `recv_timeout` for "the next streamed line" without polling.
-// 3. Reload-driven watch removal — used as one trigger for `SubDetached` in wait-detach tests; an
-//    IPC `disable` is the other (`I-disable-emits-detach` covers it).
-
-/// Make a fresh subdirectory under the sandbox dir that the daemon does not itself write to — the
-/// right anchor for a watch that must observe operator-driven touches without noise from the daemon's
-/// own logging or socket bookkeeping.
-fn watched_anchor(sb: &Sandbox) -> PathBuf {
-    let p = sb.dir.join("watched");
-    fs::create_dir_all(&p).expect("mkdir watched anchor");
-    p
-}
-
-/// Construct a TOML config string with one `[[watch]]` whose anchor is `anchor` and whose settle is
-/// `settle_ms`. Single-source so the per-test TOML strings stay consistent.
-fn one_watch_config(name: &str, anchor: &Path, settle_ms: u32) -> String {
-    format!(
-        r#"
-[[watch]]
-name      = "{name}"
-path      = "{anchor}"
-settle    = "{settle_ms}ms"
-actions   = [{{ exec = ["true"] }}]
-"#,
-        anchor = anchor.display(),
-    )
-}
+// 2. Reload-driven watch removal — one trigger for `SubDetached` in the wait-detach tests; an IPC
+//    `disable` is the other.
 
 /// Spawn a `specter <verb> [args...]` client with stdout/stderr piped. Returns the [`Child`] plus
 /// an [`mpsc::Receiver`] that yields each line of stdout (one [`String`] per line, with trailing LF
@@ -728,9 +533,9 @@ fn spawn_client_stream(
 /// Wait up to `deadline` for `child` to exit. Returns the [`std::process::ExitStatus`] on clean exit,
 /// or kills the child and returns `Err(io::ErrorKind::TimedOut)` on overrun.
 ///
-/// Distinct from [`await_exit`] (which targets the daemon under [`SHUTDOWN_DEADLINE`]) — client-side
-/// verbs have their own per-test deadlines (small for `wait --timeout`, large for the happy-path
-/// tests).
+/// Distinct from [`await_exit`] (which targets the daemon under [`crate::SHUTDOWN_DEADLINE`]) —
+/// client-side verbs have their own per-test deadlines (small for `wait --timeout`, large for the
+/// happy-path tests).
 fn await_client_exit(
     child: &mut Child, deadline: Duration,
 ) -> io::Result<std::process::ExitStatus> {
@@ -738,7 +543,7 @@ fn await_client_exit(
     while Instant::now() < stop {
         match child.try_wait()? {
             Some(s) => return Ok(s),
-            None => thread::sleep(POLL_INTERVAL),
+            None => thread::sleep(POLL),
         }
     }
     let pid = Pid::from_raw(child.id().cast_signed());
@@ -891,10 +696,10 @@ fn tail_streams_sub_fired_after_touch() {
     fs::write(&sb.cfg, one_watch_config("watcher", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
     // Engine attach pass ran ⇒ Sub is in the registry.
     assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some(),
+        wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some(),
         "daemon never logged the initial attach",
     );
 
@@ -929,8 +734,8 @@ fn tail_json_output_round_trips_via_serde() {
     fs::write(&sb.cfg, one_watch_config("jsonwatch", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
@@ -996,9 +801,9 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     let anchor = watched_anchor(&sb);
     fs::write(&sb.cfg, one_watch_config("orderwatch", &anchor, 300)).expect("write config");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE), "daemon never bound its socket");
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
     assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some(),
+        wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some(),
         "daemon never logged the initial attach",
     );
 
@@ -1061,8 +866,8 @@ fn wait_kind_fire_happy_path_exits_zero() {
     fs::write(&sb.cfg, one_watch_config("firetarget", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["firetarget", "--kind", "fire"]);
     thread::sleep(Duration::from_millis(400));
@@ -1087,8 +892,8 @@ fn wait_kind_fire_timeout_exits_124() {
     fs::write(&sb.cfg, one_watch_config("idletarget", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["idletarget", "--kind", "fire", "--timeout", "300ms"]);
@@ -1111,7 +916,7 @@ fn wait_unknown_sub_exits_one() {
     let sb = Sandbox::new();
     // Empty config — no Subs in the registry.
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["ghost"]);
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
@@ -1135,8 +940,8 @@ fn wait_race_window_closed_via_reload() {
     fs::write(&sb.cfg, one_watch_config("gone", &anchor, 50)).expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     // Reload: empty config, no watches.
     fs::write(&sb.cfg, "").expect("rewrite to empty config");
@@ -1174,8 +979,8 @@ fn wait_fire_observing_detach_exits_two() {
     fs::write(&sb.cfg, one_watch_config("victim", &anchor, 50)).expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     // Subscribe BEFORE the reload so the SubDetached lands on a live stream.
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["victim", "--kind", "fire"]);
@@ -1226,14 +1031,14 @@ actions = [{{ exec = ["true"] }}]
     fs::write(&sb.cfg, config).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
     assert!(
         poll_list_until(
             &sb.socket,
             |rows| rows
                 .iter()
                 .any(|r| r.name.starts_with("logs@") && r.state.as_deref() == Some("idle")),
-            STARTUP_DEADLINE,
+            PATIENCE,
         )
         .is_some(),
         "the match was never minted and settled",
@@ -1282,7 +1087,7 @@ fn poll_status_until<F: Fn(&StatusResponseSnap) -> bool>(
         {
             return Some(s);
         }
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(POLL);
     }
     None
 }
@@ -1301,7 +1106,7 @@ fn poll_list_until<F: Fn(&[ListRowSnap]) -> bool>(
         {
             return Some(list.rows);
         }
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(POLL);
     }
     None
 }
@@ -1318,8 +1123,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     // Initial state: foo attached, no runtime overrides.
     let initial = poll_status_until(&sb.socket, |s| s.sub_total == 1, Duration::from_secs(5))
@@ -1370,8 +1175,8 @@ fn disable_suppresses_fires_enable_restores_them() {
     fs::write(&sb.cfg, one_watch_config("cycler", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     // Subscribe once for the full cycle. A filter scoped to SubFired means the test only observes
     // the behavioural witness — Detach / Reap / Rebound noise stays off the stream.
@@ -1458,8 +1263,8 @@ fn disable_streams_sub_detached_before_profile_reaped() {
     fs::write(&sb.cfg, one_watch_config("reapme", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     // Filter is exhaustive over the expected emissions; any other variant arriving on this stream
     // would be a test-environment artefact.
@@ -1513,7 +1318,7 @@ fn disable_streams_sub_detached_before_profile_reaped() {
 fn disable_client_unknown_name_exits_one() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
 
     let bin = env!("CARGO_BIN_EXE_specter");
     let output = Command::new(bin)
@@ -1542,7 +1347,7 @@ fn disable_client_unknown_name_exits_one() {
 fn disable_unknown_minted_shape_name_returns_unknown_sub() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"template@/tmp/x"}"#)
         .expect("disable request");
@@ -1576,8 +1381,8 @@ fn enable_toml_disabled_clears_override_then_errs() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     // Step 1: disable.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
@@ -1645,8 +1450,8 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1694,8 +1499,8 @@ fn reload_retains_disabled_runtime_when_toml_keeps_row_disabled() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1745,8 +1550,8 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1787,8 +1592,8 @@ fn wait_kind_detach_happy_path_exits_zero() {
         .expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), STARTUP_DEADLINE).is_some());
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
+    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["detachtarget", "--kind", "detach"]);
@@ -1834,7 +1639,7 @@ fn shutdown_with_wedged_subscribers_is_bounded() {
 
     let sb = Sandbox::new();
     let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, STARTUP_DEADLINE));
+    assert!(wait_for_socket(&sb.socket, PATIENCE));
 
     // Saturate the connection cap with subscribers that finish their handshake and then stop reading.
     // The `Vec` keeps every stream alive across the SIGTERM: dropping one would close the socket
@@ -1880,7 +1685,7 @@ fn shutdown_with_wedged_subscribers_is_bounded() {
                          shutdown contract violated",
                     );
                 }
-                thread::sleep(POLL_INTERVAL);
+                thread::sleep(POLL);
             }
         }
     };
