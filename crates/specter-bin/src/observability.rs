@@ -19,7 +19,7 @@
 //!
 //! Two SIGHUP-driven hooks live on [`ObservabilityHandle`]:
 //!
-//! - **Level reload** — a `tracing_subscriber::reload::Layer` wraps the `EnvFilter`. The bin
+//! - **Level reload** — a `tracing_subscriber::reload::Layer` wraps the `LevelFilter`. The bin
 //!   re-applies the level via [`ObservabilityHandle::set_level`] when SIGHUP brings a new `[log]
 //!   level`. Path / destination changes are *not* hot-reloaded (an explicit `error!` instructs the
 //!   operator to restart).
@@ -35,9 +35,10 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tracing::Dispatch;
+use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt as _, reload};
+use tracing_subscriber::{Registry, layer::SubscriberExt as _, reload};
 
 /// Control surface for SIGHUP-driven runtime updates.
 ///
@@ -45,7 +46,7 @@ use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt as _, reload}
 /// so `Drop` order doesn't truncate trailing log events.
 pub(crate) struct ObservabilityHandle {
     /// The level a reload sets. Path / destination changes are not hot-reloaded.
-    level: reload::Handle<EnvFilter, Registry>,
+    level: reload::Handle<LevelFilter, Registry>,
     /// `Some` iff destination = `file`. Reopens the configured path on demand (logrotate
     /// `copytruncate`-style rotation needs this).
     file_reopen: Option<ReopenHandle>,
@@ -65,10 +66,9 @@ impl std::fmt::Debug for ObservabilityHandle {
 }
 
 impl ObservabilityHandle {
-    /// Replace the active level. Errors are reported to the caller (the engine driver) at `error!`
-    /// and otherwise ignored — a failed reload leaves the existing level in place.
+    /// Set the finest line the log takes.
     pub(crate) fn set_level(&self, level: LogLevel) -> Result<(), reload::Error> {
-        self.level.reload(EnvFilter::new(level_directive(level)))
+        self.level.reload(level_filter(level))
     }
 
     /// Reopen the file destination. `Ok(())` when destination is `Stderr` (no-op). Production callers
@@ -171,11 +171,11 @@ pub(crate) fn build(
 /// `writer`, coloured where `ansi`.
 fn subscriber<W>(
     level: LogLevel, writer: W, ansi: bool,
-) -> (Dispatch, reload::Handle<EnvFilter, Registry>)
+) -> (Dispatch, reload::Handle<LevelFilter, Registry>)
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
-    let (filter, handle) = reload::Layer::new(EnvFilter::new(level_directive(level)));
+    let (filter, handle) = reload::Layer::new(level_filter(level));
     // Every setting spelled, the defaults among them: a default that moved would move every line an
     // operator reads.
     let lines = tracing_subscriber::fmt::layer()
@@ -188,14 +188,13 @@ where
     (Dispatch::new(tracing_subscriber::registry().with(filter).with(lines)), handle)
 }
 
-#[must_use]
-const fn level_directive(level: LogLevel) -> &'static str {
+const fn level_filter(level: LogLevel) -> LevelFilter {
     match level {
-        LogLevel::Trace => "trace",
-        LogLevel::Debug => "debug",
-        LogLevel::Info => "info",
-        LogLevel::Warn => "warn",
-        LogLevel::Error => "error",
+        LogLevel::Trace => LevelFilter::TRACE,
+        LogLevel::Debug => LevelFilter::DEBUG,
+        LogLevel::Info => LevelFilter::INFO,
+        LogLevel::Warn => LevelFilter::WARN,
+        LogLevel::Error => LevelFilter::ERROR,
     }
 }
 
@@ -268,6 +267,7 @@ impl ReopenHandle {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+    use tracing::Level;
 
     #[test]
     fn reopenable_file_round_trips_writes() {
@@ -353,5 +353,35 @@ mod tests {
             msg.contains("/nonexistent-parent-x9z/specter.log"),
             "error message must contain the path; got: {msg}",
         );
+    }
+
+    #[test]
+    fn each_level_is_the_finest_line_the_log_takes() {
+        let (log, handle, _) = build(&LogConfig::default()).expect("stderr's log builds");
+        // With one subscriber built, tracing rebuilds each callsite's interest through the default
+        // of the thread that sets the level (tracing-core `callsite.rs` `Rebuilder::JustOne`), so
+        // each level is set where it is read.
+        tracing::dispatcher::with_default(&log, || {
+            let takes = || {
+                [
+                    tracing::enabled!(Level::ERROR),
+                    tracing::enabled!(Level::WARN),
+                    tracing::enabled!(Level::INFO),
+                    tracing::enabled!(Level::DEBUG),
+                    tracing::enabled!(Level::TRACE),
+                ]
+            };
+            assert_eq!(takes(), [true, true, true, false, false], "the level built, info");
+            for (level, taken) in [
+                (LogLevel::Error, [true, false, false, false, false]),
+                (LogLevel::Warn, [true, true, false, false, false]),
+                (LogLevel::Info, [true, true, true, false, false]),
+                (LogLevel::Debug, [true, true, true, true, false]),
+                (LogLevel::Trace, [true, true, true, true, true]),
+            ] {
+                handle.set_level(level).expect("the subscriber is held");
+                assert_eq!(takes(), taken, "{level:?}");
+            }
+        });
     }
 }
