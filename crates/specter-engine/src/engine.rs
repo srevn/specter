@@ -14,10 +14,6 @@ use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{Driven, ParkNarration, Said};
 use compact_str::format_compact;
-// Only the inline test module names `CompactString`, reaching it via `use super::*`; gating keeps
-// the lib build warning-free.
-#[cfg(test)]
-use compact_str::CompactString;
 // Identity.
 use specter_core::{ProfileId, ResourceId, SubId, TimerId};
 // Tree + path validation.
@@ -1502,6 +1498,7 @@ mod tests {
     /// exercise refcount discipline. The Dir snapshot installed onto `Profile.current` after attach
     /// gives `release_descendant_claim` something to release.
     fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {
+        use compact_str::CompactString;
         use specter_core::{
             ChildEntry, ClassSet, DirMeta, DirSnapshot, FsIdentity, LeafEntry, ResourceKind,
             ResourceRole,
