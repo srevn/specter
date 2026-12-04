@@ -53,19 +53,19 @@ pub struct MockFsWatcher {
     /// [`WatcherEvent::Fs`] before any queued overflow scopes (preserves the natural "events first,
     /// kernel signals last" ordering the bin's loop expects).
     pub queued_events: Vec<(ResourceId, FsEvent)>,
-    /// Overflow scopes queued for delivery on the next `drain_ready` call. Drained into
-    /// [`WatcherEvent::Overflow`] **after** the per-resource events. Tests use this to exercise the
-    /// bin's overflow-routing path without wiring a real inotify backend.
-    pub queued_overflow: Vec<OverflowScope>,
+    /// Overflow scopes queued for delivery on the next `drain_ready` call
+    /// ([`Self::inject_overflow`]). Drained into [`WatcherEvent::Overflow`] **after** the
+    /// per-resource events.
+    queued_overflow: Vec<OverflowScope>,
     /// Events the mock owes, as a backend owes what a `watch` found of another slot: handed over
     /// first at the next `drain_ready`, announced by no readiness byte ([`Self::owe`]).
-    pub owed: Vec<(ResourceId, FsEvent)>,
+    owed: Vec<(ResourceId, FsEvent)>,
     /// Set by [`Self::answer_next_watch`]: what the next `watch()` calls answer, in turn, each
     /// consumed by the call it answers.
     pub answers: VecDeque<WatchOutcome>,
     /// What a bind stats at a path, as a test serves it ([`Self::serve`]); [`UNSERVED_STAT`]
     /// elsewhere.
-    pub stats: BTreeMap<PathBuf, EntryStat>,
+    stats: BTreeMap<PathBuf, EntryStat>,
     /// Read side of the readiness substrate, set non-blocking. A reactor (mio::Poll, libc::poll)
     /// registering [`AsFd::as_fd`] sees this fd; it becomes readable when `inject` /
     /// `inject_overflow` has written to `write_fd` and `drain_ready` has not yet drained it.
@@ -280,8 +280,8 @@ impl AsFd for PacedMockFsWatcher {
 /// a `tempfile::TempDir`. Real-fs round-trip tests use `WorkerProber`.
 #[derive(Debug, Default)]
 pub struct MockProber {
-    pub submitted: Mutex<Vec<ProbeRequest>>,
-    pub cancelled: Mutex<Vec<ProfileId>>,
+    submitted: Mutex<Vec<ProbeRequest>>,
+    cancelled: Mutex<Vec<ProfileId>>,
 }
 
 impl MockProber {
