@@ -5,7 +5,7 @@
 use crate::action::{Action, lower_to_program};
 use crate::duration::DisplayDuration;
 use crate::error::{ConfigError, IssueKind, ValidationIssue};
-use crate::file_meta::FileMeta;
+use crate::meta::FileMeta;
 use crate::path::{PathError, canonicalize_lenient};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use crate::template;
