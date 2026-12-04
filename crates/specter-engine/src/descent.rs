@@ -935,16 +935,15 @@ mod tests {
         DEFAULT_EVENTS, attach_returning, attach_seeded, descent_advance, pre_place_dir,
     };
     use compact_str::CompactString;
-    use specter_core::testkit::{PRESSURE, dir_snap, refused, single_exec_program};
+    use specter_core::testkit::{PRESSURE, dir_snap, empty_program, refused};
     use specter_core::{
-        ActionProgram, AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState,
-        DescentWitness, Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input,
-        ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity,
-        ReapTrigger, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest,
-        SubtreeScan, UnwatchableKind,
+        AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState, DescentWitness,
+        Diagnostic, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
+        ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId,
+        ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+        UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     const SETTLE: Duration = Duration::from_millis(100);
@@ -953,13 +952,6 @@ mod tests {
 
     fn cfg() -> SubtreeScan {
         SubtreeScan::builder().build()
-    }
-
-    fn empty_program() -> Arc<ActionProgram> {
-        single_exec_program(
-            [specter_core::ArgTemplate::new([specter_core::ArgPart::literal("/bin/true")])],
-            Duration::MAX,
-        )
     }
 
     /// Set up an Engine with `/foo` as a Dir; attach a Sub at path `/foo/bar`. Bar doesn't exist

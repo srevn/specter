@@ -295,24 +295,17 @@ mod tests {
     )]
 
     use crate::Engine;
-    use specter_core::testkit::{
-        PRESSURE, covered_at, dir_snap_nested, refused, single_exec_program,
-    };
+    use specter_core::testkit::{PRESSURE, covered_at, dir_snap_nested, empty_program, refused};
     use specter_core::{
-        ActionProgram, AnchorClaim, ArgPart, ArgTemplate, Baseline, ClassSet, DirSnapshot,
-        EffectScope, FsEvent, Input, ProbeOutcome, ProbeResponse, ProfileId, ProofAuthority,
-        ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest,
-        SubId, SubtreeScan, TreeSnapshot, WatchOp,
+        AnchorClaim, Baseline, ClassSet, DirSnapshot, EffectScope, FsEvent, Input, ProbeOutcome,
+        ProbeResponse, ProfileId, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
+        StepOutput, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TreeSnapshot, WatchOp,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     const SETTLE: Duration = Duration::from_millis(100);
     const MAX_SETTLE: Duration = Duration::from_secs(6);
-
-    fn empty_program() -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
-    }
 
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
     /// verdict to pinned `Idle`, committing `snap` as `current` + `baseline`.

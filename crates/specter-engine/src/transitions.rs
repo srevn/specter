@@ -1576,7 +1576,8 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        PRESSURE, covered_at, dir_snap_nested, proven, refused, single_exec_program, watch_response,
+        PRESSURE, covered_at, dir_snap_nested, empty_program, proven, refused, single_exec_program,
+        watch_response,
     };
     use specter_core::{
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
@@ -1604,10 +1605,6 @@ mod tests {
     /// Tests that pin "no per-file FDs" opt into `ClassSet::EMPTY` (or a CONTENT-free mask) inline.
     const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
     const NO_EVENTS: ClassSet = ClassSet::EMPTY;
-
-    fn empty_program() -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
-    }
 
     fn diff_program() -> Arc<ActionProgram> {
         single_exec_program(
