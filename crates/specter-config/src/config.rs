@@ -19,9 +19,9 @@ use std::time::Duration;
 
 /// Default debounce window when `[[watch]] settle` is omitted.
 pub(crate) const DEFAULT_SETTLE: Duration = Duration::from_millis(200);
-/// Default forced-fire deadline when `[[watch]] max_settle` is omitted. Flat 1 hour, independent of
-/// `settle` — if the tree stays active for an hour, the user's workflow is outside Specter's scope;
-/// manual triggering is the better answer.
+/// Default forced-fire deadline when `[[watch]] max_settle` is omitted, unless four `settle` are
+/// longer ([`validate_settle`]) — if the tree stays active for an hour, the user's workflow is
+/// outside Specter's scope; manual triggering is the better answer.
 pub(crate) const DEFAULT_MAX_SETTLE: Duration = Duration::from_hours(1);
 /// Lower bound on `max_settle` relative to `settle`. Catches the swap typo (`settle = "1h"`,
 /// `max_settle = "200ms"`) and the semantic nonsense of `max_settle ≤ settle` (a single settle round
@@ -827,10 +827,11 @@ fn validate_exec_argv(
 ///
 /// - `settle` defaults to [`DEFAULT_SETTLE`] when omitted; rejected with
 ///   [`IssueKind::SettleTooSmall`] when zero.
-/// - `max_settle` defaults to [`DEFAULT_MAX_SETTLE`] (a flat 1h) when omitted; rejected with
-///   [`IssueKind::MaxSettleTooSmall`] when below `4 × settle`. There is no upper bound — Instant
-///   arithmetic at the engine layer handles values up to many years; the unit-suffixed duration
-///   grammar makes magnitude typos obvious at the source.
+/// - `max_settle` is rejected with [`IssueKind::MaxSettleTooSmall`] when written below `4 × settle`,
+///   and omitted it is [`DEFAULT_MAX_SETTLE`] or `4 × settle`, whichever is longer: every watch that
+///   loads meets the floor. There is no upper bound — Instant arithmetic at the engine layer handles
+///   values up to many years; the unit-suffixed duration grammar makes magnitude typos obvious at
+///   the source.
 fn validate_settle(
     idx: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
 ) -> Result<(Duration, Duration), Vec<ValidationIssue>> {
@@ -844,9 +845,9 @@ fn validate_settle(
             "settle must be > 0".to_owned(),
         ));
     }
+    let floor = settle.saturating_mul(MAX_SETTLE_FLOOR_FACTOR);
     let max_settle = match raw_max_settle {
         Some(v) => {
-            let floor = settle.saturating_mul(MAX_SETTLE_FLOOR_FACTOR);
             if v < floor {
                 errors.push(ValidationIssue::new(
                     Some(idx),
@@ -861,7 +862,7 @@ fn validate_settle(
             }
             v
         }
-        None => DEFAULT_MAX_SETTLE,
+        None => DEFAULT_MAX_SETTLE.max(floor),
     };
     if errors.is_empty() { Ok((settle, max_settle)) } else { Err(errors) }
 }
@@ -1123,15 +1124,18 @@ fn validate_target(idx: usize, raw_path: &str) -> Result<WatchTarget, Validation
 /// the events parser falls back to the default scope ([`EffectScope::default`]) to keep a phantom
 /// events error from cascading — the scope error already surfaces from `scope_r`.
 fn validate_watch(idx: usize, raw: &RawWatch) -> Result<SubSpec, Vec<ValidationIssue>> {
-    // Read off the raw `max_settle`, whatever its own check finds: a watch whose `max_settle` fails
-    // it is refused whole, so no program lowered over it leaves.
-    let default_timeout =
-        raw.max_settle.unwrap_or(DEFAULT_MAX_SETTLE).saturating_mul(DEFAULT_TIMEOUT_FACTOR);
+    let settle_r = validate_settle(idx, raw.settle, raw.max_settle);
+    // Four of the `max_settle` the watch resolves to, an omitted one's floor with it. A watch whose
+    // settle check fails is refused whole, so its program, lowered over the default for its own
+    // refusals, never leaves.
+    let default_timeout = settle_r
+        .as_ref()
+        .map_or(DEFAULT_MAX_SETTLE, |&(_, max_settle)| max_settle)
+        .saturating_mul(DEFAULT_TIMEOUT_FACTOR);
     let target_r = validate_target(idx, &raw.path);
     let name_r = validate_name(idx, &raw.name);
     let program_r = validate_actions(idx, &raw.actions, default_timeout);
     let scope_r = validate_scope(idx, raw.scope.as_deref());
-    let settle_r = validate_settle(idx, raw.settle, raw.max_settle);
     let scan_r = validate_scan(idx, raw);
     let events_r = parse_events_field(
         raw.events.as_deref(),
@@ -1594,14 +1598,19 @@ mod tests {
     }
 
     #[test]
-    fn default_max_settle_is_one_hour_independent_of_settle() {
-        // `max_settle` defaults to a flat 1h regardless of `settle` — it is not derived from `settle`
-        // by any factor. A few representative `settle` values all observe the same default.
-        for settle in ["1ms", "200ms", "5s", "30s", "1m"] {
+    fn an_omitted_max_settle_is_an_hour_or_four_settle_whichever_is_longer() {
+        for settle in ["1ms", "200ms", "5s", "1m", "15m"] {
             let toml = minimal_toml(&format!("settle = \"{settle}\"\n"));
             let cfg = Config::from_str(&toml).unwrap();
             assert_eq!(cfg.watches[0].max_settle, Duration::from_hours(1), "settle = {settle:?}");
         }
+        // Past a quarter of the hour the floor raises it, and an exec that sets no timeout follows.
+        let cfg = Config::from_str(&minimal_toml("settle = \"2h\"\n")).unwrap();
+        assert_eq!(cfg.watches[0].max_settle, Duration::from_hours(8));
+        let SpawnBody::Exec(exec) = cfg.watches[0].program.ops()[0].body() else {
+            panic!("minimal_toml's one action is an exec");
+        };
+        assert_eq!(exec.timeout(), Duration::from_hours(32));
     }
 
     #[test]

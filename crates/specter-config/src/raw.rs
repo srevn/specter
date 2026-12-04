@@ -55,7 +55,7 @@ pub(crate) struct RawWatch {
     #[serde(default, deserialize_with = "optional_duration")]
     pub settle: Option<Duration>,
     /// Forced-fire deadline after burst start. TOML accepts duration strings (`"1h"`, `"30m"`);
-    /// omitted ⇒ [`crate::config::DEFAULT_MAX_SETTLE`].
+    /// omitted ⇒ [`crate::config::DEFAULT_MAX_SETTLE`], or four `settle` where that is longer.
     #[serde(default, deserialize_with = "optional_duration")]
     pub max_settle: Option<Duration>,
     pub scope: Option<String>,
