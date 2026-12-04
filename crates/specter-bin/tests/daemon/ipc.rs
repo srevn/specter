@@ -88,8 +88,8 @@ enum ReloadTriggerSnap {
     Ipc,
 }
 
-/// Outer envelope mirror. Internally-tagged on `kind`; only the variants the read verbs exercise
-/// are modelled.
+/// `ResponsePayload`'s kinds the tests read, internally tagged on `kind`: an answer of another kind
+/// fails the parse, which names it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ResponseSnap {
@@ -97,12 +97,7 @@ enum ResponseSnap {
     Status(StatusResponseSnap),
     List(ListResponseSnap),
     Show(ShowResponseSnap),
-    Err {
-        code: String,
-        error: String,
-    },
-    #[serde(other)]
-    Other,
+    Err { code: String, error: String },
 }
 
 /// Minimal `ListResponse` mirror — just the rows, decoded loosely. Only the fields the integration
