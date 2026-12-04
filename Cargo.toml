@@ -20,14 +20,14 @@ debug       = false
 [workspace.dependencies]
 # core
 slotmap     = "1"
-globset     = "0.4"
+globset     = { version = "0.4", default-features = false }
 compact_str = { version = "0.10", features = ["serde"] }
 smallvec    = "1"
 siphasher   = "1"
 
 # sensor / actuator
 nix       = { version = "0.32", features = ["fs", "process", "resource", "signal"] }
-mio       = { version = "1", features = ["net", "os-ext", "os-poll"] }
+mio       = { version = "1", default-features = false, features = ["net", "os-ext", "os-poll"] }
 libc      = "0.2"
 crossbeam = "0.8"
 
@@ -39,7 +39,7 @@ clap               = { version = "4", features = ["derive", "env", "wrap_help"] 
 anstyle            = "1"
 anstyle-query      = "1"
 tracing            = { version = "0.1", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "smallvec", "std"] }
 tracing-appender   = "0.2"
 signal-hook        = "0.4"
 jiff               = { version = "1", default-features = false, features = ["std"] }
