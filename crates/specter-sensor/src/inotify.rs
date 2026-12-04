@@ -8,7 +8,7 @@
 //! - [`watches`]: each slot's watch, each watch descriptor's way back to its slot, and what each
 //!   watch's records said since a drain last took them.
 //! - [`watcher`]: state-bearing `FsWatcher` impl (engine-side).
-//! - [`config_watch`]: state-bearing `ConfigWatcher` impl (auto-reload).
+//! - [`config`]: state-bearing `ConfigWatcher` impl (auto-reload).
 //!
 //! The two watchers share the FFI surface but own *separate* inotify fds — independent kernel queues,
 //! no cross-talk. They are deliberately decoupled so the engine watcher's per-resource bookkeeping
@@ -28,7 +28,7 @@ compile_error!(
      with the kqueue branch; see the module docs."
 );
 
-mod config_watch;
+mod config;
 mod ffi;
 mod normalize;
 mod record;
@@ -36,5 +36,5 @@ mod translate;
 mod watcher;
 mod watches;
 
-pub use config_watch::InotifyConfigWatcher;
+pub use config::InotifyConfigWatcher;
 pub use watcher::InotifyWatcher;

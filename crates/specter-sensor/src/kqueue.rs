@@ -16,13 +16,13 @@ compile_error!(
      would lose 32 bits of `ResourceId.as_ffi()`."
 );
 
-mod config_watch;
+mod config;
 mod ffi;
 mod limit;
 mod normalize;
 mod translate;
 mod watcher;
 
-pub use config_watch::KqueueConfigWatcher;
+pub use config::KqueueConfigWatcher;
 pub use limit::raise_open_file_limit;
 pub use watcher::KqueueWatcher;
