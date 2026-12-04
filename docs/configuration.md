@@ -17,11 +17,11 @@ actions   = [{ exec = ["cargo", "build"] }]
 
 ## `[log]`
 
-Engine telemetry. Goes to whatever the supervisor (systemd journal, launchd
-`StandardErrorPath`, FreeBSD `daemon(8)`'s `-o` file) captures from stderr,
-or to the explicit file when `destination = "file"`. A line about a watch
-is the line `specter tail` prints, at its level: [control.md](control.md#lines)
-says what each tag means.
+The daemon's log. It goes to stderr, which the service's supervisor
+captures (systemd's journal, launchd's `StandardErrorPath`, FreeBSD
+`daemon(8)`'s `-o` file), or to `path` where `destination = "file"`. A line
+about a watch is the line `specter tail` prints, at its level:
+[control.md](control.md#lines) says what each tag means.
 
 A command's output never reaches it — see
 [Command output](#command-output).
@@ -34,18 +34,22 @@ everything else has a default.
 | Field        | Default              | Purpose                                            |
 |--------------|----------------------|----------------------------------------------------|
 | `name`       | —                    | Identifies the watch in logs and IPC verbs. Unique.|
-| `path`       | —                    | Absolute. Pending paths supported. A glob makes the watch dynamic — see below. |
+| `path`       | —                    | Absolute. A path not there yet is waited for. A glob makes the watch dynamic — see below. |
 | `actions`    | —                    | What runs when the watch settles. See below.       |
 | `enabled`    | `true`               | `false` ⇒ inert at runtime; toggle without deleting.|
 | `settle`     | `200ms`              | Quiet window after the last change; a new entry counts when the watch first sees it. |
-| `max_settle` | `1h`, or 4 × `settle` | Fires even if changes keep arriving, where the tree differs from its last run's. |
+| `max_settle` | `1h`, or 4 × `settle` | Runs even if changes keep arriving — see [When a watch runs](#when-a-watch-runs). |
 | `scope`      | `subtree-root`       | `subtree-root` \| `per-stable-file`.               |
-| `events`     | (depends on scope)   | Event mask — see below.                            |
+| `events`     | (depends on scope)   | What wakes the watch — see below.                  |
 | `pattern`    | unset (match-all)    | Glob filter.                                       |
 | `exclude`    | `[]`                 | Globs to exclude.                                  |
 | `hidden`     | `false`              | Scan dotfiles.                                     |
 | `recursive`  | `true`               | `false` lists one level, as `max_depth = 1`.       |
 | `max_depth`  | unbounded            | Levels listed; above 1 only with `recursive`.      |
+
+A duration — `settle`, `max_settle`, an exec's `timeout` — is a number
+and a unit up to hours, and may chain: `500ms`, `30s`, `1m30s`,
+`1m 30s`, `1.5s`, `2h`, `2 hours 30 minutes`.
 
 ### `max_settle`
 
@@ -55,15 +59,17 @@ the default ([Actions](#actions)).
 
 ### `scope`
 
-- `subtree-root` (default) — the engine fires **one** Effect per stable
-  burst, against the anchor as a whole. `${specter.path}` is the anchor.
-- `per-stable-file` — the engine fires **one Effect per stable file**
-  inside the anchor. `${specter.path}` is the file. `${specter.relative}`
-  is its anchor-relative segment.
+- `subtree-root` (default) — the actions run once each time the watch
+  settles, on the whole tree. `${specter.path}` is the anchor.
+- `per-stable-file` — the actions run once for each file or symlink
+  created, written or renamed into the tree since the watch's last
+  successful run; a deletion, a directory and a special file run nothing.
+  `${specter.path}` is the file. `${specter.relative}` is its
+  anchor-relative segment.
 
 ### `events`
 
-Per-event-class mask. Default depends on scope:
+What wakes the watch, class by class. Default depends on scope:
 
 | Class       | Wakes the watch when                                    |
 |-------------|---------------------------------------------------------|
@@ -90,9 +96,91 @@ Whatever the mask, the watch's own path reports its deletion or rename.
 `subtree-root` defaults to `["structure", "content"]`; `per-stable-file`
 adds `metadata`.
 
-A mask without `structure` or without `content` still runs on what it does
-not hear: each time the watch settles it reads its whole tree, and a change
-only that read finds holds the run back another `settle`.
+**What a class costs.** `content` and `metadata` put a kernel watch on
+each file, `structure` one on each directory. On macOS and FreeBSD each
+holds a file descriptor: the daemon raises its open-file limit at start
+and keeps a share of it for watches, which `status`'s `kernel` line
+counts; where the limit leaves no share, it says so at start and every
+watch parks. On Linux each is an inotify watch, bounded by the kernel's
+`fs.inotify.max_user_watches`, and a second name of a file another
+watched name holds is refused. A watch the kernel refuses is not asked
+again while its entry stays; the watcher warns at its first refusal for
+want of a resource, once, and `show`'s `unwatched` counts the entries of
+each watch that hold none.
+
+**A change nothing hears is found later.** Without `structure`, a file
+or a directory made, a directory renamed, or an empty one removed wakes
+nothing — `content` still hears a file's own deletion and rename — and
+without `content`, a write wakes nothing. On any mask, neither does a
+change at an entry whose kernel watch was refused. Such a change is not
+lost: the next time something the watch hears wakes it, its read finds
+the change, and it is in that run's lists. To find it, a watch whose
+mask leaves out `structure` or `content` reads its whole tree each time
+it settles and after each run, and a watch with a refused entry reads
+that entry's directory every time a run ends.
+
+**A change of attributes alone runs nothing.** What a read compares is a
+file's size, its modification time and which file it is: a change of
+permissions, owner or extended attributes wakes a `metadata` watch,
+finds the tree as it was, and counts as suppressed (`DEDUP_SUPPRESSED`).
+
+**What no read sees.** On Linux, a write through a memory mapping is seen
+only when the last process holding the file lets it go: where a process a
+command left behind holds it past the command's exit, the watch runs
+again on its own command's write. On macOS a mapped write never synced
+is never seen. On a volume whose times are coarser than a create (HFS+,
+FAT, some network mounts), an entry made in a directory just after the
+watch read it can go unseen until something else changes there. A
+symlink's own modification time set by hand is not seen, nor, on Linux,
+a file system mounted or unmounted under the tree, nor another host's
+writes on a network or FUSE mount.
+
+## When a watch runs
+
+A watch runs its actions once its tree has been quiet for `settle` after
+the last change it heard, and only where the tree differs from what its
+last successful run left.
+
+- **The tree it starts from.** A watch's first read is the tree it starts
+  from, and nothing found there runs: at the daemon's start, at `enable`,
+  at the reload that adds the watch or replaces it. What changed while the
+  daemon was down, or the watch disabled, does not run. A path not there
+  yet is waited for (`pending`), and runs on all it holds when it
+  appears.
+- **After that, every read is measured against the tree its last
+  successful run left.** A path deleted or replaced and back, a watch that
+  resumes from `parked`, a read after the kernel dropped change notices:
+  each runs on what changed meanwhile. A watch parked from its start has
+  read nothing yet: its first read, when it resumes, is the tree it starts
+  from.
+- **`max_settle`.** Changes that never pause long enough run the watch
+  anyway, `max_settle` after the first of them: the command is handed
+  `SPECTER_FORCED=1`, and `sub_fired`'s `forced` says what last changed,
+  and where. Under a writer that never stops, the watch runs every
+  `max_settle` while it writes, and once more when it stops. A directory
+  the watch cannot read holds its run back: it is read again each
+  `settle`, and if it is still unreadable at `max_settle`, nothing runs and
+  the change waits for the next one (`quiescence_ceiling_unreadable`).
+- **While its commands run.** A change in the tree — the command's own, or
+  another program's — is absorbed by the run and runs nothing: the watch
+  takes the tree as its run left it. A change after the last command ends
+  runs the watch again. A process a command leaves behind (`&`, `nohup`, a
+  daemon) that keeps writing runs the watch again after each run, for as
+  long as it writes.
+- **A failed run.** A run fails where one of its commands does
+  (`run_failed`, and `show`'s `last run`). Nothing retries it; the next
+  change runs the watch on everything since its last successful run, what
+  failed included: a per-file watch, the files that failed with the new.
+
+### Watches on one tree
+
+Watches on one path that agree on the scan settings (`pattern`,
+`exclude`, `hidden`, `recursive`, `max_depth`), on `events` and on
+`max_settle` share one tree. They settle together, at the least `settle`
+among them, while `show` prints each one's own; they keep one record of
+what last ran, so a failed command of one runs both again at the next
+change; and they share one `absorb` window, one count of suppressed runs,
+and one count on `awaiting`. Each watch's commands still run in turn.
 
 ## Dynamic watches
 
@@ -151,10 +239,11 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
 
 ## Actions
 
-`actions` is an array. Each entry runs in sequence, **stop-on-failure**:
-if step N fails, steps N+1..M don't run and the plan reports `Failed`.
-The engine's outstanding-effect accounting is per-plan (one
-`EffectComplete` per plan, regardless of step count).
+`actions` is an array. Its entries run in order, and the first that fails
+ends the run, those after it not run: the run has failed
+([When a watch runs](#when-a-watch-runs)). A watch runs its commands one
+at a time — a per-file watch one file after another — and at most
+`--concurrency` watches run at once, twice the CPUs by default.
 
 The inline form:
 
@@ -183,10 +272,24 @@ none takes four of its watch's `max_settle`. If its process is still
 running when the timeout elapses, the daemon sends SIGTERM to it and to
 every process it started, then SIGKILL if it is still running 5s later,
 and logs a warning at each. A process it starts under `setsid`, or under
-a shell's `set -m`, is not reached. A command the daemon stopped has
-failed, whatever status it exits with. Each command's timeout counts
-from its own start, so a long run is never cut: a per-file watch runs
-every file it was handed.
+a shell's `set -m`, is not reached, and once the command's own process
+has ended nothing more is sent: a process it started that survives — one
+trapping the SIGTERM its command died of, or one left behind — runs on. A
+command the daemon stopped has failed, whatever status it exits with.
+Each command's timeout counts from its own start, so a long run is never
+cut: a per-file watch runs every file it was handed.
+
+Each command leads a process group of its own. Under a terminal, Ctrl-C
+and Ctrl-Z reach the daemon alone, and a command that reads or sets the
+terminal through `/dev/tty` is stopped there by the kernel until its
+timeout kills it.
+
+When the daemon stops, it stops each running command as its timeout
+would, and runs nothing more: a command still waiting its turn — a
+per-file watch's next file, a run waiting for a place to start — does not
+run, then or at the next start, which starts from the tree it finds. A
+run whose stopped command was its last says `run_failed … last=stopped`;
+one cut with commands still waiting says nothing.
 
 ### Pipes
 
@@ -220,8 +323,8 @@ pipe = [
 ### Conditionals
 
 A `when` / `then` / `else` action runs a predicate first and branches
-on its outcome. The predicate's outcome does **not** propagate to the
-plan's terminus — `when` is a branch, not a guard.
+on its outcome. A failed predicate does not fail the run: `when` is a
+branch, not a guard.
 
 ```toml
 [[watch.actions]]
@@ -230,11 +333,11 @@ then = [{ exec = ["./scripts/deploy.sh"] }]
 else = [{ exec = ["notify-send", "tests failed"] }]
 ```
 
-- Predicate `Ok` ⇒ run `then` in order, stop-on-failure.
-- Predicate `Failed` (non-zero exit, signal, spawn failure, or predicate
-  timeout) ⇒ run `else` (if present); otherwise skip past the conditional.
-- `else` is optional. Without it, predicate `Failed` is a no-op and the
-  plan continues with the next action.
+- The predicate exits 0 ⇒ `then` runs, in order, ending at the first
+  that fails.
+- The predicate fails (a non-zero exit, a signal, a command that cannot
+  start, or its timeout) ⇒ `else` runs where there is one; without one,
+  the run goes on past the conditional.
 - The predicate carries its own `timeout` inside `when`; the action
   itself does not accept a top-level `timeout`.
 - `then` and `else` are full recursive action arrays — nested
@@ -280,17 +383,30 @@ Three triggers, same apply path:
 | IPC `specter reload`      | Operator client over the UNIX socket.                   |
 | Auto file-watch (default) | Edit-and-save; disable with `--no-config-watch`.        |
 
-Auto-reload is on by default but the operator can disable it (network
-filesystems, retargeted symlinks, replaced parent directories — the
-watcher's preconditions fail in those scenarios). SIGHUP and IPC reload
-always work.
+Auto-reload is on by default; turn it off where the file's own changes
+are not seen — on a network file system, through a symlink retargeted
+after the daemon starts, or in a directory replaced after it starts.
+SIGHUP and `specter reload` always reload. `specter reload` answers what
+came of it ([control.md](control.md#reload)); a file the daemon refuses
+otherwise leaves the running config in place and says why in the log.
 
-Reload computes a diff against the current registry; only changed,
-added, or removed watches touch the engine. Watches that are currently
-runtime-disabled (via `specter disable`) stay disabled across reload as
-long as their `[[watch]]` entry remains in the file. A watch removed or
-edited while its commands run lets them run to their end, each stopped
-at its own timeout; `list` no longer shows a removed one meanwhile.
+A reload leaves each watch the file did not change as it was. An edit of
+`actions`, `settle` or `scope` applies in place, the watch's history
+kept — but where `events` is left out, a `scope` edit moves the default
+mask, and so replaces the watch. An edit of `path`, a scan setting,
+`events` or `max_settle` replaces the watch, which starts from the tree
+it finds. A watch disabled
+with `specter disable` stays disabled across reloads while its
+`[[watch]]` entry stays in the file.
+
+A watch removed or edited while its commands run lets them run to their
+end, each stopped at its own timeout; `list` no longer shows a removed
+one meanwhile, and an edit that replaces the watch can start the new
+watch's command beside them.
+
+`[log] level` applies at the reload; a new `destination` or `path` waits
+for the next start, and the log says so. Each reload opens the log file
+again, so a rotation can move it.
 
 ## Placeholders
 
