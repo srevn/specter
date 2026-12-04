@@ -698,12 +698,7 @@ fn tail_streams_sub_fired_after_touch() {
     fs::write(&sb.cfg, one_watch_config("watcher", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
-    // Engine attach pass ran ⇒ Sub is in the registry.
-    assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some(),
-        "daemon never logged the initial attach",
-    );
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // tail must subscribe BEFORE the touch lands or the broker dispatches into thin air. A short
     // sleep covers the spawn → write Subscribe → ack round trip; the wait_for_line deadline is the
@@ -736,8 +731,7 @@ fn tail_json_output_round_trips_via_serde() {
     fs::write(&sb.cfg, one_watch_config("jsonwatch", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
@@ -803,11 +797,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     let anchor = watched_anchor(&sb);
     fs::write(&sb.cfg, one_watch_config("orderwatch", &anchor, 300)).expect("write config");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
-    assert!(
-        wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some(),
-        "daemon never logged the initial attach",
-    );
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let stream = UnixStream::connect(&sb.socket).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(8))).expect("set_read_timeout");
@@ -868,8 +858,7 @@ fn wait_kind_fire_happy_path_exits_zero() {
     fs::write(&sb.cfg, one_watch_config("firetarget", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["firetarget", "--kind", "fire"]);
     thread::sleep(Duration::from_millis(400));
@@ -894,8 +883,7 @@ fn wait_kind_fire_timeout_exits_124() {
     fs::write(&sb.cfg, one_watch_config("idletarget", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["idletarget", "--kind", "fire", "--timeout", "300ms"]);
@@ -942,8 +930,7 @@ fn wait_race_window_closed_via_reload() {
     fs::write(&sb.cfg, one_watch_config("gone", &anchor, 50)).expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Reload: empty config, no watches.
     fs::write(&sb.cfg, "").expect("rewrite to empty config");
@@ -981,8 +968,7 @@ fn wait_fire_observing_detach_exits_two() {
     fs::write(&sb.cfg, one_watch_config("victim", &anchor, 50)).expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Subscribe BEFORE the reload so the SubDetached lands on a live stream.
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["victim", "--kind", "fire"]);
@@ -1012,9 +998,9 @@ fn wait_fire_observing_detach_exits_two() {
 // ---------- wait on a dynamic watch returns at a minted fire --------
 
 /// `wait <dynamic> --kind fire` returns at the first fire of a Sub the watch minted: a line about a
-/// minted Sub belongs to its template's stream. Ready once the match's row reads `idle` — its Seed
-/// pinned, its anchor watched — and not at the log's `sub_attached`, which is the template's: a write
-/// landing before the match is minted and watched becomes its baseline and never fires.
+/// minted Sub belongs to its template's stream. Ready once the match's row reads `idle` — minted,
+/// its Seed pinned, its anchor watched: a write landing before then becomes its baseline and never
+/// fires.
 #[test]
 fn wait_on_a_dynamic_watch_exits_zero_at_a_minted_fire() {
     let sb = Sandbox::new();
@@ -1113,6 +1099,18 @@ fn poll_list_until<F: Fn(&[ListRowSnap]) -> bool>(
     None
 }
 
+/// Wait until every watch reads `idle` in `list`: its Seed pinned, its anchor watched, so a write
+/// from here is a change it fires on. Called after a start or a verb's answer, which the daemon gives
+/// after its work; never after a write, since `list` can answer idle before the write is stepped.
+fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
+    poll_list_until(
+        socket,
+        |rows| rows.iter().all(|r| r.state.as_deref() == Some("idle")),
+        deadline,
+    )
+    .is_some()
+}
+
 // ---------- disable + enable cycle -----------------------------------
 
 /// `disable foo` flips `status.sub_disabled_runtime` 0→1; a follow-up `enable foo` flips it back
@@ -1125,8 +1123,7 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Initial state: foo attached, no runtime overrides.
     let initial = poll_status_until(&sb.socket, |s| s.sub_total == 1, Duration::from_secs(5))
@@ -1177,8 +1174,7 @@ fn disable_suppresses_fires_enable_restores_them() {
     fs::write(&sb.cfg, one_watch_config("cycler", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Subscribe once for the full cycle. A filter scoped to SubFired means the test only observes
     // the behavioural witness — Detach / Reap / Rebound noise stays off the stream.
@@ -1231,9 +1227,7 @@ fn disable_suppresses_fires_enable_restores_them() {
         Duration::from_secs(5),
     )
     .expect("enable propagated through engine");
-    // Let the seed pass complete before the touch — without this, the operator-driven event could
-    // fold into the Seed burst's probe response rather than driving a fresh Standard burst.
-    thread::sleep(Duration::from_millis(400));
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     touch_unique(&anchor, "after-enable");
     assert!(
@@ -1265,8 +1259,7 @@ fn disable_streams_sub_detached_before_profile_reaped() {
     fs::write(&sb.cfg, one_watch_config("reapme", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Filter is exhaustive over the expected emissions; any other variant arriving on this stream
     // would be a test-environment artefact.
@@ -1383,8 +1376,7 @@ fn enable_toml_disabled_clears_override_then_errs() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Step 1: disable.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
@@ -1452,8 +1444,7 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1501,8 +1492,7 @@ fn reload_retains_disabled_runtime_when_toml_keeps_row_disabled() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1552,8 +1542,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
@@ -1594,8 +1583,7 @@ fn wait_kind_detach_happy_path_exits_zero() {
         .expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(wait_for_log(&sb.log, |s| s.contains("sub_attached"), PATIENCE).is_some());
+    assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["detachtarget", "--kind", "detach"]);
