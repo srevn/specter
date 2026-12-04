@@ -138,7 +138,7 @@ monotonic_id! {
 monotonic_id! {
     /// Per-[`Effect`](crate::effect::Effect) correlation token.
     ///
-    /// Engine-monotonic in v1. Pairs each Effect dispatch with the actuator's
+    /// Engine-monotonic. Pairs each Effect dispatch with the actuator's
     /// [`Input::EffectComplete`](crate::input::Input::EffectComplete) echo, and is routed through
     /// the actuator's resolver as the `$SPECTER_CORRELATION` env value and into the per-Effect diff
     /// tmp file name.

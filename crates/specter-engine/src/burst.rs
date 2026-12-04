@@ -812,7 +812,7 @@ impl Engine {
         //    The tripwire stays the release fail-stop; this makes the omission fail in unit tests
         //    on the dev (kqueue) platform too. Deliberately the strong form: pending_probe_for also
         //    covers a Pending Profile's descent slot, so this additionally forbids reaching here
-        //    mid-descent armed — vacuous in v1 (no caller does) but free extra defense at the same
+        //    mid-descent armed — vacuous (no caller does) but free extra defense at the same
         //    boundary; narrowing to Active-only would add a phase branch for an unreachable case.
         //    Borrow-clean: the &self projection ends before the &mut get_mut, and a stale id yields
         //    None so the assert holds trivially ahead of the get_mut early-return.

@@ -67,7 +67,7 @@ mod tests {
         assert_eq!(IDENTITY_FLOOR & NOTE_LINK, 0, "floor leaks LINK");
     }
 
-    /// EMPTY × any-kind always degrades to identity-floor only. This is the v1 fallback for
+    /// EMPTY × any-kind always degrades to identity-floor only. This is the fallback for
     /// fixture-defaulted `ClassSet::EMPTY` watches.
     #[test]
     fn empty_class_set_yields_identity_floor_only() {

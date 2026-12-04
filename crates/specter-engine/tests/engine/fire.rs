@@ -880,7 +880,7 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
 fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // Concurrent user edit during Awaiting on a covered descendant: absorbed by the run. The rebase
     // reads what the run absorbed, the post-edit state; the user's edit folds into the new baseline;
-    // it does not fire its own Effect (v1 documented loss-of-fidelity).
+    // it does not fire its own Effect (a stated loss of fidelity).
     //
     // CONTENT events mask so the content change passes the class filter.
     let mut e = Engine::new();

@@ -645,8 +645,8 @@ impl crate::Engine {
     /// well-typed; tests must construct the state directly to exercise it.
     ///
     /// For an `N`-level cascade with a Profile anchored at the leaf, the engine emits up to `N`
-    /// rewind cycles per Pending Profile (one Watch + one descent probe per cycle). Acceptable in
-    /// v1. Rewinds descent to the next-existing ancestor of `prefix`.
+    /// rewind cycles per Pending Profile (one Watch + one descent probe per cycle), an accepted cost.
+    /// Rewinds descent to the next-existing ancestor of `prefix`.
     pub(crate) fn dispatch_descent_vanished(
         &mut self, owner: ProfileId, _now: Instant, out: &mut StepOutput,
     ) {

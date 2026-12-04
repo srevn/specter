@@ -10,8 +10,8 @@
 //! `renamed` follows the baseline-side (deleted) traversal order, not a sort by `from`. `modified`
 //! carries the *current* entry's `EntryRef` payload (downstream consumers read the new state).
 //!
-//! Hardlinks (same inode at multiple segments) collide in the `fs_id` rename map; later entry wins.
-//! Documented v1 limitation; the `hardlink_no_panic` property test confirms graceful degradation.
+//! Hardlinks (same inode at multiple segments) collide in the `fs_id` rename map; later entry wins,
+//! a stated limit whose degradation the `hardlink_no_panic` property test pins as graceful.
 
 use crate::inode::FsIdentity;
 use crate::snapshot::EntryKind;

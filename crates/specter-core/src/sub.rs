@@ -9,7 +9,7 @@
 //! `specter-config`) folds into the program at validation time; the engine and actuator see only
 //! the lowered form.
 //!
-//! v1 surface is argv-only — no shell variant.
+//! The surface is argv-only — no shell variant.
 
 use crate::burst::RunEnd;
 use crate::ids::{ProfileId, ResourceId, SubId};

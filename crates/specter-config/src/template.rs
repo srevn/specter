@@ -42,15 +42,15 @@ pub enum TemplateError {
     InvalidEnvName { name: String, ch: char },
     /// `${env.<NAME>:-<default>}` whose default contains a reserved single character (`$`, `{`) or
     /// any ASCII / Unicode control character (`is_control()`). Nested substitution inside defaults
-    /// isn't supported in v1 — the default is a literal byte sequence up to the first closing `}`.
+    /// isn't supported — the default is a literal byte sequence up to the first closing `}`.
     /// Operators wanting composition wrap with shell. Control chars are rejected so an unintended
     /// newline or tab in a default doesn't silently make it into argv.
     InvalidEnvDefault { default: String, ch: char },
     /// `${env.<NAME>:-<default>}` whose default contains the literal `:-` separator substring. The
     /// separator is reserved for the name/default split itself; allowing it inside defaults would
     /// invite ambiguity (`${env.X:-a:-b}` could read as name=X / default=`a:-b` or name=X /
-    /// default=`a` / trailing). v1 rejects the case outright. Operators wanting `:-` literal wrap
-    /// with shell.
+    /// default=`a` / trailing), so the case is rejected outright. Operators wanting `:-` literal
+    /// wrap with shell.
     EnvDefaultContainsSeparator { default: String },
 }
 
@@ -233,7 +233,7 @@ fn parse_specter_name(name: &str) -> Result<Placeholder, TemplateError> {
 /// [`TemplateError::EnvDefaultContainsSeparator`] — defaults are representable as a literal byte
 /// sequence with `:-` reserved. `}` cannot appear inside a default because the closing brace
 /// terminates the placeholder before this function ever sees it; a default that wants `}` is
-/// unrepresentable in v1.
+/// unrepresentable.
 fn parse_env_body(body: &str) -> Result<ArgPart, TemplateError> {
     let (name, default) = match body.find(ENV_DEFAULT_SEP) {
         Some(idx) => (&body[..idx], Some(&body[idx + ENV_DEFAULT_SEP.len()..])),
@@ -266,7 +266,7 @@ fn validate_env_name(name: &str) -> Result<(), TemplateError> {
     Ok(())
 }
 
-/// Defaults are literal-only in v1. Three reject classes:
+/// Defaults are literal-only. Three reject classes:
 ///
 /// 1. The literal `:-` separator substring. The first `:-` is already consumed by `parse_env_body`
 ///    as the name/default split. A second occurrence anywhere in the default body would invite the
@@ -670,7 +670,7 @@ mod tests {
 
     /// `${env.X:-a:-b}` — the first `:-` consumed as the name/default split leaves `default =
     /// "a:-b"`. A second `:-` inside the default body invites ambiguity ("was `b` meant as a trailing
-    /// field?"), rejected outright by the strict v1 grammar.
+    /// field?"), rejected outright by the strict grammar.
     #[test]
     fn env_var_default_rejects_separator_substring() {
         let err = parse_arg("${env.X:-a:-b}").unwrap_err();
@@ -678,8 +678,8 @@ mod tests {
     }
 
     /// Control characters in defaults would silently end up in argv and (worse) corrupt log lines
-    /// if surfaced in diagnostics. Strict v1 rejects every `is_control()` char; newline and tab are
-    /// the cases an operator is most likely to typo.
+    /// if surfaced in diagnostics. The grammar rejects every `is_control()` char; newline and tab
+    /// are the cases an operator is most likely to typo.
     #[test]
     fn env_var_default_rejects_control_chars() {
         for (input, expected_ch) in [

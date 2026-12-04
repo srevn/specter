@@ -91,7 +91,7 @@ pub const fn default_concurrency() -> NonZeroUsize {
 
 /// Per-owner correlation expectation map. `Arc<Mutex<...>>` is shared across the [`WorkerProber`]
 /// and every worker thread; the `Mutex` body holds for ~10ns (`BTreeMap` lookup + insert/remove on
-/// a short map), so contention is negligible at v1's expected probe rates. Visible to sibling tests
+/// a short map), so contention is negligible at the daemon's probe rates. Visible to sibling tests
 /// so they can drive `run_worker` directly with a hand-seeded map.
 type ExpectedMap = Arc<Mutex<BTreeMap<ProfileId, ProbeCorrelation>>>;
 
@@ -220,7 +220,7 @@ impl WorkerProber {
 
     /// Drop the queue sender (workers exit on `Disconnected` at next `recv`) and join every worker
     /// handle. Returns each worker's `(index, thread::Result<()>)` for the bin to log — `Err` here
-    /// means the worker thread itself panicked outside of `run_probe`'s catch-unwind, which is a v1
+    /// means the worker thread itself panicked outside of `run_probe`'s catch-unwind, which is a
     /// bug to investigate.
     ///
     /// The index matches the spawn order (the thread is named `sp-prober-{i}` for the same `i`), so

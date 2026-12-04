@@ -2117,7 +2117,6 @@ mod tests {
 
     // ---- Dynamic pattern parse failures ----
 
-    /// Globstar (`**`) is unsupported in v1 — surfaced as `IssueKind::InvalidPattern`.
     #[test]
     fn globstar_pattern_rejected_as_invalid_pattern() {
         let toml =

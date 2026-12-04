@@ -121,7 +121,7 @@ fn drain_to_probe_correlation(e: &mut Engine, t: Instant) -> Option<ProbeCorrela
 
 #[test]
 fn golden_path_full_lifecycle() {
-    // The whole V4 spine: attach_sub → Seed → Idle → FsEvent → Standard → Effect → EffectComplete →
+    // The whole spine: attach_sub → Seed → Idle → FsEvent → Standard → Effect → EffectComplete →
     // Seed → Idle. Each transition observable in the StepOutputs.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");

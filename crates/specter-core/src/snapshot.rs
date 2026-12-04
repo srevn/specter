@@ -74,8 +74,8 @@ use std::time::SystemTime;
 // DirMeta
 // ---------------------------------------------------------------------------
 
-/// `lstat` pair of a directory: the load-bearing fields for the V5 walker's mtime-skip plus the
-/// kernel identity guarding against the delete-and-recreate-at-same-path case.
+/// `lstat` pair of a directory: the load-bearing fields for the walker's mtime-skip plus the kernel
+/// identity guarding against the delete-and-recreate-at-same-path case.
 ///
 /// `mtime` drives the skip; `fs_id` defends against the case where the directory was unlinked and
 /// recreated at the same path between probes (the recreation gets a fresh inode under POSIX semantics
@@ -1368,7 +1368,7 @@ fn diff_same_name(
                 stage_replaced(rel, pc, nc, staged_created, staged_deleted);
             }
             _ => {
-                // Every other same-fs_id flip is v1-unreachable. Between a listed variant and
+                // Every other same-fs_id flip is unreachable. Between a listed variant and
                 // `Uncovered` it would need a gate the config froze (`max_depth` and cross-fs are
                 // `config_hash`-frozen per Profile or change `fs_id`); `Covered` → `Denied` would
                 // be a walk denied a directory it held a listing of, where that listing stands in.
@@ -3146,7 +3146,7 @@ mod tests {
     /// `fs_id` makes `diff_same_name` reach its unreachable-flip arm; the Covered side carries one
     /// child so the outer `dir_hash` differs (Covered-non-empty vs Uncovered) and the walk descends
     /// into `"dir"` instead of short-circuiting at the root. Constructor-level only — the walker's
-    /// config-frozen / fs_id-changing gates make this state v1-unreachable on a real probe.
+    /// config-frozen / fs_id-changing gates make this state unreachable on a real probe.
     fn coverage_flip_same_fs_id_pair() -> (TreeSnapshot, TreeSnapshot) {
         let inner = make_dir(
             meta(1, 500, 0),

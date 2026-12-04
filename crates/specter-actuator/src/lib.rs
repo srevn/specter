@@ -7,7 +7,7 @@
 //! carries a [`specter_core::Diff`], reaps children in per-process wait threads, and ships effect
 //! completions back to the engine through an [`EffectCompleteSender`] wired in at constructor time.
 //!
-//! Failure policy is `Ignore`-only in v1: non-zero exit, signal, or spawn failure all surface as
+//! A non-zero exit, a signal or a failed spawn all surface as
 //! [`specter_core::EffectOutcome::Failed`]; the engine refuses to re-baseline on Failed. Shutdown
 //! sequences SIGTERM → 5s grace → SIGKILL.
 //!

@@ -2156,8 +2156,8 @@ impl ProfileMap {
     /// `Active` burst is counted here and excluded from `nonsteady` (the burst itself is the dispatch
     /// authority — no recovery channel is needed).
     ///
-    /// O(N) over [`Self::iter`]. Acceptable for v1: `specter status` is operator-paced (single
-    /// request, human latency tolerance). A future cached counter belongs on [`ProfileMap`] itself,
+    /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
+    /// request, human latency tolerance). A cached counter would belong on [`ProfileMap`] itself,
     /// not on the projection helper that consumes it.
     #[must_use]
     pub fn active_count(&self) -> usize {

@@ -147,9 +147,9 @@ impl Engine {
                 // [`Input::DetachSub`] is the engine's public detach surface. Its sole external
                 // producer is the bin's IPC `disable` handler. Hardcode the canonical reason here
                 // so the engine's public input shape stays a single-arg `SubId` rather than widening
-                // with a caller-supplied reason that has exactly one valid value in v1. Internal
-                // call sites (`on_config_diff`, the discovery cascade) call `detach_sub_inner`
-                // directly with their own reason.
+                // with a caller-supplied reason that has exactly one valid value. Internal call sites
+                // (`on_config_diff`, the discovery cascade) call `detach_sub_inner` directly with
+                // their own reason.
                 self.detach_sub_inner(sub, DetachReason::IpcDisabled, &mut out);
             }
             Input::ArmAbsorb { sub, duration } => {

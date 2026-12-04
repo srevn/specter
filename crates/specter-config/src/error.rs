@@ -77,9 +77,8 @@ pub enum IssueKind {
     /// rendered [`specter_core::PatternError`] message.
     InvalidPattern,
     /// `actions[i].timeout` is set on an action variant that doesn't support a top-level timeout.
-    /// v1: only `exec` accepts it. Future variants (`pipe`, `conditional`) set timeouts on their
-    /// stages / predicate, not on the action itself; this kind catches the "operator misread the
-    /// schema" case at config-load time.
+    /// Only `exec` accepts it: `pipe` stages and a conditional's predicate each set their own, not
+    /// the action's; this kind catches the "operator misread the schema" case at config-load time.
     TimeoutNotApplicable,
     /// `actions[i].timeout` is `Some(Duration::ZERO)`. A zero-duration timeout would SIGTERM the
     /// child before it makes any progress, which is almost certainly a typo.

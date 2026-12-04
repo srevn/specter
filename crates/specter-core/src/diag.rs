@@ -334,9 +334,9 @@ pub enum Diagnostic {
         failure: WatchFailure,
     },
     /// A path-based attach request carried a malformed path — empty, containing `.` / `..`, or a
-    /// Windows prefix (unsupported on Unix v1). The engine drops the attach; no Sub is registered.
-    /// `path` is the offending request and `hint` the rejection reason, so an operator submitting a
-    /// hot-reload batch can identify the bad entry without re-scanning the config.
+    /// Windows prefix. The engine drops the attach; no Sub is registered. `path` is the offending
+    /// request and `hint` the rejection reason, so an operator submitting a hot-reload batch can
+    /// identify the bad entry without re-scanning the config.
     AttachPathInvalid { path: Arc<Path>, hint: &'static str },
     /// A resource-anchored attach request named a [`ResourceId`] with no live Tree slot (reaped,
     /// never-existed, or a default sentinel). The engine drops the attach and surfaces the offending
@@ -345,7 +345,7 @@ pub enum Diagnostic {
     AttachResourceStale { resource: ResourceId },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
     /// { .. }`) disagrees with the Profile's cached [`crate::Profile::kind`]. Structurally
-    /// unreachable in v1 (the engine types each probe request to the Profile's kind and the walker's
+    /// unreachable (the engine types each probe request to the Profile's kind and the walker's
     /// outcome matches by construction), so an emission signals a walker regression. The engine
     /// recovers by treating the anchor as lost and re-deriving from disk.
     AnchorKindMismatch { profile: ProfileId, prior_kind: ResourceKind, response_kind: ResourceKind },
@@ -469,9 +469,9 @@ pub enum Diagnostic {
     /// post-detach race, surfaced only when an op targeting the missing slot rises through the usual
     /// handlers.
     ///
-    /// Structurally unreachable in v1 — every dispatcher gates on the state variant before reaching
-    /// a helper — but the precondition gates the gate, so any future routing regression surfaces
-    /// here instead of silently dropping the transition.
+    /// Structurally unreachable — every dispatcher gates on the state variant before reaching a
+    /// helper — but the precondition gates the gate, so any future routing regression surfaces here
+    /// instead of silently dropping the transition.
     InvalidBurstTransition {
         profile: ProfileId,
         helper: BurstHelper,
@@ -492,8 +492,8 @@ pub enum Diagnostic {
     ///   (`File` vs `Dir`), not a payload-shape violation. That arm operates one step later, on a
     ///   response that already parsed as a proof.
     ///
-    /// Structurally unreachable in v1 — the emission choke kinds each probe off the owner's state
-    /// and the pool dispatches 1:1, so a correct walker never returns a shape the route cannot
-    /// accept. An emission signals a walker-side routing regression.
+    /// Structurally unreachable — the emission choke kinds each probe off the owner's state and the
+    /// pool dispatches 1:1, so a correct walker never returns a shape the route cannot accept. An
+    /// emission signals a walker-side routing regression.
     WalkerContractViolated { owner: ProfileId },
 }

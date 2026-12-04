@@ -171,12 +171,12 @@ fn kevent_change(kq: &OwnedFd, ev: &libc::kevent) -> io::Result<()> {
 /// Open `path` with the kqueue-friendly flag set for the current target, made again where
 /// interrupted. macOS uses `O_EVTONLY` (Darwin-private flag for "open for event monitoring only" —
 /// won't pin the file against `unlink`); FreeBSD falls back to `O_RDONLY`. Both unconditionally apply
-/// `O_NOFOLLOW` — a symlink fails the open rather than being followed. v1 has no follow-symlinks
-/// opt-in. Both close on exec: every command the daemon spawns would otherwise inherit one descriptor
-/// per watched entry. Both open non-blocking: a bind opens no FIFO it has looked at, but one made
-/// at the name in the instant between would otherwise make the `open` wait for a writer on the thread
-/// that applies every watch op; the descriptor is only registered and `fstat`ed, so nothing else
-/// reads the flag.
+/// `O_NOFOLLOW` — a symlink fails the open rather than being followed; no setting follows one. Both
+/// close on exec: every command the daemon spawns would otherwise inherit one descriptor per watched
+/// entry. Both open non-blocking: a bind opens no FIFO it has looked at, but one made at the name
+/// in the instant between would otherwise make the `open` wait for a writer on the thread that
+/// applies every watch op; the descriptor is only registered and `fstat`ed, so nothing else reads
+/// the flag.
 ///
 /// Errors propagate verbatim: `EMFILE` / `ENFILE` want of a descriptor, `ENOENT` nothing at the name,
 /// `EACCES` an entry the daemon may not open, `ELOOP` a symlink (`EMLINK` on FreeBSD).

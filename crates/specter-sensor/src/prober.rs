@@ -23,8 +23,8 @@
 //!
 //! Each `run_probe` call is wrapped in `catch_unwind`. A panic converts to
 //! [`specter_core::ProbeOutcome::Failed`] carrying [`PROBER_FAULT`] and the worker continues on the
-//! next request. Aborts (`panic = "abort"` profile) bypass this and kill the worker — v1 uses the
-//! workspace's default unwind profile.
+//! next request. Aborts (`panic = "abort"` profile) bypass this and kill the worker — the workspace
+//! builds with the default unwind profile.
 
 use specter_core::ProbeFailure;
 

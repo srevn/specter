@@ -57,14 +57,13 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 
 /// Reason the driver loop exited. Returned from [`EngineDriver::run`].
 ///
-/// v1 has only the `Shutdown` variant — every path that could exit the loop without a shutdown signal
-/// (sensor channel disconnect) currently also routes through `TickOutcome::Shutdown` per
-/// [`EngineDriver::tick`]. The enum exists so v2 (recovery / restart) has a structural seam without
-/// breaking the [`EngineDriver::run`] return type.
+/// Its one variant is `Shutdown`: every path that could exit the loop without a shutdown signal
+/// (sensor channel disconnect) also routes through `TickOutcome::Shutdown` per
+/// [`EngineDriver::tick`].
 #[derive(Debug, Eq, PartialEq)]
 pub enum ExitReason {
     /// SIGINT / SIGTERM dispatched (operator-driven, normal path), OR a downstream channel
-    /// disconnected (actuator thread crash; v1 treats both as terminal-graceful).
+    /// disconnected (actuator thread crash), which shuts down the same way.
     Shutdown,
 }
 

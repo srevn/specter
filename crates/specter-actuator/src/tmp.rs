@@ -16,9 +16,9 @@
 //! renamed_to<TAB><new-rel-path><TAB><inode>
 //! ```
 //!
-//! Each rename emits two consecutive lines (same inode in both, since renames preserve inode in v1's
-//! single-mount probes). Path is anchor-relative (`EntryRef.segment`); user scripts join with
-//! `$SPECTER_ANCHOR` for absolute.
+//! Each rename emits two consecutive lines (same inode in both, since a rename keeps its inode within
+//! the one filesystem a probe reads). Path is anchor-relative (`EntryRef.segment`); user scripts
+//! join with `$SPECTER_ANCHOR` for absolute.
 //!
 //! # Lifecycle
 //!
@@ -34,12 +34,11 @@
 //!
 //! # Embedded-delimiter limitation
 //!
-//! v1's sensor walk accepts any filename byte except `/` and NUL — including `\n` and `\t`. Segments
+//! The sensor's walk accepts any filename byte except `/` and NUL — including `\n` and `\t`. Segments
 //! carrying these bytes corrupt both this file's tab-separated format and the resolver's
 //! newline-joined `SPECTER_{CREATED,DELETED,MODIFIED,RENAMED_FROM,RENAMED_TO,EXCLUDED}` env vars.
 //! Operators with such filenames in watched trees should parse `SPECTER_DIFF_PATH` records
-//! defensively (e.g., a NUL-terminated reader) or constrain their watch roots. v2 will switch to
-//! NUL-separated env vars and escape-encoded tmp records.
+//! defensively (e.g., a NUL-terminated reader) or constrain their watch roots.
 
 use specter_core::{CorrelationId, Diff, EntryRef, Rename};
 use std::io::{self, Write};

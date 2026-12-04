@@ -50,7 +50,8 @@ pub enum AttachPathError {
     /// `.` or `..` component. Caller must canonicalise before attach; the Tree's `(parent, segment)`
     /// identity model has no notion of dot navigation.
     Relative,
-    /// `Component::Prefix(_)` — a Windows path prefix (e.g. `C:`). Unix v1 only.
+    /// `Component::Prefix(_)` — a Windows path prefix (e.g. `C:`), which `Path::components` yields
+    /// only on Windows: no target the workspace builds reaches it.
     WindowsPrefix,
 }
 

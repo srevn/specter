@@ -826,7 +826,7 @@ impl Engine {
     ///
     /// # Scope
     ///
-    /// [`OverflowScope::Global`] (the v1 inotify backend's only emit) covers every slot and every
+    /// [`OverflowScope::Global`] (the inotify backend's only emit) covers every slot and every
     /// Profile. [`OverflowScope::Resource`] covers the slots at or under `r` and the Profiles
     /// anchored there — the FSEvents per-stream signal.
     ///
@@ -1004,8 +1004,8 @@ impl Engine {
             return;
         }
         // Capture `was_active` BEFORE discard_anchor_state. The helper does not mutate Profile.state
-        // (only `finish_burst_to_idle` does), so the read is order-insensitive in v1; pinning it
-        // before the helper guards against any future helper change that touches state.
+        // (only `finish_burst_to_idle` does), so the read is order-insensitive; pinning it before
+        // the helper guards against any future helper change that touches state.
         let was_active = matches!(p.state(), ProfileState::Active(_, _));
 
         // Idempotent: emits Cancel iff a probe is in flight (Active+Verifying ⇒ slot armed). For
@@ -2427,7 +2427,7 @@ mod tests {
         }
 
         // (1) The Standard probe is `AnchorFile` and its `target_path` is the anchor's filesystem
-        // path. The two assertions are the structural witnesses for the v1 design: File anchors take
+        // path. The two assertions are the structural witnesses for the design: File anchors take
         // the typed `AnchorFile` arm (single-`lstat` walker dispatch) and never promote past the
         // anchor to the parent dir.
         let anchor_path = e.tree.path_of(file_anchor).expect("anchor path resolves");

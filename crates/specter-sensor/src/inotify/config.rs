@@ -327,7 +327,7 @@ impl ConfigWatcher for InotifyConfigWatcher {
     ///   watcher edge.
     /// - **File record** (`rec.wd == file_wd`) — `real_seen = true`. The driver's lstat-vs-`FileMeta`
     ///   filter at the convergence point decides whether the change was substantive.
-    /// - **Other wd** — drop silently. Structurally unreachable in v1 (only two registrations), but
+    /// - **Other wd** — drop silently. Structurally unreachable (only two registrations), but
     ///   defensive against a future kernel surprise.
     ///
     /// After the drain-to-empty loop completes, `try_reopen` runs iff a basename-matched parent

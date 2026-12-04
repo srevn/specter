@@ -16,13 +16,14 @@
 //! parser reads through `from_ne_bytes`, which works on any Linux architecture without endianness
 //! ceremony.
 //!
-//! ## What v1 keeps and what it throws away
+//! ## What a record keeps and what it throws away
 //!
-//! v1 collapses every name-bearing structure event into a directory's `structure` change
-//! ([`specter_core::FsEvent::Changed`]) and re-discovers the delta via a parent probe — `cookie`
-//! and `name` are never consumed. The parser preserves them anyway so a future optimization that
-//! mints a typed `Input::ChildEvent { parent, name, kind }` directly from inotify does not have to
-//! reshape the record API. Cost is one byte-slice borrow per record on the hot path.
+//! The engine's watcher collapses every name-bearing structure event into a directory's `structure`
+//! change ([`specter_core::FsEvent::Changed`]) and re-discovers the delta via a parent probe, so it
+//! reads neither `cookie` nor `name`; the config watcher reads `name`, to pick its file's records
+//! out of its parent's. The parser preserves `cookie` too so a future optimization that mints a typed
+//! `Input::ChildEvent { parent, name, kind }` directly from inotify does not have to reshape the
+//! record API. Cost is one byte-slice borrow per record on the hot path.
 //!
 //! ## Truncation discipline
 //!
@@ -50,8 +51,8 @@ pub(super) struct Record<'a> {
     pub wd: c_int,
     /// Bit set of `IN_*` flags; consumed by [`super::normalize`].
     pub mask: u32,
-    /// Pairing token for `IN_MOVED_FROM` ↔ `IN_MOVED_TO`. v1 does not match move pairs (the engine
-    /// reads the parent at its `structure` change); preserved for v3+ named-event handling.
+    /// Pairing token for `IN_MOVED_FROM` ↔ `IN_MOVED_TO`. Nothing matches move pairs (the engine
+    /// reads the parent at its `structure` change), so nothing reads it.
     #[allow(dead_code)]
     pub cookie: u32,
     /// Basename portion (NUL padding stripped). Empty for non-name events. Borrows from the watcher's
@@ -163,8 +164,8 @@ mod tests {
 
     #[test]
     fn cookie_paired_records_round_trip() {
-        // IN_MOVED_FROM and IN_MOVED_TO share a cookie under the kernel's pairing protocol; v1
-        // doesn't pair them but the parser preserves the cookie for v3+ named-event handling.
+        // IN_MOVED_FROM and IN_MOVED_TO share a cookie under the kernel's pairing protocol, which
+        // the parser preserves though nothing pairs them.
         let cookie = 0xDEAD_BEEF;
         let mut buf = encode(7, libc::IN_MOVED_FROM, cookie, b"old", 1);
         buf.extend(encode(7, libc::IN_MOVED_TO, cookie, b"new", 1));

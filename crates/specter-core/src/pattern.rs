@@ -11,7 +11,7 @@
 //!
 //! The parser screens a few invariants beyond glob compilation:
 //! - **Absolute only.** Patterns must begin with `/`.
-//! - **Globstar rejected.** `**` is unsupported in v1.
+//! - **Globstar rejected.** `**` is unsupported.
 //! - **No empty / `.` / `..` segments.** `//foo`, `/./x`, `/../x` are all rejected at parse.
 //! - **No Windows prefix.** A `:` inside any segment fails parse.
 //!
@@ -60,7 +60,7 @@ pub enum PatternComponent {
 /// never reaches the engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PatternError {
-    /// `**` — recursive globbing is unsupported in v1.
+    /// `**` — recursive globbing is unsupported.
     GlobstarUnsupported,
     /// `globset::Glob::new` rejected the segment.
     InvalidGlob { source: String, message: String },

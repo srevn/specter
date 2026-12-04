@@ -95,10 +95,10 @@ pub(crate) fn ensure_descendant(
 /// without duplicating the component-walk.
 ///
 /// **Empty-`rel_path` discipline.** `Diff` entry segments (`EntryRef.segment: CompactString`) are
-/// non-empty by walker construction in v1, but the type admits empty. Returning `Some(anchor)` on
-/// the empty case would cascade into [`release_deleted`] releasing and reaping at the anchor itself
-/// — risking anchor reap from a malformed diff entry. The `peek` short-circuit removes that hazard
-/// at the entry gate.
+/// non-empty by walker construction, but the type admits empty. Returning `Some(anchor)` on the empty
+/// case would cascade into [`release_deleted`] releasing and reaping at the anchor itself — risking
+/// anchor reap from a malformed diff entry. The `peek` short-circuit removes that hazard at the entry
+/// gate.
 pub(crate) fn lookup_descendant(
     tree: &Tree, anchor: ResourceId, rel_path: &str,
 ) -> Option<ResourceId> {

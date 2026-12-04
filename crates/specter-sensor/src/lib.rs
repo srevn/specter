@@ -117,8 +117,8 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 ///   install can produce these.
 /// - [`Overflow`](Self::Overflow) — a kernel-level "events were dropped" signal that has no
 ///   `ResourceId` attached. inotify emits this on `IN_Q_OVERFLOW` (the `IDR` overflow → queue-wide
-///   → `Global` scope); kqueue never emits it under v1 because `EV_CLEAR` coalesces but never
-///   silently drops at the kernel level.
+///   → `Global` scope); kqueue never emits it because `EV_CLEAR` coalesces but never silently drops
+///   at the kernel level.
 ///
 /// The bin lifts each variant into the engine's input vocabulary: `Fs` → `Input::FsEvent`; `Overflow`
 /// → `Input::SensorOverflow`. The engine's response to `Overflow` is to reseed every in-scope
@@ -327,7 +327,7 @@ pub trait ConfigWatcher: Send + AsFd {
 /// # Threading
 ///
 /// `Send + Sync` so the bin can hold an `Arc<dyn Prober>` (or `Arc<WorkerProber>`) and share it
-/// across threads. v1 issues every `submit` and `cancel` from the bin's engine driver thread (the
+/// across threads. The bin issues every `submit` and `cancel` from its engine driver thread (the
 /// sole `StepOutput` forwarder); signal handlers route through channels and the shared shutdown flag
 /// into the engine step, never directly into the prober. The trait bounds reserve the option of
 /// future cross-thread sharing without breaking ABI; the implementation guarantees only that
