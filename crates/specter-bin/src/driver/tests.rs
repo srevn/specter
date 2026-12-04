@@ -1923,6 +1923,7 @@ fn a_refused_anchors_walk_is_never_submitted() {
 
     assert_eq!(rig.driver.forward(found, now), ControlFlow::Continue(()));
     assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
+    assert_eq!(rig.prober.take_cancelled(), [pid], "its cancel reaches the prober in its place");
     assert_eq!(label(&rig, pid), StateLabel::Parked);
     let _ = rig.driver.begin_shutdown();
 }
