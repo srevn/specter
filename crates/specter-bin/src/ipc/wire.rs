@@ -2537,11 +2537,6 @@ mod tests {
     /// The construct-time projection (`Path::to_string_lossy`) is the load-bearing barrier: a
     /// `WirePath` whose inner [`String`] already holds valid UTF-8 cannot panic at JSON-serialize
     /// time, regardless of how exotic the source `PathBuf` / `Arc<Path>` bytes are.
-    ///
-    /// Runs unix-only because [`OsStr::from_bytes`] is the standard way to manufacture non-UTF-8
-    /// path bytes; the projection is the same on every platform but the witness needs a non-UTF-8
-    /// `OsStr` to be meaningful.
-    #[cfg(unix)]
     #[test]
     fn wire_path_projects_non_utf8_to_replacement_and_round_trips() {
         use std::ffi::OsStr;

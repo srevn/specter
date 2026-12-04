@@ -15,6 +15,12 @@
 // outside an FFI-only module: a test helper, or a fixture of `testkit::kernel`.
 #![warn(unsafe_code)]
 
+// A watcher is kqueue's (macOS, FreeBSD) or inotify's (Linux). The crate states its targets here,
+// once: elsewhere a build would stop at the `DefaultWatcher` alias, saying nothing of why, and no
+// module carries a gate the crate already states.
+#[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
+compile_error!("specter-sensor requires a watcher: kqueue (macOS / freebsd) or inotify (linux)");
+
 use specter_core::{ClassSet, FsEvent, ProbeRequest, ProfileId, ResourceId, WatchOutcome};
 use std::io;
 use std::os::fd::AsFd;
@@ -382,10 +388,8 @@ mod inotify;
 #[cfg(target_os = "linux")]
 pub use inotify::{InotifyConfigWatcher, InotifyWatcher};
 
-#[cfg(unix)]
 mod prober;
 
-#[cfg(unix)]
 pub use prober::{WALK_DESCRIPTORS, WorkerProber, default_concurrency};
 
 #[cfg(feature = "testkit")]
@@ -395,7 +399,7 @@ pub mod testkit;
 /// `Box<dyn>` in the watcher hot loop).
 ///
 /// One alias per backend, each `cfg`-gated to its target. Adding a backend is one block (alias +
-/// module + `FsWatcher` impl) and an arm of [`default_watcher`].
+/// module + `FsWatcher` impl), an arm of [`default_watcher`], and its target in the crate's gate.
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub type DefaultWatcher = KqueueWatcher;
 
@@ -461,7 +465,8 @@ pub fn default_watcher(reserve: usize) -> io::Result<(DefaultWatcher, Option<Des
 /// (no `Box<dyn>` in the auto-reload loop).
 ///
 /// One alias per backend, each `cfg`-gated to its target. Adding a backend is one block (alias +
-/// module + `ConfigWatcher` impl); the factory below already routes through this alias.
+/// module + `ConfigWatcher` impl) and its target in the crate's gate; the factory below already
+/// routes through this alias.
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub type DefaultConfigWatcher = KqueueConfigWatcher;
 

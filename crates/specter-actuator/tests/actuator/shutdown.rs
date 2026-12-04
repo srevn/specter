@@ -1,7 +1,5 @@
 //! Integration: SIGTERM-then-SIGKILL within 5s grace; pending dropped.
 
-#![cfg(unix)]
-
 use super::{Harness, nz, perfile_effect};
 use specter_core::{EffectOutcome, Input, Termination};
 use std::time::{Duration, Instant};

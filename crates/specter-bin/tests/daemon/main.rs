@@ -5,8 +5,6 @@
 //! signal handlers, which would receive another test's signals; its subscriber, which installs once
 //! a process; its kqueue or inotify descriptors.
 
-#![cfg(unix)]
-
 mod ipc;
 mod reload;
 

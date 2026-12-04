@@ -1,7 +1,5 @@
 //! Integration: the global concurrency cap, and a Sub's Effects one at a time, with real
 //! subprocesses.
-
-#![cfg(unix)]
 #![allow(clippy::redundant_clone, clippy::useless_conversion)]
 
 use super::{Harness, nz, perfile_effect};

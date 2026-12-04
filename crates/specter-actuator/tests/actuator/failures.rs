@@ -1,7 +1,5 @@
 //! Integration: spawn-failure / non-zero exit / signal-killed paths.
 
-#![cfg(unix)]
-
 use super::{Harness, nz, perfile_effect};
 use specter_core::{EffectOutcome, Input, Termination};
 use std::path::PathBuf;

@@ -10,8 +10,6 @@
 //! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same Sub carrying
 //! the new plan. This test drives it end-to-end through real subprocesses.
 
-#![cfg(unix)]
-
 use super::{Harness, literal_multi_program, next_corr, nz, perfile_effect_with_program};
 use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
