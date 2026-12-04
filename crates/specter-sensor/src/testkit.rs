@@ -28,10 +28,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-/// The stat a bind answers with at a path no test served.
+/// The stat a bind answers with at a path no test served: a directory at the zero identity, stamped
+/// the epoch, the root meta [`dir_snap`](specter_core::testkit::dir_snap) and
+/// [`dir_snap_nested`](specter_core::testkit::dir_snap_nested) list under.
 ///
-/// It is a directory no view holds, so a view compared with it reads another object: a test whose
-/// binds meet entries its fixtures read serves their stats ([`MockFsWatcher::serve`]).
+/// A view holding that root, an anchor seeded with such a listing or an entry `covered` by one, reads
+/// it as read; any other reads another object, so a test whose binds meet entries its fixtures read
+/// serves their stats ([`MockFsWatcher::serve`]).
 pub const UNSERVED_STAT: EntryStat =
     EntryStat::Dir(DirMeta::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
 
