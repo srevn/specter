@@ -17,6 +17,7 @@ smallvec.workspace    = true
 siphasher.workspace   = true
 
 [dev-dependencies]
+specter-core       = { path = ".", features = ["testkit"] }
 proptest.workspace = true
 
 [lints]

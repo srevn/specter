@@ -827,6 +827,7 @@ dependencies = [
  "siphasher",
  "slotmap",
  "smallvec",
+ "specter-core",
 ]
 
 [[package]]

@@ -4,6 +4,7 @@
 //! `unsafe_code = forbid` from `specter-core` — the fixtures here are pure too.
 
 pub mod builders;
+pub mod burst;
 pub mod diagnostics;
 pub mod input;
 pub mod program;
@@ -11,6 +12,9 @@ pub mod program;
 pub use builders::{
     anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program, file_leaf,
     fresh_profile_id, fresh_profile_ids, leaf, path_set, proven, segment_observed, uncovered,
+};
+pub use burst::{
+    awaiting_post, batching_burst, held, rebasing, run, share, sub_ref, tid, unit_pre,
 };
 pub use diagnostics::first_attached_sub;
 pub use input::{PRESSURE, refused, watch_response};

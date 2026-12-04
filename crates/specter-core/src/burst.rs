@@ -1448,18 +1448,18 @@ pub enum TimerKind {
 mod tests {
     use super::{
         ActiveBurst, AwaitVerdict, Deadline, Failures, Named, Noted, Opened, Owed, PathSet,
-        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach,
-        Residual, Run, RunEnd, StableReason, SubRun, TimerKind, Unsettled, Window,
-        quiescence_verdict,
+        PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
+        StableReason, TimerKind, Unsettled, Window, quiescence_verdict,
     };
-    use crate::diag::SubRef;
     use crate::effect::Termination;
-    use crate::ids::{CorrelationId, ResourceId, SubId, TimerId};
+    use crate::ids::CorrelationId;
     use crate::op::{ProofAuthority, ProofObligation};
     use crate::probe::ProbeSlot;
     use crate::resource::ResourceRole;
+    use crate::testkit::{
+        awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, tid, unit_pre,
+    };
     use crate::tree::Tree;
-    use slotmap::KeyData;
     use smallvec::smallvec;
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1468,68 +1468,8 @@ mod tests {
 
     const SETTLE: Duration = Duration::from_millis(100);
 
-    fn tid(n: u64) -> TimerId {
-        TimerId::from(n)
-    }
-
     fn nz(n: u32) -> NonZeroU32 {
         NonZeroU32::new(n).expect("a count of commands is never zero")
-    }
-
-    /// The watch `w<n>`, declared.
-    fn sub_ref(n: u64) -> SubRef {
-        SubRef {
-            id: SubId::from(KeyData::from_ffi(n)),
-            name: format!("w{n}").into(),
-            minted_by: None,
-        }
-    }
-
-    /// Sub `n`'s share of the `len` Effects whose correlations follow on from `first`.
-    fn share(n: u64, first: u64, len: u32) -> SubRun {
-        SubRun::new(sub_ref(n), CorrelationId::from(first), nz(len))
-    }
-
-    /// The run of `len` Effects whose correlations follow on from `first`, all one Sub's.
-    fn run(first: u64, len: u32) -> Run {
-        Run::new(smallvec![share(1, first, len)]).expect("a run holds a share")
-    }
-
-    /// Inline twin of `testkit::path_set` — the `testkit` feature is off for `cargo nextest run -p
-    /// specter-core`, so the canonical fixture is unreachable from this module's build. Paths must
-    /// be absolute, as production's are: an LCA is shared from the root down, so a relative path is
-    /// a fixture bug, caught loudly in dev/CI and inert in release.
-    fn path_set(paths: &[&str]) -> PathSet {
-        paths
-            .iter()
-            .map(|path| {
-                debug_assert!(path.starts_with('/'), "path_set: '{path}' must be an absolute path");
-                Arc::from(Path::new(path))
-            })
-            .collect()
-    }
-
-    /// What `set` holds, in its order.
-    fn held(set: &PathSet) -> Vec<&Path> {
-        set.iter().map(AsRef::as_ref).collect()
-    }
-
-    /// A Standard burst told nothing, resting for its close on `timer`.
-    fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
-        PreFireBurst::new(
-            deadline,
-            Named::default(),
-            Owed::default(),
-            None,
-            Instant::now(),
-            false,
-            Duration::ZERO,
-            |_| timer,
-        )
-    }
-
-    fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-        PreFireBurst { phase, ..batching_burst(deadline, deadline) }
     }
 
     /// Settle on Batching returns the carried token.
@@ -1628,20 +1568,6 @@ mod tests {
         let post = ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 1))));
         assert!(post.timer_token(TimerKind::Settle).is_none());
         assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
-    }
-
-    fn awaiting_post(run: Run) -> PostFireBurst {
-        PostFireBurst::new(PostFirePhase::Awaiting(run), Residual::default())
-    }
-
-    /// A rebase in flight that no test answers: its slot empty, whole at a root none resolves.
-    fn rebasing() -> PostFirePhase {
-        PostFirePhase::Rebasing {
-            slot: ProbeSlot::empty(),
-            target: ResourceId::default(),
-            obligation: ProofObligation::WholeSubtree,
-            sent: Instant::now(),
-        }
     }
 
     /// A run counts each completion toward the Sub's share holding it, down to that share's end,
