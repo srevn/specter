@@ -1576,22 +1576,22 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        PRESSURE, covered_at, dir_snap_nested, empty_program, proven, refused, single_exec_program,
-        watch_response,
+        PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, proven, refused,
+        single_exec_program, watch_response,
     };
     use specter_core::{
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
         ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
-        DirChild, DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome,
-        EffectScope, EntryKind, FS_ROOT_SEGMENT, Forced, FsEvent, FsIdentity, Input, LeafEntry,
-        Named, NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
+        DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
+        EntryKind, FS_ROOT_SEGMENT, Forced, FsEvent, FsIdentity, Input, LeafEntry, Named,
+        NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
         PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened,
         ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest,
         SubAttachTarget, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled,
         WatchOp,
     };
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1637,35 +1637,6 @@ mod tests {
         let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
         let pid = e.subs.get(sid).unwrap().profile();
         (e, pid, sid, r, now)
-    }
-
-    /// V5-native test helper: build a `TreeSnapshot::Dir` with the supplied single-component
-    /// children. Each child is `(name, EntryKind, inode)`; Dirs are emitted as
-    /// `DirChild::Uncovered(_)` (the walker stored the entry but did not recurse). Tests that need
-    /// nested subtrees should use `dir_with_subtree`. Returns `Arc<DirSnapshot>` directly — the typed
-    /// `ProbeOutcome::SubtreeProven` variant carries an `Arc<DirSnapshot>`, not a wrapping
-    /// `TreeSnapshot`.
-    fn dir_tree_snap(children: Vec<(&str, EntryKind, u64)>) -> Arc<DirSnapshot> {
-        let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-        for (name, kind, inode) in children {
-            let child = match kind {
-                EntryKind::Dir => {
-                    ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, 0)))
-                }
-                _ => ChildEntry::Leaf(LeafEntry::synthetic(
-                    kind,
-                    0,
-                    UNIX_EPOCH,
-                    FsIdentity::synthetic(inode, 0),
-                )),
-            };
-            map.insert(CompactString::new(name), child);
-        }
-        Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            0,
-            map,
-        ))
     }
 
     /// `LeafEntry` for File-anchored Profiles. Consumed directly by `ProbeOutcome::AnchorOk`; the
@@ -1715,7 +1686,7 @@ mod tests {
     /// [`complete_seed_burst_with`] against an empty baseline — the common case for attach→Idle
     /// setups that don't pin specific children.
     fn complete_seed_burst(e: &mut Engine, pid: specter_core::ProfileId) -> StepOutput {
-        complete_seed_burst_with(e, pid, dir_tree_snap(vec![]))
+        complete_seed_burst_with(e, pid, dir_snap(&[]))
     }
 
     /// Assert every Seed — a pre-fire burst owing the whole subtree — is in
@@ -1808,7 +1779,7 @@ mod tests {
         // in `dispatch_burst_outcome` caches the anchor kind from the response shape on the *first*
         // response, before the first-sample `Retry` verdict re-batches.
         let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        let snap = dir_tree_snap(vec![]);
+        let snap = dir_snap(&[]);
         let _ = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -1861,7 +1832,7 @@ mod tests {
 
         assert_seed_verifying(&e);
         let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        let snap = dir_tree_snap(vec![]);
+        let snap = dir_snap(&[]);
         let _ = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -2087,7 +2058,7 @@ mod tests {
 
         // Inject the kind-mismatched response: a SubtreeProven (Dir) for a File-kinded Profile. The
         // boundary check fires the debug_assert.
-        let dir = dir_tree_snap(vec![]);
+        let dir = dir_snap(&[]);
         let _ = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -2211,7 +2182,7 @@ mod tests {
         let (mut e, pid, _sid, _root, _now) = engine_with_attached_sub();
         // Inject a response with the wrong correlation.
         let bogus = specter_core::ProbeCorrelation::from(99_999);
-        let snap = dir_tree_snap(vec![]);
+        let snap = dir_snap(&[]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -2236,7 +2207,7 @@ mod tests {
         let (mut e, pid, _sid, _root, _now) = engine_with_attached_sub();
         complete_seed_burst(&mut e, pid);
         // Profile is Idle; injecting a ProbeResponse drops with diagnostic.
-        let snap = dir_tree_snap(vec![]);
+        let snap = dir_snap(&[]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -2282,7 +2253,7 @@ mod tests {
         // on finds nothing new and folds through `quiescence_verdict` to
         // `Stable(StableReason::Natural)`, whose view differs from the baseline the Seed pinned: it
         // fires the Effect.
-        let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
+        let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
         let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
             &mut e,
             pid,
@@ -2554,7 +2525,7 @@ mod tests {
         crate::testkit::drain_due(&mut e, deadline);
         let correlation = e.pending_probe_for(pid).expect("the deadline reads at once");
 
-        let snap = dir_tree_snap(vec![("new.rs", EntryKind::File, 99)]);
+        let snap = dir_snap(&[("new.rs", EntryKind::File, 99)]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -2691,8 +2662,7 @@ mod tests {
             let correlation = e.pending_probe_for(pid).expect("a walk in flight");
             let authority =
                 ProofAuthority::certify(denied.iter().map(|d| Arc::from(Path::new(d))).collect());
-            let outcome =
-                ProbeOutcome::SubtreeProven { snapshot: dir_tree_snap(vec![]), authority };
+            let outcome = ProbeOutcome::SubtreeProven { snapshot: dir_snap(&[]), authority };
             e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
         };
 
@@ -2743,7 +2713,7 @@ mod tests {
         let _ = e.step(structure(), sent + Duration::from_millis(1));
 
         let outcome = ProbeOutcome::SubtreeProven {
-            snapshot: dir_tree_snap(vec![]),
+            snapshot: dir_snap(&[]),
             authority: ProofAuthority::Authoritative,
         };
         let out = e.step(
@@ -2797,7 +2767,7 @@ mod tests {
         // lands.
         assert_seed_verifying(&e);
         let bogus = specter_core::ProbeCorrelation::from(99_999);
-        let snap = dir_tree_snap(vec![]);
+        let snap = dir_snap(&[]);
 
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
@@ -3041,7 +3011,7 @@ mod tests {
         assert!(matches!(p.state(), ProfileState::Parked));
         assert_eq!(
             p.baseline(),
-            &Baseline::Snapshot(TreeSnapshot::Dir(dir_tree_snap(vec![]))),
+            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
             "baseline kept across the loss",
         );
         assert!(p.current().is_none());
@@ -3079,7 +3049,7 @@ mod tests {
         assert_eq!(p.anchor_claim(), AnchorClaim::None);
         assert_eq!(
             p.baseline(),
-            &Baseline::Snapshot(TreeSnapshot::Dir(dir_tree_snap(vec![]))),
+            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
             "baseline kept across the loss",
         );
         assert!(p.current().is_none());
@@ -3260,7 +3230,7 @@ mod tests {
         // The verify shows `a.rs` for the first time, which reopens the window; the read a `settle`
         // on finds nothing new and folds to `Stable(StableReason::Natural)`, whose view differs from
         // the baseline the Seed pinned: it fires the Effect.
-        let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
+        let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
         let crate::testkit::Verify { out: out_e, .. } = crate::testkit::conclude_with(
             &mut e,
             pid,
@@ -3406,7 +3376,7 @@ mod tests {
         // first response is *not stable* (current was empty), so the Engine reschedules another
         // settle cycle.
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-        let snap_with_entry = dir_tree_snap(vec![("new.rs", EntryKind::File, 5)]);
+        let snap_with_entry = dir_snap(&[("new.rs", EntryKind::File, 5)]);
 
         // Iteratively drain settle timers and inject probe responses until the burst stabilizes (one
         // Effect emitted).
@@ -3726,7 +3696,7 @@ mod tests {
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
                 correlation,
-                outcome: proven(dir_tree_snap(vec![("x", EntryKind::File, 7)])),
+                outcome: proven(dir_snap(&[("x", EntryKind::File, 7)])),
             }),
             at,
         );
@@ -4356,7 +4326,7 @@ mod tests {
                 owner: pid,
                 correlation,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_tree_snap(vec![]),
+                    snapshot: dir_snap(&[]),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -4406,9 +4376,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -4428,9 +4398,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_tree_snap(vec![])), t);
+        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -4615,7 +4585,7 @@ mod tests {
 
         // Answer with 2 file entries: seen for the first time, they reopen the window, and the read
         // a `settle` on folds to `Stable(Natural)` and fires.
-        let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let snap = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let crate::testkit::Verify { out, .. } =
             crate::testkit::conclude_with(&mut e, pid, || proven(Arc::clone(&snap)), t2);
         // Stable; baseline is empty, current has 2 files → diff.created has 2.
@@ -4677,17 +4647,13 @@ mod tests {
         let sid =
             specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
         let pid = e.subs.get(sid).unwrap().profile();
-        complete_seed_burst_with(
-            &mut e,
-            pid,
-            dir_tree_snap(vec![("a.rs.tmp", EntryKind::File, 7)]),
-        );
+        complete_seed_burst_with(&mut e, pid, dir_snap(&[("a.rs.tmp", EntryKind::File, 7)]));
 
         let out = drive_standard_verdict(
             &mut e,
             pid,
             r,
-            dir_tree_snap(vec![("a.rs", EntryKind::File, 7)]),
+            dir_snap(&[("a.rs", EntryKind::File, 7)]),
             now + Duration::from_millis(10),
         );
         let fired: Vec<&str> = out
@@ -4785,7 +4751,7 @@ mod tests {
         );
         // The window's close reads `a.rs` for the first time, which reopens the window; the read a
         // `settle` on finds nothing new and fires.
-        let snap = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
+        let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
         let read = |e: &mut Engine, at: Instant| {
             crate::testkit::drain_due(e, at);
             let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
@@ -4856,7 +4822,7 @@ mod tests {
                 owner: pid,
                 correlation: specter_core::ProbeCorrelation::from(99_999),
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_tree_snap(vec![("b.rs", EntryKind::File, 2)]),
+                    snapshot: dir_snap(&[("b.rs", EntryKind::File, 2)]),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -5678,7 +5644,7 @@ mod tests {
             )
         };
         crate::testkit::drain_due(&mut e, start);
-        let _ = answer(&mut e, dir_tree_snap(vec![("draft", EntryKind::File, 1)]), start);
+        let _ = answer(&mut e, dir_snap(&[("draft", EntryKind::File, 1)]), start);
         let reached = start + MAX_SETTLE;
         let _ = e.step(
             Input::TimerExpired {
@@ -5688,8 +5654,7 @@ mod tests {
             },
             reached,
         );
-        let surprised =
-            dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
+        let surprised = dir_snap(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
         let fired = answer(&mut e, surprised, reached);
         assert_eq!(fired.effects().len(), 1, "fixture: the forced fire runs");
         let post = e.profiles.get(pid).unwrap().post_fire_burst().expect("fixture: past its fire");
@@ -5805,7 +5770,7 @@ mod tests {
     /// An answer the rebase's walk could not read: `anchor/opaque` denied it.
     fn unread_rebase_answer() -> ProbeOutcome {
         ProbeOutcome::SubtreeProven {
-            snapshot: dir_tree_snap(vec![("ghost", EntryKind::File, 9)]),
+            snapshot: dir_snap(&[("ghost", EntryKind::File, 9)]),
             authority: ProofAuthority::certify(BTreeSet::from([Arc::from(std::path::Path::new(
                 "anchor/opaque",
             ))])),
@@ -5819,8 +5784,7 @@ mod tests {
         let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
         let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
 
-        let observed =
-            dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let observed = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -6190,9 +6154,9 @@ mod tests {
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
         let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &dir_tree_snap(vec![]), now);
+        let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
-        let fire_snap = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
+        let fire_snap = dir_snap(&[("draft", EntryKind::File, 1)]);
         let fire_start = seed_done + Duration::from_millis(1);
         let stable_out = crate::testkit::drive_standard_until_fired(
             &mut e,
@@ -6208,8 +6172,7 @@ mod tests {
             e.pending_probe_for(pid).expect("the rebase in flight after EffectComplete");
 
         // The command left the tree other than the fire read it.
-        let written =
-            dir_tree_snap(vec![("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
+        let written = dir_snap(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -6244,7 +6207,7 @@ mod tests {
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
         let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, r, now);
-        let baseline = dir_tree_snap(vec![]);
+        let baseline = dir_snap(&[]);
         let seed_done = crate::testkit::seed_to_idle(&mut e, pid, &baseline, now);
 
         // Open Standard burst; `start_standard_burst` schedules the `BurstDeadline` at `burst_start +
@@ -6258,7 +6221,7 @@ mod tests {
         // Read 1: Settle expires → Verifying probe → response (snap A), committed: `draft`, first
         // seen and announced by the anchor's event, reopens the window as an event does ⇒ Retry ⇒
         // Batching.
-        let a = dir_tree_snap(vec![("draft", EntryKind::File, 1)]);
+        let a = dir_snap(&[("draft", EntryKind::File, 1)]);
         let s1_at = burst_start + SETTLE * 2;
         crate::testkit::drain_due(&mut e, s1_at);
         let corr1 =
@@ -6302,7 +6265,7 @@ mod tests {
 
         // Read 2, at the reached deadline: `late`, first seen and announced by nothing — a surprise
         // holds the window open ⇒ Stable(Forced(Surprise)) + fire.
-        let b = dir_tree_snap(vec![("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
+        let b = dir_snap(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
         let s2_out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: pid,
@@ -6379,7 +6342,7 @@ mod tests {
             }
             e.reach_deadline(pid);
 
-            let snap = dir_tree_snap(vec![("a", EntryKind::File, 1)]);
+            let snap = dir_snap(&[("a", EntryKind::File, 1)]);
             let mut out = StepOutput::default();
             e.commit(pid, anchor, TreeSnapshot::Dir(snap), &mut out)
                 .expect("the view takes the answer");
@@ -6513,7 +6476,7 @@ mod tests {
 
         // A drifted snapshot — a new child the baseline lacks. Unlatched, this burst would run; the
         // fold advances the baseline onto the drift without emitting.
-        let drift = dir_tree_snap(vec![("echo.rs", EntryKind::File, 7)]);
+        let drift = dir_snap(&[("echo.rs", EntryKind::File, 7)]);
         let out = drive_standard_verdict(&mut e, pid, root, Arc::clone(&drift), now);
 
         assert!(
@@ -6586,7 +6549,7 @@ mod tests {
             Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: settle_timer },
             now + SETTLE,
         );
-        let drift = dir_tree_snap(vec![("echo.rs", EntryKind::File, 7)]);
+        let drift = dir_snap(&[("echo.rs", EntryKind::File, 7)]);
         let crate::testkit::Verify { out, .. } =
             crate::testkit::conclude_with(&mut e, pid, || proven(Arc::clone(&drift)), now + SETTLE);
 
@@ -6613,7 +6576,7 @@ mod tests {
         let t0 = Instant::now();
 
         e.step(Input::ArmAbsorb { sub: sid, duration: None }, t0);
-        let drift1 = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
+        let drift1 = dir_snap(&[("a.rs", EntryKind::File, 1)]);
         let fold_out = drive_standard_verdict(&mut e, pid, root, drift1, t0);
         assert!(fold_out.effects().is_empty(), "first episode folds");
         assert!(
@@ -6629,8 +6592,7 @@ mod tests {
 
         // Second, separate episode — no live window ⇒ fires normally.
         let t1 = t0 + SETTLE * 10;
-        let drift2 =
-            dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let drift2 = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let fire_out = drive_standard_verdict(&mut e, pid, root, drift2, t1);
         assert_eq!(
             fire_out.effects().len(),
@@ -6664,7 +6626,7 @@ mod tests {
 
         e.step(Input::ArmAbsorb { sub: sid, duration: Some(window) }, t0);
 
-        let drift1 = dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]);
+        let drift1 = dir_snap(&[("a.rs", EntryKind::File, 1)]);
         let fold1 = drive_standard_verdict(&mut e, pid, root, drift1, t0);
         assert!(fold1.effects().is_empty(), "first episode folds under PersistUntil");
         assert!(
@@ -6674,8 +6636,7 @@ mod tests {
 
         // Second episode, still inside the window (t0 + SETTLE < expiry).
         let t1 = t0 + SETTLE + Duration::from_millis(1);
-        let drift2 =
-            dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let drift2 = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let fold2 = drive_standard_verdict(&mut e, pid, root, drift2, t1);
         assert!(fold2.effects().is_empty(), "second episode folds under PersistUntil");
         assert_eq!(e.profiles.get(pid).unwrap().absorb_count(), 2, "both folds bumped the count");
@@ -6687,8 +6648,7 @@ mod tests {
 
         // Third episode, born after expiry ⇒ window inert ⇒ fires.
         let t2 = t0 + window + Duration::from_millis(1);
-        let drift3 =
-            dir_tree_snap(vec![("a.rs", EntryKind::File, 1), ("c.rs", EntryKind::File, 3)]);
+        let drift3 = dir_snap(&[("a.rs", EntryKind::File, 1), ("c.rs", EntryKind::File, 3)]);
         let fire_out = drive_standard_verdict(&mut e, pid, root, drift3, t2);
         assert_eq!(fire_out.effects().len(), 1, "a burst born past the PersistUntil expiry fires");
         assert!(
@@ -6729,7 +6689,7 @@ mod tests {
                 owner: pid,
                 correlation,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_tree_snap(vec![]),
+                    snapshot: dir_snap(&[]),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -6755,7 +6715,7 @@ mod tests {
 
         // The surviving window now covers the first genuinely-fireable burst: a Standard drift burst
         // folds and consumes it.
-        let drift = dir_tree_snap(vec![("echo.rs", EntryKind::File, 9)]);
+        let drift = dir_snap(&[("echo.rs", EntryKind::File, 9)]);
         let fold_out = drive_standard_verdict(&mut e, pid, root, drift, now);
         assert!(
             fold_out.effects().is_empty(),
@@ -6813,7 +6773,7 @@ mod tests {
                 owner: pid,
                 correlation: rebase_corr,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_tree_snap(vec![("a.rs", EntryKind::File, 1)]),
+                    snapshot: dir_snap(&[("a.rs", EntryKind::File, 1)]),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -7054,7 +7014,7 @@ mod tests {
                     combined
                 }
                 Action::Probe => {
-                    let snap = dir_tree_snap(vec![]);
+                    let snap = dir_snap(&[]);
                     let corr = last.probe.unwrap_or_default();
                     e.step(
                         Input::ProbeResponse(ProbeResponse {
@@ -7275,7 +7235,7 @@ mod tests {
                     .expect("a Seed's read in flight from its birth");
                 let outcome = match seed_outcome {
                     0 => ProbeOutcome::SubtreeProven {
-                        snapshot: dir_tree_snap(vec![]),
+                        snapshot: dir_snap(&[]),
                         authority: ProofAuthority::Authoritative,
                     },
                     1 => ProbeOutcome::Vanished,
