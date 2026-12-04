@@ -240,13 +240,13 @@ fn socket_mode_is_0600() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- unlink guard clears on graceful shutdown -----------------
+// ---------- a clean exit ---------------------------------------------
 
-/// After a clean SIGTERM shutdown, the socket file must be removed from disk — the unlink guard's
-/// disarm + Drop combination owns this responsibility. Operators starting a fresh daemon shortly
-/// after a clean shutdown should not see the old path persist.
+/// A clean exit unlinks its socket, so a daemon started next binds the path at once, and leaves its
+/// last line in the log: said once every thread the daemon joins has ended, it is in the file once
+/// the process has.
 #[test]
-fn unlink_guard_clears_on_graceful_shutdown() {
+fn a_clean_exit_unlinks_its_socket_and_leaves_its_last_line_in_the_log() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
@@ -255,6 +255,8 @@ fn unlink_guard_clears_on_graceful_shutdown() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 
     assert!(!sb.socket.exists(), "socket file persisted after graceful shutdown");
+    let log = sb.log_contents();
+    assert!(log.contains("specter exited cleanly"), "the last line is not in the log:\n{log}");
 }
 
 // ---------- malformed / unknown request ------------------------------
