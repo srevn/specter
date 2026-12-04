@@ -23,7 +23,7 @@ use crate::testkit::mint;
 use compact_str::CompactString;
 use crossbeam::channel::Sender;
 use specter_actuator::RunWiring;
-use specter_config::{Config, FileMeta};
+use specter_config::{Config, FileMeta, LogConfig};
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
     ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
@@ -44,6 +44,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tracing::Dispatch;
 
 // ============================================================
 // Fixtures + rig
@@ -65,6 +66,9 @@ fn dummy_meta() -> FileMeta {
 /// the listener fd closes before the tempdir reaps the socket file.
 struct TestRig<W: FsWatcher = MockFsWatcher> {
     driver: EngineDriver<W>,
+    /// The subscriber the driver's handle reloads, held so a level change reaches it as the daemon's
+    /// does.
+    _log: Dispatch,
     /// Held so the actuator-thread side of the bundle survives — `ActuatorIO::pair` returns the
     /// consumer halves here; without holding them, the driver's `effects_tx` senders would observe
     /// Disconnected on the first `try_send`.
@@ -128,9 +132,10 @@ fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> T
     let (actuator_io, actuator_side) = ActuatorIO::pair();
 
     let log_cfg = config.log.clone();
-    // `noop()` avoids racing every rig on the global tracing subscriber slot — tests assert on the
-    // driver's reload-pipeline behaviour, not the subscriber's filter state.
-    let obs_handle = crate::observability::ObservabilityHandle::noop();
+    // Stderr's log whatever the config names: a file's would open the path and start a writer each
+    // reload reopens through. Installed nowhere, so no rig races another for the global subscriber.
+    let (log, obs_handle, _) =
+        crate::observability::build(&LogConfig::default()).expect("stderr's log builds");
     let loader = Loader::new(config, log_cfg, dummy_meta());
 
     let driver = EngineDriver::new(
@@ -148,6 +153,7 @@ fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> T
 
     TestRig {
         driver,
+        _log: log,
         actuator_side,
         prober,
         prober_response_tx,

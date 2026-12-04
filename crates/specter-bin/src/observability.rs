@@ -34,21 +34,18 @@ use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tracing::Dispatch;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{
-    EnvFilter, Registry, layer::SubscriberExt as _, reload, util::SubscriberInitExt as _,
-};
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt as _, reload};
 
 /// Control surface for SIGHUP-driven runtime updates.
 ///
 /// Held by the engine driver; the bin's `App::run` keeps the paired [`ObservabilityGuard`] separately
 /// so `Drop` order doesn't truncate trailing log events.
-///
-/// Cheap to construct via `ObservabilityHandle::noop` for tests that don't exercise the SIGHUP API.
 pub(crate) struct ObservabilityHandle {
-    /// Reload handle for the level filter. `None` for noop handles (tests). Path / destination
-    /// changes are not hot-reloaded.
-    level_reload: Option<reload::Handle<EnvFilter, Registry>>,
+    /// The level a reload sets. Path / destination changes are not hot-reloaded.
+    level: reload::Handle<EnvFilter, Registry>,
     /// `Some` iff destination = `file`. Reopens the configured path on demand (logrotate
     /// `copytruncate`-style rotation needs this).
     file_reopen: Option<ReopenHandle>,
@@ -61,7 +58,7 @@ impl std::fmt::Debug for ObservabilityHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ObservabilityHandle")
             .field("file_path", &self.file_path)
-            .field("level_reload", &self.level_reload.is_some())
+            .field("level", &self.level)
             .field("file_reopen", &self.file_reopen.is_some())
             .finish()
     }
@@ -69,14 +66,9 @@ impl std::fmt::Debug for ObservabilityHandle {
 
 impl ObservabilityHandle {
     /// Replace the active level. Errors are reported to the caller (the engine driver) at `error!`
-    /// and otherwise ignored — a failed reload leaves the existing level in place. Returns `Ok(())`
-    /// for noop handles (the level is already a no-op).
+    /// and otherwise ignored — a failed reload leaves the existing level in place.
     pub(crate) fn set_level(&self, level: LogLevel) -> Result<(), reload::Error> {
-        let Some(handle) = &self.level_reload else {
-            return Ok(());
-        };
-        let new_filter = EnvFilter::new(level_directive(level));
-        handle.modify(|f| *f = new_filter)
+        self.level.reload(EnvFilter::new(level_directive(level)))
     }
 
     /// Reopen the file destination. `Ok(())` when destination is `Stderr` (no-op). Production callers
@@ -97,16 +89,6 @@ impl ObservabilityHandle {
     #[must_use]
     pub(crate) fn file_path(&self) -> Option<&Path> {
         self.file_path.as_deref()
-    }
-
-    /// Construct a handle whose [`Self::set_level`] and [`Self::reopen_file`] are both no-ops.
-    /// Intended for unit tests that need an `ObservabilityHandle`-shaped value but don't drive the
-    /// SIGHUP API; calling [`init`] in tests would either fight the global subscriber installed by
-    /// a sibling test or pollute stderr with engine logs.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn noop() -> Self {
-        Self { level_reload: None, file_reopen: None, file_path: None }
     }
 }
 
@@ -134,39 +116,25 @@ impl std::fmt::Debug for ObservabilityGuard {
     }
 }
 
-/// Install the global subscriber. Must be called exactly once per process; a second call returns an
-/// [`io::Error`] whose `Display` text identifies the subscriber slot as already taken.
-///
-/// Validation of `cfg` is the caller's responsibility — for [`LogDestination::File`], `cfg.path`
-/// must be `Some` and absolute, the parent must exist. The function still attempts to open the file
-/// once; an `io::Error` propagates with the offending path embedded so the bin can surface a sane
-/// startup failure message before the subscriber is alive.
+/// Build the log `cfg` names and install it for every thread: once a process.
 pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, ObservabilityGuard)> {
-    let directive = level_directive(cfg.level);
-    let env_filter = EnvFilter::new(directive);
-    let (filter_layer, level_reload) = reload::Layer::new(env_filter);
+    let (subscriber, handle, guard) = build(cfg)?;
+    tracing::dispatcher::set_global_default(subscriber).map_err(io::Error::other)?;
+    Ok((handle, guard))
+}
 
+/// The log `cfg` names, not installed: its subscriber, the handle a reload takes, and the guard that
+/// stops the file's writer. A file destination opens its path here, so a path that cannot be opened
+/// fails the start with an error that names it.
+pub(crate) fn build(
+    cfg: &LogConfig,
+) -> io::Result<(Dispatch, ObservabilityHandle, ObservabilityGuard)> {
     match cfg.destination {
         LogDestination::Stderr => {
-            let ansi = std::io::stderr().is_terminal();
-            let fmt_layer = tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_target(true)
-                .with_thread_names(true)
-                .with_file(false)
-                .with_line_number(false)
-                .with_ansi(ansi);
-            tracing_subscriber::registry()
-                .with(filter_layer)
-                .with(fmt_layer)
-                .try_init()
-                .map_err(|e| already_installed_err(&e))?;
+            let (subscriber, level) = subscriber(cfg.level, io::stderr, io::stderr().is_terminal());
             Ok((
-                ObservabilityHandle {
-                    level_reload: Some(level_reload),
-                    file_reopen: None,
-                    file_path: None,
-                },
+                subscriber,
+                ObservabilityHandle { level, file_reopen: None, file_path: None },
                 ObservabilityGuard { file_guard: None },
             ))
         }
@@ -177,8 +145,6 @@ pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, Observab
                     "LogDestination::File requires a path; caller must validate",
                 )
             })?;
-            // Single open here — the bin's calling layer surfaces this as "config load failed" with
-            // the file path included so operators can grep for it without parsing tracing output.
             let writer = ReopenableFile::open(path).map_err(|e| {
                 io::Error::new(
                     e.kind(),
@@ -187,21 +153,11 @@ pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, Observab
             })?;
             let reopen = writer.handle();
             let (non_blocking, guard) = tracing_appender::non_blocking(writer);
-            let fmt_layer = tracing_subscriber::fmt::layer()
-                .with_writer(non_blocking)
-                .with_target(true)
-                .with_thread_names(true)
-                .with_file(false)
-                .with_line_number(false)
-                .with_ansi(false);
-            tracing_subscriber::registry()
-                .with(filter_layer)
-                .with(fmt_layer)
-                .try_init()
-                .map_err(|e| already_installed_err(&e))?;
+            let (subscriber, level) = subscriber(cfg.level, non_blocking, false);
             Ok((
+                subscriber,
                 ObservabilityHandle {
-                    level_reload: Some(level_reload),
+                    level,
                     file_reopen: Some(reopen),
                     file_path: Some(path.clone()),
                 },
@@ -209,6 +165,27 @@ pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, Observab
             ))
         }
     }
+}
+
+/// The log's subscriber over `writer`: a level a reload changes, then each line formatted for
+/// `writer`, coloured where `ansi`.
+fn subscriber<W>(
+    level: LogLevel, writer: W, ansi: bool,
+) -> (Dispatch, reload::Handle<EnvFilter, Registry>)
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
+    let (filter, handle) = reload::Layer::new(EnvFilter::new(level_directive(level)));
+    // Every setting spelled, the defaults among them: a default that moved would move every line an
+    // operator reads.
+    let lines = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_target(true)
+        .with_thread_names(true)
+        .with_file(false)
+        .with_line_number(false)
+        .with_ansi(ansi);
+    (Dispatch::new(tracing_subscriber::registry().with(filter).with(lines)), handle)
 }
 
 #[must_use]
@@ -220,15 +197,6 @@ const fn level_directive(level: LogLevel) -> &'static str {
         LogLevel::Warn => "warn",
         LogLevel::Error => "error",
     }
-}
-
-/// Map `try_init`'s opaque error to an `io::Error` whose `Display` text identifies the cause. The
-/// `ErrorKind` is `Other` — there is no standard `io::ErrorKind` variant for "global subscriber
-/// already installed," and `AlreadyExists` is path-existence semantics that would mislead any caller
-/// matching on kind. The bin's callers (`App::run`) match on neither — they format `Display` to
-/// stderr and exit — so the kind is purely documentary.
-fn already_installed_err(e: &tracing_subscriber::util::TryInitError) -> io::Error {
-    io::Error::other(format!("global tracing subscriber already installed: {e}"))
 }
 
 /// Reopenable file writer for the `file` destination.
@@ -379,29 +347,11 @@ mod tests {
             destination: LogDestination::File,
             path: Some(PathBuf::from("/nonexistent-parent-x9z/specter.log")),
         };
-        let err = init(&cfg).expect_err("nonexistent parent should fail");
+        let err = build(&cfg).expect_err("nonexistent parent should fail");
         let msg = err.to_string();
         assert!(
             msg.contains("/nonexistent-parent-x9z/specter.log"),
             "error message must contain the path; got: {msg}",
         );
-    }
-
-    #[test]
-    fn noop_handle_set_level_succeeds() {
-        let h = ObservabilityHandle::noop();
-        assert!(h.set_level(LogLevel::Debug).is_ok());
-    }
-
-    #[test]
-    fn noop_handle_reopen_file_succeeds() {
-        let h = ObservabilityHandle::noop();
-        assert!(h.reopen_file().is_ok());
-    }
-
-    #[test]
-    fn noop_handle_has_no_file_path() {
-        let h = ObservabilityHandle::noop();
-        assert!(h.file_path().is_none());
     }
 }
