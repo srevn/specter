@@ -57,9 +57,8 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery  = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-missing_errors_doc      = "allow"
-missing_panics_doc      = "allow"
+missing_errors_doc  = "allow"
+missing_panics_doc  = "allow"
 redundant_pub_crate = "allow"
 single_match_else   = "allow"
 option_if_let_else  = "allow"
