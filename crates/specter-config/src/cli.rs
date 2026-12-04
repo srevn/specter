@@ -47,7 +47,7 @@ pub enum Command {
     Run(DaemonArgs),
     /// Print process / lifecycle status from the running daemon.
     Status(StatusArgs),
-    /// List every attached watch and its state.
+    /// List every watch and its state.
     List(ListArgs),
     /// Show one watch in detail by name.
     Show(ShowArgs),
@@ -57,7 +57,7 @@ pub enum Command {
     Enable(NameTargetArgs),
     /// Absorb the next change on a watch instead of firing.
     Absorb(AbsorbArgs),
-    /// Request a config reload (equivalent to SIGHUP).
+    /// Reload the config file, as SIGHUP does.
     Reload(ClientArgs),
     /// Stream diagnostics from the daemon.
     Tail(TailArgs),
@@ -97,37 +97,32 @@ pub struct DaemonArgs {
     #[arg(long)]
     pub log_path: Option<PathBuf>,
 
-    /// Global cap on concurrent Effect spawns.
+    /// How many watches may run their actions at once.
     ///
-    /// Omit for default (`2 × num_cpus`).
+    /// Omit for twice the number of CPUs.
     #[arg(long, value_parser = clap::value_parser!(NonZeroUsize))]
     pub concurrency: Option<NonZeroUsize>,
 
-    /// Worker count for the Prober pool.
+    /// How many directory reads may run at once.
     ///
-    /// Omit for default (4).
+    /// Omit for 4.
     #[arg(long, value_parser = clap::value_parser!(NonZeroUsize))]
     pub probe_concurrency: Option<NonZeroUsize>,
 
-    /// Disable the config-file auto-reload watcher.
+    /// Disable the config file's auto-reload.
     ///
-    /// SIGHUP remains the only reload trigger.
+    /// SIGHUP and `specter reload` still reload.
     ///
-    /// Default-on auto-reload covers the common-case operator workflow (edit + save the running
-    /// daemon's config and have it pick up the change). Disable when the config lives on a filesystem
-    /// where the watcher's preconditions don't hold:
+    /// Auto-reload applies an edit once the file is saved. Disable it where the file's changes are
+    /// not seen:
     ///
-    /// - Network filesystems (NFS, SMB, CIFS, FUSE-over-network) — fanotify / inotify / kqueue do
-    ///   not deliver kernel events for server-side mutations; the watcher would init successfully
-    ///   but never fire.
+    /// - on a network file system (NFS, SMB, CIFS, FUSE), where another host's writes go unseen;
     ///
-    /// - Symlink-leaf retargeted post-startup — `canonicalize` runs once at watcher init; a later
-    ///   retarget at the leaf leaves the watcher pinned to the original inode.
+    /// - where the config path is a symlink retargeted after the daemon starts: the file it named
+    ///   at the start is the one watched;
     ///
-    /// - Parent dir replaced underneath the watch — the parent fd pins the original parent inode
-    ///   but observes nothing further on the new dir.
-    ///
-    /// Also useful for ops scripts that want strict SIGHUP-only reload semantics.
+    /// - where the config's directory is replaced after the daemon starts: the old one is the one
+    ///   watched.
     #[arg(long, env = "SPECTER_NO_CONFIG_WATCH")]
     pub no_config_watch: bool,
 }

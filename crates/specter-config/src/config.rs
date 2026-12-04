@@ -127,11 +127,12 @@ fn validate_log_path(
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default, clap::ValueEnum)]
 pub enum LogDestination {
-    /// Engine telemetry to stderr. Supervisor (systemd / launchd / FreeBSD `daemon -o`) captures it.
+    /// The log to stderr, which the service's supervisor captures (systemd, launchd, FreeBSD's
+    /// `daemon -o`).
     #[default]
     Stderr,
-    /// Engine telemetry to a regular file via `tracing-appender`'s non-blocking writer. Reopened on
-    /// SIGHUP for logrotate `copytruncate`-style rotation.
+    /// The log to the file `--log-path` or `[log] path` names, opened again at every reload, so a
+    /// rotation can move it.
     File,
 }
 
