@@ -1,4 +1,4 @@
-//! A: the open-file limit.
+//! The open-file limit.
 
 use super::{Sandbox, Watch};
 use crate::per_watcher;
@@ -27,7 +27,7 @@ fn append_early_and_late(d: &super::Daemon) {
 /// file runs, one to a late file runs nothing. inotify's watches take no descriptor, and both appends
 /// run.
 #[test]
-fn a17_more_entries_than_the_open_file_limit() {
+fn more_entries_than_the_open_file_limit() {
     let mut d = four_hundred_files().watch(Watch::at("w")).limit(256).start();
     d.settles();
     append_early_and_late(&d);
@@ -38,7 +38,7 @@ fn a17_more_entries_than_the_open_file_limit() {
 
 /// A17's control: the same tree under an ample limit runs each append.
 #[test]
-fn a17_more_entries_than_the_open_file_limit_under_an_ample_limit() {
+fn more_entries_than_the_open_file_limit_under_an_ample_limit() {
     let mut d = four_hundred_files().watch(Watch::at("w")).limit(4096).start();
     d.settles();
     append_early_and_late(&d);
@@ -50,7 +50,7 @@ fn a17_more_entries_than_the_open_file_limit_under_an_ample_limit() {
 /// A17 under a soft limit alone: the daemon raises it to the hard one, every file is watched and
 /// each append runs, and the command starts under the limit the daemon was started with.
 #[test]
-fn a17_more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
+fn more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
     let watch = Watch::at("w").then(r#"ulimit -n >> "$RUNS.limit""#);
     let mut d = four_hundred_files().watch(watch).soft_limit(256).start();
     d.settles();
@@ -60,4 +60,19 @@ fn a17_more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
     let limits = fs::read_to_string(d.kept("w", "limit")).expect("each run says its limit");
     assert_eq!(limits, "256\n256\n", "the command's limit");
     assert!(d.terminate().success(), "the daemon stops cleanly");
+}
+
+/// E18: descriptors exhausted, then a client. Under a limit of 64, the Seed's binds of 120 files
+/// would take every descriptor the daemon has on kqueue: the watcher keeps to its share, and a client
+/// is answered across the binds and after them. inotify's watches take none.
+#[test]
+fn descriptors_exhausted_then_a_client() {
+    let mut d = (0..120)
+        .fold(Sandbox::new().with(&Op::mkdir("w")), |s, i| {
+            s.with(&Op::write(format!("w/f{i:03}"), 0))
+        })
+        .watch(Watch::at("w"))
+        .limit(64)
+        .start();
+    assert_eq!(d.idles_or_exits(), "idle");
 }

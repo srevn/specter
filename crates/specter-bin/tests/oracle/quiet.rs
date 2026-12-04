@@ -1,11 +1,11 @@
-//! E: what a quiet window may be read as.
+//! What a quiet window may be read as.
 
 use super::{DEFAULT, STRUCTURE, on, per_watcher, primed, w};
 use specter_bin::testkit::world::{At, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
 #[test]
-fn e04_a_file_created_whole() {
+fn a_file_created_whole() {
     w(DEFAULT).at(1000, Op::write("w/new.txt", 11)).run().pins(
         "
         4 idle
@@ -17,7 +17,7 @@ fn e04_a_file_created_whole() {
 }
 
 #[test]
-fn e04_an_atomic_save() {
+fn an_atomic_save() {
     w(DEFAULT)
         .with(Op::write("w/target.txt", 10))
         .at(1000, Op::write("w/target.txt.tmp", 16))
@@ -36,7 +36,7 @@ fn e04_an_atomic_save() {
 /// An archive unpacked progressively: `pkg/`, then 30 directories of ten 100-byte files, an entry
 /// every 15 ms.
 #[test]
-fn e05_an_archive_unpacked_progressively() {
+fn an_archive_unpacked_progressively() {
     let entries = (0..30).flat_map(|d| {
         std::iter::once(Op::mkdir(format!("w/pkg/d{d:02}")))
             .chain((0..10).map(move |f| Op::write(format!("w/pkg/d{d:02}/f{f:02}"), 100)))
@@ -53,7 +53,7 @@ fn e05_an_archive_unpacked_progressively() {
 
 /// Three thousand files into one directory, one every 1.2 ms.
 #[test]
-fn e06_three_thousand_files_into_one_directory() {
+fn three_thousand_files_into_one_directory() {
     (0..3000_u64)
         .fold(w(DEFAULT).with(Op::mkdir("w/flat")), |s, i| {
             s.at(1000 + i * 6 / 5, Op::write(format!("w/flat/f{i:04}"), 1))
@@ -71,7 +71,7 @@ fn e06_three_thousand_files_into_one_directory() {
 
 /// Fifty watched files, each appended forty times, a round every 50 ms.
 #[test]
-fn e07_a_storm_on_watched_files() {
+fn a_storm_on_watched_files() {
     let files = (0..50).fold(w(DEFAULT), |s, i| s.with(Op::write(format!("w/s{i:02}.log"), 0)));
     (0..40_u64)
         .flat_map(|round| (0..50).map(move |i| (1000 + 50 * round, i)))
@@ -89,7 +89,7 @@ fn e07_a_storm_on_watched_files() {
 
 /// `sub/wo.log` may not be opened (mode 0200), so its watch is refused at the Seed.
 #[test]
-fn e08_a_file_whose_watch_was_refused_written_for_three_seconds() {
+fn a_file_whose_watch_was_refused_written_for_three_seconds() {
     w(DEFAULT)
         .with(Op::mkdir("w/sub"))
         .with(Op::write("w/sub/wo.log", 1))
@@ -109,7 +109,7 @@ fn e08_a_file_whose_watch_was_refused_written_for_three_seconds() {
 }
 
 #[test]
-fn e09_a_created_file_whose_watch_is_refused() {
+fn a_created_file_whose_watch_is_refused() {
     w(DEFAULT)
         .at(1000, Op::write("w/ro", 1))
         .at(1000, Op::chmod("w/ro", 0o200))
@@ -126,7 +126,7 @@ fn e09_a_created_file_whose_watch_is_refused() {
 }
 
 #[test]
-fn e10_a_temporary_renamed_over_a_watched_file_then_written() {
+fn a_temporary_renamed_over_a_watched_file_then_written() {
     w(DEFAULT)
         .with(Op::write("w/t", 1))
         .at(1000, Op::write("w/tmp", 1))
@@ -152,7 +152,7 @@ fn written_between_the_read_and_the_watch(events: ClassSet) -> Scenario {
 }
 
 #[test]
-fn e11_a_write_between_the_walks_read_and_the_watch() {
+fn a_write_between_the_walks_read_and_the_watch() {
     written_between_the_read_and_the_watch(DEFAULT).run().pins(
         "
         4 idle
@@ -164,7 +164,7 @@ fn e11_a_write_between_the_walks_read_and_the_watch() {
 }
 
 #[test]
-fn e11_a_write_between_the_walks_read_and_the_watch_structure_only() {
+fn a_write_between_the_walks_read_and_the_watch_structure_only() {
     written_between_the_read_and_the_watch(STRUCTURE).run().pins(
         "
         4 idle
@@ -177,7 +177,7 @@ fn e11_a_write_between_the_walks_read_and_the_watch_structure_only() {
 
 /// E11's pin: a file the cold Seed reads, appended before its answer binds the file's watch.
 #[test]
-fn e11_a_write_between_a_cold_seeds_read_and_the_watch() {
+fn a_write_between_a_cold_seeds_read_and_the_watch() {
     w(DEFAULT)
         .with(Op::write("w/f", 1))
         .at(At::read("w/f", 1), Op::append("w/f", 1))
@@ -195,7 +195,7 @@ fn e11_a_write_between_a_cold_seeds_read_and_the_watch() {
 /// A second entry two milliseconds after the first, as the first's look reads: its own look waits
 /// the rest the first bought, twenty times what it cost, and the read a `settle` after it concludes.
 #[test]
-fn e14_a_second_entry_inside_the_first_window() {
+fn a_second_entry_inside_the_first_window() {
     w(DEFAULT)
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/x", 1))
@@ -213,7 +213,7 @@ fn e14_a_second_entry_inside_the_first_window() {
 
 /// An `O_TRUNC` open with no write.
 #[test]
-fn e15_a_truncation_alone() {
+fn a_truncation_alone() {
     w(DEFAULT).with(Op::write("w/a.txt", 13)).at(1000, Op::truncate("w/a.txt")).run().pins(
         "
         4 idle
@@ -235,7 +235,7 @@ fn moved_across_directories(scenario: Scenario) -> Scenario {
 }
 
 #[test]
-fn e16_a_move_across_directories_content_only() {
+fn a_move_across_directories_content_only() {
     moved_across_directories(w(ClassSet::CONTENT)).run().pins(
         "
         4 idle
@@ -250,7 +250,7 @@ fn e16_a_move_across_directories_content_only() {
 
 /// A per-file watch under its default mask.
 #[test]
-fn e16_a_move_across_directories_per_file() {
+fn a_move_across_directories_per_file() {
     moved_across_directories(on(Watch::at("w").per_file())).run().pins(
         "
         4 idle
@@ -261,77 +261,6 @@ fn e16_a_move_across_directories_per_file() {
         end: idle; view = disk; reference = disk
         ",
     );
-}
-
-/// A FIFO in the tree, its traffic beside an append that opens a burst.
-#[test]
-fn e17_a_fifos_traffic_beside_a_change() {
-    w(DEFAULT)
-        .with(Op::fifo("w/p"))
-        .with(Op::write("w/a", 1))
-        .at(1000, Op::traffic("w/p", 3))
-        .at(1000, Op::append("w/a", 1))
-        .run()
-        .pins(
-            "
-            4 idle
-            2002 #1 held {a=2 p(special)} diff m:[a]
-            2302 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
-}
-
-/// E17's anchor: a watch named at a FIFO waits for a file or a directory at its name.
-#[test]
-fn e17_a_watch_named_at_a_fifo() {
-    Scenario::new().with(Op::fifo("p")).watch(Watch::at("p")).until(3000).run().pins(
-        "
-        end: pending; view unset; reference unset
-        ",
-    );
-}
-
-/// E17's anchor, then a regular file renamed over the FIFO, the one call that can replace it: the
-/// file appears at the name the watch waits on, and runs it.
-#[test]
-fn e17_a_file_renamed_over_a_watched_fifo() {
-    Scenario::new()
-        .with(Op::fifo("p"))
-        .with(Op::mkdir("d"))
-        .with(Op::write("d/new", 1))
-        .watch(Watch::at("p"))
-        .at(1000, Op::rename("d/new", "p"))
-        .until(4000)
-        .run()
-        .pins(
-            "
-            2006 #1 held file=1 diff c:[.]
-            2306 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
-}
-
-/// A watch named at a file the daemon may not read, named twice: `q` joins `p`'s Profile in the
-/// millisecond `p`'s descent reaches the file, after the step whose watch the sensor refused.
-#[test]
-fn a_second_watch_named_at_an_unreadable_file_in_its_refusals_millisecond() {
-    Scenario::new()
-        .with(Op::write("p", 1))
-        .with(Op::chmod("p", 0o200))
-        .watch(Watch::at("p"))
-        .watch(Watch::at("p").named("q").attached(2))
-        .until(3000)
-        .run()
-        .pins(
-            "
-            2 p parked
-            2 p pending
-            4 p parked
-            end p: parked; view unset; reference unset
-            ",
-        );
 }
 
 /// The masks a regular file holds a watch under, by what they hold beside `structure`.
@@ -535,6 +464,296 @@ fn a_chmod_of_the_watched_directory_under_metadata() {
         4 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2306 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `app.log` rotated at 3500 — renamed away, and a new file made at its name — then appended five
+/// times from 7000; a control append at 1000. Every watch settles in 500 ms.
+fn rotated(watches: impl IntoIterator<Item = Watch>) -> Scenario {
+    watches
+        .into_iter()
+        .fold(
+            Scenario::new().with(Op::mkdir("w")).with(Op::write("w/app.log", 10)),
+            Scenario::watch,
+        )
+        .at(1000, Op::append("w/app.log", 1))
+        .at(3500, Op::rename("w/app.log", "w/app.log.1"))
+        .at(3500, Op::write("w/app.log", 3))
+        .each(7000, 300, (0..5).map(|_| Op::append("w/app.log", 1)))
+        .until(12_000)
+}
+
+/// H10's control: the rotated name under one watch.
+#[test]
+fn a_rotated_log_under_one_watch() {
+    rotated([Watch::at("w").settle(500)]).run().pins(
+        "
+        4 idle
+        1502 #1 held {app.log=11} diff m:[app.log]
+        1802 idle
+        4004 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4304 idle
+        8702 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+        9002 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_rotated_log_under_two_watches_of_two_masks() {
+    rotated([Watch::at("w").settle(500), Watch::at("w").named("per").per_file().settle(500)])
+        .run()
+        .pins(
+            "
+            4 w idle
+            4 per idle
+            1502 w #1 held {app.log=11} diff m:[app.log]
+            1502 per #1 held {app.log=11} per-file[app.log]
+            1802 w idle
+            1802 per idle
+            4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+            4004 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
+            4304 w idle
+            4604 per idle
+            8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+            8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
+            9002 w idle
+            9002 per idle
+            end w: idle; view = disk; reference = disk
+            end per: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+#[test]
+fn a_rotated_log_under_two_watches_of_one_mask() {
+    rotated([
+        Watch::at("w").settle(500),
+        Watch::at("w").named("w2").settle(500).max_settle(7_200_000),
+    ])
+    .run()
+    .pins(
+        "
+        4 w idle
+        4 w2 idle
+        1502 w #1 held {app.log=11} diff m:[app.log]
+        1502 w2 #1 held {app.log=11} diff m:[app.log]
+        1802 w idle
+        1802 w2 idle
+        4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4004 w2 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+        4304 w idle
+        4304 w2 idle
+        8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+        8702 w2 #3 held {app.log=8 app.log.1=11} diff m:[app.log]
+        9002 w idle
+        9002 w2 idle
+        end w: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `app.log` renamed away at 1000 while its writer goes on, a byte every 200 ms to 3000.
+fn renamed_while_written(scenario: Scenario) -> Scenario {
+    scenario.with(Op::write("w/app.log", 1)).at(1000, Op::rename("w/app.log", "w/app.log.1")).every(
+        1200,
+        3000,
+        200,
+        &Op::append("w/app.log.1", 1),
+    )
+}
+
+#[test]
+fn a_renamed_log_whose_writer_goes_on() {
+    renamed_while_written(w(DEFAULT)).run().pins(
+        "
+        4 idle
+        4002 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+        4302 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
+    renamed_while_written(w(DEFAULT).watch(Watch::at("w").named("w2").max_settle(9000)))
+        .run()
+        .pins(
+            "
+            4 w idle
+            4 w2 idle
+            4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4002 w2 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4302 w idle
+            4302 w2 idle
+            end w: idle; view = disk; reference = disk
+            end w2: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A second watch at `w`, `late`, attaches at 1000; the rename lands after the drain of the instant
+/// its cold Seed's answer is stepped in, so its read predates the rename.
+#[test]
+fn a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it() {
+    w(DEFAULT)
+        .watch(Watch::at("w").named("late").max_settle(9000).attached(1000))
+        .with(Op::write("w/app.log", 1))
+        .after_drain(At::read_by("late", "w/app.log", 1), Op::rename("w/app.log", "w/app.log.1"))
+        .every(1200, 3000, 200, &Op::append("w/app.log.1", 1))
+        .run()
+        .pins(
+            "
+            4 w idle
+            4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4002 late #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+            4302 w idle
+            4302 late idle
+            end w: idle; view = disk; reference = disk
+            end late: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f` renamed away at 1000 and back at 1500, then appended at 5000: the commit that still shows it
+/// asks for its watch again, which still stands on it.
+fn renamed_away_and_back(scenario: Scenario) -> Scenario {
+    scenario
+        .with(Op::write("w/f", 1))
+        .at(1000, Op::rename("w/f", "w/g"))
+        .at(1500, Op::rename("w/g", "w/f"))
+        .at(5000, Op::append("w/f", 1))
+        .until(9000)
+}
+
+#[test]
+fn a_watched_file_renamed_away_and_back() {
+    renamed_away_and_back(w(DEFAULT)).run().pins(
+        "
+        4 idle
+        2502 idle
+        6002 #1 held {f=2} diff m:[f]
+        6302 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_watched_file_renamed_away_and_back_per_file() {
+    renamed_away_and_back(on(Watch::at("w").per_file())).run().pins(
+        "
+        4 idle
+        2502 idle
+        6002 #1 held {f=2} per-file[f]
+        6302 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `f` removed at 1000 and made again at `again`, then appended at 5000, under a per-file watch.
+/// Where the file system hands the freed inode number back, as ext4 does, the new file is the view's
+/// own entry modified, and only the commit's ask for its departed slot watches it again.
+fn file_made_again(again: u64) -> Scenario {
+    on(Watch::at("w").per_file())
+        .with(Op::write("w/f", 1))
+        .at(1000, Op::remove("w/f"))
+        .at(again, Op::write("w/f", 2))
+        .at(5000, Op::append("w/f", 1))
+        .until(9000)
+}
+
+#[test]
+fn a_watched_file_made_again_at_once_per_file() {
+    file_made_again(1000).run().pins(
+        "
+        4 idle
+        2004 #1 held {f=2} per-file[f]
+        2304 idle
+        6002 #2 held {f=3} per-file[f]
+        6302 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_watched_file_made_again_in_two_drains_per_file() {
+    file_made_again(1500).run().pins(
+        "
+        4 idle
+        2504 #1 held {f=2} per-file[f]
+        2804 idle
+        6002 #2 held {f=3} per-file[f]
+        6302 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `d` removed at 1000 and made again at `again`, then a file made in it at 5000, under a per-file
+/// watch that hears arrivals. An empty directory made again under its freed number answers at the
+/// view's own hash: no first-seen entry reopens the window there.
+fn directory_made_again(again: u64) -> Scenario {
+    on(Watch::at("w").per_file().events(DEFAULT))
+        .with(Op::mkdir("w/d"))
+        .at(1000, Op::remove_all("w/d"))
+        .at(again, Op::mkdir("w/d"))
+        .at(5000, Op::write("w/d/x", 1))
+        .until(9000)
+}
+
+/// Where `d` is made again under its freed number, the look's commit shows nothing at `d` and the
+/// burst rests a walk sooner than where `d` is first seen. On a file system that hands the number
+/// back (ext4), whether `d` takes it is not the row's to say: another test's allocation between the
+/// removal and the making can take it first.
+#[test]
+fn a_watched_directory_made_again_at_once_per_file() {
+    let answer = directory_made_again(1000).run();
+    let rest = match answer.to_string().lines().nth(1) {
+        Some("2002 idle") if hands_a_freed_number_back() => "2002 idle",
+        _ => "2004 idle",
+    };
+    let pin = [
+        "4 idle",
+        rest,
+        "6004 #1 held {d/{x=1}} per-file[d/x]",
+        "6304 idle",
+        "end: idle; view = disk; reference = disk",
+    ];
+    answer.pins(&pin.join("\n"));
+}
+
+/// Whether the file system the world roots at hands a freed inode number back to a directory made
+/// again at once in the same parent, as [`directory_made_again`] does it: in any of 16 tries, since
+/// one try can lose the number to another test's allocation.
+fn hands_a_freed_number_back() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let parent = tempfile::tempdir().expect("a scratch directory beside the world's root");
+    let d = parent.path().join("d");
+    let made = || {
+        std::fs::create_dir(&d).expect("made");
+        let number = std::fs::metadata(&d).expect("read").ino();
+        std::fs::remove_dir(&d).expect("removed");
+        number
+    };
+    (0..16).any(|_| made() == made())
+}
+
+#[test]
+fn a_watched_directory_made_again_in_two_drains_per_file() {
+    directory_made_again(1500).run().pins(
+        "
+        4 idle
+        2504 idle
+        6004 #1 held {d/{x=1}} per-file[d/x]
+        6304 idle
         end: idle; view = disk; reference = disk
         ",
     );

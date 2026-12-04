@@ -4,11 +4,13 @@
 //! writes as it starts, saying what the watch's tree held then; a watch by what `show` says of it.
 //! The log is printed when a row fails, and decides nothing.
 
-mod a;
-mod b;
-mod e;
-mod f;
-mod h;
+mod anchor;
+mod exit;
+mod fifo;
+mod limit;
+mod quiet;
+mod run;
+mod settle;
 
 use nix::errno::Errno;
 use nix::fcntl::OFlag;

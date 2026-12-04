@@ -1,4 +1,4 @@
-//! B: while the command runs.
+//! While the command runs.
 
 use super::{POLL, Sandbox, Shown, Watch, stamped_after};
 use nix::errno::Errno;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// its deadline, four `max_settle` after it starts: one SIGTERM there, and SIGKILL a grace later.
 /// The watch awaits it while it lives, and rests once it is dead.
 #[test]
-fn b06_the_command_never_reports() {
+fn the_command_never_reports() {
     let d = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/a", 1))

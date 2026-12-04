@@ -1,4 +1,4 @@
-//! A: from a first event to the fire.
+//! From a first event to the fire.
 
 use super::{DEFAULT, STRUCTURE, creates, on, primed, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
@@ -16,7 +16,7 @@ fn created_and_filled(events: ClassSet) -> Scenario {
 
 /// A1, E1: the control.
 #[test]
-fn a01_an_append_to_a_covered_file() {
+fn an_append_to_a_covered_file() {
     w(DEFAULT)
         .with(Op::write("w/big.bin", 0))
         .every(1000, 6800, 200, &Op::append("w/big.bin", 1))
@@ -33,7 +33,7 @@ fn a01_an_append_to_a_covered_file() {
 
 /// A1 on a structure-only mask.
 #[test]
-fn a02_an_append_to_a_covered_file_structure_only() {
+fn an_append_to_a_covered_file_structure_only() {
     w(STRUCTURE)
         .with(Op::write("w/big.bin", 0))
         .every(1000, 6800, 200, &Op::append("w/big.bin", 1))
@@ -48,7 +48,7 @@ fn a02_an_append_to_a_covered_file_structure_only() {
 
 /// A3, E2.
 #[test]
-fn a03_a_file_created_and_filled_past_settle() {
+fn a_file_created_and_filled_past_settle() {
     created_and_filled(DEFAULT).run().pins(
         "
         4 idle
@@ -60,7 +60,7 @@ fn a03_a_file_created_and_filled_past_settle() {
 }
 
 #[test]
-fn a04_a_file_filled_past_a_command_that_outlasts_it() {
+fn a_file_filled_past_a_command_that_outlasts_it() {
     created_and_filled(DEFAULT).command(1, Command::lasting(12_000)).until(20_000).run().pins(
         "
         4 idle
@@ -73,7 +73,7 @@ fn a04_a_file_filled_past_a_command_that_outlasts_it() {
 
 /// A5, E3.
 #[test]
-fn a05_a_directory_created_and_filled_past_settle() {
+fn a_directory_created_and_filled_past_settle() {
     creates(w(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
         "
         4 idle
@@ -85,7 +85,7 @@ fn a05_a_directory_created_and_filled_past_settle() {
 }
 
 #[test]
-fn a06_a_file_created_and_filled_structure_only() {
+fn a_file_created_and_filled_structure_only() {
     created_and_filled(STRUCTURE).run().pins(
         "
         4 idle
@@ -100,7 +100,7 @@ fn a06_a_file_created_and_filled_structure_only() {
 /// in it is heard and read by a look as it lands: the last's commit, at 6902, reopens the window,
 /// and the read a `settle` on concludes.
 #[test]
-fn a06_a_directory_created_and_filled_structure_only() {
+fn a_directory_created_and_filled_structure_only() {
     w(STRUCTURE)
         .at(1000, Op::mkdir("w/d"))
         .each(1100, 200, (0..30).map(|i| Op::write(format!("w/d/f{i:02}"), 10)))
@@ -117,7 +117,7 @@ fn a06_a_directory_created_and_filled_structure_only() {
 }
 
 #[test]
-fn a07_a_temporary_filled_and_renamed_over_its_target() {
+fn a_temporary_filled_and_renamed_over_its_target() {
     primed(w(DEFAULT).with(Op::write("w/target.txt", 10)))
         .at(3800, Op::write("w/target.txt.tmp", 1))
         .every(4000, 9600, 200, &Op::append("w/target.txt.tmp", 1))
@@ -147,7 +147,7 @@ fn hidden_temporary(scenario: Scenario, from: impl Fn(u64) -> At) -> Scenario {
 
 /// A Sub that never fired.
 #[test]
-fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
+fn an_entry_outside_the_scope_a_sub_never_fired() {
     hidden_temporary(w(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
         "
         4 idle
@@ -161,7 +161,7 @@ fn a08_an_entry_outside_the_scope_a_sub_never_fired() {
 
 /// A Sub that never fired; the entry is excluded by name.
 #[test]
-fn a08_an_excluded_entry_a_sub_never_fired() {
+fn an_excluded_entry_a_sub_never_fired() {
     let scan =
         SubtreeScan::builder().exclude(GlobPattern::compile("*.part").expect("a glob")).build();
     on(Watch::at("w").scan(scan))
@@ -179,7 +179,7 @@ fn a08_an_excluded_entry_a_sub_never_fired() {
 
 /// The Sub's last run failed.
 #[test]
-fn a08_an_entry_outside_the_scope_the_last_run_failed() {
+fn an_entry_outside_the_scope_the_last_run_failed() {
     hidden_temporary(primed(w(DEFAULT)), |after| At::exit(1, 1500 + after))
         .command(1, Command::default().failed())
         .run()
@@ -202,7 +202,7 @@ fn deleted(events: ClassSet) -> Scenario {
 }
 
 #[test]
-fn a09_a_delete() {
+fn a_delete() {
     deleted(DEFAULT).run().pins(
         "
         4 idle
@@ -214,7 +214,7 @@ fn a09_a_delete() {
 }
 
 #[test]
-fn a09_a_delete_structure_only() {
+fn a_delete_structure_only() {
     deleted(STRUCTURE).run().pins(
         "
         4 idle
@@ -227,7 +227,7 @@ fn a09_a_delete_structure_only() {
 
 /// The settle's walk is emitted at 2000 and read at 2001, after the second append.
 #[test]
-fn a10_an_append_inside_the_verifying_walk() {
+fn an_append_inside_the_verifying_walk() {
     w(DEFAULT)
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::append("w/big.bin", 1))
@@ -246,7 +246,7 @@ fn a10_an_append_inside_the_verifying_walk() {
 /// `b` lands at 2001, a millisecond before the window's close: its event rests the burst for a look
 /// at once, whose answer shows `b` for the first time, and the read a `settle` after it concludes.
 #[test]
-fn a10_a_create_just_before_the_close_structure_only() {
+fn a_create_just_before_the_close_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
         "
         4 idle
@@ -259,7 +259,7 @@ fn a10_a_create_just_before_the_close_structure_only() {
 
 /// A11, E12.
 #[test]
-fn a11_a_single_create_structure_only() {
+fn a_single_create_structure_only() {
     w(STRUCTURE).at(1000, Op::write("w/x", 1)).run().pins(
         "
         4 idle
@@ -271,7 +271,7 @@ fn a11_a_single_create_structure_only() {
 }
 
 #[test]
-fn a12_a_writer_past_max_settle() {
+fn a_writer_past_max_settle() {
     on(Watch::at("w").max_settle(4000))
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::write("w/trigger.txt", 1))
@@ -290,7 +290,7 @@ fn a12_a_writer_past_max_settle() {
 }
 
 #[test]
-fn a13_a_writer_past_max_settle_structure_only() {
+fn a_writer_past_max_settle_structure_only() {
     on(Watch::at("w").events(STRUCTURE).max_settle(4000))
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::write("w/trigger.txt", 1))
@@ -309,7 +309,7 @@ fn a13_a_writer_past_max_settle_structure_only() {
 
 /// A13's writer goes on to 15 000, past three `max_settle`s.
 #[test]
-fn a13_a_writer_past_max_settle_three_times_structure_only() {
+fn a_writer_past_max_settle_three_times_structure_only() {
     on(Watch::at("w").events(STRUCTURE).max_settle(4000))
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::write("w/trigger.txt", 1))
@@ -340,7 +340,7 @@ fn deadline() -> Scenario {
 
 /// A14, A15: the walk the deadline falls inside is the burst's last, and met its window closed.
 #[test]
-fn a14_the_deadline_inside_a_walk() {
+fn the_deadline_inside_a_walk() {
     deadline().run().pins(
         "
         4 idle
@@ -354,7 +354,7 @@ fn a14_the_deadline_inside_a_walk() {
 /// A14: no append cancels a walk, so each burst's deadline bounds it, and the run after the last
 /// append is unforced.
 #[test]
-fn a14_the_deadline_inside_a_walk_then_an_append_every_400_ms() {
+fn the_deadline_inside_a_walk_then_an_append_every_400_ms() {
     deadline().every(5001, 11_801, 400, &Op::append("w/log.txt", 1)).run().pins(
         "
         4 idle
@@ -369,7 +369,7 @@ fn a14_the_deadline_inside_a_walk_then_an_append_every_400_ms() {
 }
 
 #[test]
-fn a15_an_agreeing_answer_at_the_deadline_structure_only() {
+fn an_agreeing_answer_at_the_deadline_structure_only() {
     w(STRUCTURE)
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::write("w/trigger.txt", 1))
@@ -385,9 +385,34 @@ fn a15_an_agreeing_answer_at_the_deadline_structure_only() {
         );
 }
 
+/// `d/` is unreadable from 1500 to 6000, past the deadline at 5000, so the burst's closing reads
+/// are denied and it abandons at 5002. The look at `nd/`'s arrival read before `d/` closed: `nd/`
+/// is in the view and watched, so its write at 7000 runs, with what the abandoned burst named.
+#[test]
+fn a_forced_walk_the_walker_is_denied_structure_only() {
+    on(Watch::at("w").events(STRUCTURE).max_settle(4000))
+        .with(Op::mkdir("w/d"))
+        .with(Op::write("w/d/f", 1))
+        .at(1000, Op::mkdir("w/nd"))
+        .at(1500, Op::chmod("w/d", 0o000))
+        .at(6000, Op::chmod("w/d", 0o755))
+        .at(7000, Op::write("w/nd/inner.txt", 1))
+        .until(12_000)
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 idle
+            8004 #1 held {d/{f=1} nd/{inner.txt=1}} diff c:[nd,nd/inner.txt]
+            8306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A per-file watch under its default mask.
 #[test]
-fn a16_a_file_created_under_a_per_file_watch() {
+fn a_file_created_under_a_per_file_watch() {
     on(Watch::at("w").per_file())
         .with(Op::write("w/old.txt", 1))
         .at(1000, Op::write("w/new.bin", 1))
@@ -407,82 +432,89 @@ fn a16_a_file_created_under_a_per_file_watch() {
         );
 }
 
-/// `f` made at 1000, the watcher's queue overflowing at 1500 inside the window and losing nothing,
-/// and `f` appended at 1800.
+/// `f.txt` truncated at 1500 and rewritten at 2300, inside the window `g.log` opened.
 #[test]
-fn an_overflow_inside_the_window_then_an_append() {
+fn a_truncation_inside_the_window_then_a_rewrite() {
     w(DEFAULT)
-        .at(1000, Op::write("w/f", 1))
-        .overflow(1500)
-        .at(1800, Op::append("w/f", 1))
+        .with(Op::write("w/f.txt", 8))
+        .with(Op::write("w/g.log", 1))
+        .at(1000, Op::append("w/g.log", 1))
+        .at(1500, Op::truncate("w/f.txt"))
+        .at(2300, Op::write("w/f.txt", 16))
+        .command(1, Command::lasting(100))
+        .command(2, Command::lasting(100))
+        .until(6000)
         .run()
         .pins(
             "
             4 idle
-            2802 #1 held {f=2} diff c:[f]
-            3102 idle
+            3302 #1 held {f.txt=16 g.log=2} diff m:[f.txt,g.log]
+            3402 idle
             end: idle; view = disk; reference = disk
             ",
         );
 }
 
-/// `f` made at 1000; at 2004, after the closing read sent at 2002 has read and before its answer,
-/// `g` made and its note lost to an overflow.
 #[test]
-fn an_overflow_losing_a_change_made_after_the_closing_read_read() {
-    w(DEFAULT)
-        .at(1000, Op::write("w/f", 1))
-        .at(2004, Op::write("w/g", 1))
-        .overflow(2004)
+fn a_truncation_inside_the_window_then_a_rewrite_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/f.txt", 8))
+        .at(1000, Op::write("w/trig.txt", 1))
+        .at(1500, Op::truncate("w/f.txt"))
+        .at(2300, Op::write("w/f.txt", 16))
+        .command(1, Command::lasting(100))
+        .until(7000)
         .run()
         .pins(
             "
             4 idle
-            3008 #1 held {f=1 g=1} diff c:[f,g]
-            3308 idle
+            4008 #1 held {f.txt=16 trig.txt=1} diff c:[trig.txt] m:[f.txt]
+            4110 idle
             end: idle; view = disk; reference = disk
             ",
         );
 }
 
-/// `d1/f` appended at 1000; at 1500 `d2/g`, which the burst was not told of, appended in place and
-/// its note lost to an overflow.
+/// A delete, then an in-place rewrite inside the `settle`.
 #[test]
-fn an_overflow_losing_an_append_off_the_bursts_chains() {
-    w(DEFAULT)
-        .with(Op::mkdir("w/d1"))
-        .with(Op::write("w/d1/f", 1))
-        .with(Op::mkdir("w/d2"))
-        .with(Op::write("w/d2/g", 1))
-        .at(1000, Op::append("w/d1/f", 1))
-        .at(1500, Op::append("w/d2/g", 1))
-        .overflow(1500)
+fn a_delete_then_a_rewrite_inside_the_settle_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/f.txt", 8))
+        .with(Op::write("w/victim", 1))
+        .at(1000, Op::remove("w/victim"))
+        .at(1500, Op::write("w/f.txt", 16))
         .run()
         .pins(
             "
             4 idle
-            2504 #1 held {d1/{f=2} d2/{g=2}} diff m:[d1/f,d2/g]
-            2804 idle
+            3004 #1 held {f.txt=16} diff d:[victim] m:[f.txt]
+            3306 idle
             end: idle; view = disk; reference = disk
             ",
         );
 }
 
-/// `f` made at 1000 and appended at 1500; at 2502, after the closing read sent at 2500 has read and
-/// before its answer, an overflow that loses nothing.
+/// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch
+/// detached at 1200, while its burst is under way.
 #[test]
-fn an_overflow_after_the_closing_read_read_losing_nothing() {
-    w(DEFAULT)
-        .at(1000, Op::write("w/f", 1))
-        .at(1500, Op::append("w/f", 1))
-        .overflow(2502)
+fn an_inner_watch_detached_mid_burst_under_an_outer() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::write("w/a", 1))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/in/b", 1))
+        .watch(Watch::at("w").events(DEFAULT))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT).detached(1200))
+        .at(1000, Op::write("w/in/x", 1))
         .run()
         .pins(
             "
-            4 idle
-            2504 #1 held {f=2} diff c:[f]
-            2804 idle
-            end: idle; view = disk; reference = disk
+            4 w idle
+            6 in idle
+            2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
+            2004 in gone
+            2304 w idle
+            end w: idle; view = disk; reference = disk
             ",
         );
 }

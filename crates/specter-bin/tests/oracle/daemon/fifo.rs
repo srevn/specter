@@ -1,4 +1,4 @@
-//! E: a FIFO, and a client under an open-file limit the watched tree outnumbers.
+//! A FIFO in the watched tree.
 
 use super::{Daemon, Sandbox, Shown, Watch, has_reader};
 use crate::STRUCTURE;
@@ -24,7 +24,7 @@ fn fifo_made_then_an_append(watch: Watch) -> Daemon {
 
 /// E17: a FIFO in the watched tree.
 #[test]
-fn e17_a_fifo_made_in_the_watched_tree() {
+fn a_fifo_made_in_the_watched_tree() {
     fifo_made_then_an_append(Watch::at("w")).stop().pins(
         "
         #1 held {a.txt=1}
@@ -35,7 +35,7 @@ fn e17_a_fifo_made_in_the_watched_tree() {
 }
 
 #[test]
-fn e17_a_fifo_made_in_the_watched_tree_structure_only() {
+fn a_fifo_made_in_the_watched_tree_structure_only() {
     fifo_made_then_an_append(Watch::at("w").events(STRUCTURE)).stop().pins(
         "
         #1 held {a.txt=1}
@@ -45,7 +45,7 @@ fn e17_a_fifo_made_in_the_watched_tree_structure_only() {
 }
 
 #[test]
-fn e17_a_fifo_in_the_watched_tree_at_the_attach() {
+fn a_fifo_in_the_watched_tree_at_the_attach() {
     let d = beside_a_file(Watch::at("w")).with(&Op::fifo("w/p")).start();
     d.settles();
     assert!(!has_reader(&d.path("w/p")), "the daemon holds the FIFO open");
@@ -56,7 +56,7 @@ fn e17_a_fifo_in_the_watched_tree_at_the_attach() {
 /// reader of the FIFO. The FIFO removed, and a directory made at its name, the watch is found: the
 /// directory's making runs it, and a file made in it runs it again.
 #[test]
-fn e17_a_watch_named_at_a_fifo() {
+fn a_watch_named_at_a_fifo() {
     let d = Sandbox::new().with(&Op::fifo("p")).watch(Watch::at("p")).start();
     d.settles();
     assert_eq!(d.until("p", Shown::rests).state, "pending");
@@ -74,19 +74,4 @@ fn e17_a_watch_named_at_a_fifo() {
         end: idle; fired 2
         ",
     );
-}
-
-/// E18: descriptors exhausted, then a client. Under a limit of 64, the Seed's binds of 120 files
-/// would take every descriptor the daemon has on kqueue: the watcher keeps to its share, and a client
-/// is answered across the binds and after them. inotify's watches take none.
-#[test]
-fn e18_descriptors_exhausted_then_a_client() {
-    let mut d = (0..120)
-        .fold(Sandbox::new().with(&Op::mkdir("w")), |s, i| {
-            s.with(&Op::write(format!("w/f{i:03}"), 0))
-        })
-        .watch(Watch::at("w"))
-        .limit(64)
-        .start();
-    assert_eq!(d.idles_or_exits(), "idle");
 }

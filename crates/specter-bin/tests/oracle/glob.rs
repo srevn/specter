@@ -1,0 +1,137 @@
+//! A glob's matches.
+
+use super::{STRUCTURE, creates};
+use specter_bin::testkit::world::{Command, Op, Scenario, Watch};
+
+/// A glob's first match, from its appearance to its first command.
+#[test]
+fn a_globs_first_match() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::pattern("w/*"))
+        .at(1000, Op::mkdir("w/m"))
+        .run()
+        .pins(
+            "
+            4 w/* idle
+            1154 w/* idle
+            2156 w/*@w/m #1 held {} diff ∅
+            2456 w/*@w/m idle
+            end w/*: idle; view = disk; reference = disk
+            end w/*@w/m: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A per-file glob whose match appears after the first pass; files arrive in it.
+fn a_match_appearing(watch: Watch) -> Scenario {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(watch)
+        .at(1000, Op::mkdir("w/m"))
+        .at(3000, Op::write("w/m/a", 1))
+        .at(6000, Op::write("w/m/b", 1))
+        .until(10_000)
+}
+
+#[test]
+fn a_per_file_globs_match_appearing_after_its_first_pass() {
+    a_match_appearing(Watch::pattern("w/*").per_file()).run().pins(
+        "
+        4 w/* idle
+        1154 w/* idle
+        2156 w/*@w/m idle
+        4004 w/*@w/m #1 held {a=1} per-file[a]
+        4304 w/*@w/m idle
+        7004 w/*@w/m #2 held {a=1 b=1} per-file[b]
+        7304 w/*@w/m idle
+        end w/*: idle; view = disk; reference = disk
+        end w/*@w/m: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+#[test]
+fn a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
+    a_match_appearing(Watch::pattern("w/*").per_file().events(STRUCTURE)).run().pins(
+        "
+        4 w/* idle
+        1154 w/* idle
+        2156 w/*@w/m idle
+        4004 w/*@w/m #1 held {a=1} per-file[a]
+        4306 w/*@w/m idle
+        7004 w/*@w/m #2 held {a=1 b=1} per-file[b]
+        7306 w/*@w/m idle
+        end w/*: idle; view = disk; reference = disk
+        end w/*@w/m: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A watch waiting at `w/m`, settling in 100 ms, and a pattern `w/*` of its identity: `m` made at
+/// 1000, and the watch's first command over in 10 ms, before the pattern's pass mints a Sub onto
+/// its Profile; `m/a` made at 3000.
+#[test]
+fn a_match_minted_onto_a_standing_profile() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::at("w/m").named("m").settle(100))
+        .watch(Watch::pattern("w/*"))
+        .at(1000, Op::mkdir("w/m"))
+        .command(1, Command::lasting(10))
+        .at(3000, Op::write("w/m/a", 1))
+        .run()
+        .pins(
+            "
+            4 w/* idle
+            1104 m #1 held {} diff ∅
+            1114 m idle
+            1154 w/* idle
+            1256 m idle
+            3104 m #2 held {a=1} diff c:[a]
+            3104 w/*@w/m #1 held {a=1} diff c:[a]
+            3404 m idle
+            end m: idle; view = disk; reference = disk
+            end w/*: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A glob over `*.log`: `app.log`, matched, grows every 100 ms while files the glob does not match
+/// arrive every 300 ms, each a pass of the chain.
+#[test]
+fn a_matched_log_appended_at_every_pass() {
+    creates(
+        Scenario::new()
+            .with(Op::mkdir("w"))
+            .with(Op::write("w/app.log", 1))
+            .watch(Watch::pattern("w/*.log"))
+            .every(1000, 4000, 100, &Op::append("w/app.log", 1)),
+        "n",
+        1000,
+        300,
+        10,
+    )
+    .until(8000)
+    .run()
+    .pins(
+        "
+        4 w/*.log idle
+        6 w/*.log@w/app.log idle
+        1152 w/*.log idle
+        1452 w/*.log idle
+        1752 w/*.log idle
+        2052 w/*.log idle
+        2352 w/*.log idle
+        2652 w/*.log idle
+        2952 w/*.log idle
+        3252 w/*.log idle
+        3552 w/*.log idle
+        3852 w/*.log idle
+        5002 w/*.log@w/app.log #1 held file=32 diff m:[.]
+        5302 w/*.log@w/app.log idle
+        end w/*.log: idle; disk {app.log=32}; view {app.log=30}; reference {app.log=30}
+        end w/*.log@w/app.log: idle; view = disk; reference = disk
+        ",
+    );
+}

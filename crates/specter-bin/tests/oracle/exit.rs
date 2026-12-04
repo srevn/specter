@@ -1,6 +1,6 @@
-//! C: from the command's exit to rest.
+//! From the command's exit to rest.
 
-use super::{DEFAULT, STRUCTURE, on, primed, replacing, w};
+use super::{DEFAULT, STRUCTURE, creates, hung, on, primed, replacing, running_for_two_seconds, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
@@ -11,7 +11,7 @@ fn triggered(events: ClassSet) -> Scenario {
 
 /// C1, F1: a command that writes nothing.
 #[test]
-fn c01_a_quiet_command() {
+fn a_quiet_command() {
     triggered(DEFAULT).run().pins(
         "
         4 idle
@@ -24,7 +24,7 @@ fn c01_a_quiet_command() {
 
 /// C2, F1.
 #[test]
-fn c02_a_quiet_command_structure_only() {
+fn a_quiet_command_structure_only() {
     triggered(STRUCTURE).run().pins(
         "
         4 idle
@@ -37,7 +37,7 @@ fn c02_a_quiet_command_structure_only() {
 
 /// C3, F1, H6: the command makes a file and exits; nothing follows.
 #[test]
-fn c03_the_command_makes_a_file() {
+fn the_command_makes_a_file() {
     triggered(DEFAULT).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
         "
         4 idle
@@ -50,7 +50,7 @@ fn c03_the_command_makes_a_file() {
 
 /// C3, F1, H6.
 #[test]
-fn c03_the_command_makes_a_file_structure_only() {
+fn the_command_makes_a_file_structure_only() {
     triggered(STRUCTURE).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
         "
         4 idle
@@ -63,7 +63,7 @@ fn c03_the_command_makes_a_file_structure_only() {
 
 /// Another program appends from a second into a 3-second command to after its exit.
 #[test]
-fn c04_an_append_across_the_exit() {
+fn an_append_across_the_exit() {
     (0..20)
         .fold(w(DEFAULT).with(Op::write("w/big.bin", 0)), |s, i| {
             s.at(At::fire(1, 1000 + 200 * i), Op::append("w/big.bin", 1))
@@ -84,7 +84,7 @@ fn c04_an_append_across_the_exit() {
 }
 
 #[test]
-fn c04_a_delete_after_the_exit() {
+fn a_delete_after_the_exit() {
     w(DEFAULT)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
@@ -104,7 +104,7 @@ fn c04_a_delete_after_the_exit() {
 
 /// C4: a quiet run; `x` made a millisecond after its exit.
 #[test]
-fn c04_a_create_just_after_a_quiet_exit() {
+fn a_create_just_after_a_quiet_exit() {
     triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
         "
         4 idle
@@ -120,7 +120,7 @@ fn c04_a_create_just_after_a_quiet_exit() {
 /// C4: `locked/`, which the command never touches, is unreadable from its exit to 5 ms after it; an
 /// append lands 490 ms after the exit.
 #[test]
-fn c04_a_change_after_a_directory_unreadable_across_a_quiet_exit() {
+fn a_change_after_a_directory_unreadable_across_a_quiet_exit() {
     w(DEFAULT)
         .with(Op::mkdir("w/locked"))
         .with(Op::write("w/big.bin", 1))
@@ -142,7 +142,7 @@ fn c04_a_change_after_a_directory_unreadable_across_a_quiet_exit() {
 }
 
 #[test]
-fn c05_a_delete_after_the_exit_structure_only() {
+fn a_delete_after_the_exit_structure_only() {
     w(STRUCTURE)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
@@ -161,7 +161,7 @@ fn c05_a_delete_after_the_exit_structure_only() {
 }
 
 #[test]
-fn c05_a_create_half_a_settle_after_the_exit_structure_only() {
+fn a_create_half_a_settle_after_the_exit_structure_only() {
     triggered(STRUCTURE).at(At::exit(1, 500), Op::write("w/x", 1)).run().pins(
         "
         4 idle
@@ -176,8 +176,8 @@ fn c05_a_create_half_a_settle_after_the_exit_structure_only() {
 
 /// `a/f` and `b/g` in the tree, and `trig` made at 1000: one run, at 2004, whose two-second command
 /// appends to `a/f` 100 ms in; the exit's walk reads at exit + 1.
-pub(super) fn writing_one_branch() -> Scenario {
-    super::b::running_for_two_seconds(
+fn writing_one_branch() -> Scenario {
+    running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/a"))
             .with(Op::write("w/a/f", 1))
@@ -197,7 +197,7 @@ fn locked_before_the_exit() -> Scenario {
 
 /// C6, F7: `a/` readable again 500 ms after the exit, and `trig` appended 200 ms later.
 #[test]
-fn c06_a_change_after_a_refused_exit_read() {
+fn a_change_after_a_refused_exit_read() {
     locked_before_the_exit()
         .at(At::exit(1, 500), Op::chmod("w/a", 0o755))
         .at(At::exit(1, 700), Op::append("w/trig", 1))
@@ -216,7 +216,7 @@ fn c06_a_change_after_a_refused_exit_read() {
 
 /// C6, C12: `a/` left unreadable, and `trig` appended 700 ms after the exit.
 #[test]
-fn c06_a_change_after_a_refused_exit_read_left_locked() {
+fn a_change_after_a_refused_exit_read_left_locked() {
     locked_before_the_exit().at(At::exit(1, 700), Op::append("w/trig", 1)).run().pins(
         "
         4 idle
@@ -232,7 +232,7 @@ fn c06_a_change_after_a_refused_exit_read_left_locked() {
 /// C6: `a/`, the branch the run wrote, unreadable from a millisecond after the exit, before the
 /// exit's walk reads, to 500 ms after it; `trig` appended 200 ms later.
 #[test]
-fn c06_the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
+fn the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
     writing_one_branch()
         .at(At::exit(1, 1), Op::chmod("w/a", 0o000))
         .at(At::exit(1, 500), Op::chmod("w/a", 0o755))
@@ -253,7 +253,7 @@ fn c06_the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
 /// C6: `w` unsearchable (mode 0600) from a millisecond after the exit, before the exit's walk reads,
 /// to 500 ms after it; `trig` appended 200 ms later.
 #[test]
-fn c06_the_anchor_made_unsearchable_before_the_exits_read() {
+fn the_anchor_made_unsearchable_before_the_exits_read() {
     writing_one_branch()
         .at(At::exit(1, 1), Op::chmod("w", 0o600))
         .at(At::exit(1, 500), Op::chmod("w", 0o755))
@@ -273,7 +273,7 @@ fn c06_the_anchor_made_unsearchable_before_the_exits_read() {
 
 /// C7, F3: `a/n` made a millisecond after the exit, in the branch the run wrote.
 #[test]
-fn c07_a_create_the_exits_walk_reads() {
+fn a_create_the_exits_walk_reads() {
     writing_one_branch().at(At::exit(1, 1), Op::write("w/a/n", 1)).run().pins(
         "
         4 idle
@@ -287,7 +287,7 @@ fn c07_a_create_the_exits_walk_reads() {
 
 /// C7's control: `a/n` made two milliseconds after the exit.
 #[test]
-fn c07_a_create_the_exits_walk_does_not_read() {
+fn a_create_the_exits_walk_does_not_read() {
     writing_one_branch().at(At::exit(1, 2), Op::write("w/a/n", 1)).run().pins(
         "
         4 idle
@@ -307,7 +307,7 @@ fn appended_after_the_exit(after: u64) -> Scenario {
 /// C7, F3, C14: the append lands before the exit's walk reads, and the burst it restarts counts its
 /// window from the append.
 #[test]
-fn c07_an_append_the_exits_walk_reads() {
+fn an_append_the_exits_walk_reads() {
     appended_after_the_exit(1).run().pins(
         "
         4 idle
@@ -321,7 +321,7 @@ fn c07_an_append_the_exits_walk_reads() {
 
 /// C7's control: the append lands after the exit's walk read.
 #[test]
-fn c07_an_append_the_exits_walk_does_not_read() {
+fn an_append_the_exits_walk_does_not_read() {
     appended_after_the_exit(2).run().pins(
         "
         4 idle
@@ -335,7 +335,7 @@ fn c07_an_append_the_exits_walk_does_not_read() {
 
 /// The delete lands at exit + 1003, after the exit's walk read: it runs.
 #[test]
-fn c07_a_delete_the_exits_walk_does_not_read_structure_only() {
+fn a_delete_the_exits_walk_does_not_read_structure_only() {
     w(STRUCTURE)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
@@ -454,7 +454,7 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
 
 /// A process the command left behind appends after the exit.
 #[test]
-fn c08_a_writer_left_behind() {
+fn a_writer_left_behind() {
     [200, 500, 800, 1100]
         .into_iter()
         .fold(triggered(DEFAULT).with(Op::write("w/log", 1)), |s, after| {
@@ -475,7 +475,7 @@ fn c08_a_writer_left_behind() {
 }
 
 #[test]
-fn c09_a_writer_left_behind_creates_structure_only() {
+fn a_writer_left_behind_creates_structure_only() {
     triggered(STRUCTURE)
         .at(At::fire(1, 50), Op::write("w/out", 1))
         .at(At::exit(1, 400), Op::write("w/c1", 1))
@@ -496,7 +496,7 @@ fn c09_a_writer_left_behind_creates_structure_only() {
 
 /// The command makes `out/` with `o1`; `out/x` lands after the last walk's read.
 #[test]
-fn c10_a_create_in_a_directory_the_run_made_structure_only() {
+fn a_create_in_a_directory_the_run_made_structure_only() {
     triggered(STRUCTURE)
         .at(At::fire(1, 50), Op::mkdir("w/out"))
         .at(At::fire(1, 60), Op::write("w/out/o1", 1))
@@ -516,7 +516,7 @@ fn c10_a_create_in_a_directory_the_run_made_structure_only() {
 
 /// C11, F9.
 #[test]
-fn c11_a_failed_run_then_a_change() {
+fn a_failed_run_then_a_change() {
     triggered(DEFAULT)
         .at(At::fire(1, 50), Op::write("w/out", 1))
         .command(1, Command::default().failed())
@@ -536,7 +536,7 @@ fn c11_a_failed_run_then_a_change() {
 
 /// C11, F9: a failed run, then a change that nets to nothing.
 #[test]
-fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
+fn a_failed_run_then_a_net_zero_change_structure_only() {
     primed(w(STRUCTURE))
         .command(1, Command::default().failed())
         .at(7000, Op::write("w/tmp", 1))
@@ -557,7 +557,7 @@ fn c11_a_failed_run_then_a_net_zero_change_structure_only() {
 /// Two watches of one mask at `w`, on one Profile: `trig` at 1000, whose run fails for the first
 /// watch alone; `new` made at 6000.
 #[test]
-fn c11_a_run_failing_for_one_of_two_watches_of_one_mask() {
+fn a_run_failing_for_one_of_two_watches_of_one_mask() {
     Scenario::new()
         .with(Op::mkdir("w"))
         .watch(Watch::at("w").named("one"))
@@ -585,7 +585,7 @@ fn c11_a_run_failing_for_one_of_two_watches_of_one_mask() {
 /// before `prime.txt`'s number is freed, so no file system can hand it that number, which would pair
 /// the two as a rename in the third run's diff.
 #[test]
-fn c11_a_failed_run_on_an_anchor_lost_and_restored() {
+fn a_failed_run_on_an_anchor_lost_and_restored() {
     replacing("w", &["n"])
         .into_iter()
         .fold(primed(w(DEFAULT)).with(Op::write("later", 1)), |s, op| s.at(4000, op))
@@ -620,7 +620,7 @@ fn unreadable_after_the_exit() -> Scenario {
 
 /// C12, F8.
 #[test]
-fn c12_the_exits_read_unreadable_to_the_ceiling_structure_only() {
+fn the_exits_read_unreadable_to_the_ceiling_structure_only() {
     unreadable_after_the_exit().until(15_000).run().pins(
         "
         4 idle
@@ -634,7 +634,7 @@ fn c12_the_exits_read_unreadable_to_the_ceiling_structure_only() {
 
 /// C12, F8: and a change the tree hears, later.
 #[test]
-fn c12_the_exits_read_unreadable_then_a_later_change_structure_only() {
+fn the_exits_read_unreadable_then_a_later_change_structure_only() {
     unreadable_after_the_exit()
         .at(At::exit(1, 9000), Op::write("w/later.txt", 1))
         .until(17_000)
@@ -668,7 +668,7 @@ fn nested(events: ClassSet) -> Scenario {
 
 /// C13, F14: the outer watch through the inner's tail.
 #[test]
-fn c13_an_inner_watchs_tail_under_an_outer() {
+fn an_inner_watchs_tail_under_an_outer() {
     nested(DEFAULT).run().pins(
         "
         4 w idle
@@ -685,7 +685,7 @@ fn c13_an_inner_watchs_tail_under_an_outer() {
 
 /// C13, F14.
 #[test]
-fn c13_an_inner_watchs_tail_under_an_outer_structure_only() {
+fn an_inner_watchs_tail_under_an_outer_structure_only() {
     nested(STRUCTURE).run().pins(
         "
         4 w idle
@@ -700,21 +700,327 @@ fn c13_an_inner_watchs_tail_under_an_outer_structure_only() {
     );
 }
 
-/// The command writes `out` 100 ms in; the watcher's queue overflows a millisecond after the exit,
-/// inside the exit's read.
+/// `a/tmp` made at exit + 1, in the branch the run wrote, and removed at exit + `removed`.
+fn net_zero_around_the_exits_read(removed: u64) -> Scenario {
+    writing_one_branch()
+        .at(At::exit(1, 1), Op::write("w/a/tmp", 1))
+        .at(At::exit(1, removed), Op::remove("w/a/tmp"))
+}
+
+/// Removed before the walk's answer.
 #[test]
-fn an_overflow_inside_the_exits_read() {
-    super::b::running_for_two_seconds(w(DEFAULT))
+fn a_net_zero_change_straddling_the_exits_read() {
+    net_zero_around_the_exits_read(2).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5008 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// Removed before the walk's read.
+#[test]
+fn a_net_zero_change_before_the_exits_read() {
+    net_zero_around_the_exits_read(1).run().pins(
+        "
+        4 idle
+        2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
+        5007 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// F5: the command's last act appends to `d/f` in its exit's instant, after the drain, so the note
+/// is stepped after the completion.
+#[test]
+fn the_commands_last_write_heard_after_its_exit() {
+    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)))
+        .after_drain(At::fire(1, 2000), Op::append("w/d/f", 1))
+        .run()
+        .pins(
+            "
+        4 idle
+        2004 #1 held {d/{f=1} trig=1} diff c:[trig]
+        4004 idle
+        5007 #2 held {d/{f=2} trig=1} diff m:[d/f]
+        5307 idle
+        end: idle; view = disk; reference = disk
+        ",
+        );
+}
+
+/// The command makes `out`; another program appends to it before the exit's read binds its watch.
+#[test]
+fn a_write_after_the_exit_into_a_file_the_run_made() {
+    w(DEFAULT)
+        .with(Op::write("w/a", 1))
+        .at(1000, Op::write("w/trig", 1))
         .at(At::fire(1, 100), Op::write("w/out", 1))
-        .overflow(At::exit(1, 1))
+        .at(At::exit(1, 1), Op::append("w/out", 1))
         .run()
         .pins(
             "
             4 idle
-            2004 #1 held {trig=1} diff c:[trig]
-            5008 #2 held {out=1 trig=1} diff c:[out]
-            5308 idle
+            2004 #1 held {a=1 trig=1} diff c:[trig]
+            2306 idle
             end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The command makes `out/` with `o1`; another program makes `out/x` after the exit walk's read.
+#[test]
+fn a_create_after_the_exit_in_a_directory_the_run_made_structure_only() {
+    w(STRUCTURE)
+        .with(Op::write("w/a", 1))
+        .at(1000, Op::write("w/trig", 1))
+        .at(At::fire(1, 100), Op::mkdir("w/out"))
+        .at(At::fire(1, 100), Op::write("w/out/o1", 1))
+        .at(At::exit(1, 2), Op::write("w/out/x", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a=1 trig=1} diff c:[trig]
+            3310 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
+            3612 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// F9, C11: a per-file Sub's run fails, then a change.
+#[test]
+fn a_failed_per_file_run_then_a_change() {
+    on(Watch::at("w").per_file().events(DEFAULT))
+        .with(Op::write("w/a", 1))
+        .at(1000, Op::write("w/trig", 1))
+        .at(At::fire(1, 100), Op::write("w/out", 1))
+        .command(1, Command::default().failed())
+        .at(6000, Op::write("w/new", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a=1 trig=1} per-file[trig]
+            2306 idle
+            7004 #2 held {a=1 new=1 out=1 trig=1} per-file[trig,new]
+            7604 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A per-file run of `a` and `b`, made at 1000, whose command fails for `a`; `c` made at 6000.
+#[test]
+fn a_per_file_run_failing_for_one_file() {
+    on(Watch::at("w").per_file().events(DEFAULT))
+        .at(1000, Op::write("w/a", 1))
+        .at(1000, Op::write("w/b", 1))
+        .command(1, Command::default().failed_for("a"))
+        .at(6000, Op::write("w/c", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {a=1 b=1} per-file[a,b]
+            2604 idle
+            7004 #2 held {a=1 b=1 c=1} per-file[a,c]
+            7604 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// The same in a directory new to the burst: `d/a` and `d/b` made at 1000, the run failing for `d/a`;
+/// `c` made at 6000.
+#[test]
+fn a_per_file_run_failing_for_one_file_of_a_new_directory() {
+    on(Watch::at("w").per_file().events(DEFAULT))
+        .at(1000, Op::mkdir("w/d"))
+        .at(1000, Op::write("w/d/a", 1))
+        .at(1000, Op::write("w/d/b", 1))
+        .command(1, Command::default().failed_for("d/a"))
+        .at(6000, Op::write("w/c", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
+            2604 idle
+            7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
+            7604 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f01` … made every 300 ms from 1000, under a deadline of 4 s.
+fn forced(events: ClassSet, n: usize) -> Scenario {
+    creates(on(Watch::at("w").events(events).max_settle(4000)), "f", 1000, 300, n)
+}
+
+#[test]
+fn a_forced_fire_the_writer_going_on() {
+    forced(DEFAULT, 24).run().pins(
+        "
+        4 idle
+        5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
+        5304 idle
+        8904 #2 held {f01..f24=1} diff c:[f16..f24]
+        9204 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// F10, A13, H14.
+#[test]
+fn a_forced_fire_the_writer_going_on_structure_only() {
+    forced(STRUCTURE, 24).run().pins(
+        "
+        4 idle
+        5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
+        5304 idle
+        8904 #2 held {f01..f24=1} diff c:[f16..f24]
+        9206 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `f15` lands at 5002, after the forced walk's read at 5001: the walk is kept and is the burst's
+/// last, and `f15` crosses the fire to the burst its rebase restarts, which runs it.
+#[test]
+fn an_entry_made_just_after_the_forced_walks_read() {
+    forced(DEFAULT, 14).at(5002, Op::write("w/f15", 1)).run().pins(
+        "
+        4 idle
+        5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+        6307 #2 held {f01..f15=1} diff c:[f15]
+        6607 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// F11, F10: `f15` lands at 5002, after the forced walk's read, and the writer goes on every 300 ms
+/// to 7402, while the command writes `out` 50 ms into its run.
+#[test]
+fn an_entry_made_just_after_the_forced_walks_read_the_writer_going_on() {
+    forced(DEFAULT, 14)
+        .at(5002, Op::write("w/f15", 1))
+        .at(At::fire(1, 50), Op::write("w/out", 1))
+        .each(5302, 300, (16..=23).map(|i| Op::write(format!("w/f{i}"), 1)))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+            8406 #2 held {f01..f23=1 out=1} diff c:[f15..f23,out]
+            8706 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f15` lands at 5002, after the forced walk's read; the command lasts two seconds, and `f15` is
+/// appended a millisecond before its exit and again at 7100.
+#[test]
+fn an_entry_made_just_after_the_forced_walks_read_appended_across_the_exit() {
+    forced(DEFAULT, 14)
+        .at(5002, Op::write("w/f15", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 1999), Op::append("w/f15", 1))
+        .at(7100, Op::append("w/f15", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+            8102 #2 held {f01..f14=1 f15=3} diff c:[f15]
+            8402 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `f15` lands at 5002, after the forced walk's read; the two-second command appends to it 100 ms
+/// in and makes `out` 50 ms later.
+#[test]
+fn an_entry_made_just_after_the_forced_walks_read_appended_by_the_command() {
+    forced(DEFAULT, 14)
+        .at(5002, Op::write("w/f15", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 100), Op::append("w/f15", 1))
+        .at(At::fire(1, 150), Op::write("w/out", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
+            8006 #2 held {f01..f14=1 f15=2 out=1} diff c:[f15,out]
+            8306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `late` made at 5001, as the forced walk reads, and appended a millisecond later, before the fire's
+/// commit binds its watch.
+#[test]
+fn a_write_between_the_forced_walks_read_and_the_watch() {
+    forced(DEFAULT, 14)
+        .at(5001, Op::write("w/late", 1))
+        .at(At::read("w/late", 1), Op::append("w/late", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5002 #1 forced held {f01..f14=1 late=2} view {f01..f14=1 late=1} diff c:[f01..f14,late]
+            6304 #2 held {f01..f14=1 late=2} diff m:[late]
+            6604 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `tmp` made every 400 ms from 1000 and removed 200 ms after each, through the deadline at 5000,
+/// so the forced walk reads the tree the watch rests on; `late` made at 5002, after that read.
+#[test]
+fn an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
+    on(Watch::at("w").max_settle(4000))
+        .every(1000, 4600, 400, &Op::write("w/tmp", 1))
+        .every(1200, 4800, 400, &Op::remove("w/tmp"))
+        .at(5002, Op::write("w/late", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            6006 #1 held {late=1} diff c:[late]
+            6306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// B6's command writes as it dies, 5 ms after its stop: the write is the run's, read by the read
+/// after the run's last completion, and the run failed, so its input stays out of the reference.
+#[test]
+fn the_command_writes_as_it_dies() {
+    hung(Watch::at("w"))
+        .command(1, Command::default().hung().dying(5))
+        .at(At::fire(1, 8003), Op::write("w/late", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            1504 #1 held {a=1 trig=1} diff c:[trig]
+            9511 idle
+            end: idle; disk {a=1 late=1 trig=1}; view = disk; reference {a=1}
             ",
         );
 }

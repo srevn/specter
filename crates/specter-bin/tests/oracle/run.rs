@@ -1,12 +1,12 @@
-//! B: while the command runs.
+//! While the command runs.
 
-use super::{DEFAULT, STRUCTURE, on, replacing, w};
+use super::{DEFAULT, STRUCTURE, hung, on, replacing, running_for_two_seconds, w};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
 /// Another program appends while a six-second command runs.
 #[test]
-fn b01_a_change_while_the_command_runs() {
+fn a_change_while_the_command_runs() {
     (0..15)
         .fold(w(DEFAULT), |s, i| s.at(At::fire(1, 1000 + 200 * i), Op::append("w/big.bin", 1)))
         .with(Op::write("w/big.bin", 0))
@@ -24,7 +24,7 @@ fn b01_a_change_while_the_command_runs() {
 }
 
 #[test]
-fn b02_the_command_writes_its_own_tree() {
+fn the_command_writes_its_own_tree() {
     w(DEFAULT)
         .at(1000, Op::write("w/trig", 1))
         .at(At::fire(1, 50), Op::mkdir("w/cmdout"))
@@ -66,7 +66,7 @@ fn saved_under_two_watches(after: u64) -> Scenario {
 }
 
 #[test]
-fn b02_a_command_saving_its_file_under_two_watches_of_one_mask() {
+fn a_command_saving_its_file_under_two_watches_of_one_mask() {
     saved_under_two_watches(100).run().pins(
         "
         4 w idle
@@ -83,7 +83,7 @@ fn b02_a_command_saving_its_file_under_two_watches_of_one_mask() {
 
 /// The save lands a millisecond before the exit.
 #[test]
-fn b02_a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
+fn a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
     saved_under_two_watches(1999).run().pins(
         "
         4 w idle
@@ -103,7 +103,7 @@ fn b02_a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
 /// An outer watch at `w` and an inner one at `w/in`: `in/f` appended at 1000, and saved by the outer
 /// watch's command 100 ms into each run.
 #[test]
-fn b02_a_command_saving_a_file_an_inner_watch_holds() {
+fn a_command_saving_a_file_an_inner_watch_holds() {
     let watches = Scenario::new()
         .with(Op::mkdir("w"))
         .with(Op::mkdir("w/in"))
@@ -130,7 +130,7 @@ fn b02_a_command_saving_a_file_an_inner_watch_holds() {
 /// `trig` at 1000 and `late` at 10000; half a second into each run the command replaces the watched
 /// directory with one holding `out`.
 #[test]
-fn b02_a_command_making_its_anchor_again_on_each_run() {
+fn a_command_making_its_anchor_again_on_each_run() {
     let triggered = w(DEFAULT)
         .at(1000, Op::write("w/trig", 1))
         .at(10_000, Op::write("w/late", 1))
@@ -149,7 +149,7 @@ fn b02_a_command_making_its_anchor_again_on_each_run() {
 
 /// A file watch on `f`, appended at 1000 and at 10000, whose command saves `f` 100 ms into each run.
 #[test]
-fn b02_a_command_saving_the_file_it_watches() {
+fn a_command_saving_the_file_it_watches() {
     let watched = Scenario::new()
         .with(Op::write("f", 10))
         .watch(Watch::at("f"))
@@ -168,15 +168,10 @@ fn b02_a_command_saving_the_file_it_watches() {
     );
 }
 
-/// `trig` made at 1000 in `scenario`'s `w`: one run, whose command lasts two seconds.
-pub(super) fn running_for_two_seconds(scenario: Scenario) -> Scenario {
-    scenario.at(1000, Op::write("w/trig", 1)).command(1, Command::lasting(2000))
-}
-
 /// E8 inside the run: `sub/wo.log` may not be opened (mode 0200), so its watch is refused; the
 /// command appends to it 100 and 500 ms in.
 #[test]
-fn b02_a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory() {
+fn a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/sub"))
@@ -198,7 +193,7 @@ fn b02_a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory()
 
 /// E8 inside the run, at the top level: `wo.log`, appended to 100 ms in.
 #[test]
-fn b02_a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() {
+fn a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() {
     running_for_two_seconds(
         w(DEFAULT).with(Op::write("w/wo.log", 1)).with(Op::chmod("w/wo.log", 0o200)),
     )
@@ -218,7 +213,7 @@ fn b02_a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() 
 /// and appends to it 200 ms after that; another program appends to it 400 ms after the exit, which
 /// nothing tells while the watch rests.
 #[test]
-fn b02_a_command_making_a_file_whose_watch_is_refused() {
+fn a_command_making_a_file_whose_watch_is_refused() {
     running_for_two_seconds(w(DEFAULT))
         .at(At::fire(1, 100), Op::write("w/ro", 1))
         .at(At::fire(1, 110), Op::chmod("w/ro", 0o200))
@@ -237,7 +232,7 @@ fn b02_a_command_making_a_file_whose_watch_is_refused() {
 
 /// E15 inside the run: the command opens `d/a.txt` with `O_TRUNC` 100 ms in, and writes nothing.
 #[test]
-fn b02_a_command_truncating_a_file() {
+fn a_command_truncating_a_file() {
     running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/a.txt", 13)))
         .at(At::fire(1, 100), Op::truncate("w/d/a.txt"))
         .run()
@@ -253,7 +248,7 @@ fn b02_a_command_truncating_a_file() {
 
 /// The command sets both of `d/f.txt`'s stamps to now, 100 ms in.
 #[test]
-fn b02_a_command_touching_a_file() {
+fn a_command_touching_a_file() {
     running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f.txt", 4)))
         .at(At::fire(1, 100), Op::touch("w/d/f.txt"))
         .run()
@@ -276,7 +271,7 @@ fn renamed_over_a_watched_file(scenario: Scenario, tmp: &str) -> Scenario {
 }
 
 #[test]
-fn b02_a_command_renaming_over_a_watched_file_from_the_same_directory() {
+fn a_command_renaming_over_a_watched_file_from_the_same_directory() {
     renamed_over_a_watched_file(w(DEFAULT), "w/d/t.new").run().pins(
         "
         4 idle
@@ -288,7 +283,7 @@ fn b02_a_command_renaming_over_a_watched_file_from_the_same_directory() {
 }
 
 #[test]
-fn b02_a_command_renaming_over_a_watched_file_from_another_directory() {
+fn a_command_renaming_over_a_watched_file_from_another_directory() {
     renamed_over_a_watched_file(w(DEFAULT).with(Op::mkdir("w/e")), "w/e/t.tmp").run().pins(
         "
         4 idle
@@ -300,7 +295,7 @@ fn b02_a_command_renaming_over_a_watched_file_from_another_directory() {
 }
 
 #[test]
-fn b02_a_command_renaming_over_a_watched_file_from_outside_the_tree() {
+fn a_command_renaming_over_a_watched_file_from_outside_the_tree() {
     renamed_over_a_watched_file(w(DEFAULT), "t.out").run().pins(
         "
         4 idle
@@ -314,7 +309,7 @@ fn b02_a_command_renaming_over_a_watched_file_from_outside_the_tree() {
 /// E16 inside the run: the command moves `s1/a` to `s2/a` 100 ms in, and appends to it 300 and 500
 /// ms in.
 #[test]
-fn b02_a_command_moving_a_file_across_directories() {
+fn a_command_moving_a_file_across_directories() {
     running_for_two_seconds(
         w(DEFAULT).with(Op::mkdir("w/s1")).with(Op::mkdir("w/s2")).with(Op::write("w/s1/a", 1)),
     )
@@ -335,7 +330,7 @@ fn b02_a_command_moving_a_file_across_directories() {
 /// The command moves `s1/dd` to `s2/dd` 100 ms in, then appends to `dd/f`, makes `dd/new` and appends
 /// to `dd/e/g`, a tenth of a second apart.
 #[test]
-fn b02_a_command_moving_a_directory_across_directories() {
+fn a_command_moving_a_directory_across_directories() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/s1"))
@@ -363,7 +358,7 @@ fn b02_a_command_moving_a_directory_across_directories() {
 /// The command moves `d` out of the watched tree 100 ms in, writes below it there, and moves it back
 /// 200 ms later.
 #[test]
-fn b02_a_command_moving_a_directory_out_and_back() {
+fn a_command_moving_a_directory_out_and_back() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/d"))
@@ -389,7 +384,7 @@ fn b02_a_command_moving_a_directory_out_and_back() {
 
 /// The command renames `p/d` to `p/d2` 100 ms in, and appends to `d2/e/g` 200 ms later.
 #[test]
-fn b02_a_command_renaming_a_directory_in_place() {
+fn a_command_renaming_a_directory_in_place() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/p"))
@@ -413,7 +408,7 @@ fn b02_a_command_renaming_a_directory_in_place() {
 
 /// The command gives `d/f.txt` the second name `d/f2` 100 ms in, and removes it 200 ms later.
 #[test]
-fn b02_a_command_making_and_removing_a_second_link() {
+fn a_command_making_and_removing_a_second_link() {
     running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f.txt", 4)))
         .at(At::fire(1, 100), Op::link("w/d/f.txt", "w/d/f2"))
         .at(At::fire(1, 300), Op::remove("w/d/f2"))
@@ -431,7 +426,7 @@ fn b02_a_command_making_and_removing_a_second_link() {
 /// `d/f.txt` has a second name, `f.out`, outside the watched tree; the command appends through it
 /// 100 ms in.
 #[test]
-fn b02_a_command_writing_a_file_through_its_name_outside_the_tree() {
+fn a_command_writing_a_file_through_its_name_outside_the_tree() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/d"))
@@ -453,7 +448,7 @@ fn b02_a_command_writing_a_file_through_its_name_outside_the_tree() {
 /// `a/f` has a second name, `b/g`, which inotify refuses a watch of its own; the command appends
 /// through it 100 ms in.
 #[test]
-fn b02_a_command_writing_a_file_through_its_name_in_another_directory() {
+fn a_command_writing_a_file_through_its_name_in_another_directory() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/a"))
@@ -475,7 +470,7 @@ fn b02_a_command_writing_a_file_through_its_name_in_another_directory() {
 
 /// The command writes `d/m.bin` through a shared mapping 100 ms in.
 #[test]
-fn b02_a_command_writing_a_file_through_a_mapping() {
+fn a_command_writing_a_file_through_a_mapping() {
     running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/m.bin", 10)))
         .at(At::fire(1, 100), Op::map_write("w/d/m.bin"))
         .run()
@@ -492,7 +487,7 @@ fn b02_a_command_writing_a_file_through_a_mapping() {
 /// A file watch on `f`, appended at 1000, whose two-second command writes `f` through a shared
 /// mapping 100 ms in.
 #[test]
-fn b02_a_command_writing_the_file_it_watches_through_a_mapping() {
+fn a_command_writing_the_file_it_watches_through_a_mapping() {
     Scenario::new()
         .with(Op::write("f", 10))
         .watch(Watch::at("f"))
@@ -513,7 +508,7 @@ fn b02_a_command_writing_the_file_it_watches_through_a_mapping() {
 /// The command makes `out/a/b/c` 50 to 80 ms in, appends to it at 500 and makes `out/a/x` at 600:
 /// of it all, only `out`'s arrival is told while the command runs.
 #[test]
-fn b02_a_command_writing_at_depth_in_a_directory_it_made() {
+fn a_command_writing_at_depth_in_a_directory_it_made() {
     running_for_two_seconds(w(DEFAULT))
         .at(At::fire(1, 50), Op::mkdir("w/out"))
         .at(At::fire(1, 60), Op::mkdir("w/out/a"))
@@ -534,7 +529,7 @@ fn b02_a_command_writing_at_depth_in_a_directory_it_made() {
 
 /// The command appends to `a/b/f` 100 ms in and makes `c/d/n` 100 ms later; `e/h` stands beside.
 #[test]
-fn b02_a_command_writing_deep_in_two_distant_branches() {
+fn a_command_writing_deep_in_two_distant_branches() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::mkdir("w/a"))
@@ -562,7 +557,7 @@ fn b02_a_command_writing_deep_in_two_distant_branches() {
 /// The command makes `d` again 100 ms in, alike: a new directory holding `f` and `g`, one byte each,
 /// is made beside it, the old one removed and the new one moved to its name.
 #[test]
-fn b02_a_command_making_a_directory_again() {
+fn a_command_making_a_directory_again() {
     let watched = running_for_two_seconds(
         w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)).with(Op::write("w/d/g", 1)),
     );
@@ -583,7 +578,7 @@ fn b02_a_command_making_a_directory_again() {
 /// The command moves `w` away 100 ms in, and moves `w2`, made beside it before the attach, to its
 /// name.
 #[test]
-fn b02_a_command_swapping_its_anchor_by_two_renames() {
+fn a_command_swapping_its_anchor_by_two_renames() {
     running_for_two_seconds(
         w(DEFAULT)
             .with(Op::write("w/a", 1))
@@ -613,7 +608,7 @@ fn moved_by_its_per_file_run(scenario: Scenario, to: &str) -> Scenario {
 }
 
 #[test]
-fn b02_a_per_file_run_moving_its_file_out_of_the_tree() {
+fn a_per_file_run_moving_its_file_out_of_the_tree() {
     moved_by_its_per_file_run(on(Watch::at("w").per_file()).with(Op::mkdir("w/d")), "a.out")
         .run()
         .pins(
@@ -627,7 +622,7 @@ fn b02_a_per_file_run_moving_its_file_out_of_the_tree() {
 }
 
 #[test]
-fn b02_a_per_file_run_moving_its_file_to_another_directory() {
+fn a_per_file_run_moving_its_file_to_another_directory() {
     let watched = on(Watch::at("w").per_file()).with(Op::mkdir("w/d")).with(Op::mkdir("w/e"));
     moved_by_its_per_file_run(watched, "w/e/a").run().pins(
         "
@@ -641,7 +636,7 @@ fn b02_a_per_file_run_moving_its_file_to_another_directory() {
 
 /// The command appends to `d/f` in place 100 ms in, under a mask that hears no content.
 #[test]
-fn b02_a_command_appending_in_place_structure_only() {
+fn a_command_appending_in_place_structure_only() {
     running_for_two_seconds(w(STRUCTURE).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)))
         .at(At::fire(1, 100), Op::append("w/d/f", 1))
         .run()
@@ -658,7 +653,7 @@ fn b02_a_command_appending_in_place_structure_only() {
 /// The command makes `d/n` 100 ms in, under a mask that hears no structure: an append to `d/f` at
 /// 1000 runs it.
 #[test]
-fn b02_a_command_creating_a_file_content_only() {
+fn a_command_creating_a_file_content_only() {
     w(ClassSet::CONTENT)
         .with(Op::mkdir("w/d"))
         .with(Op::write("w/d/f", 1))
@@ -680,7 +675,7 @@ fn b02_a_command_creating_a_file_content_only() {
 /// outer's three-second command makes `in/t` 100 ms in, which runs the inner, whose one-second
 /// command makes `in/out` and appends to `in/b` inside the outer's run.
 #[test]
-fn b02_an_inner_watchs_command_writing_inside_an_outer_watchs_run() {
+fn an_inner_watchs_command_writing_inside_an_outer_watchs_run() {
     Scenario::new()
         .with(Op::mkdir("w"))
         .with(Op::mkdir("w/in"))
@@ -725,7 +720,7 @@ fn bound_by_a_second_watch(lasts: u64, attached: At) -> Scenario {
 
 /// The bind lands while the command runs.
 #[test]
-fn b02_a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
+fn a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
     bound_by_a_second_watch(3000, At::fire(1, 1000)).run().pins(
         "
         4 w idle
@@ -740,7 +735,7 @@ fn b02_a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
 
 /// The bind lands while the read after the exit is in flight.
 #[test]
-fn b02_a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
+fn a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
     bound_by_a_second_watch(2000, At::fire(1, 2000)).run().pins(
         "
         4 w idle
@@ -755,7 +750,7 @@ fn b02_a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
 
 /// The bind lands once the first watch rests.
 #[test]
-fn b02_a_second_watch_binding_a_file_the_command_wrote_just_after_its_exit() {
+fn a_second_watch_binding_a_file_the_command_wrote_just_after_its_exit() {
     bound_by_a_second_watch(2000, At::exit(1, 1)).run().pins(
         "
         4 w idle
@@ -768,21 +763,10 @@ fn b02_a_second_watch_binding_a_file_the_command_wrote_just_after_its_exit() {
     );
 }
 
-/// `trig` at 1000 under `watch`, `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a
-/// config takes over that `settle`: the command never ends, and is stopped at its deadline, four
-/// `max_settle` after it starts.
-pub(super) fn hung(watch: Watch) -> Scenario {
-    on(watch.settle(500).max_settle(2000))
-        .with(Op::write("w/a", 1))
-        .at(1000, Op::write("w/trig", 1))
-        .command(1, Command::default().hung())
-        .until(17_000)
-}
-
 /// The command never reports; a change that nets to nothing follows. The stop fails the run, so the
 /// change runs its input again.
 #[test]
-fn b06_the_command_never_reports() {
+fn the_command_never_reports() {
     hung(Watch::at("w"))
         .at(13_000, Op::write("w/tmp", 1))
         .at(13_100, Op::remove("w/tmp"))
@@ -801,7 +785,7 @@ fn b06_the_command_never_reports() {
 
 /// The watch detached at 3000, while its command hangs: it is reaped as its command, stopped, ends.
 #[test]
-fn b06_the_command_never_reports_detached_mid_run() {
+fn the_command_never_reports_detached_mid_run() {
     hung(Watch::at("w").detached(3000)).run().pins(
         "
         4 idle
@@ -815,7 +799,7 @@ fn b06_the_command_never_reports_detached_mid_run() {
 /// command never ends on `b`, is stopped at its deadline, and the file behind it runs. `c` appended
 /// at 20000: `b`, its run failed, runs again beside it.
 #[test]
-fn b06_the_command_never_reports_for_one_file_of_three() {
+fn the_command_never_reports_for_one_file_of_three() {
     on(Watch::at("w").per_file().settle(500).max_settle(2000))
         .at(1000, Op::write("w/a", 1))
         .at(1000, Op::write("w/b", 1))
@@ -836,50 +820,6 @@ fn b06_the_command_never_reports_for_one_file_of_three() {
         );
 }
 
-/// A per-file run of `a` and `b`, made at 1000, whose command fails for `a`; `c` made at 6000.
-#[test]
-fn b07_a_per_file_run_failing_for_one_file() {
-    on(Watch::at("w").per_file().events(DEFAULT))
-        .at(1000, Op::write("w/a", 1))
-        .at(1000, Op::write("w/b", 1))
-        .command(1, Command::default().failed_for("a"))
-        .at(6000, Op::write("w/c", 1))
-        .run()
-        .pins(
-            "
-            4 idle
-            2004 #1 held {a=1 b=1} per-file[a,b]
-            2604 idle
-            7004 #2 held {a=1 b=1 c=1} per-file[a,c]
-            7604 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
-}
-
-/// The same in a directory new to the burst: `d/a` and `d/b` made at 1000, the run failing for `d/a`;
-/// `c` made at 6000.
-#[test]
-fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
-    on(Watch::at("w").per_file().events(DEFAULT))
-        .at(1000, Op::mkdir("w/d"))
-        .at(1000, Op::write("w/d/a", 1))
-        .at(1000, Op::write("w/d/b", 1))
-        .command(1, Command::default().failed_for("d/a"))
-        .at(6000, Op::write("w/c", 1))
-        .run()
-        .pins(
-            "
-            4 idle
-            2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
-            2604 idle
-            7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
-            7604 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
-}
-
 /// A per-file watch on `structure` alone, which holds no watch of its files, beside a second watch
 /// of `w`: `a` and `b` made at 1000. The per-file run's first command moves `a` out of `w` 100 ms
 /// in, and fails for it, each of its two commands lasting two seconds; the second watch's command
@@ -887,7 +827,7 @@ fn b07_a_per_file_run_failing_for_one_file_of_a_new_directory() {
 /// slot the failed Effect names, so the run keeps the whole subtree out of the baseline and `b` runs
 /// again. `c` made at 8000, once the run rests.
 #[test]
-fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
+fn a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
     on(Watch::at("w").per_file().events(STRUCTURE))
         .watch(Watch::at("w").named("w2"))
         .at(1000, Op::write("w/a", 1))
@@ -922,7 +862,7 @@ fn b07_a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() 
 /// watch reads. At 6000 `a` is appended and `c` made: `a` is in the per-file watch's diff, its slot
 /// made again for the run.
 #[test]
-fn b07_a_per_file_target_whose_slot_another_watch_reaped() {
+fn a_per_file_target_whose_slot_another_watch_reaped() {
     on(Watch::at("w").per_file().events(STRUCTURE))
         .with(Op::write("w/a", 1))
         .watch(Watch::at("w").named("w2").detached(At::fire(1, 1000)))
@@ -963,7 +903,7 @@ fn five_long_commands(watch: Watch) -> Scenario {
 
 /// B7: `f6` made at 15000. Every file runs, each command its own deadline from its own start.
 #[test]
-fn b07_a_per_file_run_longer_than_four_max_settle() {
+fn a_per_file_run_longer_than_four_max_settle() {
     five_long_commands(Watch::at("w")).at(15_000, Op::write("w/f6", 1)).run().pins(
         "
         4 idle
@@ -979,7 +919,7 @@ fn b07_a_per_file_run_longer_than_four_max_settle() {
 /// The watch detached at 3000, while its first command runs: it runs what it was handed, and is
 /// reaped at its run's last completion.
 #[test]
-fn b07_a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
+fn a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
     five_long_commands(Watch::at("w").detached(3000)).run().pins(
         "
         4 idle
@@ -987,61 +927,4 @@ fn b07_a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
         14004 gone
         ",
     );
-}
-
-/// The command writes `out` 100 ms in; the watcher's queue overflows half a second into the run.
-#[test]
-fn an_overflow_while_the_command_runs() {
-    running_for_two_seconds(w(DEFAULT))
-        .at(At::fire(1, 100), Op::write("w/out", 1))
-        .overflow(At::fire(1, 500))
-        .run()
-        .pins(
-            "
-            4 idle
-            2004 #1 held {trig=1} diff c:[trig]
-            4006 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
-}
-
-/// Half a second into the run the command makes `sub/new`, its note lost to an overflow.
-#[test]
-fn an_overflow_losing_a_create_in_a_subdirectory_while_the_command_runs() {
-    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/sub")).with(Op::write("w/sub/a", 1)))
-        .at(At::fire(1, 500), Op::write("w/sub/new", 1))
-        .overflow(At::fire(1, 500))
-        .run()
-        .pins(
-            "
-            4 idle
-            2004 #1 held {sub/{a=1} trig=1} diff c:[trig]
-            4006 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
-}
-
-/// `w` holds `d/` alone, and `d/trig` made at 1000 runs it; half a second into the run the command
-/// makes `new` beside `d`, its note lost to an overflow: of every watched entry, only `w` itself
-/// lists `new`.
-#[test]
-fn an_overflow_losing_a_create_at_the_top_level_while_the_command_runs() {
-    w(DEFAULT)
-        .with(Op::mkdir("w/d"))
-        .with(Op::write("w/d/a", 1))
-        .at(1000, Op::write("w/d/trig", 1))
-        .command(1, Command::lasting(2000))
-        .at(At::fire(1, 500), Op::write("w/new", 1))
-        .overflow(At::fire(1, 500))
-        .run()
-        .pins(
-            "
-            4 idle
-            2004 #1 held {d/{a=1 trig=1}} diff c:[d/trig]
-            4006 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
 }

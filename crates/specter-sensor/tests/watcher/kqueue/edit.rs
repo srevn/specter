@@ -10,7 +10,7 @@
 //! installs both a Dir watch (STRUCTURE) and a per-file watch (CONTENT), an in-place edit fires a
 //! `content` change on the file's FD and nothing on the dir's. The engine half is covered by
 //! `crates/specter-engine/tests/engine/filtering.rs`'s
-//! `it_ef_1_default_subtree_root_emits_per_file_watch_on_leaves`.
+//! `default_subtree_root_emits_per_file_watch_on_leaves`.
 
 use crate::{changed_in, drain_for, drain_until};
 use slotmap::SlotMap;

@@ -1,24 +1,27 @@
-//! The oracle: each test a row of the change matrix, as a scenario of the stepped world
-//! (`specter_bin::testkit::world`) pinned to the daemon's answer, or, where the row turns on the
-//! kernel's limits or on a command that runs, on the built daemon itself ([`daemon`]). A row is named
-//! for its letter — from a first event to the fire (A), while the command runs (B), from the exit
-//! to rest (C), outside the burst machine (D), what a quiet window may be read as (E), the read at
-//! the exit (F), and the cases met beyond them (H) — and a row that answers for another names it in
-//! its doc.
+//! The oracle: scenarios of the stepped world (`specter_bin::testkit::world`), or, where one turns
+//! on the kernel's limits or on a command that runs, of the built daemon itself ([`daemon`]), each
+//! pinned to the daemon's whole answer, so that a change of behaviour moves a pin before it lands.
+//! A module is a subject, named alike in both tiers: a scenario goes to the module of what it turns
+//! on — the anchor, a FIFO, a glob, a watch's first read (`seed`), a note the watcher lost
+//! (`overflow`), the open-file limit, what a quiet window may be read as (`quiet`) — and otherwise
+//! to the phase its change lands in: before the fire (`settle`), while the command runs (`run`), or
+//! after its exit (`exit`).
 //!
 //! Every world here holds its watched tree at `w`, under a watch named `w`, `settle` 1 s and
-//! `max_settle` 8 s unless the row says otherwise. Its cold Seed reads `w` at 3 and pins at 4.
+//! `max_settle` 8 s unless the scenario says otherwise. Its cold Seed reads `w` at 3 and pins at 4.
 
-mod a;
-mod b;
-mod c;
-mod d;
+mod anchor;
 mod daemon;
-mod e;
-mod f;
-mod h;
+mod exit;
+mod fifo;
+mod glob;
+mod overflow;
+mod quiet;
+mod run;
+mod seed;
+mod settle;
 
-use specter_bin::testkit::world::{Op, Scenario, Watch};
+use specter_bin::testkit::world::{Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
 /// The default mask of a subtree watch: `structure` and `content`.
@@ -60,4 +63,25 @@ fn replacing(dir: &str, files: &[&str]) -> Vec<Op> {
 /// `w/<prefix>01`, `02`, … `n`, one byte each, the first at `from` and one every `step` ms.
 fn creates(scenario: Scenario, prefix: &str, from: u64, step: u64, n: usize) -> Scenario {
     scenario.each(from, step, (1..=n).map(|i| Op::write(format!("w/{prefix}{i:02}"), 1)))
+}
+
+/// `trig` made at 1000 in `scenario`'s `w`: one run, whose command lasts two seconds.
+fn running_for_two_seconds(scenario: Scenario) -> Scenario {
+    scenario.at(1000, Op::write("w/trig", 1)).command(1, Command::lasting(2000))
+}
+
+/// `trig` at 1000 under `watch`, `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a
+/// config takes over that `settle`: the command never ends, and is stopped at its deadline, four
+/// `max_settle` after it starts.
+fn hung(watch: Watch) -> Scenario {
+    on(watch.settle(500).max_settle(2000))
+        .with(Op::write("w/a", 1))
+        .at(1000, Op::write("w/trig", 1))
+        .command(1, Command::default().hung())
+        .until(17_000)
+}
+
+/// A per-file Sub alone, structure-only, over `a.txt`.
+fn per_file() -> Scenario {
+    on(Watch::at("w").per_file().events(STRUCTURE)).with(Op::write("w/a.txt", 1))
 }

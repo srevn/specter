@@ -44,7 +44,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_1_default_subtree_root_emits_per_file_watch_on_leaves() {
+fn default_subtree_root_emits_per_file_watch_on_leaves() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
 
@@ -97,7 +97,7 @@ fn it_ef_1_default_subtree_root_emits_per_file_watch_on_leaves() {
 }
 
 #[test]
-fn it_ef_1_structure_only_subtree_does_not_emit_per_file_watch() {
+fn structure_only_subtree_does_not_emit_per_file_watch() {
     // Negative case: a Sub explicitly requesting STRUCTURE only does NOT get per-file FDs. Confirms
     // `has_per_file_fds` is mask-driven, not scope-driven.
     let mut e = Engine::new();
@@ -149,7 +149,7 @@ fn it_ef_1_structure_only_subtree_does_not_emit_per_file_watch() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_2_two_subs_different_masks_fork_separate_profiles() {
+fn two_subs_different_masks_fork_separate_profiles() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "build");
 
@@ -196,7 +196,7 @@ fn it_ef_2_two_subs_different_masks_fork_separate_profiles() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_2b_profile_events_invariant_across_sub_attach_detach() {
+fn profile_events_invariant_across_sub_attach_detach() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
 
@@ -248,9 +248,9 @@ fn it_ef_2b_profile_events_invariant_across_sub_attach_detach() {
 /// Two watches on one file, of a `content` and a `metadata` mask, share its slot, whose watch
 /// registers both: a chmod at the anchor drives only the Profile whose mask holds `metadata`, and
 /// the other drops it — at the anchor as below it
-/// (`it_ef_6_two_profiles_on_a_shared_slot_each_hear_their_own_classes`).
+/// (`two_profiles_on_a_shared_slot_each_hear_their_own_classes`).
 #[test]
-fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
+fn chmod_only_fires_metadata_profile_not_content_profile() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "build.log");
     e.tree_mut().set_kind(root, ResourceKind::File);
@@ -294,7 +294,7 @@ fn it_ef_2_chmod_only_fires_metadata_profile_not_content_profile() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_3_descent_prefix_contributes_structure_only() {
+fn descent_prefix_contributes_structure_only() {
     let mut e = Engine::new();
     // Pre-existing /tmp; the Sub's anchor /tmp/build/leaf doesn't exist.
     let tmp = pre_place_dir(&mut e, &["tmp"]);
@@ -344,7 +344,7 @@ fn it_ef_3_descent_prefix_contributes_structure_only() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
+fn anchor_terminal_bypasses_filter_for_narrow_mask() {
     let mut e = Engine::new();
     let parent = anchor_dir(&mut e, "p");
     let anchor = e
@@ -417,7 +417,7 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_6_descendant_metadata_drops_on_content_only_sub() {
+fn descendant_metadata_drops_on_content_only_sub() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
 
@@ -473,7 +473,7 @@ fn it_ef_6_descendant_metadata_drops_on_content_only_sub() {
 }
 
 #[test]
-fn it_ef_6_descendant_content_changed_drives_burst_on_content_sub() {
+fn descendant_content_changed_drives_burst_on_content_sub() {
     // Positive control: a content change on a descendant of a CONTENT-only Sub DOES drive the burst
     // (CONTENT class matches mask).
     let mut e = Engine::new();
@@ -514,7 +514,7 @@ fn it_ef_6_descendant_content_changed_drives_burst_on_content_sub() {
 /// watch registers both. A change in both classes drives both Profiles; a change in one drives only
 /// the Profile whose mask holds it, and the other drops it.
 #[test]
-fn it_ef_6_two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
+fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
     let heard = |event: FsEvent| {
         let mut e = Engine::new();
         let root = anchor_dir(&mut e, "src");
@@ -555,7 +555,7 @@ fn it_ef_6_two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_7_boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
+fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
     // The static co-location twin of a minted Profile on a discovery terminus: the boundary Dir holds
     // no FD from the outer Profile (watch installation is interior-gated), so the only way an event
     // surfaces there is a second Profile's own anchor demand. The event must then route by class
@@ -611,7 +611,7 @@ fn it_ef_7_boundary_dir_structure_drops_for_outer_profile_via_co_located_demand(
 }
 
 #[test]
-fn it_ef_7_boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
+fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
     // The static arm: a lone `recursive=false` Profile's seed materializes the boundary Dir's slot
     // without any watch contribution, so the kernel FD never exists and boundary events are
     // structurally undeliverable. An injected event drops at the head guard
@@ -670,7 +670,7 @@ fn it_ef_7_boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
-fn it_ef_5_second_profile_widens_mask_emits_fresh_watch() {
+fn second_profile_widens_mask_emits_fresh_watch() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "root");
     let cfg = SubtreeScan::builder().build();

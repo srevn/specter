@@ -1,4 +1,4 @@
-//! F: the command's own writes against its completion, and what a stop at its deadline reaches.
+//! From the command's exit to rest.
 
 use super::{Daemon, POLL, Sandbox, Shown, Watch};
 use nix::errno::Errno;
@@ -32,7 +32,7 @@ fn triggers(d: &Daemon, n: usize) {
 
 /// F2: the command's last act a write in its own tree, appended.
 #[test]
-fn f02_the_commands_last_write_appends_to_its_tree() {
+fn the_commands_last_write_appends_to_its_tree() {
     let d = triggered(Watch::at("w").then(r#"printf x >> "$TREE/w/out.log""#));
     triggers(&d, 5);
     d.stop().pins(
@@ -49,7 +49,7 @@ fn f02_the_commands_last_write_appends_to_its_tree() {
 
 /// The `k`-th run makes `o<k>`.
 #[test]
-fn f02_the_commands_last_write_creates_in_its_tree() {
+fn the_commands_last_write_creates_in_its_tree() {
     let d = triggered(Watch::at("w").then(r#"printf x > "$TREE/w/o$(($(wc -l < "$RUNS")))""#));
     triggers(&d, 5);
     d.stop().pins(
@@ -68,7 +68,7 @@ fn f02_the_commands_last_write_creates_in_its_tree() {
 /// sends. The write is the run's, read by the read after the command's exit, and runs nothing again.
 /// The command dies so on its first run alone.
 #[test]
-fn f13_the_command_writes_as_it_dies() {
+fn the_command_writes_as_it_dies() {
     let d = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/a", 1))
@@ -96,7 +96,7 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
 /// F15: the actuator's diff file, on a watch that holds the daemon's `TMPDIR`: each run's file is
 /// made before it starts and unlinked before its completion is sent, so a trigger runs once.
 #[test]
-fn f15_the_diff_file_on_a_watch_holding_tmpdir() {
+fn the_diff_file_on_a_watch_holding_tmpdir() {
     let d = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::mkdir("w/tmp"))
@@ -112,7 +112,7 @@ fn f15_the_diff_file_on_a_watch_holding_tmpdir() {
 /// F16: a command that leaves a writer behind, on its first run; the writer appends 300 ms after
 /// the command exits, well after the exit's read, and runs the watch again.
 #[test]
-fn f16_a_command_that_leaves_a_writer_behind() {
+fn a_command_that_leaves_a_writer_behind() {
     let d = triggered(Watch::at("w").then(
         r#"[ -e "$RUNS.left" ] || { : > "$RUNS.left"; (sleep 0.3; printf x >> "$TREE/w/out.log") & }"#,
     ));
@@ -131,7 +131,7 @@ fn f16_a_command_that_leaves_a_writer_behind() {
 /// F16, by a signal: a wrapper that starts a child and waits for it, stopped at its `timeout`. The
 /// stop reaches the wrapper's group, and the child dies with it.
 #[test]
-fn f16_a_wrapper_stopped_at_its_timeout() {
+fn a_wrapper_stopped_at_its_timeout() {
     let d = Sandbox::new()
         .with(&Op::mkdir("w"))
         .watch(Watch::at("w").timeout(500).then(
