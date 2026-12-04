@@ -918,7 +918,7 @@ fn dir_snapshot_excluded_paths_absent() {
     };
     assert!(arc.entries().contains_key("main.c"));
     // `target/foo` excluded; `target` itself depends on glob semantics — `target/**` matches paths
-    // under target, so `target` itself is in (the prober_recursive integration test pins the same).
+    // under target, so `target` itself is in (the prober binary's `recursive` tests pin the same).
     let target_present = arc.entries().contains_key("target");
     let target_uncov = match arc.entries().get("target") {
         Some(ChildEntry::Dir(DirChild::Covered(s))) => s.entries().is_empty(),

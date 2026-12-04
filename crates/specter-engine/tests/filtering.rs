@@ -667,8 +667,8 @@ fn it_ef_7_boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
 // widening while the contributions map remains non-empty.
 //
 // Watcher-side mechanics (cache diff, EV_ADD overwrite) are covered in
-// `crates/specter-sensor/tests/kqueue_rewatch.rs`. This engine-level test pins the upstream contract:
-// the engine emits the right Watch op.
+// `crates/specter-sensor/tests/watcher/kqueue/rewatch.rs`. This engine-level test pins the upstream
+// contract: the engine emits the right Watch op.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]

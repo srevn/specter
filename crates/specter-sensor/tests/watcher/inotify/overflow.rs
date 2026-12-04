@@ -29,12 +29,12 @@ fn read_max_queued_events() -> Option<usize> {
         .ok()
         .and_then(|s| s.trim().parse().ok())
     else {
-        eprintln!("skipping inotify_overflow: cannot read /proc/sys/fs/inotify/max_queued_events");
+        eprintln!("skipping inotify::overflow: cannot read /proc/sys/fs/inotify/max_queued_events");
         return None;
     };
     if queue_cap >= GEN_CAP {
         eprintln!(
-            "skipping inotify_overflow: max_queued_events = {queue_cap}, \
+            "skipping inotify::overflow: max_queued_events = {queue_cap}, \
              >= {GEN_CAP} test cap. Lower with `echo 1024 | sudo tee \
              /proc/sys/fs/inotify/max_queued_events` and rerun, or run on \
              a low-limit container."
@@ -62,7 +62,7 @@ fn overflowed(queue_cap: usize, r_dir: ResourceId) -> Option<(TempDir, InotifyWa
             .is_err()
         {
             // RLIMIT_NOFILE or disk pressure: bail and skip.
-            eprintln!("skipping inotify_overflow: file creation failed at i={i}");
+            eprintln!("skipping inotify::overflow: file creation failed at i={i}");
             return None;
         }
     }

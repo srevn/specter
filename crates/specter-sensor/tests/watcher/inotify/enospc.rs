@@ -33,7 +33,7 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
 
     let Some(max) = read_max_user_watches() else {
         eprintln!(
-            "skipping inotify_enospc: cannot read \
+            "skipping inotify::enospc: cannot read \
              /proc/sys/fs/inotify/max_user_watches"
         );
         return;
@@ -41,7 +41,7 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
 
     if max > TEST_CAP {
         eprintln!(
-            "skipping inotify_enospc: max_user_watches = {max}, > {TEST_CAP} \
+            "skipping inotify::enospc: max_user_watches = {max}, > {TEST_CAP} \
              test cap (would be slow and impact concurrent tests sharing the \
              per-user limit; rerun with a stricter sysctl or in a \
              low-limit container to exercise this path)"
