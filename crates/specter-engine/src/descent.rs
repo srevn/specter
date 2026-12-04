@@ -919,17 +919,6 @@ mod tests {
     //! Tests for `engine::descent` — pending-path scenarios that exercise `DescentState` lifecycle
     //! in isolation.
 
-    #![allow(
-        clippy::items_after_statements,
-        clippy::manual_let_else,
-        clippy::match_wildcard_for_single_variants,
-        clippy::missing_const_for_fn,
-        clippy::needless_pass_by_value,
-        clippy::option_if_let_else,
-        clippy::single_match_else,
-        clippy::too_many_lines
-    )]
-
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
