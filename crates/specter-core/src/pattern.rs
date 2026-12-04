@@ -18,7 +18,7 @@
 //! Brace expansion (`{a,b}`) stays as a *single* `Glob` component; globset compiles it natively.
 //! The parser does not enumerate brace alternatives.
 
-use crate::scan::{ConfigError, GlobPattern};
+use crate::scan::{GlobError, GlobPattern};
 use compact_str::CompactString;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -106,22 +106,22 @@ impl fmt::Display for PatternError {
 
 impl std::error::Error for PatternError {}
 
-/// `GlobPattern::compile` fails with [`ConfigError`]; a malformed glob segment inside a dynamic
-/// pattern surfaces as [`PatternError::InvalidGlob`]. Naming the conversion keeps the cross-error
-/// coupling explicit and exhaustiveness-checked — a future `ConfigError` variant forces a new arm
-/// here, where an inline single-arm `match` would have silently compiled through.
+/// `GlobPattern::compile` fails with [`GlobError`]; a malformed glob segment inside a dynamic pattern
+/// surfaces as [`PatternError::InvalidGlob`]. Naming the conversion keeps the cross-error coupling
+/// explicit and exhaustiveness-checked — a future `GlobError` variant forces a new arm here, where
+/// an inline single-arm `match` would have silently compiled through.
 ///
-/// [`ConfigError::UnreachableGlob`] is folded into [`PatternError::InvalidGlob`] with `message =
-/// reason`: every shape `GlobPattern::compile` rejects as unreachable is *already* caught by
+/// [`GlobError::Unreachable`] is folded into [`PatternError::InvalidGlob`] with `message = reason`:
+/// every shape `GlobPattern::compile` rejects as unreachable is *already* caught by
 /// [`PatternSpec::parse`]'s earlier gates (`EmptyPattern`, `EmptySegment`, `NonAbsolute`,
 /// `NonCanonical`, `GlobstarUnsupported`), so the arm is structurally unreachable from this
 /// conversion site — but the exhaustive match keeps the coupling from drifting if a future
-/// `ConfigError` variant lands.
-impl From<ConfigError> for PatternError {
-    fn from(e: ConfigError) -> Self {
+/// `GlobError` variant lands.
+impl From<GlobError> for PatternError {
+    fn from(e: GlobError) -> Self {
         match e {
-            ConfigError::InvalidGlob { source, message } => Self::InvalidGlob { source, message },
-            ConfigError::UnreachableGlob { source, reason } => {
+            GlobError::Invalid { source, message } => Self::InvalidGlob { source, message },
+            GlobError::Unreachable { source, reason } => {
                 Self::InvalidGlob { source, message: reason }
             }
         }

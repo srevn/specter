@@ -44,23 +44,23 @@ pub struct GlobPattern {
 impl GlobPattern {
     /// Compile a glob pattern. Two failure paths:
     ///
-    /// - [`ConfigError::UnreachableGlob`] — the source is syntactically *valid* per `globset` but
-    ///   cannot match any non-empty relative path under the walker's anchor-relative semantics
-    ///   (empty, `"."`/`".."`, leading `/`, trailing `/` without `**`). Rejected at the floor so
-    ///   every downstream consumer of a compiled `GlobPattern` is one that can potentially match
-    ///   something — the gitignore-canonical `target/` footgun in particular fails fast rather than
-    ///   silently doing nothing.
-    /// - [`ConfigError::InvalidGlob`] — `globset` rejected the source itself (unbalanced brackets,
+    /// - [`GlobError::Unreachable`] — the source is syntactically *valid* per `globset` but cannot
+    ///   match any non-empty relative path under the walker's anchor-relative semantics (empty,
+    ///   `"."`/`".."`, leading `/`, trailing `/` without `**`). Rejected at the floor so every
+    ///   downstream consumer of a compiled `GlobPattern` is one that can potentially match something
+    ///   — the gitignore-canonical `target/` footgun in particular fails fast rather than silently
+    ///   doing nothing.
+    /// - [`GlobError::Invalid`] — `globset` rejected the source itself (unbalanced brackets,
     ///   malformed alternation, etc.). The `globset::Error` is not `Clone`, so its display message
     ///   is rendered into a `String`.
     ///
     /// The unreachability check runs *before* `globset::Glob::new` so the variants are unambiguous:
     /// if `globset` accepts it, the only remaining failure is structural unreachability, and vice
     /// versa.
-    pub fn compile(source: impl Into<CompactString>) -> Result<Self, ConfigError> {
+    pub fn compile(source: impl Into<CompactString>) -> Result<Self, GlobError> {
         let source: CompactString = source.into();
         validate_source_reachability(source.as_str())?;
-        let glob = Glob::new(&source).map_err(|e| ConfigError::InvalidGlob {
+        let glob = Glob::new(&source).map_err(|e| GlobError::Invalid {
             source: source.to_string(),
             message: e.to_string(),
         })?;
@@ -410,17 +410,18 @@ pub enum Denial {
     Bound,
 }
 
+/// Why [`GlobPattern::compile`] refuses a glob source.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ConfigError {
+pub enum GlobError {
     /// `globset` rejected the glob source (e.g. unbalanced brackets, malformed alternation).
     /// `message` is the rendered `globset::Error` text (the original is not `Clone`).
-    InvalidGlob { source: String, message: String },
+    Invalid { source: String, message: String },
     /// The glob is syntactically valid per `globset` but cannot match any non-empty relative path
     /// in the walker's semantics. Surfaced at the [`GlobPattern::compile`] floor so a typo (`target/`
     /// vs `target/**`) or a misunderstanding (leading `/` in a relative-path glob) fails fast rather
     /// than silently doing nothing. `reason` is an operator-facing explanation of the specific shape
     /// that's unreachable.
-    UnreachableGlob { source: String, reason: String },
+    Unreachable { source: String, reason: String },
 }
 
 /// Reject globs that `globset` would happily compile but that cannot match any non-empty relative
@@ -432,7 +433,7 @@ pub enum ConfigError {
 /// Universal-match globs (`**`, `**/*`) are deliberately not rejected: they're equivalent to no
 /// pattern, which is sometimes the intended shape (e.g. for the exclude list's "match everything
 /// below" form `<name>/**`).
-fn validate_source_reachability(s: &str) -> Result<(), ConfigError> {
+fn validate_source_reachability(s: &str) -> Result<(), GlobError> {
     // The tail-`/` arm rejects any glob whose last byte is `/`. `ends_with('/')` is a cheap
     // single-byte test and needs no companion guard: `**` (universal-match) and `<name>/**` (the
     // valid exclude shape) end in `*`, not `/`, so they can never reach this arm in the first place.
@@ -453,10 +454,7 @@ fn validate_source_reachability(s: &str) -> Result<(), ConfigError> {
         _ => None,
     };
     if let Some(reason) = reason {
-        return Err(ConfigError::UnreachableGlob {
-            source: s.to_owned(),
-            reason: reason.to_owned(),
-        });
+        return Err(GlobError::Unreachable { source: s.to_owned(), reason: reason.to_owned() });
     }
     Ok(())
 }
@@ -641,7 +639,7 @@ impl ProfileIdentity {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClassSet, ConfigError, GlobPattern, PatternSpec, ProfileIdentity, ResourceKind, ScanConfig,
+        ClassSet, GlobError, GlobPattern, PatternSpec, ProfileIdentity, ResourceKind, ScanConfig,
         SubtreeScan, compute_config_hash,
     };
     use std::num::NonZeroU32;
@@ -672,8 +670,8 @@ mod tests {
     #[test]
     fn glob_compile_failure_returns_invalid_glob() {
         let err = GlobPattern::compile("[invalid").expect_err("malformed glob must fail");
-        let ConfigError::InvalidGlob { source, message } = err else {
-            panic!("expected InvalidGlob, got {err:?}");
+        let GlobError::Invalid { source, message } = err else {
+            panic!("expected Invalid, got {err:?}");
         };
         assert_eq!(source, "[invalid");
         assert_ne!(message, "");

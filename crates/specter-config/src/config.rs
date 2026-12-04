@@ -1035,7 +1035,7 @@ fn validate_scan(idx: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<Validati
     if let Some(p) = raw.pattern.as_deref() {
         match GlobPattern::compile(p) {
             Ok(g) => sb = sb.pattern(g),
-            Err(core::ConfigError::InvalidGlob { message, .. }) => {
+            Err(core::GlobError::Invalid { message, .. }) => {
                 errors.push(ValidationIssue::new(
                     Some(idx),
                     "pattern",
@@ -1043,7 +1043,7 @@ fn validate_scan(idx: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<Validati
                     format!("`{p}`: {message}"),
                 ));
             }
-            Err(core::ConfigError::UnreachableGlob { reason, .. }) => {
+            Err(core::GlobError::Unreachable { reason, .. }) => {
                 errors.push(ValidationIssue::new(
                     Some(idx),
                     "pattern",
@@ -1058,7 +1058,7 @@ fn validate_scan(idx: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<Validati
         for ex in excs {
             match GlobPattern::compile(ex) {
                 Ok(g) => compiled.push(g),
-                Err(core::ConfigError::InvalidGlob { message, .. }) => {
+                Err(core::GlobError::Invalid { message, .. }) => {
                     errors.push(ValidationIssue::new(
                         Some(idx),
                         "exclude",
@@ -1066,7 +1066,7 @@ fn validate_scan(idx: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<Validati
                         format!("`{ex}`: {message}"),
                     ));
                 }
-                Err(core::ConfigError::UnreachableGlob { reason, .. }) => {
+                Err(core::GlobError::Unreachable { reason, .. }) => {
                     errors.push(ValidationIssue::new(
                         Some(idx),
                         "exclude",
