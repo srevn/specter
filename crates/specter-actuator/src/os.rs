@@ -357,16 +357,23 @@ mod pipe_tests {
 #[cfg(test)]
 mod stdio_tests {
     //! What a child finds on stdin, stdout and stderr: `/dev/null`, save where a pipe links two
-    //! stages. `[ /dev/stdout -ef /dev/null ]` holds where the child's fd 1 is `/dev/null` itself.
-    //! Each test first points its own fd 0 at a pipe: nextest hands every test `/dev/null` as stdin,
-    //! where a child that inherited fd 0 would pass for one handed `/dev/null`. The dup2 is
-    //! process-wide, and no other test in this binary reads stdin.
+    //! stages. Each test first points its own fd 0 at a pipe: nextest hands every test `/dev/null`
+    //! as stdin, where a child that inherited fd 0 would pass for one handed `/dev/null`. The dup2
+    //! is process-wide, and no other test in this binary reads stdin.
 
     use super::*;
     use crate::testkit::stage;
 
+    /// `null <path>`: whether the descriptor `path` names is `/dev/null` itself, tried three times.
+    /// macOS keeps one `/dev/fd/N` vnode for every process and retypes it at each lookup, unlocked,
+    /// so its stat fails `EBADF` now and then while another process looks the same number up
+    /// (`bsd/miscfs/devfs/devfs_fdesc_support.c fdesc_allocvp`, `bsd/vfs/vfs_vnops.c
+    /// vn_stat_noauth`); a descriptor that is not `/dev/null` fails all three.
+    const NULL: &str = "null() { [ $1 -ef /dev/null ] || [ $1 -ef /dev/null ] \
+                        || [ $1 -ef /dev/null ]; }";
+
     fn sh(script: &str) -> StageSpec<'static> {
-        stage(&["/bin/sh", "-c", script])
+        stage(&["/bin/sh", "-c", &format!("{NULL}; {script}")])
     }
 
     fn stdin_from_pipe() {
@@ -377,8 +384,7 @@ mod stdio_tests {
     #[test]
     fn spawn_puts_stdin_stdout_and_stderr_on_dev_null() {
         stdin_from_pipe();
-        let check = sh("[ /dev/stdin -ef /dev/null ] && [ /dev/stdout -ef /dev/null ] \
-             && [ /dev/stderr -ef /dev/null ]");
+        let check = sh("null /dev/stdin && null /dev/stdout && null /dev/stderr");
         let children =
             OsSpawner { open_file_limit: None }.spawn(&[check], Path::new("/tmp")).expect("spawn");
         assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
@@ -389,14 +395,9 @@ mod stdio_tests {
     fn spawn_rewires_only_the_links_between_stages() {
         stdin_from_pipe();
         let stages = [
-            sh(
-                "[ /dev/stdin -ef /dev/null ] && [ /dev/stderr -ef /dev/null ] && echo specter-link",
-            ),
-            sh(
-                "read l && [ \"$l\" = specter-link ] && [ /dev/stderr -ef /dev/null ] && echo \"$l\"",
-            ),
-            sh("read l && [ \"$l\" = specter-link ] && [ /dev/stdout -ef /dev/null ] \
-                && [ /dev/stderr -ef /dev/null ]"),
+            sh("null /dev/stdin && null /dev/stderr && echo specter-link"),
+            sh("read l && [ \"$l\" = specter-link ] && null /dev/stderr && echo \"$l\""),
+            sh("read l && [ \"$l\" = specter-link ] && null /dev/stdout && null /dev/stderr"),
         ];
         let children =
             OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp")).expect("spawn");
