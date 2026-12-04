@@ -47,7 +47,8 @@ pub struct MockEntry {
 pub struct MockFsWatcher {
     /// The watches the mock holds: `r ∈ installed` ⇔ a `watch(r)` kept or placed one and no
     /// `unwatch(r)` has cleared it since — an answer that keeps or places nothing leaves the slot
-    /// as it was, as a watcher's does.
+    /// as it was, as a watcher's does. A test mints the ids it watches: the map holds nothing at
+    /// the null `ResourceId::default()`, which `watch` still answers placed.
     pub installed: SecondaryMap<ResourceId, MockEntry>,
     /// Per-resource events queued for delivery on the next `drain_ready` call. Drained into
     /// [`WatcherEvent::Fs`] before any queued overflow scopes (preserves the natural "events first,
