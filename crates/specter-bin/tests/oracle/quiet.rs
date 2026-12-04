@@ -44,7 +44,22 @@ fn an_archive_unpacked_progressively() {
     w(DEFAULT).at(1000, Op::mkdir("w/pkg")).each(1015, 15, entries).run().pins(
         "
         4 idle
-        6960 #1 held {pkg/{d00..d29/{f00..f09=100}}} diff c:[pkg,pkg/d00,pkg/d00/f00..pkg/d00/f09,pkg/d01,pkg/d01/f00..pkg/d01/f09,pkg/d02,pkg/d02/f00..pkg/d02/f09,pkg/d03,pkg/d03/f00..pkg/d03/f09,pkg/d04,pkg/d04/f00..pkg/d04/f09,pkg/d05,pkg/d05/f00..pkg/d05/f09,pkg/d06,pkg/d06/f00..pkg/d06/f09,pkg/d07,pkg/d07/f00..pkg/d07/f09,pkg/d08,pkg/d08/f00..pkg/d08/f09,pkg/d09,pkg/d09/f00..pkg/d09/f09,pkg/d10,pkg/d10/f00..pkg/d10/f09,pkg/d11,pkg/d11/f00..pkg/d11/f09,pkg/d12,pkg/d12/f00..pkg/d12/f09,pkg/d13,pkg/d13/f00..pkg/d13/f09,pkg/d14,pkg/d14/f00..pkg/d14/f09,pkg/d15,pkg/d15/f00..pkg/d15/f09,pkg/d16,pkg/d16/f00..pkg/d16/f09,pkg/d17,pkg/d17/f00..pkg/d17/f09,pkg/d18,pkg/d18/f00..pkg/d18/f09,pkg/d19,pkg/d19/f00..pkg/d19/f09,pkg/d20,pkg/d20/f00..pkg/d20/f09,pkg/d21,pkg/d21/f00..pkg/d21/f09,pkg/d22,pkg/d22/f00..pkg/d22/f09,pkg/d23,pkg/d23/f00..pkg/d23/f09,pkg/d24,pkg/d24/f00..pkg/d24/f09,pkg/d25,pkg/d25/f00..pkg/d25/f09,pkg/d26,pkg/d26/f00..pkg/d26/f09,pkg/d27,pkg/d27/f00..pkg/d27/f09,pkg/d28,pkg/d28/f00..pkg/d28/f09,pkg/d29,pkg/d29/f00..pkg/d29/f09]
+        6960 #1 held {pkg/{d00..d29/{f00..f09=100}}} diff c:[pkg,\
+        pkg/d00,pkg/d00/f00..pkg/d00/f09,pkg/d01,pkg/d01/f00..pkg/d01/f09,\
+        pkg/d02,pkg/d02/f00..pkg/d02/f09,pkg/d03,pkg/d03/f00..pkg/d03/f09,\
+        pkg/d04,pkg/d04/f00..pkg/d04/f09,pkg/d05,pkg/d05/f00..pkg/d05/f09,\
+        pkg/d06,pkg/d06/f00..pkg/d06/f09,pkg/d07,pkg/d07/f00..pkg/d07/f09,\
+        pkg/d08,pkg/d08/f00..pkg/d08/f09,pkg/d09,pkg/d09/f00..pkg/d09/f09,\
+        pkg/d10,pkg/d10/f00..pkg/d10/f09,pkg/d11,pkg/d11/f00..pkg/d11/f09,\
+        pkg/d12,pkg/d12/f00..pkg/d12/f09,pkg/d13,pkg/d13/f00..pkg/d13/f09,\
+        pkg/d14,pkg/d14/f00..pkg/d14/f09,pkg/d15,pkg/d15/f00..pkg/d15/f09,\
+        pkg/d16,pkg/d16/f00..pkg/d16/f09,pkg/d17,pkg/d17/f00..pkg/d17/f09,\
+        pkg/d18,pkg/d18/f00..pkg/d18/f09,pkg/d19,pkg/d19/f00..pkg/d19/f09,\
+        pkg/d20,pkg/d20/f00..pkg/d20/f09,pkg/d21,pkg/d21/f00..pkg/d21/f09,\
+        pkg/d22,pkg/d22/f00..pkg/d22/f09,pkg/d23,pkg/d23/f00..pkg/d23/f09,\
+        pkg/d24,pkg/d24/f00..pkg/d24/f09,pkg/d25,pkg/d25/f00..pkg/d25/f09,\
+        pkg/d26,pkg/d26/f00..pkg/d26/f09,pkg/d27,pkg/d27/f00..pkg/d27/f09,\
+        pkg/d28,pkg/d28/f00..pkg/d28/f09,pkg/d29,pkg/d29/f00..pkg/d29/f09]
         7260 idle
         end: idle; view = disk; reference = disk
         ",
