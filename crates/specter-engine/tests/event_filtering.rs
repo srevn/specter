@@ -340,8 +340,8 @@ fn it_ef_3_descent_prefix_contributes_structure_only() {
 // filter would drop the event and the anchor's contribution would leak — the loss would never be
 // observed and recovery would never start.
 //
-// With the anchor-bypass, the event routes to `on_anchor_terminal_event` regardless of mask:
-// `anchor_claim` clears to None, baseline/current drop, and the Profile re-enters descent at
+// With the anchor-bypass, the event routes to `depart_anchor` regardless of mask: `anchor_claim`
+// clears to None, `current` drops while the baseline stays, and the Profile re-enters descent at
 // watch_root_parent in the same step.
 // ───────────────────────────────────────────────────────────────────────
 
@@ -378,7 +378,7 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
 
     // `Removed` on the anchor (a Dir) folds to STRUCTURE — not in mask. Without the anchor-bypass,
     // this event would drop with EventClassDropped. With the anchor-bypass, it routes through
-    // on_anchor_terminal_event.
+    // depart_anchor.
     let out = e.step(
         Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) },
         Instant::now(),
@@ -389,11 +389,7 @@ fn it_ef_4_anchor_terminal_bypasses_filter_for_narrow_mask() {
     );
 
     let p = e.profiles().get(pid).unwrap();
-    assert_eq!(
-        p.anchor_claim(),
-        AnchorClaim::None,
-        "anchor_claim cleared by on_anchor_terminal_event",
-    );
+    assert_eq!(p.anchor_claim(), AnchorClaim::None, "anchor_claim cleared by the loss");
     assert_eq!(
         p.baseline(),
         &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
@@ -1309,7 +1305,7 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
 fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     // finalize_anchor_lost path: anchor-terminal events (Removed / Renamed / Revoked) at the anchor
     // must release the per-descendant contributions. Same shape as the dispatch_*_vanished path but
-    // driven through `on_anchor_terminal_event`.
+    // driven through `depart_anchor`.
     let mut e = Engine::new();
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 

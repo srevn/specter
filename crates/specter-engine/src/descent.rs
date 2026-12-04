@@ -264,9 +264,9 @@ impl crate::Engine {
     ///
     /// **Recovery-overlap invariant.** When called from `start_pending_recovery`, the Profile already
     /// holds a `+1 STRUCTURE` contribution on the parent via `Profile.watch_root_parent` (set at
-    /// the original anchor materialization, never cleared on `on_anchor_terminal_event`). This helper
-    /// bumps `+1 STRUCTURE` again on the same resource, giving `+2`. At re-materialization the
-    /// descent contribution is subbed and the `watch_root_parent` contribution persists —
+    /// the original anchor materialization, never cleared on anchor loss). This helper bumps `+1
+    /// STRUCTURE` again on the same resource, giving `+2`. At re-materialization the descent
+    /// contribution is subbed and the `watch_root_parent` contribution persists —
     /// [`Self::install_watch_root_parent_claim`] is idempotent on the recovery path (it
     /// short-circuits when the cache already names the parent).
     pub(crate) fn enter_pending_descent(

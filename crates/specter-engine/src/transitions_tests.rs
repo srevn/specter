@@ -1295,8 +1295,8 @@ fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
 
 /// Identity events on a *descendant File* fold into the CONTENT class. A Profile excluding CONTENT
 /// (here: STRUCTURE-only on a Dir anchor) drops the descendant File `Removed` with
-/// `EventClassDropped`. The dropped event is not routed through `on_anchor_terminal_event` — that
-/// routing is anchor-only.
+/// `EventClassDropped`. The dropped event is not routed through `depart_anchor` — that routing is
+/// anchor-only.
 #[test]
 fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
     let mut e = Engine::new();
