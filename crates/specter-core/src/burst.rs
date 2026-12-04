@@ -1988,7 +1988,7 @@ mod tests {
     mod reopens {
         use super::super::{Named, Noted, Owed, Reopened, Unsettled, reopens};
         use crate::diff::Diff;
-        use crate::fs_id::FsIdentity;
+        use crate::inode::FsIdentity;
         use crate::snapshot::EntryKind;
         use crate::snapshot::tree::{
             ChildEntry, DirChild, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot, diff_dir_pair,

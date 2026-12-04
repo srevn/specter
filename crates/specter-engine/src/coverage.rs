@@ -870,7 +870,7 @@ mod tests {
     // `covers` reuses its chain walk unchanged — the positional shape only swaps the per-prefix
     // predicate. These pin the covers-specific compositions (cumulative-`rel` depth feeding
     // `matches_at`; the final prefix's `kind_or_file` collapse meeting the kinded chain rule); the
-    // predicate arms themselves are the `scan_config` grid's.
+    // predicate arms themselves are the `scan` grid's.
 
     use specter_core::PatternSpec;
     use std::sync::Arc;

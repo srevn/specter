@@ -12,8 +12,8 @@ pub mod program;
 mod burst;
 mod diag;
 mod diff;
-mod fs_id;
 mod ids;
+mod inode;
 mod input;
 mod op;
 mod output;
@@ -21,7 +21,7 @@ mod pattern;
 mod probe;
 mod profile;
 mod resource;
-mod scan_config;
+mod scan;
 mod snapshot;
 mod sub;
 mod tree;
@@ -40,8 +40,8 @@ pub use effect::{
     Effect, EffectCommon, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError,
     Termination,
 };
-pub use fs_id::FsIdentity;
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
+pub use inode::FsIdentity;
 pub use input::{Departure, FsEvent, Input, OverflowScope};
 pub use op::{
     NonEmptyPathSet, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
@@ -57,7 +57,7 @@ pub use profile::{
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole, UnwatchableKind};
-pub use scan_config::{
+pub use scan::{
     ConfigError, DISCOVERY_SETTLE, Denial, GlobPattern, ProfileIdentity, ScanConfig, SubtreeScan,
     SubtreeScanBuilder,
 };

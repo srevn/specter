@@ -15,7 +15,7 @@ use crate::burst::RunEnd;
 use crate::ids::{ProfileId, ResourceId, SubId};
 use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
-use crate::scan_config::{DISCOVERY_SETTLE, ProfileIdentity, SubtreeScan};
+use crate::scan::{DISCOVERY_SETTLE, ProfileIdentity, SubtreeScan};
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;

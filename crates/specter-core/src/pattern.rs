@@ -18,7 +18,7 @@
 //! Brace expansion (`{a,b}`) stays as a *single* `Glob` component; globset compiles it natively.
 //! The parser does not enumerate brace alternatives.
 
-use crate::scan_config::{ConfigError, GlobPattern};
+use crate::scan::{ConfigError, GlobPattern};
 use compact_str::CompactString;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};

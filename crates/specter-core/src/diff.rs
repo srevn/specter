@@ -13,7 +13,7 @@
 //! Hardlinks (same inode at multiple segments) collide in the `fs_id` rename map; later entry wins.
 //! Documented v1 limitation; the `hardlink_no_panic` property test confirms graceful degradation.
 
-use crate::fs_id::FsIdentity;
+use crate::inode::FsIdentity;
 use crate::snapshot::EntryKind;
 use compact_str::CompactString;
 use smallvec::SmallVec;

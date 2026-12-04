@@ -2,7 +2,7 @@
 
 use crate::ids::{ProbeCorrelation, ProfileId, ResourceId};
 use crate::resource::ContribKey;
-use crate::scan_config::ScanConfig;
+use crate::scan::ScanConfig;
 use crate::snapshot::EntryKind;
 use crate::snapshot::tree::{DirSnapshot, EntryStat, LeafEntry};
 use crate::sub::ClassSet;

@@ -5,8 +5,8 @@ use super::{
 use crate::burst::PathSet;
 use crate::diag::SpliceFailureCause;
 use crate::diff::{Diff, EntryRef, Rename};
-use crate::fs_id::FsIdentity;
 use crate::ids::ResourceId;
+use crate::inode::FsIdentity;
 use crate::resource::ResourceRole;
 use crate::snapshot::EntryKind;
 use crate::tree::Tree;

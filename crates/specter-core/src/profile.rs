@@ -14,7 +14,7 @@ use crate::effect::Termination;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
 use crate::resource::{ResourceKind, UnwatchableKind};
-use crate::scan_config::{ProfileIdentity, ScanConfig};
+use crate::scan::{ProfileIdentity, ScanConfig};
 use crate::snapshot::tree::TreeSnapshot;
 use crate::sub::ClassSet;
 use crate::tree::Tree;
@@ -2175,13 +2175,13 @@ mod tests {
         AnchorClassification, Baseline, ClassSet, DescentEntry, DescentRemaining, DescentState,
         Profile, ProfileIdentity, ProfileMap, ProfileState, ScanConfig,
     };
-    use crate::fs_id::FsIdentity;
     use crate::ids::{ProfileId, ResourceId};
+    use crate::inode::FsIdentity;
     use crate::pattern::PatternSpec;
     use crate::probe::ProbeSlot;
     use crate::resource::{ResourceKind, ResourceRole};
-    use crate::scan_config::compute_config_hash;
-    use crate::scan_config::{GlobPattern, SubtreeScan};
+    use crate::scan::compute_config_hash;
+    use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
     use crate::snapshot::tree::{ChildEntry, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
     use crate::tree::Tree;

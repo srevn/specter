@@ -41,10 +41,10 @@
 //!   `dir_hash(d) == compute_dir_hash(d.fields)` hold by construction, not by convention.
 //! - 128-bit width (`siphasher::sip128`): pair-comparison space at scale (`O(levels × bursts ×
 //!   profiles)`) makes 64-bit collision probability uncomfortable; 128 bits is astronomically safe.
-//! - `FsIdentity` folds into a digest only via [`crate::fs_id::encode_into`] (`inode` then `device`,
+//! - `FsIdentity` folds into a digest only via [`crate::inode::encode_into`] (`inode` then `device`,
 //!   each a little-endian `u64`); nested digests (`leaf_hash`, `dir_hash`) fold through
 //!   `StableHasher::put_u128`, an endian-explicit width. Pinned by
-//!   `fs_id::tests::encode_into_matches_inode_then_device` plus the snapshot goldens so a field
+//!   `inode::tests::encode_into_matches_inode_then_device` plus the snapshot goldens so a field
 //!   reorder or encoding change fires at nextest time before goldens silently drift.
 //!
 //! ## Mutability and concurrency
@@ -58,9 +58,9 @@
 use crate::burst::PathSet;
 use crate::diag::SpliceFailureCause;
 use crate::diff::{Diff, EntryRef, Rename};
-use crate::fs_id::{FsIdentity, encode_into};
 use crate::hash::{hasher_128, put_systemtime_into};
 use crate::ids::ResourceId;
+use crate::inode::{FsIdentity, encode_into};
 use crate::snapshot::EntryKind;
 use crate::tree::Tree;
 use compact_str::CompactString;
