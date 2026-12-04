@@ -117,7 +117,9 @@ lost: the next time something the watch hears wakes it, its read finds
 the change, and it is in that run's lists. To find it, a watch whose
 mask leaves out `structure` or `content` reads its whole tree each time
 it settles and after each run, and a watch with a refused entry reads
-that entry's directory every time a run ends.
+that entry's directory every time a run ends. Each read before a run,
+and each run's end, also looks over every entry refused in the daemon,
+another watch's too: about a millisecond for each ten thousand.
 
 **A change of attributes alone runs nothing.** What a read compares is a
 file's size, its modification time and which file it is: a change of
