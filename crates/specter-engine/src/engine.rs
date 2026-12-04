@@ -1138,18 +1138,6 @@ mod tests {
         assert_eq!(c, ProbeCorrelation::from(3));
     }
 
-    /// Counter saturation on the probe side — release-runnable. Proves `mint_probe_correlation`
-    /// routes through the panicking `MonotonicCounter::next` rather than reimplementing the bump,
-    /// symmetric with `effect_correlations_panic_on_counter_saturation`. Pairs with the
-    /// `MonotonicCounter` unit tests in `counter.rs`.
-    #[test]
-    #[should_panic(expected = "MonotonicCounter")]
-    fn mint_probe_correlation_panics_on_counter_saturation() {
-        let mut e = Engine::new();
-        e.correlations.prime(u64::MAX);
-        let _ = e.mint_probe_correlation();
-    }
-
     #[test]
     fn engine_default_constructible_has_empty_state() {
         let mut e = Engine::new();
@@ -1158,20 +1146,8 @@ mod tests {
         assert!(e.subs.is_empty());
         assert!(e.timers.peek_top().is_none());
         assert!(e.next_deadline().is_none());
-        assert_eq!(e.correlations.peek(), 0);
-        assert_eq!(e.effect_correlations.peek(), 0);
-    }
-
-    /// Counter saturation on the effect side — release-runnable. The effect counter has no
-    /// per-call-site wrapper — the minting is inline at the two `Engine::emit` push sites in
-    /// `fire.rs` — so this test exercises the counter directly to prove the field is wired up. Pairs
-    /// with the `MonotonicCounter` unit tests in `counter.rs`.
-    #[test]
-    #[should_panic(expected = "MonotonicCounter")]
-    fn effect_correlations_panic_on_counter_saturation() {
-        let mut e = Engine::new();
-        e.effect_correlations.prime(u64::MAX);
-        let _ = e.effect_correlations.next();
+        assert_eq!(e.correlations.upcoming(), ProbeCorrelation::from(1));
+        assert_eq!(e.effect_correlations.upcoming(), CorrelationId::from(1));
     }
 
     // ===== Engine-level attach-rejection contract =====

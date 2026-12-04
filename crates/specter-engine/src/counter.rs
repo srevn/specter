@@ -71,23 +71,6 @@ impl<T: From<u64>> MonotonicCounter<T> {
 }
 
 #[cfg(test)]
-impl<T> MonotonicCounter<T> {
-    /// Read the current counter value without minting. Test-only — the
-    /// `engine_default_constructible_has_empty_state` fixture asserts against this for the "fresh
-    /// Engine starts at zero" contract.
-    pub(crate) fn peek(&self) -> u64 {
-        self.value
-    }
-
-    /// Set the counter to `value`. The next [`Self::next`] call returns `T::from(value + 1)`.
-    /// Test-only — saturation tests use this to jump near [`u64::MAX`] without `u64::MAX - 1` wasted
-    /// mints.
-    pub(crate) fn prime(&mut self, value: u64) {
-        self.value = value;
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -106,14 +89,14 @@ mod tests {
     #[test]
     fn default_counter_starts_at_zero() {
         let c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        assert_eq!(c.peek(), 0);
+        assert_eq!(c.value, 0);
     }
 
     #[test]
     fn first_mint_returns_one() {
         let mut c: MonotonicCounter<StubId> = MonotonicCounter::default();
         assert_eq!(c.next(), StubId(1));
-        assert_eq!(c.peek(), 1);
+        assert_eq!(c.value, 1);
     }
 
     #[test]
@@ -129,22 +112,19 @@ mod tests {
 
     #[test]
     fn last_mint_succeeds_at_u64_max() {
-        // Boundary check: priming at u64::MAX - 1 lets exactly one more mint succeed, returning
-        // u64::MAX. The NEXT call panics.
-        let mut c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        c.prime(u64::MAX - 1);
+        // From u64::MAX - 1, exactly one more mint succeeds, returning u64::MAX; the one after
+        // panics.
+        let mut c = MonotonicCounter::<StubId> { value: u64::MAX - 1, _marker: PhantomData };
         assert_eq!(c.next(), StubId(u64::MAX));
-        assert_eq!(c.peek(), u64::MAX);
+        assert_eq!(c.value, u64::MAX);
     }
 
-    /// The whole point of the abstraction: release-runnable panic on saturation. Deliberately no
-    /// `cfg_attr(not(debug_assertions), ignore)` gate — the `assert!` in `next()` fires
-    /// unconditionally.
+    /// Release-runnable: no `cfg_attr(not(debug_assertions), ignore)` gate, since the `assert!` in
+    /// `next()` fires unconditionally.
     #[test]
     #[should_panic(expected = "MonotonicCounter")]
     fn panics_when_already_at_u64_max() {
-        let mut c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        c.prime(u64::MAX);
+        let mut c = MonotonicCounter::<StubId> { value: u64::MAX, _marker: PhantomData };
         let _ = c.next();
     }
 

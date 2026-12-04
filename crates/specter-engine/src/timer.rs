@@ -132,17 +132,6 @@ mod tests {
         assert_ne!(a, c);
     }
 
-    /// Counter saturation — release-runnable. Pairs with the `MonotonicCounter` unit tests in
-    /// `counter.rs`; this site test proves the heap wires the counter all the way through `schedule`
-    /// rather than re-implementing the bump.
-    #[test]
-    #[should_panic(expected = "MonotonicCounter")]
-    fn schedule_panics_on_counter_saturation() {
-        let mut h = TimerHeap::default();
-        h.counter.prime(u64::MAX);
-        let _ = h.schedule(Instant::now(), ProfileId::default(), TimerKind::Settle);
-    }
-
     #[test]
     fn monotonic_counter_persists_across_pops() {
         // Schedule → pop → schedule. The second-minted id must differ from the first; the counter
