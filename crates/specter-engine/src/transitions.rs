@@ -3994,9 +3994,8 @@ mod tests {
             out.probe_ops().iter().any(|op| {
                 matches!(
                     op,
-                    ProbeOp::Probe { request }
-                        if request.owner() == pid
-                            && *request.target_path() == *a_path,
+                    ProbeOp::Probe { request: ProbeRequest::Descent { owner, target_path, .. } }
+                        if *owner == pid && **target_path == *a_path,
                 )
             }),
             "fresh descent probe at the current prefix /a",

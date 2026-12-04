@@ -27,8 +27,8 @@
 //! type, not by caller convention.
 //!
 //! The test-only `FsIdentity::synthetic` constructor is the single, explicitly named exception:
-//! fixtures need identities the kernel would never co-locate (commonly `device: 0`). It is compiled
-//! out of release builds (`cfg(any(test, feature = "testkit"))`).
+//! fixtures need identities the kernel would never co-locate (commonly `device: 0`). It compiles
+//! only under the `testkit` feature.
 //!
 //! ## Identity tiers
 //!
@@ -91,9 +91,9 @@ impl FsIdentity {
     /// [`FsIdentity::from_metadata`] enforces.
     ///
     /// Fixtures synthesise identities the kernel would never co-locate (commonly `device: 0`); the
-    /// seal keeps that affordance out of the production surface. Compiled only under `cfg(test)` or
-    /// the `testkit` feature.
-    #[cfg(any(test, feature = "testkit"))]
+    /// seal keeps that affordance out of the production surface. Compiled only under the `testkit`
+    /// feature.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub const fn synthetic(inode: u64, device: u64) -> Self {
         Self { inode, device }

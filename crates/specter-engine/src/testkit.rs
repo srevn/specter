@@ -10,7 +10,7 @@
 //! test's claim stay at the call site — the harness drives, the test proves.
 
 use crate::Engine;
-use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed};
+use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed, target_path};
 use specter_core::{
     ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
@@ -650,7 +650,7 @@ pub fn verify_walk(e: &mut Engine, at: Instant) -> Option<PathBuf> {
 #[must_use]
 pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
     out.probe_ops().iter().rev().find_map(|op| match op {
-        ProbeOp::Probe { request } => Some(request.target_path().to_path_buf()),
+        ProbeOp::Probe { request } => Some(target_path(request).to_path_buf()),
         ProbeOp::Cancel { .. } => None,
     })
 }

@@ -132,9 +132,9 @@ impl DirMeta {
     }
 
     /// Test-only constructor from explicit halves, bypassing the single-`lstat` provenance
-    /// [`DirMeta::from_metadata`] enforces. Compiled only under `cfg(test)` or the `testkit` feature,
-    /// mirroring [`FsIdentity::synthetic`].
-    #[cfg(any(test, feature = "testkit"))]
+    /// [`DirMeta::from_metadata`] enforces. Compiled only under the `testkit` feature, mirroring
+    /// [`FsIdentity::synthetic`].
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub const fn synthetic(mtime: SystemTime, fs_id: FsIdentity) -> Self {
         Self { mtime, fs_id }
@@ -238,8 +238,8 @@ impl LeafEntry {
     /// Test-only constructor from what an `lstat` of a leaf would read, built as
     /// [`LeafEntry::from_metadata`] builds one — a special file's `size` and `mtime` are dropped —
     /// so fixtures uphold the eager-hash invariant too. Bypasses the single-`lstat` provenance;
-    /// compiled only under `cfg(test)` or the `testkit` feature, mirroring [`FsIdentity::synthetic`].
-    #[cfg(any(test, feature = "testkit"))]
+    /// compiled only under the `testkit` feature, mirroring [`FsIdentity::synthetic`].
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub fn synthetic(kind: EntryKind, size: u64, mtime: SystemTime, fs_id: FsIdentity) -> Self {
         Self::from_parts(LeafBody::new(kind, Stamp { size, mtime }), fs_id)
@@ -302,8 +302,8 @@ impl Stamp {
     }
 
     /// Test-only constructor from explicit halves, bypassing the single-stat provenance. Compiled
-    /// only under `cfg(test)` or the `testkit` feature, mirroring [`FsIdentity::synthetic`].
-    #[cfg(any(test, feature = "testkit"))]
+    /// only under the `testkit` feature, mirroring [`FsIdentity::synthetic`].
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub const fn synthetic(size: u64, mtime: SystemTime) -> Self {
         Self { size, mtime }

@@ -7,6 +7,7 @@ pub mod builders;
 pub mod burst;
 pub mod diagnostics;
 pub mod input;
+pub mod op;
 pub mod program;
 
 pub use builders::{
@@ -18,4 +19,5 @@ pub use burst::{
 };
 pub use diagnostics::first_attached_sub;
 pub use input::{PRESSURE, refused, watch_response};
+pub use op::target_path;
 pub use program::{predicate_then_program, single_exec_program};

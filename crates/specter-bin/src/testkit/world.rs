@@ -52,7 +52,7 @@ use crate::driver::forward::answer_watch_ops;
 use answer::{Did, End, Event, Side};
 use compact_str::CompactString;
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::single_exec_program;
+use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, Input, OverflowScope, PatternSpec, Placeholder,
@@ -399,7 +399,7 @@ impl World {
         let t = self.clock.now;
         let due: Vec<Walk> = self.unread.extract_if(.., |walk| walk.emitted + 1 == t).collect();
         for Walk { n, owner, emitted, request } in due {
-            let target = request.target_path().to_path_buf();
+            let target = target_path(&request).to_path_buf();
             let response = self.walker.walk(request);
             if let ProbeOutcome::SubtreeProven { snapshot, .. } = &response.outcome {
                 self.mark_reads(ahead, owner, &target, snapshot);

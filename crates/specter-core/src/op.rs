@@ -213,22 +213,6 @@ impl ProbeRequest {
             | Self::Descent { correlation, .. } => *correlation,
         }
     }
-
-    /// The filesystem path this probe targets, regardless of variant — every variant carries exactly
-    /// one. A **test-only projection** (gated behind `testkit`): production never reads a
-    /// `ProbeRequest` back after emit. The walker dispatches on the request *variant* (`run_probe`
-    /// destructures each arm and reads the relevant path field directly), not through this accessor;
-    /// `MockProber` routing and probe-target assertions use it to recover the path without
-    /// re-matching the variant.
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn target_path(&self) -> &Path {
-        match self {
-            Self::AnchorFile { target_path, .. }
-            | Self::Subtree { target_path, .. }
-            | Self::Descent { target_path, .. } => target_path,
-        }
-    }
 }
 
 /// Walker→engine probe response. Flat — `(owner, correlation)` is the staleness key the engine gates
