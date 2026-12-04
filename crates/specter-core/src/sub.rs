@@ -930,9 +930,8 @@ mod tests {
         SubRegistryDiff, SubtreeScan,
     };
     use crate::ids::{ProfileId, SubId};
-    use crate::program::{
-        ArgPart, ArgTemplate, BranchTarget, ExecAction, Placeholder, ProgramBuilder, SpawnBody,
-    };
+    use crate::program::{ArgPart, ArgTemplate, Placeholder};
+    use crate::testkit::single_exec_program;
     use compact_str::CompactString;
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -940,31 +939,18 @@ mod tests {
 
     const SETTLE: Duration = Duration::from_millis(100);
 
-    /// Build a one-op program holding a single Exec body. Equivalent to the lowering of a single
-    /// `[[watch.actions]] exec = [...]` entry.
-    fn single_exec_program(exec: ExecAction) -> Arc<ActionProgram> {
-        let mut b = ProgramBuilder::new();
-        let h = b.emit(SpawnBody::Exec(exec));
-        b.patch_on_ok(h, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-        Arc::new(b.build().unwrap())
-    }
-
     fn anchor_only_program() -> Arc<ActionProgram> {
-        single_exec_program(ExecAction::new(
+        single_exec_program(
             [ArgTemplate::new([
                 ArgPart::literal("/bin/build"),
                 ArgPart::Placeholder(Placeholder::Path),
             ])],
             Duration::MAX,
-        ))
+        )
     }
 
     fn program_with(p: Placeholder) -> Arc<ActionProgram> {
-        single_exec_program(ExecAction::new(
-            [ArgTemplate::new([ArgPart::Placeholder(p)])],
-            Duration::MAX,
-        ))
+        single_exec_program([ArgTemplate::new([ArgPart::Placeholder(p)])], Duration::MAX)
     }
 
     /// What a fixture Sub runs: `program` at `scope`, debounced at `SETTLE`.

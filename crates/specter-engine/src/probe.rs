@@ -524,25 +524,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::{DescentOutcome, ProofOutcome, WalkerContractViolation};
-    use specter_core::{
-        DirMeta, DirSnapshot, EntryKind, FsIdentity, LeafEntry, ProbeFailure, ProbeOutcome,
-        ProofAuthority,
-    };
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-    use std::time::UNIX_EPOCH;
-
-    fn leaf() -> LeafEntry {
-        LeafEntry::synthetic(EntryKind::File, 0, UNIX_EPOCH, FsIdentity::synthetic(1, 0))
-    }
-
-    fn dir() -> Arc<DirSnapshot> {
-        Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            0,
-            BTreeMap::new(),
-        ))
-    }
+    use specter_core::testkit::{dir_snap, file_leaf};
+    use specter_core::{EntryKind, ProbeFailure, ProbeOutcome, ProofAuthority};
 
     /// The proof-route parse (`Verifying` / `Rebasing`) accepts the four quiescence shapes one-to-one
     /// and rejects the structural `SegmentObserved` — the single walker-contract violation the typed
@@ -550,12 +533,12 @@ mod tests {
     #[test]
     fn proof_outcome_try_from_accepts_proof_shapes_rejects_segment_observed() {
         assert!(matches!(
-            ProofOutcome::try_from(ProbeOutcome::AnchorOk(leaf())),
+            ProofOutcome::try_from(ProbeOutcome::AnchorOk(file_leaf(EntryKind::File, 1))),
             Ok(ProofOutcome::AnchorOk(_)),
         ));
         assert!(matches!(
             ProofOutcome::try_from(ProbeOutcome::SubtreeProven {
-                snapshot: dir(),
+                snapshot: dir_snap(&[]),
                 authority: ProofAuthority::Authoritative,
             }),
             Ok(ProofOutcome::SubtreeProven { .. }),
@@ -593,12 +576,12 @@ mod tests {
             Ok(DescentOutcome::Failed(_)),
         ));
         assert!(matches!(
-            DescentOutcome::try_from(ProbeOutcome::AnchorOk(leaf())),
+            DescentOutcome::try_from(ProbeOutcome::AnchorOk(file_leaf(EntryKind::File, 1))),
             Err(WalkerContractViolation),
         ));
         assert!(matches!(
             DescentOutcome::try_from(ProbeOutcome::SubtreeProven {
-                snapshot: dir(),
+                snapshot: dir_snap(&[]),
                 authority: ProofAuthority::Authoritative,
             }),
             Err(WalkerContractViolation),
