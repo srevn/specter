@@ -35,19 +35,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-/// Answer `pid`'s single in-flight probe with `proven(snap)` at `at`.
-fn respond(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant) -> StepOutput {
-    let corr = e.pending_probe_for(pid).expect("probe in flight");
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(Arc::clone(snap)),
-        }),
-        at,
-    )
-}
-
 /// Open a Standard burst with a `structure` change at `resource` and answer each read of the pass
 /// with `snap` until it concludes: a read that shows a match or a chain directory for the first time
 /// reopens the pass, and the read a `DISCOVERY_SETTLE` on, finding nothing new, reconciles. Returns
@@ -166,7 +153,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
         ("a", covered(dir_snap_nested(&[("log", uncovered(10))]))),
         ("b", covered(dir_snap_nested(&[("log", leaf(EntryKind::File, 11))]))),
     ]);
-    let out = respond(&mut e, pid, &chain, now);
+    let out = answer_walk(&mut e, pid, proven(Arc::clone(&chain)), now);
 
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
@@ -249,7 +236,7 @@ fn witnessed_appearance_mints_sub_that_fires() {
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*", now);
     // First enumeration over an empty dir: a completed pass with nothing to mint — the template's
     // enumeration is established; every later dedup miss is a delta against it.
-    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
 
     // The atomic appearance: one STRUCTURE event at the anchor, certified listing carries the new
     // terminus, then silence.
@@ -310,10 +297,10 @@ fn opened_branch_mints_cold_beside_appearances() {
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
     let a = || covered(dir_snap_nested(&[("log", uncovered(10))]));
-    let out = respond(
+    let out = answer_walk(
         &mut e,
         pid,
-        &dir_snap_nested(&[("a", a()), ("b", denied(20)), ("d", denied(40))]),
+        proven(dir_snap_nested(&[("a", a()), ("b", denied(20)), ("d", denied(40))])),
         now,
     );
     assert_eq!(
@@ -365,10 +352,10 @@ fn minted_sub_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     let srv = pre_place_dir(&mut e, &["srv"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
-    let _ = respond(
+    let _ = answer_walk(
         &mut e,
         pid,
-        &dir_snap_nested(&[("b", covered_at(20, &[("log", uncovered(21))]))]),
+        proven(dir_snap_nested(&[("b", covered_at(20, &[("log", uncovered(21))]))])),
         now,
     );
     settle_minted_seeds(&mut e, sid, now);
@@ -441,7 +428,7 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
     let srv = pre_place_dir(&mut e, &["srv"]);
     let now = Instant::now();
     let (_, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
     let _ =
         e.step(Input::FsEvent { resource: srv, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     drain_due(&mut e, now);
@@ -566,7 +553,7 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
         ("x", covered_at(20, &[("log", uncovered(21))])),
         ("y", denied(30)),
     ]);
-    let first = respond(&mut e, pid, &reseeded, t);
+    let first = answer_walk(&mut e, pid, proven(Arc::clone(&reseeded)), t);
     let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&reseeded)), t);
     assert_eq!(
         minted_entries(&out),
@@ -596,7 +583,7 @@ fn storm_coalesces_into_one_window_and_one_reconcile() {
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
 
     // Three events, 10ms apart — all inside the 100ms settle window.
     let mut at = now + Duration::from_millis(10);
@@ -618,11 +605,11 @@ fn storm_coalesces_into_one_window_and_one_reconcile() {
         ("y", EntryKind::Dir, 2),
         ("z.log", EntryKind::File, 3),
     ]);
-    let out = respond(&mut e, pid, &untar, drain_at);
+    let out = answer_walk(&mut e, pid, proven(Arc::clone(&untar)), drain_at);
     assert!(minted_paths(&out).is_empty(), "the batch, first seen, reopens the pass");
     let drain_at = drain_at + SETTLE * 2;
     drain_due(&mut e, drain_at);
-    let out = respond(&mut e, pid, &untar, drain_at);
+    let out = answer_walk(&mut e, pid, proven(untar), drain_at);
     assert_eq!(minted_paths(&out).len(), 3, "one settle-debounced reconcile mints the whole batch");
     assert_eq!(minted_subs_of(&e, sid).len(), 3);
     let _ = e.cancel_all_in_flight_probes();
@@ -643,7 +630,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_req("disc", "/srv/*/log") };
     let (sid, pid, _) = attach_request(&mut e, template, now);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
-    let _ = respond(&mut e, pid, &chain, now);
+    let _ = answer_walk(&mut e, pid, proven(Arc::clone(&chain)), now);
     settle_minted_seeds(&mut e, sid, now);
     let a = e.tree().lookup(Some(srv), "a").expect("chain dir slot");
     let log = e.tree().lookup(Some(a), "log").expect("terminus slot");
@@ -699,7 +686,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
-    let _ = respond(&mut e, pid, &chain, now);
+    let _ = answer_walk(&mut e, pid, proven(Arc::clone(&chain)), now);
     settle_minted_seeds(&mut e, sid, now);
     let a = e.tree().lookup(Some(srv), "a").expect("chain dir slot");
     let log = e.tree().lookup(Some(a), "log").expect("terminus slot");
@@ -740,10 +727,10 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     // The honest payload at the parent: `log` is gone from its enumeration, its own departure
     // announcing it. The closing read a settle on finds nothing new: clean graft — membership, not
     // content, is the proof — and the reconcile reaps the minted Sub.
-    let _ = respond(&mut e, pid, &dir_snap(&[]), t2);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), t2);
     let t3 = t2 + SETTLE * 2;
     drain_due(&mut e, t3);
-    let out = respond(&mut e, pid, &dir_snap(&[]), t3);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[])), t3);
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SpliceCrossedUncovered { .. })),
         "the clamped target grafts cleanly; got {:?}",
@@ -803,7 +790,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
             ("c", covered(dir_snap_nested(&[("current", leaf(EntryKind::File, 12))]))),
         ])
     };
-    let out = respond(&mut e, pid, &chain(EntryKind::Symlink), now);
+    let out = answer_walk(&mut e, pid, proven(chain(EntryKind::Symlink)), now);
 
     assert_eq!(
         minted_paths(&out),
@@ -883,8 +870,12 @@ fn a_match_degraded_to_a_symlink_reaps_its_sub_and_is_named() {
     let srv = pre_place_dir(&mut e, &["srv"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*", now);
-    let _ =
-        respond(&mut e, pid, &dir_snap(&[("a", EntryKind::Dir, 1), ("s", EntryKind::Dir, 2)]), now);
+    let _ = answer_walk(
+        &mut e,
+        pid,
+        proven(dir_snap(&[("a", EntryKind::Dir, 1), ("s", EntryKind::Dir, 2)])),
+        now,
+    );
     settle_minted_seeds(&mut e, sid, now);
     let kept = minted_under(&e, sid, srv, &["a"]);
     let degraded = minted_under(&e, sid, srv, &["s"]);
@@ -931,7 +922,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x.log", EntryKind::File, 5)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x.log", EntryKind::File, 5)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let minted = minted_subs_of(&e, sid);
     let (&terminus, &old_mid) = minted.iter().next().expect("one mint");
@@ -1025,7 +1016,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
     let chain_a = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
-    let _ = respond(&mut e, pid, &chain_a, now);
+    let _ = answer_walk(&mut e, pid, proven(chain_a), now);
     settle_minted_seeds(&mut e, sid, now);
     let old_mid = *minted_subs_of(&e, sid).values().next().expect("minted");
 
@@ -1098,7 +1089,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     template.events = DEFAULT_EVENTS;
     let (src, dpid, _) = attach_request(&mut e, template, now);
     // Discovery cold Seed: enumerate one terminus -> mint.
-    let out = respond(&mut e, dpid, &dir_snap(&[("x.log", EntryKind::File, 5)]), now);
+    let out = answer_walk(&mut e, dpid, proven(dir_snap(&[("x.log", EntryKind::File, 5)])), now);
     assert!(out.effects().is_empty(), "discovery never fires");
     let minted = minted_subs_of(&e, src);
     assert_eq!(minted.len(), 1);
@@ -1143,7 +1134,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     // The discovery burst's window closes, and it reads.
     let t4 = t3 + SETTLE * 2;
     drain_due(&mut e, t4);
-    let out = respond(&mut e, dpid, &dir_snap(&[("x.log", EntryKind::File, 7)]), t4);
+    let out = answer_walk(&mut e, dpid, proven(dir_snap(&[("x.log", EntryKind::File, 7)])), t4);
     assert!(out.effects().is_empty(), "reconcile never fires");
     assert!(
         !out.diagnostics.iter().any(|d| {
@@ -1190,7 +1181,7 @@ fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
     per_file.events = DEFAULT_EVENTS;
     per_file.params.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
     let (sid, pid, _) = attach_request(&mut e, per_file, now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let minted_pid = pid_of(&e, mid);
@@ -1233,8 +1224,12 @@ fn detach_discovery_template_cascades_to_minted_subs() {
     pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ =
-        respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]), now);
+    let _ = answer_walk(
+        &mut e,
+        pid,
+        proven(dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
+        now,
+    );
     settle_minted_seeds(&mut e, sid, now);
     let minted = minted_subs_of(&e, sid);
     let minted_pids: Vec<ProfileId> = minted.values().map(|&m| pid_of(&e, m)).collect();
@@ -1279,7 +1274,7 @@ fn second_template_shares_profile_and_walk_mints_per_template() {
     let (sid2, pid2) = attach_discovery(&mut e, "disc2", "/data/*", now);
     assert_eq!(pid, pid2, "same pattern ⇒ one discovery Profile");
 
-    let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     assert_eq!(
         minted_paths(&out),
         vec![(sid1, "/data/x".to_string()), (sid2, "/data/x".to_string())],
@@ -1305,7 +1300,7 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
     let now = Instant::now();
     let (alpha, pid) = attach_discovery(&mut e, "alpha", "/data/*", now);
     let listing = dir_snap(&[("a", EntryKind::Dir, 1)]);
-    let _ = respond(&mut e, pid, &listing, now);
+    let _ = answer_walk(&mut e, pid, proven(Arc::clone(&listing)), now);
     settle_minted_seeds(&mut e, alpha, now);
 
     let t1 = now + Duration::from_millis(10);
@@ -1315,7 +1310,7 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
     let _ = e.step(Input::DetachSub(alpha), t1);
     assert_eq!(e.tree().lookup(Some(data), "a"), None, "premise: the reap took the slot");
 
-    let out = respond(&mut e, pid, &listing, t1);
+    let out = answer_walk(&mut e, pid, proven(listing), t1);
     let narrated: Vec<ResourceKind> = out
         .diagnostics
         .iter()
@@ -1344,7 +1339,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
     pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid1, pid) = attach_discovery(&mut e, "disc1", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid1, now);
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
@@ -1363,7 +1358,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
         "the join itself reseeds — the Seed's read rides the attach step",
     );
 
-    let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), t1);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
     assert_eq!(
         minted_paths(&out),
         vec![(sid2, "/data/x".to_string())],
@@ -1405,7 +1400,7 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
     let mut per_file = discovery_req("disc", "/data/*");
     per_file.params.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
     let (sid, pid, _) = attach_request(&mut e, per_file, now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let old_mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let x = e.tree().lookup(Some(data), "x").expect("terminus slot");
@@ -1431,7 +1426,7 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
     // The witnessed loss re-entry materializes into a Seed told the appearance, its read in flight
     // from its birth.
     let t3 = t2 + SETTLE * 2;
-    let recovered = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 9)]), t3);
+    let recovered = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 9)])), t3);
     assert!(
         minted_paths(&recovered).is_empty(),
         "the reappeared terminus kept its slot — the still-attached Sub dedups the mint",
@@ -1457,7 +1452,7 @@ fn overflow_reseed_recovers_missed_mints() {
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
 
     // Idle arm: overflow reseeds; the Seed's read at its birth surfaces a match the lost events hid.
@@ -1468,7 +1463,7 @@ fn overflow_reseed_recovers_missed_mints() {
         "Idle overflow arm reseeds with a fresh cold probe",
     );
     let reseeded = dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]);
-    let _ = respond(&mut e, pid, &reseeded, t1);
+    let _ = answer_walk(&mut e, pid, proven(Arc::clone(&reseeded)), t1);
     let Verify { out, at: t1 } = conclude_with(&mut e, pid, || proven(Arc::clone(&reseeded)), t1);
     assert_eq!(
         minted_paths(&out),
@@ -1491,7 +1486,7 @@ fn overflow_reseed_recovers_missed_mints() {
     assert!(e.pending_probe_for(pid).is_some(), "mid-burst overflow arm reseeds immediately");
     let reseeded =
         dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2), ("z", EntryKind::Dir, 3)]);
-    let _ = respond(&mut e, pid, &reseeded, t2);
+    let _ = answer_walk(&mut e, pid, proven(Arc::clone(&reseeded)), t2);
     let Verify { out: out2, at: t2 } =
         conclude_with(&mut e, pid, || proven(Arc::clone(&reseeded)), t2);
     assert_eq!(minted_paths(&out2), vec![(sid, "/data/z".to_string())]);
@@ -1526,7 +1521,7 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
     let now = Instant::now();
     let (sid, disc_pid) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
-    let _ = respond(&mut e, disc_pid, &chain, now);
+    let _ = answer_walk(&mut e, disc_pid, proven(Arc::clone(&chain)), now);
     settle_minted_seeds(&mut e, sid, now);
     let a = e.tree().lookup(Some(srv), "a").expect("chain dir slot");
 
@@ -1581,7 +1576,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_profile() {
     let (sid, pid, _) = attach_request(&mut e, reliable, now);
     let three =
         dir_snap(&[("a", EntryKind::Dir, 1), ("b", EntryKind::Dir, 2), ("c", EntryKind::Dir, 3)]);
-    let _ = respond(&mut e, pid, &three, now);
+    let _ = answer_walk(&mut e, pid, proven(three), now);
     settle_minted_seeds(&mut e, sid, now);
     let matches: Vec<ProfileId> = e.subs().minted(sid).map(|mid| pid_of(&e, mid)).collect();
     assert_eq!(matches.len(), 3, "premise: one Sub per match");
@@ -1623,7 +1618,7 @@ fn forced_ceiling_reconciles_and_seals() {
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
 
     let t1 = now + Duration::from_millis(10);
     let _ =
@@ -1633,8 +1628,8 @@ fn forced_ceiling_reconciles_and_seals() {
     // read, the burst's last.
     let horizon = t1 + MAX_SETTLE;
     drain_due(&mut e, horizon);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), horizon);
-    let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), horizon);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), horizon);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), horizon);
     assert_eq!(minted_paths(&out).len(), 1, "the deadline's answer reconciles from its commit");
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
@@ -1666,7 +1661,7 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     let seed_done = seed_to_idle(&mut e, outer_pid, &outer_base, now);
     let (tpl_sid, disc_pid) = attach_discovery(&mut e, "disc", "/srv/apps/*/log", seed_done);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
-    let _ = respond(&mut e, disc_pid, &chain, seed_done);
+    let _ = answer_walk(&mut e, disc_pid, proven(Arc::clone(&chain)), seed_done);
     settle_minted_seeds(&mut e, tpl_sid, seed_done);
 
     // One event at the discovery anchor opens both bursts (outer covers it recursively), each with
@@ -1676,13 +1671,13 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     let _ =
         e.step(Input::FsEvent { resource: apps, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     drain_due(&mut e, t1);
-    let _ = respond(&mut e, outer_pid, &dir_snap(&[]), t1);
+    let _ = answer_walk(&mut e, outer_pid, proven(dir_snap(&[])), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     assert!(e.pending_probe_for(disc_pid).is_some(), "discovery mid-burst at the outer verdict");
     // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
     // was told: its answer is `apps`' listing as the view holds it.
-    let out = respond(&mut e, outer_pid, &dir_snap(&[]), t2);
+    let out = answer_walk(&mut e, outer_pid, proven(dir_snap(&[])), t2);
     assert!(!is_draining(&e, outer_pid), "a chain-shaped descendant burst never holds the gate");
     assert!(!out.effects().is_empty(), "outer fires through — the filter, not the gate, decided");
     let _ = e.cancel_all_in_flight_probes();
@@ -1713,7 +1708,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_req("disc", "/srv/apps/*/log") };
     let (tpl_sid, disc_pid, _) = attach_request(&mut e, template, seed_done);
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
-    let _ = respond(&mut e, disc_pid, &chain, seed_done);
+    let _ = answer_walk(&mut e, disc_pid, proven(Arc::clone(&chain)), seed_done);
     settle_minted_seeds(&mut e, tpl_sid, seed_done);
     let a = e.tree().lookup(Some(apps), "a").expect("chain dir");
     let log = e.tree().lookup(Some(a), "log").expect("minted anchor");
@@ -1724,7 +1719,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let _ =
         e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     drain_due(&mut e, t1);
-    let _ = respond(&mut e, outer_pid, &dir_snap(&[]), t1);
+    let _ = answer_walk(&mut e, outer_pid, proven(dir_snap(&[])), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let minted_pid = pid_of(&e, *minted_subs_of(&e, tpl_sid).values().next().unwrap());
@@ -1734,7 +1729,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     );
     // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
     // was told: its answer is `apps`' listing as the view holds it.
-    let out = respond(&mut e, outer_pid, &dir_snap(&[]), t2);
+    let out = answer_walk(&mut e, outer_pid, proven(dir_snap(&[])), t2);
     assert!(
         is_draining(&e, outer_pid),
         "a minted descendant holds the outer Profile through the discovery hop",
@@ -1754,7 +1749,7 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let x = e.tree().lookup(Some(data), "x").expect("terminus slot");
@@ -1809,7 +1804,7 @@ fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
     let now = Instant::now();
     let template = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_req("disc", "/data/*") };
     let (_, pid, _) = attach_request(&mut e, template, now);
-    let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
 
     let o = e.tree_mut().ensure_child(data, "o", ResourceRole::User).expect("a live parent");
     e.tree_mut().set_kind(o, ResourceKind::File);
@@ -1868,7 +1863,7 @@ fn fanout_threshold_warns_exactly_once() {
         names.iter().enumerate().map(|(i, n)| (n.as_str(), EntryKind::Dir, i as u64 + 1)).collect();
     let huge = dir_snap(&entries);
 
-    let out = respond(&mut e, pid, &huge, now);
+    let out = answer_walk(&mut e, pid, proven(Arc::clone(&huge)), now);
     let warns = |o: &StepOutput| {
         o.diagnostics
             .iter()
@@ -1911,7 +1906,12 @@ fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
         })
     };
 
-    let out = respond(&mut e, pid, &dir_snap_nested(&[("held", covered_at(5000, &held))]), now);
+    let out = answer_walk(
+        &mut e,
+        pid,
+        proven(dir_snap_nested(&[("held", covered_at(5000, &held))])),
+        now,
+    );
     assert_eq!(minted_paths(&out).len(), 1000);
     assert!(!warned(&out), "a thousand is the threshold, not past it");
 
@@ -1940,10 +1940,10 @@ fn identically_driven_engines_mint_identically() {
         let now = Instant::now();
         let (sid1, pid) = attach_discovery(&mut e, "alpha", "/data/*", now);
         let (sid2, _) = attach_discovery(&mut e, "beta", "/data/*", now);
-        let out = respond(
+        let out = answer_walk(
             &mut e,
             pid,
-            &dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]),
+            proven(dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
             now,
         );
         let mints = minted_paths(&out);
@@ -1978,7 +1978,7 @@ fn pending_prefix_descends_then_first_reconcile_mints() {
     );
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), now);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), now);
-    let out = respond(&mut e, pid, &dir_snap(&[("m", EntryKind::Dir, 3)]), now);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[("m", EntryKind::Dir, 3)])), now);
     assert_eq!(
         minted_paths(&out),
         vec![(sid, "/data/x/m".to_string())],
@@ -2015,7 +2015,7 @@ fn a_prefix_found_at_once_enumerates_cold() {
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), t2);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t2);
     assert!(
         out.effects().is_empty(),
         "a chain Profile reconciles — never fires, a Seed though its burst is",
@@ -2061,11 +2061,11 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     let delivered = dir_snap(&[("a", EntryKind::Dir, 1)]);
-    let out = respond(&mut e, pid, &delivered, t2);
+    let out = answer_walk(&mut e, pid, proven(Arc::clone(&delivered)), t2);
     assert!(minted_paths(&out).is_empty(), "a read over no view reopens the pass");
     let t2 = t2 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let out = respond(&mut e, pid, &delivered, t2);
+    let out = answer_walk(&mut e, pid, proven(Arc::clone(&delivered)), t2);
     let entries: Vec<(SubId, MintEntry)> = out
         .diagnostics
         .iter()
@@ -2107,7 +2107,7 @@ fn root_pattern_installs_no_parent_edge() {
         "root always exists — cold Seed, never Pending",
     );
 
-    let out = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let out = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     assert_eq!(
         minted_paths(&out),
         vec![(sid, "/x".to_string())],
@@ -2131,7 +2131,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
     let (sid1, pid) = attach_discovery(&mut e, "disc1", "/data/*", now);
     let (sid2, _) = attach_discovery(&mut e, "disc2", "/data/*", now);
     let snap = dir_snap(&[("x", EntryKind::Dir, 1)]);
-    let _ = respond(&mut e, pid, &snap, now);
+    let _ = answer_walk(&mut e, pid, proven(Arc::clone(&snap)), now);
     settle_minted_seeds(&mut e, sid1, now);
     settle_minted_seeds(&mut e, sid2, now);
     let mid1 = *minted_subs_of(&e, sid1).values().next().expect("minted");
@@ -2184,7 +2184,7 @@ fn minted_seed_burst_deadline_derives_from_reconcile_now() {
     // Answer the cold probe a full second after attach: a deadline threaded from any earlier instant
     // (the attach, the event) would fall due before the boundary probed below.
     let t_mint = now + Duration::from_secs(1);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), t_mint);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t_mint);
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let minted_pid = pid_of(&e, mid);
 
@@ -2212,7 +2212,7 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     let (_, disc_pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, disc_pid, &dir_snap(&[]), now);
+    let _ = answer_walk(&mut e, disc_pid, proven(dir_snap(&[])), now);
     let demand_resident = e.tree().get(data).unwrap().watch_demand();
 
     // A static Sub pends below the discovery anchor; its descent contributes to the shared prefix.
@@ -2277,7 +2277,7 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     let c = pre_place_dir(&mut e, &["a", "b", "c"]);
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/a/b/c/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let old_mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let x = e.tree().lookup(Some(c), "x").expect("terminus slot");
@@ -2323,7 +2323,7 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
         "anchor materialised — the recovery Seed probes the subtree at its birth",
     );
     let t2 = t1 + SETTLE * 2;
-    let recovered = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 5)]), t2);
+    let recovered = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 5)])), t2);
     assert!(
         minted_paths(&recovered).is_empty(),
         "the reappeared terminus kept its slot — no re-mint past the surviving Sub",
@@ -2344,7 +2344,7 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
     let root = e.tree().parent(data).expect("FS root");
     let now = Instant::now();
     let (sid, pid) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let root_demand = e.tree().get(root).unwrap().watch_demand();
@@ -2368,7 +2368,8 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
         let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), at);
         // Witnessed loss re-entry ⇒ a Seed told the appearance, its read in flight from its birth.
         at += SETTLE * 2;
-        let recovered = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 20 + cycle)]), at);
+        let recovered =
+            answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 20 + cycle)])), at);
         assert!(
             minted_paths(&recovered).is_empty(),
             "cycle {cycle}: the surviving Sub dedups the mint",

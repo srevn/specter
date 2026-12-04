@@ -5,10 +5,9 @@ use compact_str::CompactString;
 use specter_core::testkit::{dir_snap, empty_program, proven, single_exec_program};
 use specter_core::{
     ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
-    DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent,
-    Input, MintEntry, ProbeOp, ProbeResponse, ProfileId, ProfileState, ResourceKind, ResourceRole,
-    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubRef, SubRegistryDiff,
-    SubtreeScan, Termination, WatchOp,
+    EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, Input, MintEntry,
+    ProbeOp, ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor,
+    SubAttachRequest, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -20,19 +19,6 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Answer `pid`'s single in-flight probe with `proven(snap)` at `at`.
-fn respond(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant) -> StepOutput {
-    let corr = e.pending_probe_for(pid).expect("probe in flight");
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(Arc::clone(snap)),
-        }),
-        at,
-    )
-}
 
 #[test]
 fn config_diff_add_sub_to_existing_profile() {
@@ -537,7 +523,7 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
         "cold Seed probe rides the ConfigDiff step",
     );
 
-    let minted = respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let minted = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     assert!(
         minted.diagnostics.iter().any(|d| matches!(
             d,
@@ -589,7 +575,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     let old_template =
         specter_core::testkit::first_attached_sub(&attach).expect("template attached");
     let old_profile = pid_of(&e, old_template);
-    let _ = respond(&mut e, old_profile, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, old_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     let old_minted = *minted_subs_of(&e, old_template).values().next().expect("minted");
 
     // The minted Profile's cold Seed probe is deliberately left in flight: the cascade owns its
@@ -622,7 +608,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     assert_ne!(new_template, old_template, "wholesale replace mints a fresh template");
 
     let new_profile = pid_of(&e, new_template);
-    let _ = respond(&mut e, new_profile, &dir_snap(&[("x", EntryKind::Dir, 1)]), t1);
+    let _ = answer_walk(&mut e, new_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
     let new_minted = *minted_subs_of(&e, new_template).values().next().expect("re-minted");
     assert_ne!(new_minted, old_minted, "the re-mint is a fresh Sub, not a revival");
     let _ = e.cancel_all_in_flight_probes();
@@ -638,15 +624,19 @@ fn config_diff_remove_dynamic_cascades() {
     let attach = e.step(Input::AttachSub(discovery_req("disc", "/data/*")), now);
     let sid = specter_core::testkit::first_attached_sub(&attach).expect("template attached");
     let pid = pid_of(&e, sid);
-    let _ =
-        respond(&mut e, pid, &dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]), now);
+    let _ = answer_walk(
+        &mut e,
+        pid,
+        proven(dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
+        now,
+    );
     let minted = minted_subs_of(&e, sid);
     assert_eq!(minted.len(), 2, "fixture minted per terminus");
     // Drive the minted cold Seeds to Idle so the cascade reaps synchronously — the mid-burst cascade
     // (reap deferred to burst end) is pinned by the modify gate above.
     for &mid in minted.values() {
         let mp = pid_of(&e, mid);
-        let _ = respond(&mut e, mp, &dir_snap(&[]), now);
+        let _ = answer_walk(&mut e, mp, proven(dir_snap(&[])), now);
     }
 
     let t1 = now + SETTLE;
@@ -700,11 +690,11 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     watch.events = DEFAULT_EVENTS;
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
     let listing = [("a", EntryKind::Dir, 1), ("b", EntryKind::Dir, 2)];
-    let _ = respond(&mut e, discovery, &dir_snap(&listing), now);
+    let _ = answer_walk(&mut e, discovery, proven(dir_snap(&listing)), now);
     let minted = minted_subs_of(&e, template);
     for &sub in minted.values() {
         let pid = pid_of(&e, sub);
-        let _ = respond(&mut e, pid, &dir_snap(&[]), now);
+        let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
     }
 
     let program =
@@ -770,7 +760,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
         ..discovery_req("disc", "/srv/*")
     };
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
-    let _ = respond(&mut e, discovery, &dir_snap(&[("x", EntryKind::Dir, 1)]), now);
+    let _ = answer_walk(&mut e, discovery, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     let minted = e.subs().minted(template).next().expect("one match");
     let profile = pid_of(&e, minted);
     let x = e.tree().lookup(Some(srv), "x").expect("the match's slot");
