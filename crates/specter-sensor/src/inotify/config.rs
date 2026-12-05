@@ -432,66 +432,41 @@ impl AsFd for InotifyConfigWatcher {
 mod tests {
     use super::*;
     use crate::ConfigWatcher;
+    use mio::unix::SourceFd;
+    use mio::{Events, Interest, Poll, Token};
     use std::fs;
-    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-    use std::time::{Duration, Instant};
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::time::Duration;
 
-    /// Watchdog deadline for drain calls in tests. Plenty of headroom for an inotify drain on any
-    /// sane CI host while still bounding a stuck test below CI's per-test timeout.
-    fn watchdog() -> Instant {
-        Instant::now() + Duration::from_secs(5)
+    /// How long a test waits for a pulse it caused.
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    /// Whether `w` holds a record, waiting `within` at most.
+    fn queued(w: &impl AsFd, within: Duration) -> bool {
+        let mut poll = Poll::new().expect("mio Poll");
+        let raw = w.as_fd().as_raw_fd();
+        poll.registry()
+            .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
+            .expect("register the watcher's descriptor");
+        let mut ready = Events::with_capacity(1);
+        poll.poll(&mut ready, Some(within)).expect("the poll waits");
+        !ready.is_empty()
     }
 
-    /// Block on `libc::poll(POLLIN, ...)` for `fd` until readable or `deadline` elapses. Returns
-    /// `Ok(true)` on readable, `Ok(false)` on timeout, `Err` on syscall error. Retries `EINTR`
-    /// internally with per-iteration remaining-budget recompute.
-    ///
-    /// This is the test-side substitute for the watcher's old `wait(Some(deadline))` block: the
-    /// watcher is non-blocking and exposes [`AsFd`], so a test that needs to "wait for readability
-    /// under a watchdog" polls the fd directly.
-    #[allow(unsafe_code)]
-    fn wait_fd_readable_until(fd: BorrowedFd<'_>, deadline: Instant) -> io::Result<bool> {
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let timeout_ms = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
-            let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: `pfd` is a stack binding holding one valid `pollfd`; the pointer is live for
-            // the duration of the syscall. `1` matches the slice length.
-            let n = unsafe { libc::poll(std::ptr::from_mut(&mut pfd), 1, timeout_ms) };
-            if n > 0 {
-                return Ok(pfd.revents & libc::POLLIN != 0);
-            }
-            if n == 0 {
-                return Ok(false);
-            }
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            return Err(e);
-        }
-    }
-
-    /// One pulse-or-timeout step: wait for the watcher's fd to become readable under `deadline`,
-    /// then drain. Returns `Ok(false)` on timeout (caller asserts a wake was expected), `Ok(true)`
-    /// on a substantive drain, `Err` on syscall error.
-    fn fire_drain<W: ConfigWatcher>(w: &mut W, deadline: Instant) -> io::Result<bool> {
-        if !wait_fd_readable_until(w.as_fd(), deadline)? {
+    /// Whether `w` pulses within `within`: its drain's answer once it holds a record, `Ok(false)`
+    /// if it holds none by then.
+    fn fire_drain<W: ConfigWatcher>(w: &mut W, within: Duration) -> io::Result<bool> {
+        if !queued(w, within) {
             return Ok(false);
         }
         w.drain_ready()
     }
 
-    /// Drain pending events from the watcher until either nothing arrives within a short deadline
-    /// or the cap is hit. Used to flush a startup TOCTOU pulse (or coalesced setup events) so the
-    /// test's subsequent edit lands on a clean drain.
-    ///
-    /// Returns on the first non-`Ok(true)` outcome — `Ok(false)` (deadline expired with nothing real,
-    /// expected exit) or `Err` (caller-fatal; we just stop draining).
+    /// Drain `w` until a short window passes with no pulse, so a test's next act starts on an empty
+    /// queue.
     fn drain_quiet<W: ConfigWatcher>(w: &mut W) {
         for _ in 0..16 {
-            let deadline = Instant::now() + Duration::from_millis(20);
-            if !matches!(fire_drain(w, deadline), Ok(true)) {
+            if !matches!(fire_drain(w, Duration::from_millis(20)), Ok(true)) {
                 return;
             }
         }
@@ -508,7 +483,7 @@ mod tests {
 
         fs::write(&cfg, b"b").expect("in-place edit");
 
-        let r = fire_drain(&mut w, watchdog()).expect("drain ok");
+        let r = fire_drain(&mut w, PATIENCE).expect("drain ok");
         assert!(r, "in-place edit must wake the watcher (Ok(true))");
     }
 
@@ -526,7 +501,7 @@ mod tests {
         fs::write(&tmp, b"b").expect("write tmp");
         fs::rename(&tmp, &cfg).expect("atomic rename");
 
-        let r = fire_drain(&mut w, watchdog()).expect("drain ok");
+        let r = fire_drain(&mut w, PATIENCE).expect("drain ok");
         assert!(r, "atomic save must wake the watcher (Ok(true))");
 
         // Post-loop recovery against the invocation's final state: a coalesced drain containing the
@@ -541,7 +516,7 @@ mod tests {
     /// surfaces a second pulse. Requires the post-loop recovery to install a live file wd on the
     /// new inode against any intra-batch ordering of the basename-matched parent record and the file
     /// wd's `IN_IGNORED`; a stranded `file_wd = None` (or a stale wd on the dead inode) would
-    /// silently swallow the in-place edit and block the second drain past the watchdog.
+    /// silently swallow the in-place edit and block the second drain past `PATIENCE`.
     #[test]
     fn atomic_save_then_in_place_edit() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -559,7 +534,7 @@ mod tests {
         fs::rename(&tmp, &cfg).expect("atomic rename");
 
         assert!(
-            fire_drain(&mut w, watchdog()).expect("drain ok"),
+            fire_drain(&mut w, PATIENCE).expect("drain ok"),
             "atomic save must wake the watcher (Ok(true))"
         );
         // Drain any trailing fragments so subsequent state reflects the watcher's settled post-save
@@ -570,7 +545,7 @@ mod tests {
         // In-place edit on the recreated file pulses iff the file wd points at the new inode (rather
         // than the unlinked old one or being null).
         fs::write(&cfg, b"c").expect("in-place edit on recreated file");
-        let r = fire_drain(&mut w, watchdog()).expect("drain ok");
+        let r = fire_drain(&mut w, PATIENCE).expect("drain ok");
         assert!(r, "in-place edit on recreated file must wake the watcher (Ok(true))");
     }
 
@@ -588,7 +563,7 @@ mod tests {
         // across kernel batches.
         fs::remove_file(&cfg).expect("unlink");
         assert!(
-            fire_drain(&mut w, watchdog()).expect("drain ok"),
+            fire_drain(&mut w, PATIENCE).expect("drain ok"),
             "delete must wake the watcher (Ok(true))"
         );
         // Drain any trailing events (notably IN_IGNORED on file_wd if not in the prior batch) so
@@ -600,7 +575,7 @@ mod tests {
         // after the drain loop.
         fs::write(&cfg, b"c").expect("recreate");
         assert!(
-            fire_drain(&mut w, watchdog()).expect("drain ok"),
+            fire_drain(&mut w, PATIENCE).expect("drain ok"),
             "recreate must wake the watcher (Ok(true))"
         );
         assert!(w.file_wd.is_some(), "file_wd reattached by try_reopen on parent event");
@@ -610,7 +585,7 @@ mod tests {
         drain_quiet(&mut w);
         fs::write(&cfg, b"d").expect("post-recreate edit");
         assert!(
-            fire_drain(&mut w, watchdog()).expect("drain ok"),
+            fire_drain(&mut w, PATIENCE).expect("drain ok"),
             "post-reopen edit must wake the watcher (Ok(true))"
         );
     }
@@ -629,10 +604,9 @@ mod tests {
         // file_wd's inode is unaffected.
         fs::write(dir.path().join("sibling.toml"), b"x").expect("write sibling");
 
-        // Short deadline — anything that would have fired has landed by now; the basename filter
+        // Short window — anything that would have fired has landed by now; the basename filter
         // dropped it.
-        let deadline = Instant::now() + Duration::from_millis(200);
-        let r = fire_drain(&mut w, deadline).expect("drain ok");
+        let r = fire_drain(&mut w, Duration::from_millis(200)).expect("drain ok");
         assert!(!r, "sibling write must NOT wake the watcher (basename filter)");
     }
 
@@ -652,11 +626,10 @@ mod tests {
         fs::remove_file(&cfg).expect("rm file");
         fs::remove_dir(&parent).expect("rm parent dir");
 
-        // Drain until Err, capped by watchdog. Earlier batches may surface `Ok(true)` for the file
-        // events / parent IN_DELETE; the parent IN_IGNORED is the test's terminal observation.
-        let deadline = watchdog();
+        // Drain until Err. Earlier batches may surface `Ok(true)` for the file events / parent
+        // IN_DELETE; the parent IN_IGNORED is the test's terminal observation.
         loop {
-            match fire_drain(&mut w, deadline) {
+            match fire_drain(&mut w, PATIENCE) {
                 Ok(true) => {}
                 Ok(false) => panic!("drain returned Ok(false) before parent IN_IGNORED"),
                 Err(e) => {
