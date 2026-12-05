@@ -32,7 +32,7 @@ pub fn make_fifo(path: &Path) -> io::Result<()> {
 ///
 /// The open, `mmap(2)` or `munmap(2)` failure; an empty file cannot be mapped (`EINVAL`).
 #[allow(unsafe_code)]
-pub fn map(path: &Path) -> io::Result<()> {
+pub fn map_read(path: &Path) -> io::Result<()> {
     let file = File::open(path)?;
     let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
     // SAFETY: a fresh shared read-only mapping of an open descriptor; nothing else refers to it.
@@ -56,7 +56,7 @@ pub fn map(path: &Path) -> io::Result<()> {
 ///
 /// The open, `mmap(2)`, `msync(2)` or `munmap(2)` failure; an empty file cannot be mapped (`EINVAL`).
 #[allow(unsafe_code)]
-pub fn write_mapped(path: &Path) -> io::Result<()> {
+pub fn map_write(path: &Path) -> io::Result<()> {
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
     // SAFETY: a fresh shared writable mapping of a descriptor open for reading and writing; nothing

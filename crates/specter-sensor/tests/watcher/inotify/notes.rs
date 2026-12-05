@@ -59,8 +59,8 @@ impl Op {
             Self::Link => fs::hard_link(f, f2),
             Self::UnlinkSecond => fs::remove_file(f2),
             Self::Rename => fs::rename(f, f.with_extension("renamed")),
-            Self::MapRead => kernel::map(f),
-            Self::MapWrite => kernel::write_mapped(f),
+            Self::MapRead => kernel::map_read(f),
+            Self::MapWrite => kernel::map_write(f),
             Self::Run => Command::new(f).status().map(drop),
         }
     }

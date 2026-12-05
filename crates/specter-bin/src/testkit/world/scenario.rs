@@ -464,8 +464,8 @@ impl Op {
                     fifo.read_exact(&mut vec![0; *bytes])
                 })
             }
-            Self::MapRead { path: p } => kernel::map(&path(p)),
-            Self::MapWrite { path: p } => kernel::write_mapped(&path(p)),
+            Self::MapRead { path: p } => kernel::map_read(&path(p)),
+            Self::MapWrite { path: p } => kernel::map_write(&path(p)),
         }
     }
 }
