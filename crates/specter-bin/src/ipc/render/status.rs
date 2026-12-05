@@ -179,7 +179,7 @@ mod tests {
     }
 
     /// Uptime under 24h drops the days segment; ≥1 day shows it. The format is operator-friendly
-    /// H:MM:SS / D HH:MM:SS, not Duration::Debug.
+    /// H:MM:SS / D HH:MM:SS, not `Duration`'s `Debug`.
     #[test]
     fn format_uptime_renders_days_only_when_needed() {
         assert_eq!(format_uptime(0), "0:00:00");

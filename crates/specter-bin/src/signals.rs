@@ -9,7 +9,7 @@
 //!
 //! [`SignalPipe`] exists for one reason: expose the signal pipe's read end via [`AsFd`] so
 //! [`crate::driver::Reactor`] registers it through [`mio::unix::SourceFd`] uniformly with the other
-//! kernel-fd Sources (watcher, config_watcher). Holding one [`SignalPipe`] live for the daemon's
+//! kernel-fd Sources (watcher, `config_watcher`). Holding one [`SignalPipe`] live for the daemon's
 //! lifetime closes the registration-tear-down gap an intermediate drop-then-recreate dance during
 //! boot would have opened (signal-hook unregisters our handler chain entries on [`SignalPipe`] drop;
 //! a gap window would leak signals to the kernel default).
@@ -62,7 +62,7 @@ pub(crate) const HARD_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_millis
 ///
 /// Exists for one reason: expose the signal pipe's read end via [`AsFd`] so the Reactor registers
 /// it through [`SourceFd`](mio::unix::SourceFd) uniformly with the other kernel-fd Sources (watcher,
-/// config_watcher).
+/// `config_watcher`).
 #[derive(Debug)]
 pub(crate) struct SignalPipe {
     delivery: SignalDelivery<UnixStream, SignalOnly>,

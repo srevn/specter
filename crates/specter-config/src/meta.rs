@@ -29,7 +29,7 @@ use std::path::Path;
 /// auto-reload — the post-recovery lstat would compare equal to the pre-EACCES stored meta.
 ///
 /// Why not `ctime`? `ctime` catches the same recovery case but also moves on `setxattr` / `chflags`
-/// / `utimes` — including macOS LaunchServices' `com.apple.lastuseddate#PS` xattr write on every
+/// / `utimes` — including macOS `LaunchServices`' `com.apple.lastuseddate#PS` xattr write on every
 /// Finder open / Quick Look — which would reload-storm the driver on a quiet config file. Mode +
 /// ownership is the precise filter for "could this affect bytes or readability"; ctime is too coarse.
 ///

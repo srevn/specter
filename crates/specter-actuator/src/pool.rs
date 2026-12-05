@@ -372,7 +372,7 @@ mod tests {
             }
         }
 
-        /// Block until the engine receives at least `n` EffectComplete messages.
+        /// Block until the engine receives at least `n` `EffectComplete` messages.
         fn wait_for_effect_completes(&self, n: usize, dur: Duration) -> Vec<Input> {
             let deadline = Instant::now() + dur;
             let mut received = Vec::new();
@@ -782,7 +782,7 @@ mod tests {
 
     /// `start_plan` must read from [`crate::pool::state::ActuatorState::temp_dir`] (captured once
     /// at actuator startup) when handing `DiffTmpFile::create` its `temp_dir` argument — not call
-    /// `std::env::temp_dir()` per Effect. With a custom temp_dir distinct from the ambient one, a
+    /// `std::env::temp_dir()` per Effect. With a custom `temp_dir` distinct from the ambient one, a
     /// regression that reads from the process env would land the tmp file under `$TMPDIR` instead
     /// of the override, failing the prefix check below.
     #[test]
@@ -1235,7 +1235,7 @@ mod tests {
     }
 
     /// Predicate reaping Ok enters the then-branch: the actuator spawns the then-exec after the
-    /// predicate reaps. Exactly one EffectComplete is emitted (Ok) at plan terminus.
+    /// predicate reaps. Exactly one `EffectComplete` is emitted (Ok) at plan terminus.
     #[test]
     fn predicate_ok_spawns_then_branch_and_terminates_ok() {
         let mut h = Harness::new(nz(4));
@@ -1552,7 +1552,7 @@ mod tests {
     // testkit `MockSpawner`.
 
     /// Two-stage pipe with both stages Ok: aggregated outcome is Ok; the actuator emits exactly one
-    /// EffectComplete (the engine's per-Effect accounting is unchanged under pipe vs single-exec).
+    /// `EffectComplete` (the engine's per-Effect accounting is unchanged under pipe vs single-exec).
     #[test]
     fn pipe_two_stages_both_ok_emits_single_ok_completion() {
         let program = pipe_program([["/bin/a"], ["/bin/b"]]);

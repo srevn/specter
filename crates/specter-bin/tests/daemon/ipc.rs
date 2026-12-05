@@ -186,9 +186,9 @@ fn stale_socket_recovery() {
 
 // ---------- live socket conflict -------------------------------------
 
-/// Two daemons on the same socket path: the second must fail startup with ExitCode::from(1) (sockpath
-/// returns AddrInUse). The first daemon's bind is observed via `wait_for_socket` so the race is
-/// deterministic.
+/// Two daemons on the same socket path: the second must fail startup with `ExitCode::from(1)`
+/// (sockpath returns `AddrInUse`). The first daemon's bind is observed via `wait_for_socket` so the
+/// race is deterministic.
 #[test]
 fn live_socket_conflict() {
     let sb = Sandbox::new();
@@ -1061,8 +1061,8 @@ fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
 // ---------- disable + enable cycle -----------------------------------
 
 /// `disable foo` flips `status.sub_disabled_runtime` 0→1; a follow-up `enable foo` flips it back
-/// to 0. The engine attaches foo initially (status.sub_total=1), the disable detaches it
-/// (sub_total=0), the enable re-attaches it (sub_total=1).
+/// to 0. The engine attaches foo initially (`status.sub_total=1`), the disable detaches it
+/// (`sub_total=0`), the enable re-attaches it (`sub_total=1`).
 #[test]
 fn disable_then_enable_cycle_round_trips_through_status() {
     let sb = Sandbox::new();

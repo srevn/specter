@@ -1,5 +1,5 @@
-//! `WorkerProber` round-trip smoke tests against real `tempfile::TempDir` fixtures: AnchorFile and
-//! Subtree probes, Vanished on missing/kind-mismatch.
+//! `WorkerProber` round-trip smoke tests against real `tempfile::TempDir` fixtures: `AnchorFile`
+//! and Subtree probes, Vanished on missing/kind-mismatch.
 
 use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;

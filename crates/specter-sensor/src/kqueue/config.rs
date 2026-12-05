@@ -12,9 +12,9 @@
 //! - **File fd** — the config file, opened by its name in the directory below and registered with
 //!   the full file mask (`NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME | NOTE_LINK |
 //!   NOTE_REVOKE | NOTE_ATTRIB`). Catches in-place edits, atomic-rename source side, terminal flags
-//!   (delete / move / revoke), and `chmod` / `chown` (NOTE_ATTRIB; the driver's lstat filter then
+//!   (delete / move / revoke), and `chmod` / `chown` (`NOTE_ATTRIB`; the driver's lstat filter then
 //!   sees the mode / ownership delta). `NOTE_ATTRIB` also fires on `setxattr` / `chflags` / `utimes`
-//!   — noisy on macOS where LaunchServices writes `com.apple.lastuseddate#PS` on every Finder open
+//!   — noisy on macOS where `LaunchServices` writes `com.apple.lastuseddate#PS` on every Finder open
 //!   / Quick Look — but the driver's `FileMeta` fingerprints only mode / uid / gid (not ctime), so
 //!   those wakes collapse to a no-op at the convergence point. Dropped to `None` on any terminal
 //!   flag.

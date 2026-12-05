@@ -256,7 +256,7 @@ mod tests {
     /// unwinding* must stay silent, so the original panic propagates intact rather than a
     /// double-panic aborting the process and masking it. The holder's armed slot drops as the
     /// `"primary"` unwind tears the frame down; the caught payload must still be `"primary"`, proving
-    /// the ProbeSlot `Drop` observed `panicking() == true` and did not abort.
+    /// the `ProbeSlot` `Drop` observed `panicking() == true` and did not abort.
     #[test]
     fn drop_while_armed_during_unwind_does_not_double_panic() {
         struct Holder {

@@ -41,7 +41,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Treating an lstat error as "changed" is a defensive choice with two desirable properties:
     ///
     /// 1. **Recovery semantics.** An ENOENT / EACCES that recovers (operator un-deletes / chmods 644)
-    ///    flips the lstat from `Err` to `Ok`, which is structurally a transition — dispatch_reload
+    ///    flips the lstat from `Err` to `Ok`, which is structurally a transition — `dispatch_reload`
     ///    runs on the next pulse and either succeeds (rotation) or fails again (parse-fail; meta
     ///    NOT rotated; retry on next pulse).
     /// 2. **Fail-stable.** If the file is permanently unreachable, the next pulse fires a parse

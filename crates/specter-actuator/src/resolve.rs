@@ -89,7 +89,7 @@
 //! `substitute_argv` and `build_env` as a [`Derived<'a>`] bundle whose `Cow<'a, str>` fields
 //! propagate the input borrow: Subtree fires (where `target_path` and `anchor_path` already live as
 //! `&'a Path`) emit `Cow::Borrowed` on the UTF-8 fast path, so `SPECTER_PATH`, `SPECTER_ANCHOR`,
-//! and `SPECTER_PARENT` cost zero allocations. PerFile fires (`target_path = anchor.join(segment)`,
+//! and `SPECTER_PARENT` cost zero allocations. `PerFile` fires (`target_path = anchor.join(segment)`,
 //! a stack-local `PathBuf`) own. The argv and env surfaces share the same source string for each
 //! placeholder by construction — no risk of one surface formatting differently from the other under
 //! future edits. The `Option<&Diff>` carrying the diff-derived placeholders is unpacked the same
@@ -148,11 +148,11 @@ impl std::error::Error for ResolveError {}
 /// All three path-derived fields share one borrow discipline: when [`Effect::target_path`] returns
 /// `Cow::Borrowed` (Subtree fire shape, borrowing from `effect.anchor_path`), `path_lossy` /
 /// `parent_lossy` propagate the borrow into `Cow::Borrowed(&'a str)` on the UTF-8 fast path; when
-/// it returns `Cow::Owned` (PerFile fire shape, where `target_path = anchor_path.join(segment)` lives
-/// only on this resolve's stack), both fields own. `anchor_lossy` borrows from `effect.anchor_path`
-/// directly on the UTF-8 fast path. The unified `Cow<'a, str>` shape lets [`build_env`] move each
-/// field into `EnvVar<'a>::value` regardless of which arm is present, so the downstream env surface
-/// neither knows nor cares which fire shape produced the bytes.
+/// it returns `Cow::Owned` (`PerFile` fire shape, where `target_path = anchor_path.join(segment)`
+/// lives only on this resolve's stack), both fields own. `anchor_lossy` borrows from
+/// `effect.anchor_path` directly on the UTF-8 fast path. The unified `Cow<'a, str>` shape lets
+/// [`build_env`] move each field into `EnvVar<'a>::value` regardless of which arm is present, so
+/// the downstream env surface neither knows nor cares which fire shape produced the bytes.
 struct Derived<'a> {
     /// `${specter.path}` / `SPECTER_PATH`.
     path_lossy: Cow<'a, str>,
@@ -211,7 +211,7 @@ pub(crate) fn resolve_stage<'a>(
 /// - **`Cow::Borrowed`** (Subtree fires — `target_path` is the anchor, borrowed from
 ///   `effect.anchor_path`): both projections borrow with lifetime `'a` on the UTF-8 fast path (Unix
 ///   paths are UTF-8 in practice), so `SPECTER_PATH` and `SPECTER_PARENT` cost zero allocations.
-/// - **`Cow::Owned`** (PerFile fires — `target_path` is the joined `PathBuf` living only on the
+/// - **`Cow::Owned`** (`PerFile` fires — `target_path` is the joined `PathBuf` living only on the
 ///   resolve stack): both projections allocate. `path_lossy` consumes the `PathBuf` via
 ///   `OsString::into_string()`, which transmutes the underlying `Vec<u8>` into a `String` on valid
 ///   UTF-8 (strictly cheaper than `.to_string_lossy().into_owned()`, which always copies);
@@ -537,8 +537,8 @@ const SPECTER_ENV_BASE_COUNT: usize = 15;
 /// fields when [`render_target_paths`] returned `Cow::Borrowed` (Subtree fires on the UTF-8 fast
 /// path). Owned strings are emitted only when synthesising bytes that did not previously exist
 /// (`SPECTER_CORRELATION`'s decimal render, populated multi-value joins, `SPECTER_TIME`'s RFC 3339
-/// string), or when `derived`'s path-derived fields fall through PerFile's Owned arm. Keys are always
-/// `&'static str`.
+/// string), or when `derived`'s path-derived fields fall through `PerFile`'s Owned arm. Keys are
+/// always `&'static str`.
 fn build_env<'a>(
     effect: &'a Effect, derived: Derived<'a>, diff: Option<&Diff>, diff_path: Option<&'a Path>,
 ) -> Vec<EnvVar<'a>> {
@@ -648,7 +648,7 @@ mod tests {
     /// The resolver derives `target_path` from `(anchor_path, relative())` at spawn time. Tests pass
     /// the anchor + relative pair; the helper does no extra dispatch.
     ///
-    /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file segment, PerStableFile ⇒
+    /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file segment, `PerStableFile` ⇒
     /// per-file segment); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
     fn make_effect(
         sub_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
@@ -865,7 +865,7 @@ mod tests {
 
     // ---------- ${specter.time} / SPECTER_TIME ----------
 
-    /// Unix timestamp 1_700_000_000 = 2023-11-14T22:13:20Z. Chosen for readability in the assert;
+    /// Unix timestamp `1_700_000_000` = 2023-11-14T22:13:20Z. Chosen for readability in the assert;
     /// the format is RFC 3339 second-precision.
     const FIXED_NOW_SECS: u64 = 1_700_000_000;
     const FIXED_NOW_RFC3339: &str = "2023-11-14T22:13:20Z";

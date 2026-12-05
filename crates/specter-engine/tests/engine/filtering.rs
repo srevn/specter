@@ -5,8 +5,8 @@
 //! ⇒ `has_per_file_fds` ⇒ a watch on each covered Leaf).
 //!
 //! Where the equivalent shape lives in `transitions.rs`'s tests, this file is the **integration**
-//! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
-//! than dispatch handlers in isolation.
+//! counterpart — exercising whole-Engine flows (attach → Seed-Ok → `FsEvent` → optional Effect)
+//! rather than dispatch handlers in isolation.
 
 use super::assert_seed_verifying;
 use specter_core::testkit::{
@@ -965,9 +965,9 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
 }
 
 /// Drive the anchor-terminal-with-reap-pending setup: attach P + surviving child, kick off a Standard
-/// burst, advance to Probing, detach to set reap_pending, then dispatch the supplied FsEvent at the
-/// anchor. Returns the resulting StepOutput. Surviving child fixture keeps the anchor slot alive
-/// past `reap_profile`'s `try_reap`, exposing any post-finish refcount mistake on a still-live
+/// burst, advance to Probing, detach to set `reap_pending`, then dispatch the supplied `FsEvent` at
+/// the anchor. Returns the resulting `StepOutput`. Surviving child fixture keeps the anchor slot
+/// alive past `reap_profile`'s `try_reap`, exposing any post-finish refcount mistake on a still-live
 /// counter.
 fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceId, ProfileId) {
     let mut e = Engine::new();

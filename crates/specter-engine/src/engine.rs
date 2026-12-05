@@ -643,7 +643,7 @@ impl Engine {
     ///    descendant walk, then the remaining 1-to-1 claims. Any of 4! = 24 permutations is correct.
     ///
     /// 3. **`ProfileMap::detach`.** Must follow (2) — the release helpers read `&Profile` (anchor,
-    ///    watch_root_parent, snapshot). Must precede (4) — `Tree::try_reap` only reaps the anchor
+    ///    `watch_root_parent`, snapshot). Must precede (4) — `Tree::try_reap` only reaps the anchor
     ///    slot once this Profile no longer occupies it.
     ///
     /// 4. **Anchor try-reap.** `Tree::try_reap(anchor)` cascades upward through any now-orphaned
@@ -1194,8 +1194,8 @@ mod tests {
     }
 
     /// End-to-end counterpart for non-UTF-8 paths. The test fabricates a path with a non-UTF-8
-    /// segment via `OsStr::from_bytes` and confirms the same total-rejection contract: no SubId, no
-    /// Tree slots, no Profile.
+    /// segment via `OsStr::from_bytes` and confirms the same total-rejection contract: no `SubId`,
+    /// no Tree slots, no Profile.
     #[test]
     fn attach_with_non_utf8_path_emits_diagnostic_and_no_state() {
         use std::ffi::OsStr;
@@ -1456,7 +1456,7 @@ mod tests {
     }
 
     /// Build a "materialised" Profile carrying three of the four quartet claims (anchor,
-    /// watch_root_parent, descendants — the descent-prefix claim is mutually exclusive with anchor
+    /// `watch_root_parent`, descendants — the descent-prefix claim is mutually exclusive with anchor
     /// per the trichotomy invariant). Returns the IDs the test body needs to inspect the post-release
     /// state.
     ///
@@ -1583,8 +1583,9 @@ mod tests {
 
     /// Pin the partial-order claim in `reap_profile`'s rustdoc: every permutation of the four release
     /// helpers yields the same observable claim state. The fixture exercises three live claims
-    /// (anchor + watch_root_parent + descendants); the fourth helper (`release_descent_prefix_claim`)
-    /// no-ops on the non-Pending Profile but still occupies a position in the permutation.
+    /// (anchor + `watch_root_parent` + descendants); the fourth helper
+    /// (`release_descent_prefix_claim`) no-ops on the non-Pending Profile but still occupies a
+    /// position in the permutation.
     #[test]
     fn release_quartet_is_permutation_invariant() {
         let perms = all_quartet_permutations();

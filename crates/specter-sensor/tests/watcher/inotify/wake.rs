@@ -1,8 +1,8 @@
 //! Non-blocking-drain semantics on the inotify watcher.
 //!
 //! The trait contract: [`FsWatcher::drain_ready`] is non-blocking, [`AsFd::as_fd`] is the readiness
-//! substrate, and the caller blocks via a reactor (mio::Poll) on the fd. Linux twin of `kqueue::wake`
-//! — pins the same contract against the kernel-backed inotify fd.
+//! substrate, and the caller blocks via a reactor (`mio::Poll`) on the fd. Linux twin of
+//! `kqueue::wake` — pins the same contract against the kernel-backed inotify fd.
 
 use crate::queued;
 use mio::unix::SourceFd;

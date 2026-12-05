@@ -20,7 +20,7 @@
 //! # No envelope, no reply channel, no worker thread
 //!
 //! The IPC pipeline is single-threaded: the mio reactor drains per-conn bytes inline, parses one
-//! [`WireRequest`] per line, and writes the response into the conn's write_queue. There is no
+//! [`WireRequest`] per line, and writes the response into the conn's `write_queue`. There is no
 //! [`crossbeam::channel`] envelope, no `bounded(1)` reply channel (the same thread that parsed the
 //! line also writes the response), and no per-request `Arc<AtomicBool>` shutdown gate (the driver's
 //! signal handler arms `begin_shutdown` directly).
@@ -126,7 +126,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         ControlFlow::Continue(())
     }
 
-    /// Enqueue an infallible response to `token`'s write_queue, swallowing the [`EnqueueOutcome`].
+    /// Enqueue an infallible response to `token`'s `write_queue`, swallowing the [`EnqueueOutcome`].
     ///
     /// Every verb handler outside the Subscribe ack flow discards the outcome benignly:
     ///
@@ -270,7 +270,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    role flip), so a retry with a valid name still goes through the unfiltered path.
     /// 3. **Ack-then-flip.** With `conn.role` still in `Reqs`, any concurrent
     ///    `dispatch_to_subscribers` call skips this conn — no diag can interleave between the ack
-    ///    enqueue and the role flip. The ack bytes are already in the write_queue when
+    ///    enqueue and the role flip. The ack bytes are already in the `write_queue` when
     ///    [`ConnRole::Sub`] takes effect, so the wire-order contract (`SubscribeAck` precedes every
     ///    future diag) holds structurally. Pinned by the `subscribe_ack_precedes_diag_on_wire`
     ///    regression test.
@@ -430,8 +430,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    [`specter_config::Config::find_active_watch`] returns `None` for both "entry has `enabled =
     ///    false`" AND "entry left the TOML entirely"; both surface the same
     ///    [`WireErrorCode::TomlDisabled`] to the operator. On a hit, a fresh [`Input::AttachSub`]
-    ///    step drives re-attach, and per-anchor outcomes (Pending descent, AttachPathInvalid) surface
-    ///    via diag fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
+    ///    step drives re-attach, and per-anchor outcomes (Pending descent, `AttachPathInvalid`)
+    ///    surface via diag fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
     ///
     /// The reply is acked unconditionally after the work — same discipline as
     /// [`Self::handle_disable`].

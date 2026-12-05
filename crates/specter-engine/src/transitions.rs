@@ -735,7 +735,7 @@ impl Engine {
     ///    churn, no kernel-watch flap, no baseline loss. On `None`, the prior attach failed and the
     ///    Sub never entered the registry; the engine degrades the entry to a fresh attach
     ///    ([`Diagnostic::ConfigDiffRebindFallbackAttach`] narrates the reason).
-    /// 3. **Sub `modified_identity`** — target / scan / max_settle / events changed; the Sub must
+    /// 3. **Sub `modified_identity`** — target / scan / `max_settle` / events changed; the Sub must
     ///    move to a different Profile partition. The attach's own gate
     ///    ([`Self::admit_attach_target`]) is asked first; on success, the engine detaches the old
     ///    Sub (if present) and attaches the new. A refused target leaves the old Sub in place —
@@ -828,7 +828,7 @@ impl Engine {
     ///
     /// [`OverflowScope::Global`] (the inotify backend's only emit) covers every slot and every
     /// Profile. [`OverflowScope::Resource`] covers the slots at or under `r` and the Profiles
-    /// anchored there — the FSEvents per-stream signal.
+    /// anchored there — the `FSEvents` per-stream signal.
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-Profile annotation that they were triggered by overflow.
@@ -987,7 +987,7 @@ impl Engine {
     /// post-`finish` release would then see an absent contribution and silently no-op — correct but
     /// redundant. The "release-then-finish" ordering keeps the cleanup ordered.
     ///
-    /// **Pending / Parked exclusion.** `ProfileState::Pending` is defensive on the FsEvent route
+    /// **Pending / Parked exclusion.** `ProfileState::Pending` is defensive on the `FsEvent` route
     /// (`covering_profiles` filters Pending Profiles at the source) and vacuous on the probe-dispatch
     /// routes (`profile_probe_gate` proves `Active(Verifying | Rebasing)`). `refused` reaches this
     /// through its wrapper after iterating the full registry, where the guard does load-bearing work:
@@ -1748,7 +1748,7 @@ mod tests {
     /// `dispatch_burst_outcome` is the one fan-out for every burst, a Seed's and a Standard one, so
     /// the kind-classification fallback fires from every burst arm — not just Seed. Companion to
     /// `attach_sub_unprobed_anchor_seeds_kind_on_first_response`: that test pins the Seed-Ok /
-    /// SubtreeProven path; this one pins it explicitly through the same outcome shape and asserts
+    /// `SubtreeProven` path; this one pins it explicitly through the same outcome shape and asserts
     /// the Profile reaches its first classification before any subsequent dispatcher work runs.
     #[test]
     fn dispatch_burst_outcome_classifies_kind_on_first_seed_subtree() {
@@ -1782,7 +1782,7 @@ mod tests {
         );
     }
 
-    /// Mirror of the SubtreeProven test for the AnchorOk arm: an `AnchorOk(leaf)` response on a
+    /// Mirror of the `SubtreeProven` test for the `AnchorOk` arm: an `AnchorOk(leaf)` response on a
     /// Profile whose `kind` was None classifies the anchor as `File`. The walker's response variant
     /// is the canonical witness, so the fallback cannot be specialised to one shape.
     #[test]
@@ -4366,8 +4366,8 @@ mod tests {
 
     // ---------- A Standard burst that runs ----------
 
-    /// Drive a complete attach + Seed-Ok + FsEvent + the Standard burst's reads and return the
-    /// StepOutput that contains the Effect emission.
+    /// Drive a complete attach + Seed-Ok + `FsEvent` + the Standard burst's reads and return the
+    /// `StepOutput` that contains the Effect emission.
     ///
     /// The first read shows `a.rs` for the first time, which reopens the window; the read a `settle`
     /// on folds through `quiescence_verdict` to `Stable(StableReason::Natural)` and fires, its view
@@ -5948,8 +5948,8 @@ mod tests {
     // ---------- absorb: runtime fold-without-fire ----------
 
     /// Drive an already-Idle Profile through one Standard burst to its quiescence verdict, pinning
-    /// against `snap`: FsEvent at `root`, then the closing read — and, where it shows an entry for
-    /// the first time, the read a `settle` on. Returns the verdict `StepOutput` (the fire/fold
+    /// against `snap`: `FsEvent` at `root`, then the closing read — and, where it shows an entry
+    /// for the first time, the read a `settle` on. Returns the verdict `StepOutput` (the fire/fold
     /// emission) so callers assert effects + diagnostics. Births the burst at `fs_event_at`; the
     /// caller arms the window before this call (birth-latch). The retro-latch path arms mid-Batching
     /// and drives the steps inline.

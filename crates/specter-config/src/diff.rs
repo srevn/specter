@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 ///
 /// Modified entries are partitioned by `SubSpec::requires_new_profile`:
 ///
-/// - **`modified_identity`** — the target / scan / max_settle / events differ, for either kind of
+/// - **`modified_identity`** — the target / scan / `max_settle` / events differ, for either kind of
 ///   watch; a path edit across the `is_dynamic` boundary changes the target's kind. The engine asks
 ///   the attach's gate, then runs `detach_old → attach_new`.
 /// - **`modified_params`** — only what the request's [`SubParams`](specter_core::SubParams) carries

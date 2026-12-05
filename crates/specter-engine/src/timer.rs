@@ -12,7 +12,7 @@ use std::time::Instant;
 /// Ordering is `(deadline, profile, id)` — the documented tie-break. `id` is unique within the heap's
 /// lifetime, so the third tier guarantees a total order. `kind` rides on the entry as a dispatch
 /// hint (pop validates it against the owning Profile's burst slot; the engine routes Settle vs
-/// BurstDeadline directly without re-deriving from state) but is **not** part of the ordering
+/// `BurstDeadline` directly without re-deriving from state) but is **not** part of the ordering
 /// identity — a manual `Ord` impl makes that explicit and prevents a future field reorder from
 /// silently changing tie-break semantics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

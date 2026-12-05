@@ -167,8 +167,8 @@ pub(super) fn read_inotify(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
 /// — exactly the discipline kqueue's `O_EVTONLY` provides on Darwin. `O_CLOEXEC` covers the `open →
 /// fstat → add_watch → drop(fd)` window: the actuator's fork+exec can race against any of those
 /// steps, and a leaked `O_PATH` fd in the child would prolong the inode's reference count for the
-/// child's lifetime. Plugging the leak at open() time is uniform with the watcher's three persistent
-/// fds.
+/// child's lifetime. Plugging the leak at `open()` time is uniform with the watcher's three
+/// persistent fds.
 pub(super) fn open_o_path(path: &Path) -> io::Result<OwnedFd> {
     let cstr = path_to_cstring(path)?;
     uninterrupted(|| {

@@ -247,7 +247,7 @@ impl crate::Engine {
     /// ([`DescentState::note_observed_absent`] / [`DescentState::note_observed_present`]) and its
     /// prefix's departure, which is one ([`Self::on_descent_departure`]).
     ///
-    /// **Ordering: mint → state-flip → claim_watch → emit.** The mint runs *first* so the `Pending`
+    /// **Ordering: mint → state-flip → `claim_watch` → emit.** The mint runs *first* so the `Pending`
     /// state is constructed with its probe slot already armed — phase-without-correlation cannot
     /// exist — and the emission runs last because the choke reads the correlation back off that slot.
     /// The claim's place between them is free: the contribution is attributed by its explicit
@@ -258,7 +258,7 @@ impl crate::Engine {
     /// Profile entering descent would breach the reap trichotomy and `materialize_anchor`'s
     /// precondition at the terminus (the recovery arms select on `Parked`, whose coherence assert
     /// pins `AnchorClaim::None`, so the claim assert below is the tripwire for a future mis-routed
-    /// caller). The debug_asserts catch both. ("No in-flight probe" is implied, not separately
+    /// caller). The debug assertions catch both. ("No in-flight probe" is implied, not separately
     /// asserted: neither `Idle` nor `Parked` carries a `DescentState`, so the Profile structurally
     /// has no probe slot.)
     ///

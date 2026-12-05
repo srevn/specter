@@ -154,8 +154,7 @@ pub(crate) fn encode_line<T: InfallibleSerialize>(value: &T) -> Vec<u8> {
 /// - `from_value` failure: missing fields, type mismatch, unknown variant tag.
 /// - Round-trip walk failure: unknown key in the original object not produced by `T`'s `Serialize`
 ///   — surfaced as a [`serde::de::Error::custom`] message naming the unknown field and its path
-///   within the value (e.g. `unknown field \`names\` at \`\``, `unknown field \`extra\` at
-///   \`.rows\[0\]\``).
+///   within the value (e.g. `` unknown field `extra` at `.rows[0]` ``).
 pub(crate) fn parse_strict<T>(bytes: &[u8]) -> Result<T, serde_json::Error>
 where
     T: serde::de::DeserializeOwned + serde::Serialize,

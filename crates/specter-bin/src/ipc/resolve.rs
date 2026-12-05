@@ -252,8 +252,8 @@ impl Resolution {
 /// than aborting resolution.
 #[derive(Debug)]
 pub(crate) enum ResolveError {
-    /// A relative override. AF_UNIX needs an absolute path, and a relative one would silently depend
-    /// on the daemon's CWD.
+    /// A relative override. `AF_UNIX` needs an absolute path, and a relative one would silently
+    /// depend on the daemon's CWD.
     Relative { source: SocketSource, path: PathBuf },
     /// An override whose byte length, plus the bind-time staging suffix, would overflow `sun_path`.
     TooLong { source: SocketSource, path: PathBuf, len: usize, limit: usize },

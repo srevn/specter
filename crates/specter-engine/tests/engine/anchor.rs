@@ -15,7 +15,7 @@
 //!
 //! - **Observed loss**: the parent's directory listing re-classifies the anchor's kind *before* any
 //!   anchor probe is emitted — the recovery Seed probes with the freshly-observed shape in both flip
-//!   directions (File→Dir ⇒ Subtree; Dir→File ⇒ AnchorFile), one anchor probe per recovery.
+//!   directions (File→Dir ⇒ Subtree; Dir→File ⇒ `AnchorFile`), one anchor probe per recovery.
 //! - **Probe `Failed`**: the Profile parks anchorless (`ProfileState::Parked`) with `kind = None`.
 //!   A recovery event at the anchor slot re-enters descent through the event-scan recovery arm; the
 //!   re-classifying descent feeds the kind-agnostic Subtree arm of the materialised Seed.

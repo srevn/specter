@@ -204,7 +204,7 @@ pub(crate) fn precheck_bind_parent(candidate: &SocketCandidate) -> Result<(), Bi
 ///
 /// 1. **Stat the path.** Absent ⇒ return `Ok`. Present but not a socket inode (regular file,
 ///    directory entry left by a crashed daemon, etc.) ⇒ unlink + return `Ok`. The stat-then-unlink
-///    arm matters because path-based AF_UNIX `connect(2)` reports non-socket inodes inconsistently
+///    arm matters because path-based `AF_UNIX` `connect(2)` reports non-socket inodes inconsistently
 ///    across kernels: Linux surfaces `ECONNREFUSED` (would collapse into the connect-arm), macOS/BSD
 ///    surface `ENOTSOCK` (an uncategorized OS error that no stable [`ErrorKind`] variant covers).
 ///    Checking the inode type up front keeps the behaviour uniform without a `cfg`-gated errno table.
@@ -215,7 +215,7 @@ pub(crate) fn precheck_bind_parent(candidate: &SocketCandidate) -> Result<(), Bi
 ///
 /// **No connect timeout.** `UnixStream::connect_timeout` does not exist in stable `std`; adding
 /// `socket2` / `nix` purely to set `SO_SNDTIMEO` before a single-shot probe over-engineers a path
-/// whose kernel-side behavior is already effectively synchronous on AF_UNIX (Linux/BSD/macOS all
+/// whose kernel-side behavior is already effectively synchronous on `AF_UNIX` (Linux/BSD/macOS all
 /// return immediately for success, refusal, missing path, or permission failures). A consequence:
 /// "live" includes "hung" — a foreign occupant that accepted the connection but never services it
 /// still `connect`s OK, reads as live (`AddrInUse`), and the new daemon correctly refuses rather

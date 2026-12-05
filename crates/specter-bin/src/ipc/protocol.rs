@@ -268,7 +268,7 @@ const _: () = {
 };
 
 impl std::fmt::Display for WireErrorCode {
-    /// Operator-visible rendering — writes the snake_case wire token verbatim via [`Self::as_str`].
+    /// Operator-visible rendering — writes the `snake_case` wire token verbatim via [`Self::as_str`].
     /// The client's `eprintln!("specter <verb>: {code}: {error}")` reaches here, so the human view
     /// and the JSON form share one source of truth.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -332,7 +332,7 @@ impl DisabledSource {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
     const ALL: [Self; 2] = [Self::Runtime, Self::Toml];
 
-    /// Wire-form token — mirrors the snake_case serde rename. Surfaces in `list -o human`'s
+    /// Wire-form token — mirrors the `snake_case` serde rename. Surfaces in `list -o human`'s
     /// `DISABLED` column and `show -o human`'s disabled-arm parenthetical via its
     /// [`Display`](std::fmt::Display) impl; the renderer paths reach the wire form through `{}` with
     /// no intermediate helper.
@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(disabled, r#""runtime""#);
     }
 
-    /// Every [`WireErrorCode`] variant projects to its snake_case wire token and round-trips
+    /// Every [`WireErrorCode`] variant projects to its `snake_case` wire token and round-trips
     /// identically through serde + [`WireErrorCode::as_str`] + [`std::fmt::Display`].
     ///
     /// One iteration pins three surfaces in lockstep: the JSON byte form clients parse, the

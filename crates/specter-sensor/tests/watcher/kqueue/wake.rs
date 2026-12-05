@@ -1,7 +1,7 @@
 //! Non-blocking-drain semantics on the kqueue watcher.
 //!
 //! The trait contract: [`FsWatcher::drain_ready`] is non-blocking, [`AsFd::as_fd`] is the readiness
-//! substrate, and the caller blocks via a reactor (mio::Poll) on the fd.
+//! substrate, and the caller blocks via a reactor (`mio::Poll`) on the fd.
 
 use crate::queued;
 use mio::unix::SourceFd;

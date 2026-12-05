@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(err, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnFailed });
     }
 
-    /// When both edges are unpatched, `on_ok` is reported first (deterministic — UnpatchedEdge
+    /// When both edges are unpatched, `on_ok` is reported first (deterministic — `UnpatchedEdge`
     /// enumeration order is by edge then op).
     #[test]
     fn build_reports_first_unpatched_edge_deterministically() {

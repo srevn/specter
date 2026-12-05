@@ -129,7 +129,7 @@ impl Effect {
     }
 
     /// Total order for [`crate::output::StepOutput`] effects: Subtree keys on the anchor resource,
-    /// PerFile on the file resource. Replay determinism depends on this being stable.
+    /// `PerFile` on the file resource. Replay determinism depends on this being stable.
     ///
     /// No `ProfileId` in the tuple. `SubId` already determines the Profile (`Sub.profile` is
     /// functional), so adding it cannot refine the partition. [`EffectKey::PerFile`] carries it for
@@ -143,8 +143,8 @@ impl Effect {
         (self.sub, resource)
     }
 
-    /// Spawn `target_path`. Subtree borrows `anchor_path` (no alloc); PerFile joins the segment at
-    /// call time, keeping the `PathBuf` allocation at the resolve boundary.
+    /// Spawn `target_path`. Subtree borrows `anchor_path` (no alloc); `PerFile` joins the segment
+    /// at call time, keeping the `PathBuf` allocation at the resolve boundary.
     #[must_use]
     pub fn target_path(&self) -> Cow<'_, Path> {
         match &self.target {
@@ -171,7 +171,7 @@ impl Effect {
         self.file().map_or("", CompactString::as_str)
     }
 
-    /// Uniform diff access: PerFile always `Some`, Subtree conditional.
+    /// Uniform diff access: `PerFile` always `Some`, Subtree conditional.
     #[must_use]
     pub const fn diff(&self) -> Option<&Arc<Diff>> {
         match &self.target {

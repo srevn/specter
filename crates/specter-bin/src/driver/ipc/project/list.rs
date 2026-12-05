@@ -184,8 +184,8 @@ mod tests {
         assert!(row.sub.is_some(), "engine row carries SubId");
     }
 
-    /// Insertion order across sources does not break sort — the BTreeMap reorders deterministically.
-    /// Construct in reverse and observe alphabetic output.
+    /// Insertion order across sources does not break sort — the `BTreeMap` reorders
+    /// deterministically. Construct in reverse and observe alphabetic output.
     #[test]
     fn list_alphabetic_order_across_sources() {
         // Source order: TOML first (disabled), then runtime, then engine.

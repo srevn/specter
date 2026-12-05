@@ -294,9 +294,9 @@ mod tests {
         assert_eq!(buf, "no watches declared\n", "wide mode also surfaces the no-watches signal");
     }
 
-    /// Default columns include NAME / STATE / ANCHOR / LAST_FIRED / FIRES / LAST_RUN / REACTION /
-    /// DISABLED, and NOT the four wide-only columns (PROFILE_ID / SUB_ID / DEDUP_SUPPRESSED /
-    /// SETTLE).
+    /// Default columns include `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`, `FIRES`, `LAST_RUN`,
+    /// `REACTION` and `DISABLED`, and NOT the four wide-only columns (`PROFILE_ID`, `SUB_ID`,
+    /// `DEDUP_SUPPRESSED`, `SETTLE`).
     #[test]
     fn list_table_default_columns_excludes_wide_only() {
         let resp = ListResponse { rows: vec![attached_row("foo")] };
@@ -406,7 +406,7 @@ mod tests {
     }
 
     /// Disabled-source labels render verbatim — `runtime` / `toml` match the `DisabledSource`
-    /// snake_case serde rename.
+    /// `snake_case` serde rename.
     #[test]
     fn list_table_disabled_renders_source_label() {
         let resp = ListResponse {

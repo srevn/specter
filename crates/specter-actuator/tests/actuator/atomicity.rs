@@ -16,19 +16,20 @@ use specter_core::testkit::nz;
 use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
 
-/// A 2-step plan_a is in flight; a fresh submit for the same Sub arrives with plan_b carrying a
-/// different argv. The actuator must finish plan_a (both steps) before plan_b spawns; the marker-file
-/// order on disk witnesses the structural Arc-snapshot freeze.
+/// A 2-step `plan_a` is in flight; a fresh submit for the same Sub arrives with `plan_b` carrying a
+/// different argv. The actuator must finish `plan_a` (both steps) before `plan_b` spawns; the
+/// marker-file order on disk witnesses the structural Arc-snapshot freeze.
 ///
 /// Concretely:
 ///
-/// 1. Submit Effect 1 (plan_a, 2 steps: write `a0`, then write `a1`). `a0` uses a long-ish `sleep`
+/// 1. Submit Effect 1 (`plan_a`, 2 steps: write `a0`, then write `a1`). `a0` uses a long-ish `sleep`
 ///    so we have a deterministic window to fire submit-2 before step 1 spawns.
-/// 2. Mid-flight, submit Effect 2 (plan_b, 1 step: write `b0`). It waits in the slot's `pending` —
-///    the running plan_a is untouched, and once its step 0 reaps it advances to its step 1.
+/// 2. Mid-flight, submit Effect 2 (`plan_b`, 1 step: write `b0`). It waits in the slot's `pending`
+///    — the running `plan_a` is untouched, and once its step 0 reaps it advances to its step 1.
 /// 3. The on-disk order must be `a0 < a1 < b0`. Any reordering (`a0 < b0 < a1`, or `a1` missing
-///    entirely) would mean plan_a's snapshot was replaced mid-flight or pending was dispatched ahead
-///    of plan_a's next step — both are bugs the structural `Arc<ActionProgram>` is meant to prevent.
+///    entirely) would mean `plan_a`'s snapshot was replaced mid-flight or pending was dispatched
+///    ahead of `plan_a`'s next step — both are bugs the structural `Arc<ActionProgram>` is meant to
+///    prevent.
 /// 4. The engine sees exactly two `EffectComplete::Ok` — one per Effect — preserving the per-Effect
 ///    outstanding accounting.
 #[test]

@@ -124,9 +124,9 @@ pub enum WatcherEvent {
 /// is load-bearing for the bin's boot-time ownership transfer: the watcher is constructed on the
 /// main thread and *moved* into the driver's `DriverHub` for the lifetime of the process. Once inside
 /// that owner, every call is on the same thread by construction — there is no internal
-/// synchronization. Blocking is the caller's responsibility: a reactor (mio::Poll, libc::poll, etc.)
-/// registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready` on a watcher with
-/// nothing queued returns nothing, so a reactor may drain at every wake. The trait itself is
+/// synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`, `libc::poll`,
+/// etc.) registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready` on a watcher
+/// with nothing queued returns nothing, so a reactor may drain at every wake. The trait itself is
 /// non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
 /// coordination lives in the reactor (e.g. `mio::Waker`), not on the watcher.
 ///
@@ -135,9 +135,9 @@ pub enum WatcherEvent {
 /// `as_fd()` is the load-bearing surface for reactor integration. The implementor's obligations:
 ///
 /// - **Long-lived FD.** Return a [`std::os::fd::BorrowedFd`] backed by an owned kernel resource
-///   (kqueue / inotify_init1 / equivalent) acquired in the watcher's constructor and held until drop.
-///   Re-acquiring the resource per call would invalidate any external mio / epoll registration the
-///   reactor took out against the returned RawFd.
+///   (kqueue / `inotify_init1` / equivalent) acquired in the watcher's constructor and held until
+///   drop. Re-acquiring the resource per call would invalidate any external mio / epoll registration
+///   the reactor took out against the returned `RawFd`.
 /// - **Readability ⇒ events queued.** The kernel must mark the fd readable iff at least one record
 ///   is queued for delivery via [`drain_ready`](FsWatcher::drain_ready). A spurious wake (readable,
 ///   drain returns no events) is permitted but should be rare; a missed wake (events queued, fd stays
@@ -150,8 +150,8 @@ pub enum WatcherEvent {
 ///   (see below) is the implementor's complement to this contract — partial drains leave the queue
 ///   non-empty, the next arrival can't fire an edge, and the record is silently stranded.
 /// - **`BorrowedFd` lifetime.** The returned borrow is the call expression's scope; reactors capture
-///   the underlying RawFd (`as_fd().as_raw_fd()` is `Copy`) before the borrow ends. Holding the
-///   BorrowedFd across `&mut self` calls is unnecessary.
+///   the underlying `RawFd` (`as_fd().as_raw_fd()` is `Copy`) before the borrow ends. Holding the
+///   `BorrowedFd` across `&mut self` calls is unnecessary.
 ///
 /// # Caller pattern (illustrative)
 ///

@@ -5,7 +5,7 @@
 //! synchronously. It owns a `UnixStream::pair()` readiness substrate: every `inject` /
 //! `inject_overflow` writes one byte to the write side, making the read side (the `AsFd` surface)
 //! readable; `drain_ready` reads the substrate to empty before draining the queued events. This pins
-//! the edge-triggered readiness contract `FsWatcher` requires — a reactor (mio::Poll, libc::poll,
+//! the edge-triggered readiness contract `FsWatcher` requires — a reactor (`mio::Poll`, `libc::poll`,
 //! etc.) registering [`AsFd::as_fd`] observes the same drain-or-stall semantics as a real kqueue /
 //! inotify fd.
 //!
@@ -70,7 +70,7 @@ pub struct MockFsWatcher {
     /// What a bind stats at a path, as a test serves it ([`Self::serve`]); [`UNSERVED_STAT`]
     /// elsewhere.
     stats: BTreeMap<PathBuf, EntryStat>,
-    /// Read side of the readiness substrate, set non-blocking. A reactor (mio::Poll, libc::poll)
+    /// Read side of the readiness substrate, set non-blocking. A reactor (`mio::Poll`, `libc::poll`)
     /// registering [`AsFd::as_fd`] sees this fd; it becomes readable when `inject` /
     /// `inject_overflow` has written to `write_fd` and `drain_ready` has not yet drained it.
     /// Edge-triggered semantics require `drain_ready` to read to empty before returning — otherwise

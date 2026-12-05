@@ -8,7 +8,7 @@
 //!
 //! # Watch shape
 //!
-//! Two `inotify_add_watch` registrations on the same inotify_fd:
+//! Two `inotify_add_watch` registrations on the same `inotify_fd`:
 //!
 //! - **File watch (`file_wd`)** — installed against the canonicalised config file via the `O_PATH`
 //!   `/proc/self/fd/N` race-free pattern (mirror of [`crate::inotify::watcher::InotifyWatcher`]).
@@ -61,7 +61,7 @@
 //! A name that holds nothing yet waits for the next basename-matched parent event; any other failure
 //! logs at `warn!`, and that event retries.
 //!
-//! # IN_IGNORED disposition
+//! # `IN_IGNORED` disposition
 //!
 //! Per `inotify(7)`, the kernel emits `IN_IGNORED` for any wd whose watch is being torn down. For
 //! this watcher there are at most two sources:
@@ -142,11 +142,11 @@ const PARENT_MASK: u32 =
 ///
 /// Not included: `IN_EXCL_UNLINK`. The watcher pairs `O_PATH` + `/proc/self/fd/N` for race-free
 /// install; the inode it pins is not held open by this watcher beyond the install transaction (the
-/// OwnedFd from `open_o_path` drops at end of scope, per `inotify(7)`'s "the watch follows the inode,
-/// not the fd" semantics). `IN_EXCL_UNLINK`'s purpose — suppress post-unlink events on an open inode
-/// — is moot when nothing in this watcher holds the inode open. The engine watcher uses it because
-/// *other* processes (the actuator pool) may hold descendant fds; the config watcher has no analogous
-/// concern.
+/// `OwnedFd` from `open_o_path` drops at end of scope, per `inotify(7)`'s "the watch follows the
+/// inode, not the fd" semantics). `IN_EXCL_UNLINK`'s purpose — suppress post-unlink events on an
+/// open inode — is moot when nothing in this watcher holds the inode open. The engine watcher uses
+/// it because *other* processes (the actuator pool) may hold descendant fds; the config watcher has
+/// no analogous concern.
 const FILE_MASK: u32 = libc::IN_MODIFY
     | libc::IN_DELETE_SELF
     | libc::IN_MOVE_SELF
@@ -161,7 +161,7 @@ const READ_BUF_BYTES: usize = 16 * 1024;
 
 /// inotify-backed [`ConfigWatcher`] for the daemon's config file.
 ///
-/// One file wd + one parent-dir wd registered on a fresh inotify_fd; see the module docs for the
+/// One file wd + one parent-dir wd registered on a fresh `inotify_fd`; see the module docs for the
 /// full lifecycle and edge-case matrix. Construct with [`Self::new`]; drive with
 /// [`ConfigWatcher::drain_ready`].
 #[derive(Debug)]

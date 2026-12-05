@@ -99,7 +99,7 @@ mod tests {
     use super::{HEADER_SIZE, parse};
 
     /// Convenience: encode one record into a `Vec<u8>` ready for [`parse`]. Mirrors what the kernel
-    /// writes onto the inotify_fd's read buffer (native byte order, padded name), its cookie 0.
+    /// writes onto the `inotify_fd`'s read buffer (native byte order, padded name), its cookie 0.
     fn encode(wd: i32, mask: u32, name: &[u8], padding: usize) -> Vec<u8> {
         let len = name.len() + padding;
         let mut out = Vec::with_capacity(HEADER_SIZE + len);

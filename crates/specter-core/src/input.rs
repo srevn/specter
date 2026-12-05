@@ -45,14 +45,14 @@ pub enum Departure {
 ///
 /// inotify's `IN_Q_OVERFLOW` is queue-wide ([`Self::Global`]); kqueue never emits overflow
 /// (`EV_CLEAR` coalesces but never silently drops at the kernel level). [`Self::Resource`] is
-/// FSEvents' per-stream overflow, and the sensor has no FSEvents backend.
+/// `FSEvents`' per-stream overflow, and the sensor has no `FSEvents` backend.
 ///
 /// Carried on the sensor → engine path in two places: in the per-`drain_ready` drain
 /// (`specter-sensor::WatcherEvent::Overflow`) and in the engine input variant the bin lifts it into
 /// ([`Input::SensorOverflow`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OverflowScope {
-    /// Per-watched-resource scope. FSEvents reports overflow per active stream; no backend of the
+    /// Per-watched-resource scope. `FSEvents` reports overflow per active stream; no backend of the
     /// sensor emits this variant.
     Resource(ResourceId),
     /// Watcher-wide queue overflow; affects every active watch on the sensor. inotify's

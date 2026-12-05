@@ -277,13 +277,13 @@ fn enabled_toggle_round_trips_via_auto_reload() {
 
 /// `chmod` doesn't move mtime — only mode (and ctime, which we don't fingerprint). The bin's
 /// `FileMeta` includes `mode` precisely so this case is observable. Behaviour: pulse → settle → lstat
-/// (mode differs from stored meta) → handle_reload → re-parse the unchanged file → diff is empty →
-/// "config reload: no watch changes" + meta rotation.
+/// (mode differs from stored meta) → `handle_reload` → re-parse the unchanged file → diff is empty
+/// → "config reload: no watch changes" + meta rotation.
 ///
 /// This is the "wasted parse" the design accepts as the price of recovering from
 /// `chmod`-after-EACCES; the test's whole purpose is to confirm the mode-bit path is wired. A
 /// regression to a fingerprint without `mode` would silently break `chmod`-driven recoveries; a
-/// regression that re-introduced `ctime` would reload-storm under macOS LaunchServices'
+/// regression that re-introduced `ctime` would reload-storm under macOS `LaunchServices`'
 /// `lastuseddate` xattr writes (see `xattr_write_does_not_trigger_reload`).
 #[test]
 fn chmod_triggers_empty_reload() {

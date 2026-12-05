@@ -34,7 +34,7 @@
 //!   [`DirSnapshot`] (its own kernel-aware identity); no consumer needs the value composed into the
 //!   hash.
 //! - Both hashes are computed **eagerly at construction** and stored as plain `u128` fields. The
-//!   walker pays SipHash24 on its worker thread (parallel pool); the engine driver reads the field
+//!   walker pays SipHash-2-4 on its worker thread (parallel pool); the engine driver reads the field
 //!   via a `const fn` accessor. Eager construction collapses the prior `OnceLock<u128>` cache
 //!   discipline (manual `Clone` / `PartialEq` / `Debug` impls, `with_cached_hash` poisoning hazard)
 //!   into a function-of-data invariant: `leaf_hash(l) == compute_leaf_hash(l.fields)` and
@@ -197,7 +197,7 @@ impl LeafEntry {
     }
 
     /// As [`LeafEntry::from_metadata`], but answers `baseline` itself where it holds what this
-    /// `lstat` reads — eliding one SipHash24 fold per unchanged leaf in a dirent-bumped directory.
+    /// `lstat` reads — eliding one SipHash-2-4 fold per unchanged leaf in a dirent-bumped directory.
     /// Equal to recomputation: `baseline` was built through `from_parts`, so its hash is what its
     /// fields fold. Same non-directory precondition as [`LeafEntry::from_metadata`].
     #[must_use]
@@ -620,9 +620,10 @@ impl DirSnapshot {
     /// `None` for missing entries and for `Dir` entries.
     ///
     /// Sole intended caller is the walker's per-leaf cache-transfer site, which feeds the result
-    /// into [`LeafEntry::from_metadata_or_inherit`] to elide the SipHash24 fold on identity-matching
-    /// baselines. The identity check that gates the inheritance lives in `from_metadata_or_inherit`,
-    /// not here — this primitive returns the raw reference; callers compose the gate.
+    /// into [`LeafEntry::from_metadata_or_inherit`] to elide the SipHash-2-4 fold on
+    /// identity-matching baselines. The identity check that gates the inheritance lives in
+    /// `from_metadata_or_inherit`, not here — this primitive returns the raw reference; callers
+    /// compose the gate.
     #[must_use]
     pub fn lookup_leaf(&self, name: &str) -> Option<&LeafEntry> {
         match self.entries.get(name)? {
@@ -755,7 +756,7 @@ fn compute_dir_hash(
     h.put_u64(captured_with);
     encode_into(root_meta.fs_id, &mut h);
 
-    // Length prefix: belt-and-suspenders alongside SipHash24's prefix-freeness. Keeps the golden
+    // Length prefix: belt-and-suspenders alongside SipHash-2-4's prefix-freeness. Keeps the golden
     // test legible.
     h.put_u64(entries.len() as u64);
 
@@ -765,7 +766,7 @@ fn compute_dir_hash(
     //
     // Per-variant tags keep the three child shapes unambiguous at the hash level — without a tag, a
     // `Leaf` with `leaf_hash = X` and a `Dir(Covered)` whose subtree's `dir_hash = X` would fold
-    // identically into the parent (vanishingly unlikely under SipHash24, but the tag makes the
+    // identically into the parent (vanishingly unlikely under SipHash-2-4, but the tag makes the
     // discrimination structural):
     // - `Leaf`          contributes `leaf_hash` (transitively folds
     //                   its kind, its stamp where held, and its `fs_id`).
@@ -982,8 +983,8 @@ fn splice_dir_prior(
 /// **Performance.** Each ancestor on the path-to-anchor clones its `BTreeMap<CompactString,
 /// ChildEntry>` to install one updated slot — `O(Σ fanout_per_ancestor)` per splice, plus one
 /// `compute_dir_hash` fold per rebuilt ancestor. Worst-case for a 1000-entry directory at depth-3
-/// splice: ~3000 `ChildEntry` clones plus the BTreeMap's interior-node allocs (4-8 entries per node
-/// ⇒ ~150 node allocs per level).
+/// splice: ~3000 `ChildEntry` clones plus the `BTreeMap`'s interior-node allocs (4-8 entries per
+/// node ⇒ ~150 node allocs per level).
 fn splice_dir(
     prior: &Arc<DirSnapshot>, rest: &[ResourceId], replacement: Arc<DirSnapshot>, tree: &Tree,
 ) -> Result<Arc<DirSnapshot>, SpliceFailureCause> {
@@ -1515,9 +1516,9 @@ impl Diff {
 /// each side); Renamed entries are emitted in `staged_deleted`'s iteration order — the baseline-side
 /// depth-first pre-order, not sorted by `from`.
 ///
-/// The BTreeMap is keyed lookup-only (never iterated), so the canonical `FsIdentity` ord (inode-first
-/// by declaration order) supersedes the pre-migration `(device, inode)` tuple ord with no observable
-/// effect.
+/// The `BTreeMap` is keyed lookup-only (never iterated), so the canonical `FsIdentity` ord
+/// (inode-first by declaration order) supersedes the pre-migration `(device, inode)` tuple ord with
+/// no observable effect.
 fn pair_renames(
     staged_created: Vec<StagedEntry>, staged_deleted: Vec<StagedEntry>, out: &mut Diff,
 ) {
@@ -1983,11 +1984,11 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     /// Pins the leaf-kind decision over its two booleans. `(false, false)` is the load-bearing case:
-    /// a directory `FileType` (is_file=false, is_symlink=false) maps to `Special`, never a panic or
-    /// a stray kind — fifo/socket/block/char land here too. Leaf construction is never reached for
-    /// a directory (the walker never builds a leaf for one), so this documents the degrade-to-Special
-    /// contract; the `is_dir` arm is structurally absent (the fn cannot observe it). `is_file`
-    /// dominates — a regular file via `lstat` is never also a symlink.
+    /// a directory `FileType` (`is_file=false`, `is_symlink=false`) maps to `Special`, never a panic
+    /// or a stray kind — fifo/socket/block/char land here too. Leaf construction is never reached
+    /// for a directory (the walker never builds a leaf for one), so this documents the
+    /// degrade-to-Special contract; the `is_dir` arm is structurally absent (the fn cannot observe
+    /// it). `is_file` dominates — a regular file via `lstat` is never also a symlink.
     #[test]
     fn entry_kind_from_flags_maps_every_shape() {
         use super::entry_kind_from_flags;
@@ -2303,7 +2304,7 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     /// Test helper: unwrap a `SpliceResult::Spliced(_)` to its inner snapshot, asserting the splice
-    /// did NOT report a CrossedUncovered contract violation. Tests that exercise the failure path
+    /// did NOT report a `CrossedUncovered` contract violation. Tests that exercise the failure path
     /// use the variant match directly and pin the carried [`SpliceFailureCause`].
     fn unwrap_spliced(r: SpliceResult) -> Arc<DirSnapshot> {
         match r {

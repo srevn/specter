@@ -237,7 +237,8 @@ mod tests {
         }
     }
 
-    /// Single Exec lowers to a one-op program. on_ok escapes; on_failed terminates (stop-on-failure).
+    /// Single Exec lowers to a one-op program. `on_ok` escapes; `on_failed` terminates
+    /// (stop-on-failure).
     #[test]
     fn single_exec_lowers_to_one_op() {
         let tree = [Action::Exec(exec_with_literal("/bin/build"))];
@@ -248,8 +249,8 @@ mod tests {
         assert_eq!(ops(&program)[0].on_failed(), BranchTarget::Terminate);
     }
 
-    /// Multiple Execs chain via `Continue` on_ok; the last one escapes. on_failed is Terminate at
-    /// every step (stop-on-failure).
+    /// Multiple Execs chain via `Continue` `on_ok`; the last one escapes. `on_failed` is Terminate
+    /// at every step (stop-on-failure).
     #[test]
     fn multi_exec_chains_via_continue() {
         let tree = [
@@ -315,9 +316,9 @@ mod tests {
         assert_eq!(ops(&program)[2].on_ok(), BranchTarget::Escape);
     }
 
-    /// Conditional with no else: predicate's on_failed = Escape ("branch, not guard" outcome
-    /// elision); on_ok chains into then-body, whose tail escapes. At top level there's no propagation
-    /// of predicate Failed.
+    /// Conditional with no else: predicate's `on_failed` = Escape ("branch, not guard" outcome
+    /// elision); `on_ok` chains into then-body, whose tail escapes. At top level there's no
+    /// propagation of predicate Failed.
     #[test]
     fn conditional_no_else_predicate_failed_escapes() {
         let tree = [Action::Conditional {
@@ -359,8 +360,8 @@ mod tests {
         assert_eq!(ops(&program)[2].on_failed(), BranchTarget::Terminate);
     }
 
-    /// Conditional with empty then and non-empty else: predicate's on_ok escapes directly (no
-    /// then-body to enter); on_failed enters the else-branch. Validation rejects
+    /// Conditional with empty then and non-empty else: predicate's `on_ok` escapes directly (no
+    /// then-body to enter); `on_failed` enters the else-branch. Validation rejects
     /// empty-then-empty-else, so this shape always has a non-empty else when then is empty.
     #[test]
     fn conditional_empty_then_nonempty_else() {
@@ -383,9 +384,9 @@ mod tests {
         assert_eq!(ops(&program)[1].on_failed(), BranchTarget::Terminate);
     }
 
-    /// `Some(empty)` else is shape-equivalent to `None`: lowering emits pred.on_failed = Escape (the
-    /// no-else fall-through). Validation rejects this shape upstream (EmptyConditional fires for
-    /// then=[]+else=[]); pinning the lowering's response keeps the IR well-formed even if the
+    /// `Some(empty)` else is shape-equivalent to `None`: lowering emits `pred.on_failed` = Escape
+    /// (the no-else fall-through). Validation rejects this shape upstream (`EmptyConditional` fires
+    /// for then=[]+else=[]); pinning the lowering's response keeps the IR well-formed even if the
     /// validator's check is bypassed.
     #[test]
     fn conditional_some_empty_else_falls_through_like_none() {
@@ -433,7 +434,7 @@ mod tests {
     }
 
     /// Conditional inside a non-last sequence position: the conditional's tails (then-tail and
-    /// else-tail / pred.on_failed for no-else) chain to the next iteration's first slot, not to
+    /// else-tail / `pred.on_failed` for no-else) chain to the next iteration's first slot, not to
     /// Escape. The next iteration's own tail is what escapes.
     #[test]
     fn conditional_in_non_last_position_chains_to_next() {

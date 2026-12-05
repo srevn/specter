@@ -87,8 +87,8 @@ impl Engine {
     /// [`Self::require_active_pre_fire`] on the post-fire side of the type split. Callers further
     /// narrow to a specific `PostFirePhase` before invoking, but the gate stops at the variant level
     /// — narrower phase-level preconditions would duplicate the caller-side check without surfacing
-    /// additional routing breaches (a phase-level mismatch within PostFire is caught by the helper's
-    /// inner phase match instead).
+    /// additional routing breaches (a phase-level mismatch within `PostFire` is caught by the
+    /// helper's inner phase match instead).
     fn require_active_post_fire(
         &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
     ) -> bool {

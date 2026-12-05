@@ -2748,7 +2748,7 @@ mod tests {
     use std::num::NonZeroU32;
     use std::path::Path;
 
-    /// ProfileState::Idle owns no timers.
+    /// `ProfileState::Idle` owns no timers.
     #[test]
     fn profile_state_timer_token_idle_returns_none_for_every_kind() {
         let s = ProfileState::Idle;
@@ -2757,8 +2757,8 @@ mod tests {
         }
     }
 
-    /// ProfileState::Pending owns no timers (descent uses the probe channel for correlation, not a
-    /// heap timer).
+    /// `ProfileState::Pending` owns no timers (descent uses the probe channel for correlation, not
+    /// a heap timer).
     #[test]
     fn profile_state_timer_token_pending_returns_none_for_every_kind() {
         let s = ProfileState::Pending(DescentState::new(
@@ -2772,7 +2772,7 @@ mod tests {
         }
     }
 
-    /// ProfileState::Active delegates to the held ActiveBurst.
+    /// `ProfileState::Active` delegates to the held `ActiveBurst`.
     #[test]
     fn profile_state_timer_token_active_delegates_to_burst() {
         let state = ProfileState::Active(
@@ -3156,7 +3156,7 @@ mod tests {
 
     /// `latch_fold` is a set-only monotone latch that reaches its target only through
     /// `Active(PreFire)`; `burst_fold_latched` reads it back. The cascade is asymmetric by
-    /// construction: PostFire has no latch (no-op), and `Idle` / `Pending` have no in-flight burst
+    /// construction: `PostFire` has no latch (no-op), and `Idle` / `Pending` have no in-flight burst
     /// to override (no-op). An unlatched `Active(PreFire)` reads `false` — the latch is the only
     /// thing that flips it.
     #[test]

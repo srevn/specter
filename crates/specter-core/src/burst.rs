@@ -1478,7 +1478,7 @@ mod tests {
         assert_eq!(pre.timer_token(TimerKind::Settle), Some(tid(7)));
     }
 
-    /// BurstDeadline on any pre-fire phase returns the burst's deadline while it is armed, and
+    /// `BurstDeadline` on any pre-fire phase returns the burst's deadline while it is armed, and
     /// nothing once it is reached.
     #[test]
     fn timer_token_burst_deadline_lives_on_every_prefire_phase_until_reached() {

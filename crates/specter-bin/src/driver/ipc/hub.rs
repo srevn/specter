@@ -52,8 +52,8 @@ use std::time::{Duration, Instant};
 pub(in crate::driver) const TOKEN_CONN_BASE: usize = 0x100;
 
 /// Concurrent IPC client cap. Bound by the operator hand-control envelope (one engineer typically
-/// holds ≤2 sessions: a `tail` and a verb shell); the cap survives mostly as a DoS floor against a
-/// misbehaving client opening connections in a loop.
+/// holds ≤2 sessions: a `tail` and a verb shell); the cap survives mostly as a denial-of-service
+/// floor against a misbehaving client opening connections in a loop.
 pub(in crate::driver) const MAX_IPC_CONNS: usize = 8;
 
 /// How long the listener waits once an accept fails with an error that stands before it is read
@@ -101,7 +101,7 @@ pub(crate) struct Hub {
 #[must_use]
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::driver) enum EnqueueOutcome {
-    /// Bytes pushed into the write_queue; will flush on the next WRITABLE drain.
+    /// Bytes pushed into the `write_queue`; will flush on the next WRITABLE drain.
     Accepted,
     /// Response did not fit under the per-conn accept cap. The arm emitted a structured
     /// [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err line into the per-conn reserve
@@ -321,7 +321,7 @@ impl Hub {
         Token(raw)
     }
 
-    /// Serialize `line` once and append it to every subscriber conn's write_queue.
+    /// Serialize `line` once and append it to every subscriber conn's `write_queue`.
     ///
     /// Subscriber storage IS the per-conn map: every conn whose role is
     /// [`super::conns::ConnRole::Sub`] is a subscriber, the stream's filter and back-pressure marker
@@ -393,7 +393,7 @@ impl Hub {
     }
 
     /// Borrow a per-conn state immutably by [`Token`]. Returns `None` when the conn is no longer in
-    /// the map — same lifecycle as [`Self::conn_mut`] (terminate_conn between tick boundaries can
+    /// the map — same lifecycle as [`Self::conn_mut`] (`terminate_conn` between tick boundaries can
     /// remove the entry).
     ///
     /// Read-only complement to `conn_mut` for handler-side predicates that need to inspect the conn's
@@ -489,7 +489,7 @@ impl Hub {
         Ok(if peer_gone { ReadOutcome::PeerGone } else { ReadOutcome::Continue })
     }
 
-    /// Serialize a response value and append the JSON line to the conn's write_queue (the trailing
+    /// Serialize a response value and append the JSON line to the conn's `write_queue` (the trailing
     /// `\n` is added by [`encode_line`]; framing is line-delimited).
     ///
     /// Capacity-gated via [`super::conns::ConnState::push_response`]: if the projected queue length
@@ -561,9 +561,9 @@ impl Hub {
         }
     }
 
-    /// Terminate `token` iff the conn is armed for close AND the write_queue is empty (nothing left
-    /// to flush). Returns `true` on terminate, `false` otherwise (queue still holding bytes, close
-    /// not armed, or conn already gone).
+    /// Terminate `token` iff the conn is armed for close AND the `write_queue` is empty (nothing
+    /// left to flush). Returns `true` on terminate, `false` otherwise (queue still holding bytes,
+    /// close not armed, or conn already gone).
     ///
     /// Called from [`crate::driver::EngineDriver::drain_ipc_lines`] after a conn's lines are
     /// processed — the post-process pass folds in any response bytes the handler may have pushed,
@@ -573,7 +573,7 @@ impl Hub {
     /// will never come.
     ///
     /// Also called defensively at the tail of [`Self::enqueue_response`]'s Refused arm. There the
-    /// structured ResponseTooBig Err line populates the queue ahead of this call, so the
+    /// structured `ResponseTooBig` Err line populates the queue ahead of this call, so the
     /// `write_queue.is_empty()` precondition does not hold and the call is a structural no-op; the
     /// flush-then-terminate path on the next WRITABLE drain handles teardown uniformly with the
     /// queue-non-empty case.
@@ -589,9 +589,9 @@ impl Hub {
         should_terminate
     }
 
-    /// Drain the conn's write_queue to the kernel non-blockingly.
+    /// Drain the conn's `write_queue` to the kernel non-blockingly.
     ///
-    /// Edge-triggered: loops `write(2)` against the queue's front slice until WouldBlock, the queue
+    /// Edge-triggered: loops `write(2)` against the queue's front slice until `WouldBlock`, the queue
     /// empties, or the peer is gone. `Interrupted` retries; an `Ok(0)` is treated as "no progress
     /// this iteration" and breaks the loop (the next WRITABLE edge re-enters).
     ///

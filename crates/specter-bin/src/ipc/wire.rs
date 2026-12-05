@@ -23,12 +23,12 @@
 //!
 //! # Round-trip completeness
 //!
-//! The field-less projection enums (every `Wire*` carrying a snake_case `as_str` — [`WireDeparture`],
-//! [`WireBurstHelper`], …) each declare a fixed-size `ALL` array of their variants, and the
-//! round-trip tests iterate `ALL` rather than a hand-written variant slice. An adjacent `const`
-//! tripwire keeps `ALL` exhaustive: its match gains one arm per variant, and a newly added variant's
-//! arm indexes one slot past the fixed-size array — a hard `unconditional_panic` compile error —
-//! until `ALL` grows to list it. Coverage therefore cannot silently drop a variant.
+//! The field-less projection enums (every `Wire*` carrying a `snake_case` `as_str` —
+//! [`WireDeparture`], [`WireBurstHelper`], …) each declare a fixed-size `ALL` array of their
+//! variants, and the round-trip tests iterate `ALL` rather than a hand-written variant slice. An
+//! adjacent `const` tripwire keeps `ALL` exhaustive: its match gains one arm per variant, and a newly
+//! added variant's arm indexes one slot past the fixed-size array — a hard `unconditional_panic`
+//! compile error — until `ALL` grows to list it. Coverage therefore cannot silently drop a variant.
 //!
 //! # The envelope leads
 //!
@@ -312,12 +312,12 @@ impl std::fmt::Display for WireLevel {
 ///
 /// Internally tagged on `diag`, and flattened into its [`WireLine`] beside the line's time and level.
 ///
-/// Tag vocabulary is snake_case (`#[serde(rename_all = "snake_case")]`) so a single operator-visible
-/// vocabulary covers `tail --filter`, the streamed JSON's `diag` field, and every other `Wire*` enum
-/// in this module (they all carry the same serde rename). The only exception is [`Self::Missed`],
-/// which keeps an explicit `#[serde(rename = "_missed")]` override — the underscore prefix is the
-/// collision-protection token reserved for the fan-out back-pressure marker, never a Rust identifier
-/// and so unreachable from a future `specter_core::Diagnostic` variant.
+/// Tag vocabulary is `snake_case` (`#[serde(rename_all = "snake_case")]`) so a single
+/// operator-visible vocabulary covers `tail --filter`, the streamed JSON's `diag` field, and every
+/// other `Wire*` enum in this module (they all carry the same serde rename). The only exception is
+/// [`Self::Missed`], which keeps an explicit `#[serde(rename = "_missed")]` override — the underscore
+/// prefix is the collision-protection token reserved for the fan-out back-pressure marker, never a
+/// Rust identifier and so unreachable from a future `specter_core::Diagnostic` variant.
 ///
 /// Two-way derive (server serializes for fan-out, client deserializes for tail/wait) — see the module
 /// rustdoc's `Deserialize policy` section for the structural invariants the paired edit must
@@ -796,7 +796,7 @@ impl From<&Diagnostic> for WireDiagnostic {
 
 impl WireDiagnostic {
     /// Wire tag for this variant — the same `"diag"` field value the JSON form carries. Mirrors the
-    /// serde tag exactly: snake_case by default (so [`Self::StaleProbeResponse`] →
+    /// serde tag exactly: `snake_case` by default (so [`Self::StaleProbeResponse`] →
     /// `"stale_probe_response"`) or the explicit `#[serde(rename = "...")]` override for
     /// [`Self::Missed`] → `"_missed"`.
     ///
@@ -2071,10 +2071,10 @@ impl WireEffectScope {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
     const ALL: [Self; 2] = [Self::SubtreeRoot, Self::PerStableFile];
 
-    /// Wire-form token — snake_case, mirroring the serde rename. The `show -o human` renderer carries
-    /// its own hyphenated label table (`subtree-root` / `per-stable-file`) for the detail block;
-    /// that view-local divergence stays in `show.rs`. This `as_str` is the uniform wire vocabulary
-    /// for diag / JSON / future consumers.
+    /// Wire-form token — `snake_case`, mirroring the serde rename. The `show -o human` renderer
+    /// carries its own hyphenated label table (`subtree-root` / `per-stable-file`) for the detail
+    /// block; that view-local divergence stays in `show.rs`. This `as_str` is the uniform wire
+    /// vocabulary for diag / JSON / future consumers.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::SubtreeRoot => "subtree_root",
@@ -2127,8 +2127,8 @@ impl WireReactionKind {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
     const ALL: [Self; 2] = [Self::Spawn, Self::Mint];
 
-    /// Wire-form token — snake_case, mirroring the serde rename. The `list -o human` REACTION column
-    /// renders it verbatim through `Display`.
+    /// Wire-form token — `snake_case`, mirroring the serde rename. The `list -o human` REACTION
+    /// column renders it verbatim through `Display`.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Spawn => "spawn",
@@ -2179,8 +2179,8 @@ impl WireAbsorbMode {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
     const ALL: [Self; 2] = [Self::ConsumeOnFirst, Self::PersistUntil];
 
-    /// Wire-form token — snake_case, mirroring the serde rename. The `show -o human` renderer carries
-    /// its own table for the `absorbing until …` line (hyphenated `consume-on-first` / bare
+    /// Wire-form token — `snake_case`, mirroring the serde rename. The `show -o human` renderer
+    /// carries its own table for the `absorbing until …` line (hyphenated `consume-on-first` / bare
     /// `persist`); that view-local divergence stays in `show.rs`. This `as_str` is the uniform wire
     /// vocabulary for diag / JSON / future consumers.
     pub(crate) const fn as_str(self) -> &'static str {

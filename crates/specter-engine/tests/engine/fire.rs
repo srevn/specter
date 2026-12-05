@@ -3,7 +3,7 @@
 //! structural invariants:
 //!
 //! - The cycle terminates in one run for an idempotent command.
-//! - Concurrent FsEvents during Awaiting / Rebasing are absorbed and folded into the post-fire
+//! - Concurrent `FsEvent`s during Awaiting / Rebasing are absorbed and folded into the post-fire
 //!   baseline.
 //! - The Awaiting counter decrements correctly across multi-Effect bursts and mixed Ok/Failed
 //!   outcomes.
@@ -88,7 +88,7 @@ fn attach_and_complete_seed(
 
 /// Drain timers and inject probe responses until the Standard burst reaches a stable verdict and
 /// emits Effects (transitioning to Awaiting) — or exits the cycle (hash-dedup-suppressed, no Subs
-/// match) and finishes to Idle. Returns the StepOutput from the verdict step.
+/// match) and finishes to Idle. Returns the `StepOutput` from the verdict step.
 ///
 /// A Standard burst's first probe diffs against the seed baseline; if the response carries a
 /// different snapshot, the verdict is unstable and the burst re-arms `Batching`. The second probe
@@ -1112,13 +1112,13 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
 }
 
-/// PerStableFile contract regression: a `PerStableFile` Sub's Effect fires iff its file is in the
+/// `PerStableFile` contract regression: a `PerStableFile` Sub's Effect fires iff its file is in the
 /// diff, re-fires on a *subsequent real change* to that file, and is deduped by **nothing but diff
 /// membership**.
 ///
 /// The load-bearing step is Burst 2: the Sub ran in Burst 1, yet a real `foo.rs` content change must
-/// still fire a fresh PerFile Effect. A suppression gate keyed on the Sub having run makes Burst 2
-/// emit zero effects, and this test fail.
+/// still fire a fresh `PerFile` Effect. A suppression gate keyed on the Sub having run makes Burst
+/// 2 emit zero effects, and this test fail.
 #[test]
 fn fire_cycle_perfile_refires_on_real_change() {
     let mut e = Engine::new();

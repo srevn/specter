@@ -100,8 +100,8 @@ pub(super) const TOKEN_LISTENER: Token = Token(4);
 /// boilerplate.
 ///
 /// [`FsWatcher`] already requires `Send + AsFd`, so the bound is minimal — the trait carries the
-/// AsFd surface every register call needs and the Send required to construct on one thread and move
-/// onto the driver thread.
+/// `AsFd` surface every register call needs and the Send required to construct on one thread and
+/// move onto the driver thread.
 pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     /// The signal pipeline's reactor-visible surface. Owns the read end of the signal-hook pipe that
     /// the `sa_sigaction` handlers write to. The handlers stay installed for the life of this value;

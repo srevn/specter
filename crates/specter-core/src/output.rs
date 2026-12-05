@@ -198,7 +198,7 @@ mod tests {
 
     /// Test fixture for an [`Effect`] when only `(key, target)` matter (sort tests). `anchor` doubles
     /// as the Subtree sort resource: setting it to `target` keeps `sort_key().1 == target` for the
-    /// Subtree arm. The PerFile arm keys on its own `resource`, which the test always passes equal
+    /// Subtree arm. The `PerFile` arm keys on its own `resource`, which the test always passes equal
     /// to `target`.
     fn effect(key: EffectKey, target: ResourceId) -> Effect {
         let common = EffectCommon {

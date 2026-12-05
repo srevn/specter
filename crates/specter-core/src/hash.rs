@@ -65,7 +65,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct StableHasher<H>(H);
 
 impl<H> fmt::Debug for StableHasher<H> {
-    /// Opaque: a stable-digest accumulator's mid-fold SipHash state carries no caller-meaningful
+    /// Opaque: a stable-digest accumulator's mid-fold SipHash-2-4 state carries no caller-meaningful
     /// information and is deliberately not rendered (also keeps the impl free of an `H: Debug`
     /// bound).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

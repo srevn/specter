@@ -52,7 +52,7 @@ pub enum BurstHelper {
     TransitionToVerifying,
     /// `Engine::transition_to_draining` — Verifying → Draining.
     TransitionToDraining,
-    /// `Engine::transition_to_awaiting` — fire transition (PreFire → PostFire).
+    /// `Engine::transition_to_awaiting` — fire transition (`PreFire` → `PostFire`).
     TransitionToAwaiting,
     /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, and its one read is
     /// sent.
@@ -316,9 +316,9 @@ pub enum Diagnostic {
     /// re-derives the parent from the Tree), an operator re-attach, or detach.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
     /// A Profile's claim on `resource` was purged because the sensor could not put the watch on it
-    /// ([`Self::WatchOpRejected`] beside it, the slot unbound). One emission per affected (Profile,
-    /// claim_kind) pair — a single rejection at a multi-claim resource (anchor of P,
-    /// watch-root-parent of Q, descent prefix of R) emits three.
+    /// ([`Self::WatchOpRejected`] beside it, the slot unbound). One emission per affected (`profile`,
+    /// `claim`) pair — a single rejection at a multi-claim resource (anchor of P, watch-root-parent
+    /// of Q, descent prefix of R) emits three.
     ///
     /// - [`ClaimKind::Anchor`]: the Profile lost its anchor watch, and parks; the
     ///   [`Self::ProfileParked`] beside it says what tries it again.

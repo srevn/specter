@@ -997,7 +997,7 @@ fn dynamic_prefix_issue(
 
 /// Validate the `[[watch]]` block's scan-config knobs (`recursive`, `hidden`, `max_depth`, `pattern`,
 /// `exclude`) — orthogonal to the path-vs-pattern dispatch. Returns `Ok(SubtreeScan)` when every
-/// field validates; `Err(Vec<ValidationIssue>)` accumulates per-field failures (max_depth, pattern,
+/// field validates; `Err(Vec<ValidationIssue>)` accumulates per-field failures (`max_depth`, pattern,
 /// and each exclude glob can fire independently).
 fn validate_scan(idx: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<ValidationIssue>> {
     let mut errors: Vec<ValidationIssue> = Vec::new();
@@ -1436,7 +1436,7 @@ mod tests {
         assert_eq!(active, vec!["a", "c", "f"]);
     }
 
-    /// `find_active_watch` returns the SubSpec for an enabled name, `None` for a `enabled = false`
+    /// `find_active_watch` returns the `SubSpec` for an enabled name, `None` for a `enabled = false`
     /// entry, and `None` for an absent name. The disabled / absent collapse is by design: the
     /// operator IPC layer treats both as "not active right now".
     #[test]
@@ -2134,7 +2134,7 @@ mod tests {
         );
     }
 
-    /// Double-slash → empty segment via PatternSpec parser → InvalidPattern.
+    /// Double-slash → empty segment via `PatternSpec` parser → `InvalidPattern`.
     #[test]
     fn double_slash_dynamic_path_rejected_as_invalid_pattern() {
         let toml =
@@ -2142,7 +2142,7 @@ mod tests {
         assert_only_kind(toml, IssueKind::InvalidPattern);
     }
 
-    /// Malformed glob segment — unbalanced `[` — surfaces via the PatternSpec parser as
+    /// Malformed glob segment — unbalanced `[` — surfaces via the `PatternSpec` parser as
     /// `InvalidGlob`, which we re-cast to `IssueKind::InvalidPattern`.
     #[test]
     fn malformed_glob_segment_rejected_as_invalid_pattern() {
@@ -2152,7 +2152,7 @@ mod tests {
 
     // ---- Discovery lowering ----
 
-    /// A minimal dynamic watch takes the defaults a static one does (settle = 200ms, max_settle =
+    /// A minimal dynamic watch takes the defaults a static one does (settle = 200ms, `max_settle` =
     /// 1h, the default scan, the scope's mask): its knobs are its own fields, never the discovery
     /// constants.
     #[test]

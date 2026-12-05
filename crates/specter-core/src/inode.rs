@@ -116,7 +116,7 @@ mod tests {
     use super::{FsIdentity, encode_into};
 
     /// `Ord` is inode-first by declaration order. Not externally load-bearing (the `pair_renames`
-    /// BTreeMap is never iterated), but pinning the ordering ensures a future field reorder gets
+    /// `BTreeMap` is never iterated), but pinning the ordering ensures a future field reorder gets
     /// caught here rather than as a subtle behaviour drift.
     #[test]
     fn ord_compares_inode_first_then_device() {

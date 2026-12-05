@@ -52,7 +52,7 @@ pub(in crate::driver) const WRITE_QUEUE_HIGH_WATER: usize = 256 * 1024;
 ///
 /// (~120 bytes worst case at u64-sized byte counts) — the 1 KiB figure is 8× headroom against the
 /// actual line width, structurally witnessed by the `debug_assert!` in
-/// [`ConnState::push_err_in_reserve`]. The reserve is owned by the ResponseTooBig path — no other
+/// [`ConnState::push_err_in_reserve`]. The reserve is owned by the `ResponseTooBig` path — no other
 /// writer reaches it — so the headroom also absorbs the pathological case where a peer pipelines
 /// several over-water requests on one conn and stacks multiple Err lines into the reserve before
 /// the first flush.
@@ -121,19 +121,20 @@ pub(in crate::driver) struct ConnState {
     ///
     /// `drain_writable` observes the flag when the queue empties via a successful flush; the
     /// Hub-level `try_terminate_if_idle` handles the queue-empty-at-arm case (where no WRITABLE edge
-    /// would ever run drain_writable). Together the two paths cover both arming shapes: bytes-queued
-    /// → flush-then-terminate, empty-queue → terminate-inline.
+    /// would ever run `drain_writable`). Together the two paths cover both arming shapes:
+    /// bytes-queued → flush-then-terminate, empty-queue → terminate-inline.
     pub(in crate::driver) close_after_flush: bool,
 }
 
 /// Per-conn role axis. A fresh conn enters [`ConnRole::Reqs`]; the Subscribe verb's handler flips
-/// it to [`ConnRole::Sub`] via [`ConnState::transition_to_sub`] *after* the SubscribeAck bytes are
-/// already in the write_queue — the ack-before-fanout ordering the wire-side regression test pins.
+/// it to [`ConnRole::Sub`] via [`ConnState::transition_to_sub`] *after* the `SubscribeAck` bytes
+/// are already in the `write_queue` — the ack-before-fanout ordering the wire-side regression test
+/// pins.
 pub(in crate::driver) enum ConnRole {
     /// Request/response shape: every line is parsed as a `WireRequest` and answered with a
     /// `ResponsePayload`. The fan-out path skips `Reqs` conns.
     Reqs,
-    /// Diagnostic subscriber shape: the fan-out path appends [`WireLine`]s to the write_queue.
+    /// Diagnostic subscriber shape: the fan-out path appends [`WireLine`]s to the `write_queue`.
     /// `filter` scopes the stream to a watch when set (the `wait <name>` use case); `missed`
     /// accumulates dropped-due-to-backpressure diags for the next `Missed` marker emission.
     Sub {
@@ -209,7 +210,7 @@ impl MissedWindow {
 #[must_use]
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::driver) enum DispatchOutcome {
-    /// Diag bytes (possibly preceded by a flushed Missed marker) are in the write_queue.
+    /// Diag bytes (possibly preceded by a flushed Missed marker) are in the `write_queue`.
     Accepted,
     /// Diag dropped — capacity gate refused. `missed` was bumped, its window opened on the `0 → 1`
     /// transition.
@@ -286,7 +287,7 @@ impl ConnState {
         self.close_after_flush = true;
     }
 
-    /// Try to enqueue `diag_line` (one LF-terminated JSON line) into this conn's write_queue.
+    /// Try to enqueue `diag_line` (one LF-terminated JSON line) into this conn's `write_queue`.
     ///
     /// Sole mutator of [`ConnRole::Sub::missed`]; the open-window invariant lives on [`MissedWindow`]
     /// itself, so this method's concern is the dispatch / capacity verdict, not the field shape.
@@ -349,7 +350,7 @@ impl ConnState {
         DispatchOutcome::Accepted
     }
 
-    /// Push response bytes into the write_queue.
+    /// Push response bytes into the `write_queue`.
     ///
     /// Capacity-gated on the soft cap: if the projected queue length would exceed [`ACCEPT_CAP`]
     /// (the soft cap, sitting [`RESPONSE_TOO_BIG_RESERVE`] bytes below [`WRITE_QUEUE_HIGH_WATER`]),
@@ -437,7 +438,7 @@ mod tests {
 
     /// Pair a `ConnState` with one end of a `UnixStream::pair()`. The other end is returned as
     /// `_peer` so tests can `drop(_peer)` if they want to model peer-gone, or simply let it live
-    /// through the test's lifetime. The wrapping reflects that every ConnState needs a real fd to
+    /// through the test's lifetime. The wrapping reflects that every `ConnState` needs a real fd to
     /// construct (mio's accepted-stream requirement), even when the tests don't exercise the IO path.
     fn fresh_conn() -> (ConnState, mio::net::UnixStream) {
         let (a, b) = mio::net::UnixStream::pair().expect("socketpair");
@@ -539,7 +540,7 @@ mod tests {
     }
 
     /// Happy path: an unfiltered Sub-mode conn under the capacity cap accepts the diag bytes verbatim
-    /// into the write_queue.
+    /// into the `write_queue`.
     #[test]
     fn try_dispatch_diag_pushes_on_unfiltered_sub() {
         let (mut conn, _peer) = fresh_conn();
@@ -752,7 +753,7 @@ mod tests {
         assert!(conn.close_after_flush, "arm fires on overflow");
     }
 
-    /// An already-armed conn (close_after_flush=true) still accepts further `push_response` calls
+    /// An already-armed conn (`close_after_flush=true`) still accepts further `push_response` calls
     /// within capacity — the arm only gates the conn's future termination, not the in-flight queue
     /// extension. Pins that a single arming path doesn't race-disable subsequent legitimate
     /// responses.
@@ -767,7 +768,7 @@ mod tests {
         assert_eq!(queued, bytes);
     }
 
-    /// `push_err_in_reserve` extends the write_queue unconditionally — the reserve carries no
+    /// `push_err_in_reserve` extends the `write_queue` unconditionally — the reserve carries no
     /// soft-cap gate. The pre-existing queue state is preserved; the new bytes append at the tail.
     /// Pins the total-fn contract `Hub::enqueue_response`'s Refused arm depends on (the reserve
     /// invariant `ACCEPT_CAP + RESPONSE_TOO_BIG_RESERVE = WRITE_QUEUE_HIGH_WATER` makes refusal

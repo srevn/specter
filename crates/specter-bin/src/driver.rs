@@ -210,8 +210,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// [`mio::Waker`] (via its `waker` field, reached through [`Reactor::wake_handle`]) that the
     /// prober + actuator wrappers clone before the driver gets built. The [`Hub`]'s
     /// [`mio::Registry::try_clone()`] handle is minted by a follow-up [`Reactor::registry_clone`]
-    /// call — the boot order is therefore Reactor → registry_clone → Hub → wake_handle clones →
-    /// wrappers → EngineDriver. Passing both halves in here keeps the construction order honest.
+    /// call — the boot order is therefore Reactor → `registry_clone` → Hub → `wake_handle` clones →
+    /// wrappers → `EngineDriver`. Passing both halves in here keeps the construction order honest.
     ///
     /// **Argument order matches drop order.** `ipc` precedes `reactor` in the parameter list as a
     /// syntactic mirror of the field order (which IS the drop order); a future contributor wiring a
@@ -586,7 +586,7 @@ mod tests {
         rig_with(MockFsWatcher::new(), config, config_path)
     }
 
-    /// Build a [`TestRig`] over `watcher` for the supplied config + config_path. Every other
+    /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`. Every other
     /// kernel-side resource is freshly allocated per call: a bound `UnixListener`, a fresh
     /// `mio::Poll` (via [`Reactor::new`]), the Hub's `Registry` clone (via
     /// [`Reactor::registry_clone`]), a [`WakeHandle`] clone (via [`Reactor::wake_handle`]), a fresh
@@ -835,7 +835,7 @@ settle    = "50ms"
     /// verifies the gate is precisely scoped to mutating verbs.
     ///
     /// The gate lives at the top of `handle_ipc_line` on `first_term.is_some()`; the test arms
-    /// first_term via `dispatch_signal` then issues a `Reload` request and asserts the structured
+    /// `first_term` via `dispatch_signal` then issues a `Reload` request and asserts the structured
     /// `ShuttingDown` reply.
     #[test]
     fn ipc_reload_refused_mid_shutdown_with_shutting_down_code() {
@@ -1355,7 +1355,7 @@ enabled   = false
     }
 
     /// Empty-diff reload preserves Sub identity: re-saving the same TOML bytes runs the reload
-    /// pipeline but the engine's `by_name` resolves to the same SubId across the rotation.
+    /// pipeline but the engine's `by_name` resolves to the same `SubId` across the rotation.
     #[test]
     fn reload_with_no_changes_rotates_config_silently() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2341,8 +2341,8 @@ actions   = [{{ exec = ["true"] }}]
     // Drop-order discipline + initial-attach probe drain
     // ============================================================
 
-    /// Drop-order test: probe armed via initial-attach, begin_shutdown drains it, then dropping the
-    /// rig is silent. A rig drop with an armed probe would trip `ProbeSlot::drop`'s linear-edge
+    /// Drop-order test: probe armed via initial-attach, `begin_shutdown` drains it, then dropping
+    /// the rig is silent. A rig drop with an armed probe would trip `ProbeSlot::drop`'s linear-edge
     /// tripwire (panic in every build) — the test asserts the cancel-first drain holds even when
     /// the Profile started its life with a Seed-Verifying burst.
     #[test]
@@ -3087,8 +3087,8 @@ actions   = [{{ exec = ["true"] }}]
     ///
     /// Drives the full fan-out path via [`super::Hub::dispatch_to_subscribers`]: a saturated queue
     /// throttles the line (missed window opens with `count = 1`, `since = at_drop`), the queue clears
-    /// (simulating drain), a second dispatch lands at at_flush AND flushes the marker. The marker's
-    /// wire `at` is at_drop.
+    /// (simulating drain), a second dispatch lands at `at_flush` AND flushes the marker. The marker's
+    /// wire `at` is `at_drop`.
     #[test]
     fn missed_marker_carries_the_first_dropped_lines_time() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -3410,7 +3410,7 @@ actions    = [{{ exec = ["true"] }}]
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Enable happy path: clears the override AND re-attaches via Input::AttachSub.
+    /// Enable happy path: clears the override AND re-attaches via `Input::AttachSub`.
     #[test]
     fn ipc_enable_clears_override_and_reattaches() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -3635,7 +3635,7 @@ actions    = [{{ exec = ["true"] }}]
     ///    before it flips the role to Sub, so their arrival proves the flip.
     /// 3. Once the ack is on the wire (so the role HAS flipped), `forward` the diagnostic. The diag's
     ///    bytes land after the ack bytes that were just consumed; they enter the conn's empty
-    ///    write_queue.
+    ///    `write_queue`.
     /// 4. Drive ticks to flush the diag.
     /// 5. Assert both lines parsed, ack first, diag second.
     #[test]
@@ -3801,16 +3801,17 @@ actions    = [{{ exec = ["true"] }}]
     // ============================================================
 
     /// Sensor inputs drain BEFORE effect completions: pre-arm the fs-event queue + the
-    /// effect-complete channel, drive one tick, and observe that the FsEvent reached engine.step
-    /// first (via the MockProber recording — an unknown FsEvent produces no probe; an EffectComplete
-    /// for an unknown sub emits no probe either; the drain order itself is what we pin via the
-    /// routing pattern).
+    /// effect-complete channel, drive one tick, and observe that the `FsEvent` reached engine.step
+    /// first (via the `MockProber` recording — an unknown `FsEvent` produces no probe; an
+    /// `EffectComplete` for an unknown sub emits no probe either; the drain order itself is what we
+    /// pin via the routing pattern).
     ///
     /// We can't directly observe step ordering from the engine surface (no per-tick `last_input`
     /// accessor), but we CAN observe that neither input crashes the engine and the tick returns
-    /// Continue — any drain-order regression that tried to handle effect_complete first against an
-    /// FsEvent-bearing resource would surface as a state-machine routing bug. The structural ordering
-    /// is enforced in `tick.rs`; this test is a regression smoke that the wiring reaches both inputs.
+    /// Continue — any drain-order regression that tried to handle `effect_complete` first against
+    /// an FsEvent-bearing resource would surface as a state-machine routing bug. The structural
+    /// ordering is enforced in `tick.rs`; this test is a regression smoke that the wiring reaches
+    /// both inputs.
     #[test]
     fn fs_event_and_effect_complete_both_drain_in_one_tick() {
         let tmp = tempfile::TempDir::new().unwrap();

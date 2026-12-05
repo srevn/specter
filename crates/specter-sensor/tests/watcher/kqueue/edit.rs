@@ -26,8 +26,8 @@ use tempfile::TempDir;
 ///
 /// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
 /// (`STRUCTURE | CONTENT`):
-/// - Parent dir watched with STRUCTURE (Dir-only fflags: NOTE_WRITE | NOTE_EXTEND | NOTE_LINK).
-/// - Per-leaf file watched with CONTENT (File-only fflags: NOTE_WRITE | NOTE_EXTEND).
+/// - Parent dir watched with STRUCTURE (Dir-only fflags: `NOTE_WRITE` | `NOTE_EXTEND` | `NOTE_LINK`).
+/// - Per-leaf file watched with CONTENT (File-only fflags: `NOTE_WRITE` | `NOTE_EXTEND`).
 ///
 /// On APFS / HFS+, an in-place rewrite of `file.txt` does NOT modify the parent dir's mtime — the
 /// dir's `NOTE_WRITE` does not fire. Without the per-file FD, the engine would never see this change.

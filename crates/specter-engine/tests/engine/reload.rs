@@ -129,11 +129,11 @@ fn config_diff_mid_burst_remove_defers_reap() {
     assert!(e.profiles().get(pid).is_none(), "Profile reaped at burst end");
 }
 
-/// Same identity (anchor + scan + max_settle + events), different per-Sub fields ⇒ `modified_params`.
-/// Mid-Standard-burst, the engine rebinds the live Sub in place: the burst stays on the same
-/// `ProfileId`, the anchor's `watch_demand` is unchanged (no Unwatch/re-Watch), no fresh probe is
-/// emitted (the existing settle timer still owns the burst lifecycle), and `SubRebound` narrates
-/// the edge. Under `modified_params` the path does not go through detach+attach via the
+/// Same identity (anchor + scan + `max_settle` + events), different per-Sub fields ⇒
+/// `modified_params`. Mid-Standard-burst, the engine rebinds the live Sub in place: the burst stays
+/// on the same `ProfileId`, the anchor's `watch_demand` is unchanged (no Unwatch/re-Watch), no fresh
+/// probe is emitted (the existing settle timer still owns the burst lifecycle), and `SubRebound`
+/// narrates the edge. Under `modified_params` the path does not go through detach+attach via the
 /// zombie-revival branch, so `ReapPendingCancelled` must **not** appear.
 #[test]
 fn config_diff_modified_params_mid_burst_rebinds_in_place() {
@@ -187,11 +187,11 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
     );
 }
 
-/// Settle-change rebind on a post-Seed Idle Profile: the SubId, the ProfileId, and the kernel watch
-/// all survive; the next window opens for the new settle; the `SubRebound` diagnostic narrates the
-/// edge; no fresh probe or Unwatch is emitted. (The orthogonal run-history preservation claim is
-/// pinned by [`specter_core::SubRegistry::rebind`]'s own unit test — driving a real fire here would
-/// over-couple the integration test to actuator-side mechanics.)
+/// Settle-change rebind on a post-Seed Idle Profile: the `SubId`, the `ProfileId`, and the kernel
+/// watch all survive; the next window opens for the new settle; the `SubRebound` diagnostic narrates
+/// the edge; no fresh probe or Unwatch is emitted. (The orthogonal run-history preservation claim
+/// is pinned by [`specter_core::SubRegistry::rebind`]'s own unit test — driving a real fire here
+/// would over-couple the integration test to actuator-side mechanics.)
 #[test]
 fn config_diff_modified_params_settle_change_moves_the_next_window() {
     let mut e = Engine::new();

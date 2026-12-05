@@ -69,7 +69,7 @@
 //! - **`effects_tx`'s `Disconnected`** in [`super::EngineDriver::forward`] is the producer-side
 //!   mirror: the actuator's `effects_rx` is gone, so the driver can't ship work. Propagates
 //!   `ControlFlow::Break` upward and the tick routes through [`super::EngineDriver::begin_shutdown`]
-//!   — the redundant-but-idempotent path that converges with the actuator_gone arm above.
+//!   — the redundant-but-idempotent path that converges with the `actuator_gone` arm above.
 
 use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};

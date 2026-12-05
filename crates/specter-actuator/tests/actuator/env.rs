@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Build a `setup` closure that rewrites a PerFile [`Effect`]'s segment so the resolver-derived
+/// Build a `setup` closure that rewrites a `PerFile` [`Effect`]'s segment so the resolver-derived
 /// `relative()` / `target_path()` reflect `seg`. `relative()` is the [`EffectTarget::PerFile`]
 /// segment, so the closure rebuilds the target in place, preserving the fixture's resource and
 /// (empty) diff.

@@ -1,6 +1,6 @@
-//! Watch-root-parent infrastructure. Each User Profile contributes a `+1` watch_demand to its parent
-//! Resource so the engine can detect rename/delete of the anchor itself; the contribution is released
-//! on `detach_sub` reap.
+//! Watch-root-parent infrastructure. Each User Profile contributes a `+1` `watch_demand` to its
+//! parent Resource so the engine can detect rename/delete of the anchor itself; the contribution is
+//! released on `detach_sub` reap.
 
 use specter_core::testkit::dir_snap;
 use specter_core::{
