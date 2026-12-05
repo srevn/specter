@@ -376,7 +376,11 @@ mod tests {
         /// times. macOS keeps one `/dev/fd/N` vnode for every process and retypes it at each lookup,
         /// unlocked, so its stat fails `EBADF` now and then while another process looks the same
         /// number up (`bsd/miscfs/devfs/devfs_fdesc_support.c fdesc_allocvp`, `bsd/vfs/vfs_vnops.c
-        /// vn_stat_noauth`); a descriptor that is not `/dev/null` fails all three.
+        /// vn_stat_noauth`); a descriptor that is not `/dev/null` fails all three. On FreeBSD the
+        /// check needs fdescfs on `/dev/fd`, mounted `nodup` or `rdlnk`: without it `/dev/stdin` is
+        /// a device of its own (`sys/kern/kern_descrip.c fildesc_drvinit`), and fdescfs mounted bare
+        /// answers a stat with a node of its own (`sys/fs/fdescfs/fdesc_vnops.c fdesc_getattr`), so
+        /// every check fails whatever the child holds.
         const NULL: &str = "null() { [ $1 -ef /dev/null ] || [ $1 -ef /dev/null ] \
                             || [ $1 -ef /dev/null ]; }";
 
