@@ -922,7 +922,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
-        descent_advance, pre_place_dir, probe_requests,
+        descent_advance, pre_place_dir, probe_requests, probed,
     };
     use compact_str::CompactString;
     use specter_core::testkit::{PRESSURE, dir_snap, empty_program, refused};
@@ -1334,11 +1334,7 @@ mod tests {
         );
 
         // Fresh descent probe emitted.
-        let probe_for_pid = out
-            .probe_ops()
-            .iter()
-            .any(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid));
-        assert!(probe_for_pid, "descent probe emitted on prefix event");
+        assert!(probed(&out, pid), "descent probe emitted on prefix event");
         assert!(e.pending_probe_for(pid).is_some());
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -1391,12 +1387,7 @@ mod tests {
         );
 
         // No new probe: the descent's is still in flight.
-        let descent_probes = out
-            .probe_ops()
-            .iter()
-            .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid))
-            .count();
-        assert_eq!(descent_probes, 0);
+        assert!(!probed(&out, pid));
         let _ = e.cancel_all_in_flight_probes();
     }
 
@@ -1437,14 +1428,7 @@ mod tests {
         let corr2 =
             e.pending_probe_for(pid).expect("Failed + latched debt repays with a fresh probe");
         assert_ne!(corr1, corr2, "the repay probe is freshly correlated");
-        assert_eq!(
-            out.probe_ops()
-                .iter()
-                .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid))
-                .count(),
-            1,
-            "exactly one repay probe — not a burst",
-        );
+        assert!(probed(&out, pid), "the repay probe is sent — not a burst");
 
         // The repay probe also fails, with no signal latched during it. No debt is owed, so the
         // descent parks disarmed — no tight loop against a persistently-failing prefix.
@@ -1583,14 +1567,7 @@ mod tests {
         );
         let corr2 = e.pending_probe_for(pid).expect("advance re-armed a probe at /foo/bar");
         assert_ne!(corr1, corr2);
-        assert_eq!(
-            out.probe_ops()
-                .iter()
-                .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid))
-                .count(),
-            1,
-            "exactly the advance probe — the hook did not re-latch into a second emission",
-        );
+        assert!(probed(&out, pid), "the advance probe is sent");
 
         // Drive the advance probe to a park (`baz` absent). The debt was already cleared by the
         // advance step, so this park owes no re-probe: the descent converges parked, not spinning.

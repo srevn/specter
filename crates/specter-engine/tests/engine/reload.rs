@@ -6,14 +6,14 @@ use specter_core::testkit::{dir_snap, empty_program, proven, single_exec_program
 use specter_core::{
     ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
     EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, Input, MintEntry,
-    ProbeOp, ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor,
-    SubAttachRequest, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
+    ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest,
+    SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_walk, attach_request,
     conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir, probe_requests,
-    seed_to_idle, verify,
+    probed, seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -510,13 +510,7 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
     let out = e.step(Input::ConfigDiff(diff), now);
     let sid = specter_core::testkit::first_attached_sub(&out).expect("diff added the template");
     let pid = pid_of(&e, sid);
-    assert!(
-        out.probe_ops().iter().any(|op| matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == pid
-        )),
-        "cold Seed probe rides the ConfigDiff step",
-    );
+    assert!(probed(&out, pid), "cold Seed probe rides the ConfigDiff step");
 
     let minted = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     assert!(
@@ -547,13 +541,7 @@ fn config_diff_add_dynamic_with_missing_prefix_goes_pending() {
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
         "absent literal prefix ⇒ Pending descent",
     );
-    assert!(
-        out.probe_ops().iter().any(|op| matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == pid
-        )),
-        "descent probe rides the ConfigDiff step",
-    );
+    assert!(probed(&out, pid), "descent probe rides the ConfigDiff step");
     let _ = e.cancel_all_in_flight_probes();
 }
 

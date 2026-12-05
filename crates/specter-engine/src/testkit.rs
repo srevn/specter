@@ -79,6 +79,12 @@ pub fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item = &Prob
     })
 }
 
+/// Whether `out` sends a read for `pid`.
+#[must_use]
+pub fn probed(out: &StepOutput, pid: ProfileId) -> bool {
+    probe_requests(out).any(|request| request.owner() == pid)
+}
+
 /// The correlation of the first read `out` sends ([`probe_requests`]).
 #[must_use]
 pub fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
@@ -116,16 +122,6 @@ pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
             p.state()
         ),
     }
-}
-
-/// `out` contains a `Probe` owned by `pid` — the public-surface signal that a released `Draining`
-/// Profile took its read.
-#[must_use]
-pub fn reconfirm_probed(out: &StepOutput, pid: ProfileId) -> bool {
-    out.probe_ops().iter().any(|op| {
-        matches!(op, ProbeOp::Probe { request }
-            if request.owner() == pid)
-    })
 }
 
 /// Step `pid`'s resting timer at `at`, returning the step.

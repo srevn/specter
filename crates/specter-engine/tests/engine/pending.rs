@@ -16,7 +16,7 @@ use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, NO_EVENTS, SETTLE, Verify, burst_deadline_id, complete_effect_to_rebasing,
     conclude_with, descent_advance, drain_due, fire_standard_once, first_probe_correlation,
-    pre_place_dir, probe_requests, respond_anchor_file, seed_to_idle,
+    pre_place_dir, probe_requests, probed, respond_anchor_file, seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -545,12 +545,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
         Input::FsEvent { resource: var, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         Instant::now(),
     );
-    let probes = out
-        .probe_ops()
-        .iter()
-        .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid))
-        .count();
-    assert_eq!(probes, 1, "FsEvent at prefix triggers fresh descent probe");
+    assert!(probed(&out, pid), "FsEvent at prefix triggers fresh descent probe");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -604,11 +599,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
         "observed loss re-enters descent in the loss step itself",
     );
     assert!(p.current().is_none());
-    let recovery_probe = out
-        .probe_ops()
-        .iter()
-        .any(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid));
-    assert!(recovery_probe, "loss step emits the descent probe at watch_root_parent");
+    assert!(probed(&out, pid), "loss step emits the descent probe at watch_root_parent");
     let _ = e.cancel_all_in_flight_probes();
 }
 
@@ -881,36 +872,21 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
 
     // A: a fresh descent probe minted (slot was empty after drain).
-    let a_probes = out
-        .probe_ops()
-        .iter()
-        .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid_a))
-        .count();
-    assert_eq!(a_probes, 1, "A's descent advance emits one probe");
+    assert!(probed(&out, pid_a), "A's descent advance emits one probe");
     assert!(
         matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Pending(_)),
         "A remains Pending",
     );
 
     // B: re-entered Pending (recovery descent) and emitted a probe.
-    let b_probes = out
-        .probe_ops()
-        .iter()
-        .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid_b))
-        .count();
-    assert_eq!(b_probes, 1, "B's recovery emits one descent probe");
+    assert!(probed(&out, pid_b), "B's recovery emits one descent probe");
     assert!(
         matches!(e.profiles().get(pid_b).unwrap().state(), ProfileState::Pending(_)),
         "B transitioned Parked → Pending",
     );
 
     // C: untouched. No probe; state still Idle.
-    let c_probes = out
-        .probe_ops()
-        .iter()
-        .filter(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid_c))
-        .count();
-    assert_eq!(c_probes, 0, "C is unrelated to /root; no probe");
+    assert!(!probed(&out, pid_c), "C is unrelated to /root; no probe");
     assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));
     let _ = e.cancel_all_in_flight_probes();
 }

@@ -16,18 +16,18 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, ChildEntry, ClassSet, ContribKey, Departure, DetachReason, Diagnostic, DirChild,
     DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
-    FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOp, ProbeOutcome, ProbeResponse,
-    Profile, ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole,
-    SpawnSpec, StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan,
-    TimerKind, UnwatchableKind, WatchOp,
+    FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOutcome, ProbeResponse, Profile,
+    ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole, SpawnSpec,
+    StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, TimerKind,
+    UnwatchableKind, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_walk, attach, attach_discovery,
     attach_discovery_returning, attach_request, burst_deadline_id, complete_effect_to_rebasing,
     conclude_with, descent_advance, discovery_req, drain_due, fire_standard_once, is_draining,
-    last_probe_path, minted_subs_of, pid_of, pre_place_dir, respond_anchor_file, seed_to_idle,
-    seed_to_idle_with,
+    last_probe_path, minted_subs_of, pid_of, pre_place_dir, probed, respond_anchor_file,
+    seed_to_idle, seed_to_idle_with,
 };
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -192,13 +192,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     // Each minted Profile entered its own cold Seed in the same step — probe ops present.
     for &mid in minted.values() {
         let mp = pid_of(&e, mid);
-        assert!(
-            out.probe_ops().iter().any(|op| matches!(
-                op,
-                ProbeOp::Probe { request } if request.owner() == mp
-            )),
-            "minted Profile {mp:?} cold-Seed probe rides the reconcile step",
-        );
+        assert!(probed(&out, mp), "minted Profile {mp:?} cold-Seed probe rides the reconcile step");
         let s = e.subs().get(mid).unwrap();
         assert_eq!(s.minted_by(), Some(sid), "a mint carries its template");
         assert!(!s.is_template(), "minted Subs are never templates");
@@ -1350,13 +1344,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
     let t1 = now + Duration::from_millis(10);
     let (sid2, pid2, join) = attach_discovery_returning(&mut e, "disc2", "/data/*", t1);
     assert_eq!(pid2, pid, "same pattern ⇒ one discovery Profile");
-    assert!(
-        join.probe_ops().iter().any(|op| matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == pid
-        )),
-        "the join itself reseeds — the Seed's read rides the attach step",
-    );
+    assert!(probed(&join, pid), "the join itself reseeds — the Seed's read rides the attach step");
 
     let out = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
     assert_eq!(
@@ -1546,13 +1534,7 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
         matches!(e.profiles().get(disc_pid).unwrap().state(), ProfileState::Idle),
         "anchors-only membership: the contribution-holding Profile is not reseeded",
     );
-    assert!(
-        !out.probe_ops().iter().any(|op| matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == disc_pid
-        )),
-        "no probe for the skipped Profile",
-    );
+    assert!(!probed(&out, disc_pid), "no probe for the skipped Profile");
     // The minted Profile (anchor at `a/log`, inside the scope) reseeds through the same rule — the
     // scope itself was honoured, just anchor-scoped.
     let minted_pid = pid_of(&e, *minted_subs_of(&e, sid).values().next().expect("minted"));
@@ -1969,13 +1951,7 @@ fn pending_prefix_descends_then_first_reconcile_mints() {
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
         "absent literal prefix ⇒ Pending descent",
     );
-    assert!(
-        attach_out.probe_ops().iter().any(|op| matches!(
-            op,
-            ProbeOp::Probe { request } if request.owner() == pid
-        )),
-        "descent probe emitted at attach",
-    );
+    assert!(probed(&attach_out, pid), "descent probe emitted at attach");
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), now);
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), now);
     let out = answer_walk(&mut e, pid, proven(dir_snap(&[("m", EntryKind::Dir, 3)])), now);

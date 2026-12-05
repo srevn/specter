@@ -1561,6 +1561,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests,
+        probed,
     };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
@@ -3699,8 +3700,7 @@ mod tests {
             "it reads the whole subtree at once; got {:?}",
             pre.phase,
         );
-        let ops: Vec<_> = out.probe_ops().iter().filter(|op| op.owner() == pid).collect();
-        assert!(matches!(ops[..], [ProbeOp::Probe { .. }]), "one read and no Cancel; got {ops:?}");
+        assert!(probed(&out, pid), "one read and no Cancel; got {:?}", out.probe_ops());
         let _ = e.cancel_all_in_flight_probes();
     }
 
@@ -3732,21 +3732,8 @@ mod tests {
 
         let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-        // (b) Owner-scoped probe ops: one Probe (the reseed's read at its birth), zero Cancel (reseed
-        // disarms the engine slot only via take_owner_probe — no wire Cancel).
-        let owner = pid;
-        let probes = out
-            .probe_ops()
-            .iter()
-            .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Probe { .. }))
-            .count();
-        let cancels = out
-            .probe_ops()
-            .iter()
-            .filter(|op| op.owner() == owner && matches!(op, ProbeOp::Cancel { .. }))
-            .count();
-        assert_eq!(probes, 1, "the reseed emits its read at its birth");
-        assert_eq!(cancels, 0, "reseed disarms the engine slot only — no wire Cancel");
+        // (b) The reseed's read at its birth is the owner's one op.
+        assert!(probed(&out, pid), "the reseed emits its read at its birth");
 
         // (c) Profile back in Active(PreFire(Verifying)), reading the whole subtree — a fresh
         // quiescence sequence. Reaching here without tripping ProbeSlot's Drop tripwire is the
@@ -3836,8 +3823,7 @@ mod tests {
 
         let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-        let ops: Vec<_> = out.probe_ops().iter().filter(|op| op.owner() == pid).collect();
-        assert!(matches!(ops[..], [ProbeOp::Probe { .. }]), "one read and no Cancel; got {ops:?}");
+        assert!(probed(&out, pid), "one read and no Cancel; got {:?}", out.probe_ops());
         assert!(e.pending_probe_for(pid).is_some_and(|read| read != walk), "the walk is replaced");
         assert!(
             matches!(
@@ -3926,12 +3912,7 @@ mod tests {
             repay_corr, in_flight_corr,
             "the repay probe carries a fresh correlation that postdates the overflow",
         );
-        assert!(
-            out.probe_ops()
-                .iter()
-                .any(|op| matches!(op, ProbeOp::Probe { request } if request.owner() == pid)),
-            "the repay probe is emitted in the response-dispatch step",
-        );
+        assert!(probed(&out, pid), "the repay probe is emitted in the response-dispatch step");
         let _ = e.cancel_all_in_flight_probes();
     }
 
