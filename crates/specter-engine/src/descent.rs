@@ -921,11 +921,11 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, attach, attach_returning,
-        attach_seeded, descent_advance, pre_place_dir, probe_requests, probed,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
+        attach_returning, attach_seeded, pre_place_dir, probe_requests, probed,
     };
     use compact_str::CompactString;
-    use specter_core::testkit::{PRESSURE, dir_snap, refused};
+    use specter_core::testkit::{PRESSURE, dir_snap, refused, segment_observed};
     use specter_core::{
         AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState, DescentWitness,
         Diagnostic, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
@@ -1182,7 +1182,7 @@ mod tests {
             let (mut e, _sid, pid) = setup_pending_one_level();
             let foo = lookup_foo(&e);
             let bar = e.tree().lookup(Some(foo), "bar").expect("the anchor's slot");
-            let found = descent_advance(&mut e, pid, Some(kind), Instant::now());
+            let found = answer_probe(&mut e, pid, segment_observed(Some(kind)), Instant::now());
             assert_eq!(
                 found.diagnostics[..],
                 [Diagnostic::PendingPathUnwatchable {
@@ -1208,14 +1208,15 @@ mod tests {
                 );
             };
             prefix_moved(&mut e);
-            let _ = descent_advance(&mut e, pid, None, Instant::now());
+            let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
             assert_eq!(
                 e.descent_state(pid).map(DescentState::unwatchable),
                 Some(None),
                 "{kind:?}: a look that finds the name empty",
             );
             prefix_moved(&mut e);
-            let _ = descent_advance(&mut e, pid, Some(EntryKind::File), Instant::now());
+            let _ =
+                answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), Instant::now());
             assert!(
                 e.profiles()
                     .get(pid)
@@ -1262,7 +1263,7 @@ mod tests {
             assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(w), "{path}");
             assert!(attach.watch_ops.is_empty(), "{path}: {:?}", attach.watch_ops);
 
-            let look = descent_advance(&mut e, pid, Some(found), now);
+            let look = answer_probe(&mut e, pid, segment_observed(Some(found)), now);
             let narrated = look.diagnostics.iter().find_map(|d| match d {
                 Diagnostic::PendingPathUnwatchable { kind, .. } => Some(*kind),
                 _ => None,

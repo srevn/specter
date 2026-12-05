@@ -11,7 +11,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_req, answer_walk, attach,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_req, answer_probe, attach,
     attach_request, conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir,
     probe_requests, probed, seed_to_idle, verify,
 };
@@ -254,7 +254,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
     );
     // The listing's look goes at once, and its answer rests the burst for the window's close.
     drain_due(&mut e, post_seed);
-    let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), post_seed);
+    let _ = answer_probe(&mut e, pid, proven(dir_snap(&[])), post_seed);
     assert_eq!(
         e.next_deadline(),
         Some(post_seed + new_settle),
@@ -419,7 +419,7 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
     let pid = pid_of(&e, sid);
     assert!(probed(&out, pid), "cold Seed probe rides the ConfigDiff step");
 
-    let minted = answer_walk(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
+    let minted = answer_probe(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     assert!(
         minted.diagnostics.iter().any(|d| matches!(
             d,
@@ -465,7 +465,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     let old_template =
         specter_core::testkit::first_attached_sub(&attach).expect("template attached");
     let old_profile = pid_of(&e, old_template);
-    let _ = answer_walk(&mut e, old_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
+    let _ = answer_probe(&mut e, old_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     let old_minted = *minted_subs_of(&e, old_template).values().next().expect("minted");
 
     // The minted Profile's cold Seed probe is deliberately left in flight: the cascade owns its
@@ -498,7 +498,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     assert_ne!(new_template, old_template, "wholesale replace mints a fresh template");
 
     let new_profile = pid_of(&e, new_template);
-    let _ = answer_walk(&mut e, new_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
+    let _ = answer_probe(&mut e, new_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
     let new_minted = *minted_subs_of(&e, new_template).values().next().expect("re-minted");
     assert_ne!(new_minted, old_minted, "the re-mint is a fresh Sub, not a revival");
     let _ = e.cancel_all_in_flight_probes();
@@ -514,7 +514,7 @@ fn config_diff_remove_dynamic_cascades() {
     let attach = e.step(Input::AttachSub(discovery_req("disc", "/data/*")), now);
     let sid = specter_core::testkit::first_attached_sub(&attach).expect("template attached");
     let pid = pid_of(&e, sid);
-    let _ = answer_walk(
+    let _ = answer_probe(
         &mut e,
         pid,
         proven(dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
@@ -526,7 +526,7 @@ fn config_diff_remove_dynamic_cascades() {
     // (reap deferred to burst end) is pinned by the modify gate above.
     for &mid in minted.values() {
         let mp = pid_of(&e, mid);
-        let _ = answer_walk(&mut e, mp, proven(dir_snap(&[])), now);
+        let _ = answer_probe(&mut e, mp, proven(dir_snap(&[])), now);
     }
 
     let t1 = now + SETTLE;
@@ -580,11 +580,11 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     watch.events = DEFAULT_EVENTS;
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
     let listing = [("a", EntryKind::Dir, 1), ("b", EntryKind::Dir, 2)];
-    let _ = answer_walk(&mut e, discovery, proven(dir_snap(&listing)), now);
+    let _ = answer_probe(&mut e, discovery, proven(dir_snap(&listing)), now);
     let minted = minted_subs_of(&e, template);
     for &sub in minted.values() {
         let pid = pid_of(&e, sub);
-        let _ = answer_walk(&mut e, pid, proven(dir_snap(&[])), now);
+        let _ = answer_probe(&mut e, pid, proven(dir_snap(&[])), now);
     }
 
     let program =
@@ -650,7 +650,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
         ..discovery_req("disc", "/srv/*")
     };
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
-    let _ = answer_walk(&mut e, discovery, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
+    let _ = answer_probe(&mut e, discovery, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     let minted = e.subs().minted(template).next().expect("one match");
     let profile = pid_of(&e, minted);
     let x = e.tree().lookup(Some(srv), "x").expect("the match's slot");
@@ -697,11 +697,11 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     );
     let _ =
         e.step(Input::FsEvent { resource: x, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let _ = answer_walk(&mut e, profile, proven(dir_snap(&[])), now);
+    let _ = answer_probe(&mut e, profile, proven(dir_snap(&[])), now);
     // The listing heard while the first read ran is owed a look, which goes at once; its answer rests
     // the burst for the window's close.
     drain_due(&mut e, now);
-    let _ = answer_walk(&mut e, profile, proven(dir_snap(&[])), now);
+    let _ = answer_probe(&mut e, profile, proven(dir_snap(&[])), now);
     assert_eq!(
         e.next_deadline(),
         Some(now + SETTLE * 3),

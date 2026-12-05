@@ -261,7 +261,7 @@ mod tests {
     };
     use compact_str::CompactString;
     use specter_config::Config;
-    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven};
+    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven, segment_observed};
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent, FsIdentity, Input,
         LeafEntry, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, SubAttachAnchor,
@@ -269,8 +269,8 @@ mod tests {
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
-        MAX_SETTLE, SETTLE, attach_seeded, complete_effect_to_rebasing, conclude_with,
-        descent_advance, drain_due, pid_of, pre_place_dir, seed_to_idle,
+        MAX_SETTLE, SETTLE, answer_probe, attach_seeded, complete_effect_to_rebasing,
+        conclude_with, drain_due, pid_of, pre_place_dir, seed_to_idle,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -418,7 +418,7 @@ mod tests {
             })
         };
         assert_eq!(state_of(&engine, &config, "w", now), pending(None));
-        let _ = descent_advance(&mut engine, pid, Some(EntryKind::Symlink), now);
+        let _ = answer_probe(&mut engine, pid, segment_observed(Some(EntryKind::Symlink)), now);
         assert_eq!(
             state_of(&engine, &config, "w", now),
             pending(Some(WireUnwatchableKind::Symlink)),

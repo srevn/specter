@@ -1378,9 +1378,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(
             e.next_deadline(),
             Some(t + Duration::from_millis(200)),

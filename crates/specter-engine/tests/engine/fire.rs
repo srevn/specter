@@ -17,6 +17,7 @@
 use compact_str::CompactString;
 use specter_core::testkit::{
     PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven, refused,
+    segment_observed,
 };
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
@@ -29,10 +30,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, anchor_req, answer_walk, attach,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, anchor_req, answer_probe, attach,
     attach_request, attach_returning, attach_structure_only, complete_effect_to_rebasing,
-    conclude_with, descent_advance, drain_due, first_probe_correlation, probe_requests,
-    rebase_post_fire_to_idle, seed_to_idle,
+    conclude_with, drain_due, first_probe_correlation, probe_requests, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -402,7 +402,8 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
         Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
         seed_done + Duration::from_millis(20),
     );
-    let _ = answer_walk(&mut e, pid, ProbeOutcome::Vanished, seed_done + Duration::from_millis(21));
+    let _ =
+        answer_probe(&mut e, pid, ProbeOutcome::Vanished, seed_done + Duration::from_millis(21));
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
     assert_eq!(
         e.profiles().get(pid).unwrap().baseline(),
@@ -482,7 +483,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         recovered_at,
     );
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), recovered_at);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), recovered_at);
     let Verify { out: run_2, at: fired_at } =
         conclude_with(&mut e, pid, || proven(tree(3)), recovered_at);
     assert_eq!(run_2.effects().len(), 1, "the recovered anchor fires run 2");
@@ -926,19 +927,15 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         ("a.rs", leaf(EntryKind::File, 1)),
         ("user_edit.txt", leaf(EntryKind::File, 99)),
     ]);
-    let r = rebase_post_fire_to_idle(
-        &mut e,
-        pid,
-        &snap_after_edit,
-        seed_done + Duration::from_millis(30),
-    );
+    let finish =
+        answer_probe(&mut e, pid, proven(snap_after_edit), seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
     );
     // No second Effect — the rebase path never emits; the user's edit folded into baseline silently.
     assert!(
-        r.finish.effects().is_empty(),
+        finish.effects().is_empty(),
         "loss of fidelity: a user edit during the run does not fire its own Effect",
     );
     // baseline reflects the post-edit tree.
@@ -987,14 +984,18 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let effect = &stable_out.effects()[0];
 
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, rebase probe already in
-    // flight (answered inside rebase_post_fire_to_idle below).
+    // flight (answered below).
     let _ = complete_effect_to_rebasing(&mut e, effect, seed_done + Duration::from_millis(20));
 
     // The rebase read = post_effect (non-idempotent — the command rewrote the tree, which is now
     // quiescent at the post-Effect state). The rebase reads the anchor's listing the run's change
     // named: dispatch_rebase_read rebases baseline := post_effect.
-    let _ =
-        rebase_post_fire_to_idle(&mut e, pid, &post_effect, seed_done + Duration::from_millis(30));
+    let _ = answer_probe(
+        &mut e,
+        pid,
+        proven(Arc::clone(&post_effect)),
+        seed_done + Duration::from_millis(30),
+    );
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
@@ -1161,7 +1162,7 @@ fn fire_cycle_perfile_refires_on_real_change() {
     let _ = complete_effect_to_rebasing(&mut e, effect1, seed_done + Duration::from_millis(20));
     // The rebase read leaves foo.rs unchanged (inode 42, size 0) → Stable, baseline := current
     // carries foo.rs.
-    let _ = rebase_post_fire_to_idle(&mut e, pid, &v1, seed_done + Duration::from_millis(30));
+    let _ = answer_probe(&mut e, pid, proven(v1), seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",

@@ -1237,7 +1237,7 @@ mod tests {
 
         let cost = Duration::from_millis(2);
         let view = dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(view), t0 + cost);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(view), t0 + cost);
         let mut out = StepOutput::default();
         e.note(pid, &Noted::Listing(Arc::clone(&ap)), Said::Event, t0 + cost, &mut out);
         assert_eq!(e.next_deadline(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
@@ -1268,10 +1268,10 @@ mod tests {
         e.note(pid, &Noted::Listing(Arc::from(rp.join("b"))), Said::Event, t0, &mut out);
         let look = crate::testkit::batching_settle_id(&e, pid);
         let _ = e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t0);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t0);
 
         crate::testkit::drain_due(&mut e, t0 + SETTLE);
-        let out = crate::testkit::answer_walk(&mut e, pid, proven(view(5)), t0 + SETTLE);
+        let out = crate::testkit::answer_probe(&mut e, pid, proven(view(5)), t0 + SETTLE);
 
         assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
         let _ = e.cancel_all_in_flight_probes();
@@ -1294,7 +1294,7 @@ mod tests {
         );
 
         let shown = dir_snap(&[("new", EntryKind::File, 1)]);
-        let out = crate::testkit::answer_walk(&mut e, pid, proven(shown), reached);
+        let out = crate::testkit::answer_probe(&mut e, pid, proven(shown), reached);
 
         assert!(out.effects().is_empty(), "a look's answer concludes nothing");
         assert!(
@@ -1331,7 +1331,7 @@ mod tests {
                 reached,
             );
 
-            let _ = crate::testkit::answer_walk(&mut e, pid, answer, reached);
+            let _ = crate::testkit::answer_probe(&mut e, pid, answer, reached);
 
             assert!(
                 matches!(

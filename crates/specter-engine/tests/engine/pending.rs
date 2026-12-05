@@ -6,7 +6,7 @@
 //! never write the witness, so sibling churn at a shared prefix can't fire a Sub whose anchor sat
 //! unchanged on disk.
 
-use specter_core::testkit::{anchor_ok, dir_snap, file_leaf};
+use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, segment_observed};
 use specter_core::{
     ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, Forced, FsEvent, Input,
     ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
@@ -14,10 +14,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, attach, attach_returning, burst_deadline_id,
-    complete_effect_to_rebasing, conclude_with, descent_advance, drain_due, fire_standard_once,
-    first_probe_correlation, pre_place_dir, probe_requests, probed, respond_anchor_file,
-    seed_to_idle,
+    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_probe, attach, attach_returning,
+    burst_deadline_id, complete_effect_to_rebasing, conclude_with, drain_due, fire_standard_once,
+    first_probe_correlation, pre_place_dir, probe_requests, probed, seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -135,7 +134,7 @@ fn pending_path_witnessed_appearance_fires() {
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
     // First descent probe: file not there yet.
-    let out = descent_advance(&mut e, pid, None, now);
+    let out = answer_probe(&mut e, pid, segment_observed(None), now);
     assert!(out.effects().is_empty());
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
@@ -147,16 +146,16 @@ fn pending_path_witnessed_appearance_fires() {
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t1,
     );
-    let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
 
     // That read is over no view, which reopens the window at its commit; the closing read a `settle`
     // on, the burst's second, runs: its view differs from the absent baseline the appearance set.
-    let rested = respond_anchor_file(&mut e, pid, 1, t1);
+    let rested = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert!(rested.effects().is_empty(), "a read over no view reopens the window");
     let t2 = t1 + SETTLE;
     drain_due(&mut e, t2);
-    let out = respond_anchor_file(&mut e, pid, 1, t2);
+    let out = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t2);
     assert_eq!(
         out.effects().len(),
         1,
@@ -167,7 +166,7 @@ fn pending_path_witnessed_appearance_fires() {
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let effect = &out.effects()[0];
     let _ = complete_effect_to_rebasing(&mut e, effect, t2);
-    let _ = respond_anchor_file(&mut e, pid, 1, t2);
+    let _ = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t2);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
 
     // And the watch is healthy thereafter: an in-place change fires as Standard.
@@ -194,12 +193,12 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         MAX_SETTLE,
         now,
     );
-    let _ = descent_advance(&mut e, pid, None, now);
+    let _ = answer_probe(&mut e, pid, segment_observed(None), now);
     let _ = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         now,
     );
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::File), now);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), now);
     let first_read = e.pending_probe_for(pid).expect("the Seed's read leaves with the appearance");
 
     let at = now + MAX_SETTLE;
@@ -209,7 +208,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         at,
     );
     assert_eq!(e.pending_probe_for(pid), Some(first_read), "the read in flight is kept");
-    let out = respond_anchor_file(&mut e, pid, 1, at);
+    let out = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), at);
     assert_eq!(out.effects().len(), 1, "the first read's answer is the burst's last");
     assert!(out.effects()[0].forced, "the deadline cut the appearance's window short");
     let fired = out.diagnostics.iter().find_map(|d| match d {
@@ -268,7 +267,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
 
     // corr1's stale, pre-creation response: app.log still absent → the descent parks and records
     // the absence half of the witness. The latch repays with a fresh probe that postdates the event.
-    let out = descent_advance(&mut e, pid, None, t1);
+    let out = answer_probe(&mut e, pid, segment_observed(None), t1);
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
         "stale absent response parks the descent",
@@ -284,7 +283,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
 
     // The repay probe observes the now-present file → the absence→presence pair latches the
     // appearance witness → a Seed told the appearance, its window opened at its birth.
-    let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
         e.profiles()
@@ -347,7 +346,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
 
     // The response finds `a` present — first observation, no absence half — and advances; the
     // descent's fresh probe at /watch/a is immediately in flight.
-    let out = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
     assert!(out.effects().is_empty());
     let a = e.tree().lookup(Some(parent), "a").expect("descent advanced into /watch/a");
     assert!(e.pending_probe_for(pid).is_some());
@@ -362,7 +361,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
 
     // The terminus finds `b` present on first observation: a COLD Seed — its window closed, its read
     // at its birth — that pins silently.
-    let out = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
         e.pending_probe_for(pid).is_some(),
@@ -399,7 +398,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     );
 
     // First probe finds `a` — first observation, descent advances to /watch/a.
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), now);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), now);
 
     // The advanced prefix vanishes out from under the descent (`rm -rf /watch/a` mid-attach): the
     // rewind re-injects `a` as the head and records the absence observation.
@@ -420,8 +419,8 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
 
     // The path re-completes: `a` recreated, then `b` lands. The found-after-absent pair latches the
     // appearance witness, so the terminus opens a Seed told the appearance.
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t1);
-    let out = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
 
     // Its read at its birth is over no view, which reopens the window; the read a `settle` on runs:

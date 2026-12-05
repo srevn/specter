@@ -10,7 +10,7 @@
 //! test's claim stay at the call site — the harness drives, the test proves.
 
 use crate::Engine;
-use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed, target_path};
+use specter_core::testkit::{anchor_ok, file_leaf, proven, target_path};
 use specter_core::{
     ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
@@ -57,11 +57,12 @@ pub fn drain_due(e: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Answer `pid`'s walk in flight with `outcome`, at `at`.
-pub fn answer_walk(
+/// Answer the probe `pid` has in flight with `outcome`, at `at`: a walk's, a descent's or a file
+/// anchor's, whatever the outcome says it read.
+pub fn answer_probe(
     e: &mut Engine, pid: ProfileId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
-    let correlation = e.pending_probe_for(pid).expect("a walk in flight");
+    let correlation = e.pending_probe_for(pid).expect("a probe in flight");
     e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
 }
 
@@ -270,15 +271,7 @@ pub fn drive_standard_until_fired(
     for snap in responses {
         at += SETTLE * 2;
         drain_due(e, at);
-        let corr = e.pending_probe_for(pid).expect("Verifying probe in flight after settle expiry");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: proven(Arc::clone(snap)),
-            }),
-            at,
-        );
+        let out = answer_probe(e, pid, proven(Arc::clone(snap)), at);
         if !out.effects().is_empty() {
             return out;
         }
@@ -323,9 +316,8 @@ pub fn assert_seed_verifying(
 pub fn seed_to_idle_with(
     e: &mut Engine, pid: ProfileId, outcome: ProbeOutcome, start: Instant,
 ) -> Instant {
-    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
     let at = start + SETTLE;
-    let out = e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at);
+    let out = answer_probe(e, pid, outcome, at);
     assert!(
         out.effects().is_empty(),
         "a fresh Seed never fires an Effect (single Authoritative pin)",
@@ -363,7 +355,7 @@ pub struct Verify {
 /// `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window past
 /// `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE` ceiling.
 /// A look answered so has cost a `settle`, and rests its burst twenty: answer a look where it was
-/// sent ([`answer_walk`]).
+/// sent ([`answer_probe`]).
 ///
 /// The response is folded by [`specter_core::quiescence_verdict`]. An answer whose commit reopens
 /// nothing — or a Profile's first read, which is its baseline — meets its window closed, and the
@@ -372,17 +364,8 @@ pub struct Verify {
 /// helper returns that step; the caller drains the window's close and calls [`verify`] again.
 #[must_use]
 pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant) -> Verify {
-    let corr = e.pending_probe_for(pid).expect("Verifying probe in flight at verify entry");
     let at = start + SETTLE;
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(Arc::clone(snap)),
-        }),
-        at,
-    );
-    Verify { out, at }
+    Verify { out: answer_probe(e, pid, proven(Arc::clone(snap)), at), at }
 }
 
 /// Answer `pid`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
@@ -405,15 +388,7 @@ pub fn conclude_with(
             at += SETTLE * 2;
             drain_due(e, at);
         }
-        let correlation = e.pending_probe_for(pid).expect("a read in flight at the window's close");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: make_outcome(),
-            }),
-            at,
-        );
+        let out = answer_probe(e, pid, make_outcome(), at);
         let rested = matches!(
             e.profiles().get(pid).map(specter_core::Profile::state),
             Some(ProfileState::Active(ActiveBurst::PreFire(pre), _))
@@ -424,77 +399,6 @@ pub fn conclude_with(
         }
     }
     panic!("conclude_with: {pid:?}'s burst kept reopening");
-}
-
-/// The clean post-fire rebase to Idle for `pid`.
-///
-/// `pid` is already in `Active(PostFire(Rebasing))` with the rebase probe in flight: its run left
-/// something to read ([`complete_effect_to_rebasing`]), so its last completion sent the rebase at
-/// once, with no settle window before it. Answers the in-flight rebase probe with `proven(snap)`,
-/// which is committed at the walk's root — the anchor, where the run left nothing to read but the
-/// kit's change there; the response settles → commit + finish (or restart on a non-empty residual).
-///
-/// Returns the finish step output and its instant. **Carve-out:** a test that injects an absorb while
-/// the rebase reads, or answers it unread, composes the finer primitives inline.
-#[derive(Debug)]
-pub struct RebasePostFire {
-    pub finish: StepOutput,
-    pub finish_at: Instant,
-}
-
-#[must_use]
-pub fn rebase_post_fire_to_idle(
-    e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, at: Instant,
-) -> RebasePostFire {
-    let corr = e
-        .pending_probe_for(pid)
-        .expect("the run left something to read: the rebase probe is in flight");
-    let finish = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(Arc::clone(snap)),
-        }),
-        at,
-    );
-    RebasePostFire { finish, finish_at: at }
-}
-
-/// Respond to `owner`'s single in-flight descent probe with `SegmentObserved { kind }`.
-///
-/// `Some(kind)` — the awaited head segment exists (the engine advances one path component or
-/// materialises the anchor, opening a Seed); `None` — absent under a healthy prefix (the descent
-/// parks on the standing absence observation).
-///
-/// Returns the full `StepOutput`: the caller reads the next descent correlation, asserts the terminal
-/// Seed shape, or asserts no-progress. Descent runs outside the Burst lifecycle, so this is a
-/// primitive beside [`assert_seed_verifying`], composing neither.
-#[must_use]
-pub fn descent_advance(
-    e: &mut Engine, owner: ProfileId, kind: Option<EntryKind>, at: Instant,
-) -> StepOutput {
-    let correlation = e.pending_probe_for(owner).expect("descent probe in flight");
-    e.step(
-        Input::ProbeResponse(ProbeResponse { owner, correlation, outcome: segment_observed(kind) }),
-        at,
-    )
-}
-
-/// Answer `pid`'s single in-flight probe with `AnchorOk(file_leaf(File, inode))` at `at`.
-///
-/// The File-anchor sample primitive, sibling of [`verify`] minus the settle-window shift:
-/// replace/recovery fixtures pace their own instants across the loss → descent → Seed hops.
-#[must_use]
-pub fn respond_anchor_file(e: &mut Engine, pid: ProfileId, inode: u64, at: Instant) -> StepOutput {
-    let correlation = e.pending_probe_for(pid).expect("probe in flight");
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: anchor_ok(file_leaf(EntryKind::File, inode)),
-        }),
-        at,
-    )
 }
 
 /// Drive one full Standard fire cycle on a File anchor.
@@ -515,14 +419,14 @@ pub fn fire_standard_once(
         .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let at = now + SETTLE * 2;
     drain_due(e, at);
-    let out = respond_anchor_file(e, pid, inode, at);
+    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
     let at = at + SETTLE * 2;
     drain_due(e, at);
-    let out = respond_anchor_file(e, pid, inode, at);
+    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
     let _ = complete_effect_to_rebasing(e, &out.effects()[0], at);
-    let out = respond_anchor_file(e, pid, inode, at);
+    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert!(out.effects().is_empty(), "rebase commits without re-firing");
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
@@ -538,13 +442,9 @@ pub fn fire_standard_once(
 /// burst advances `Awaiting → Rebasing`, its rebase probe in flight, and that step's output is
 /// returned. The change is said to every Profile and descent waiting at the anchor's slot: a test
 /// where another listens there, or one of a run that left nothing to read, steps the completion
-/// itself. This is the single-`Ok`, single-effect prologue before [`rebase_post_fire_to_idle`], which
-/// answers the now-in-flight probe. Multi-effect / `Failed`-mix awaiting tests keep their explicit
-/// loop inline (they assert the outstanding-count decrement).
-///
-/// **Carve-out callers** that need the rebase probe correlation (e.g. answering with a custom
-/// `Vanished` / `Failed` outcome) read it via `pending_probe_for(pid)` right after this step — the
-/// probe is already in flight, no settle expiry between.
+/// itself. This is the single-`Ok`, single-effect prologue to the rebase's answer, whatever it reads
+/// ([`answer_probe`]). Multi-effect / `Failed`-mix awaiting tests keep their explicit loop inline
+/// (they assert the outstanding-count decrement).
 #[must_use]
 pub fn complete_effect_to_rebasing(e: &mut Engine, effect: &Effect, at: Instant) -> StepOutput {
     let written = match effect.anchor_kind {

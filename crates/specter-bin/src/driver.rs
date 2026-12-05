@@ -501,7 +501,7 @@ mod tests {
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_walk, attach, attach_returning,
+        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_returning,
         attach_seeded, drain_due, pid_of, pre_place_dir, probe_requests, seed_to_idle, verify,
     };
     use specter_sensor::FsWatcher;
@@ -2295,7 +2295,7 @@ actions   = [{{ exec = ["true"] }}]
         );
         let replaced = dir_snap(&[("a", EntryKind::File, 2)]);
         let _ = drain_due(engine, seeded);
-        let look = answer_walk(engine, pid, proven(Arc::clone(&replaced)), seeded);
+        let look = answer_probe(engine, pid, proven(Arc::clone(&replaced)), seeded);
         assert!(look.effects().is_empty(), "a first-seen entry reopens the window");
         assert_eq!(rig.driver.forward(look, seeded), ControlFlow::Continue(()));
         let engine = &mut rig.driver.engine;

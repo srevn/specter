@@ -20,7 +20,7 @@
 //!   A recovery event at the anchor slot re-enters descent through the event-scan recovery arm; the
 //!   re-classifying descent feeds the kind-agnostic Subtree arm of the materialised Seed.
 
-use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven};
+use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven, segment_observed};
 use specter_core::{
     AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input,
     ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId,
@@ -28,9 +28,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, Verify, assert_seed_verifying, attach_returning,
-    complete_effect_to_rebasing, conclude_with, descent_advance, drain_due, fire_standard_once,
-    pre_place_dir, probe_requests, respond_anchor_file, seed_to_idle, seed_to_idle_with,
+    MAX_SETTLE, SETTLE, Verify, answer_probe, assert_seed_verifying, attach_returning,
+    complete_effect_to_rebasing, conclude_with, drain_due, fire_standard_once, pre_place_dir,
+    probe_requests, seed_to_idle, seed_to_idle_with,
 };
 use std::time::{Duration, Instant};
 
@@ -87,7 +87,7 @@ fn replace_cycle(
         t2,
     );
     // Descent finds the replacement file -> materialize -> a Seed told the appearance.
-    let out = descent_advance(e, pid, Some(EntryKind::File), t2);
+    let out = answer_probe(e, pid, segment_observed(Some(EntryKind::File)), t2);
     assert!(out.effects().is_empty(), "descent itself never fires");
     assert!(e.pending_probe_for(pid).is_some(), "the Seed's read leaves with the materialization");
     // The Seed's first read is over no view, which reopens its window; the read a `settle` on folds
@@ -166,7 +166,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // told the appearance, whose read leaves with the materialization through the Subtree arm, where
     // a stale `Some(File)` would have emitted a `ProbeRequest::AnchorFile`.
     let mat_at = p_at + SETTLE;
-    let mat_out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), mat_at);
+    let mat_out = answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::Dir)), mat_at);
     assert_eq!(
         e.profiles().get(pid_p).unwrap().kind(),
         Some(ResourceKind::Dir),
@@ -227,7 +227,7 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     // one anchor probe, and the freshly-observed File routes it through the cheap `AnchorFile` lstat
     // shape.
     let mat_at = p_at + SETTLE;
-    let mat_out = descent_advance(&mut e, pid_p, Some(EntryKind::File), mat_at);
+    let mat_out = answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::File)), mat_at);
     assert_eq!(
         e.profiles().get(pid_p).unwrap().kind(),
         Some(ResourceKind::File),
@@ -304,7 +304,8 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     // recovery). The Seed's read at its birth materializes inline with the descent's terminal
     // response and must be Subtree-shaped: the Failed-driven discard left kind=None, and the descent
     // observed a Dir.
-    let settle_out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), recovery_t0);
+    let settle_out =
+        answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::Dir)), recovery_t0);
     let p_probe = probe_requests(&settle_out)
         .find(|request| request.owner() == pid_p)
         .expect("P emits a recovery Seed probe");
@@ -332,7 +333,7 @@ fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let _ = complete_effect_to_rebasing(&mut e, &verdict.effects()[0], t1);
-    let _ = respond_anchor_file(&mut e, pid, 2, t1);
+    let _ = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 2)), t1);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -367,7 +368,7 @@ fn parent_event_before_terminal_still_recovers_and_fires() {
     let _ =
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
-    let out = descent_advance(&mut e, pid, Some(EntryKind::File), t3);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t3);
     assert!(out.effects().is_empty());
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
@@ -414,7 +415,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
 
     // The descent probe shows the anchor alive: re-materialize -> a Seed told the appearance, its
     // read at its birth and its closing read a settle on -> the rm's change fires once settled.
-    let out = descent_advance(&mut e, pid, Some(EntryKind::Dir), t2);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t2);
     assert!(out.effects().is_empty());
     let Verify { out, .. } = conclude_with(&mut e, pid, || proven(dir_snap(&[])), t2);
     assert_eq!(
@@ -451,7 +452,7 @@ fn replace_storm_within_settle_window_fires_once() {
             matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
             "every terminal in the storm re-enters descent",
         );
-        let out = descent_advance(&mut e, pid, Some(EntryKind::File), t);
+        let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t);
         fired_during_storm += out.effects().len();
         assert!(e.pending_probe_for(pid).is_some(), "each cycle's Seed reads at its birth");
     }
@@ -485,7 +486,7 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     let t1 = t0 + SETTLE;
     let _ =
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::File), t1);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
     let t2 = t1 + SETTLE * 2;
     let stale_corr = e.pending_probe_for(pid).expect("recovery Seed verify probe in flight");
 
@@ -514,7 +515,7 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
     assert_eq!(e.pending_probe_for(pid), Some(descent_corr));
 
     // Recovery completes against the second replacement -> exactly one fire.
-    let out = descent_advance(&mut e, pid, Some(EntryKind::File), t3);
+    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t3);
     assert!(out.effects().is_empty());
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
@@ -549,7 +550,7 @@ fn delete_then_write_parks_narrated_then_recovers() {
     let t1 = t0 + SETTLE;
     let _ =
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let parked = descent_advance(&mut e, pid, None, t1);
+    let parked = answer_probe(&mut e, pid, segment_observed(None), t1);
     assert!(
         parked.diagnostics.iter().any(|d| matches!(
             d,
@@ -569,7 +570,7 @@ fn delete_then_write_parks_narrated_then_recovers() {
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t2,
     );
-    let advanced = descent_advance(&mut e, pid, Some(EntryKind::File), t2);
+    let advanced = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t2);
     assert!(
         !advanced
             .diagnostics

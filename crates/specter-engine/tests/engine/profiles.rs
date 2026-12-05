@@ -15,9 +15,9 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_walk, attach,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
     attach_returning, complete_effect_to_rebasing, conclude_with, drain_due, probe_requests,
-    probed, rebase_post_fire_to_idle, seed_to_idle, step_reconfirm, verify,
+    probed, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -169,8 +169,7 @@ fn parent_stays_gated_across_child_run_restart() {
         "parent does not reconfirm at the child's stable verdict",
     );
 
-    // Rebase tail kept inline (irregular: final-window absorb + residual restart — not the clean
-    // rebase_post_fire_to_idle shape).
+    // Rebase tail kept inline (irregular: final-window absorb + residual restart).
     //
     // EffectComplete (last completion, ReturnToIdle) routes Awaiting → Rebasing DIRECTLY
     // (probe-first): the WholeSubtree rebase probe is minted in this very step. No finish, no sweep
@@ -325,7 +324,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) }, opened);
     drain_due(&mut e, opened);
     let changed = dir_snap(&[("x", EntryKind::File, 1)]);
-    let _ = answer_walk(&mut e, parent, proven(Arc::clone(&changed)), opened);
+    let _ = answer_probe(&mut e, parent, proven(Arc::clone(&changed)), opened);
     drain_due(&mut e, opened + SETTLE * 2);
     let _ = verify(&mut e, parent, &changed, opened + SETTLE * 2);
     assert!(
@@ -633,11 +632,11 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // finish. P stays Active(PostFire(Rebasing)) until that single response step (the completion's
     // step above already proved no reconfirm while it is Rebasing), so A reconfirms only at P's
     // single finish_burst_to_idle, which runs on this rebase-response step.
-    let p_r = rebase_post_fire_to_idle(&mut e, pid_p, &p_changed, p_parked_at);
+    let _ = answer_probe(&mut e, pid_p, proven(p_changed), p_parked_at);
 
     // Response Authoritative ⇒ commit → P finish_burst_to_idle → the sweep re-checks every Draining
     // Profile.
-    let reconfirm = step_reconfirm(&mut e, pid_a, p_r.finish_at);
+    let reconfirm = step_reconfirm(&mut e, pid_a, p_parked_at);
     assert!(
         probed(&reconfirm, pid_a),
         "the sweep releases A even though P's chain no longer reaches it: it reconfirms",
@@ -858,7 +857,7 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
 
     // The child's read shows its tree as it was: it concludes on its baseline and ends, and the sweep
     // releases the ancestor.
-    let _ = answer_walk(&mut e, pid_child, proven(dir_snap(&[])), parked_at);
+    let _ = answer_probe(&mut e, pid_child, proven(dir_snap(&[])), parked_at);
     let reconfirm = step_reconfirm(&mut e, pid_parent, parked_at);
     let parent_read = probe_requests(&reconfirm).find(|request| request.owner() == pid_parent);
     assert!(

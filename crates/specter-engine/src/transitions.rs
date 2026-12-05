@@ -4216,9 +4216,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -4238,9 +4238,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_walk(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -4773,7 +4773,7 @@ mod tests {
         let mut e = Engine::new();
         let (pid, mut at) = walking_below_the_anchor(&mut e);
         for listing in ["/w/d", "/w"] {
-            let out = crate::testkit::answer_walk(&mut e, pid, ProbeOutcome::Vanished, at);
+            let out = crate::testkit::answer_probe(&mut e, pid, ProbeOutcome::Vanished, at);
             assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
             assert!(
                 !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
@@ -4798,7 +4798,7 @@ mod tests {
         let denied = || ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
         let root = std::path::Path::new("/w/d/e");
 
-        let out = crate::testkit::answer_walk(&mut e, pid, denied(), at);
+        let out = crate::testkit::answer_probe(&mut e, pid, denied(), at);
         assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
         assert_eq!(named_unreadable(&out), [root], "named as a directory the walk could not read");
         assert!(
@@ -4810,11 +4810,11 @@ mod tests {
         assert_eq!(walked.as_deref(), Some(root), "the same root, again");
 
         let deadline = at + MAX_SETTLE;
-        let out = crate::testkit::answer_walk(&mut e, pid, denied(), at + SETTLE * 2);
+        let out = crate::testkit::answer_probe(&mut e, pid, denied(), at + SETTLE * 2);
         assert!(named_unreadable(&out).is_empty(), "named once a burst");
         let walked = crate::testkit::verify_walk(&mut e, deadline);
         assert_eq!(walked.as_deref(), Some(root), "in flight at the deadline");
-        let out = crate::testkit::answer_walk(&mut e, pid, denied(), deadline);
+        let out = crate::testkit::answer_probe(&mut e, pid, denied(), deadline);
         assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
         assert!(
             out.diagnostics.iter().any(|d| matches!(

@@ -16,13 +16,14 @@ use specter_core::{
     Tree, WatchOp,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, assert_seed_verifying,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, answer_probe, assert_seed_verifying,
     attach_returning, complete_effect_to_rebasing, first_probe_correlation, probe_requests,
-    rebase_post_fire_to_idle, seed_to_idle,
+    seed_to_idle,
 };
 use specter_engine::{Engine, covers};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn cfg_recursive() -> SubtreeScan {
@@ -168,12 +169,7 @@ fn golden_path_full_lifecycle() {
 
     // Post-fire rebase (idempotent — same snapshot) → Idle; baseline := current (the post-command
     // tree).
-    let _ = rebase_post_fire_to_idle(
-        &mut e,
-        pid,
-        &changed,
-        t1 + SETTLE * 16 + Duration::from_millis(1),
-    );
+    let _ = answer_probe(&mut e, pid, proven(changed), t1 + SETTLE * 16 + Duration::from_millis(1));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "the idempotent command's rebase ends at Idle",
@@ -217,10 +213,10 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
     // Post-fire rebase (idempotent) → Idle; baseline := the post-command tree. The loop closes to
     // Idle before the trailing event below.
-    let _ = rebase_post_fire_to_idle(
+    let _ = answer_probe(
         &mut e,
         pid,
-        &changed,
+        proven(Arc::clone(&changed)),
         t1 + SETTLE * 16 + Duration::from_millis(1),
     );
     assert!(

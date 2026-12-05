@@ -13,7 +13,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, attach, conclude_with, drain_due,
+    MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_probe, attach, conclude_with, drain_due,
     probe_requests, seed_to_idle,
 };
 use std::collections::BTreeSet;
@@ -242,7 +242,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     // and rests; its closing read a `settle` on concludes, and runs: its view differs from its
     // baseline.
     let replaced = dir_snap(&[("a", EntryKind::File, 9)]);
-    let rested = answer_walk(&mut e, pid, proven(Arc::clone(&replaced)), t2);
+    let rested = answer_probe(&mut e, pid, proven(Arc::clone(&replaced)), t2);
     assert!(rested.effects().is_empty(), "the Seed rests on its first read");
     let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&replaced)), t2);
     assert_eq!(

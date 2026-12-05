@@ -5,7 +5,7 @@
 //! descent, a re-attach re-arms recovery, and a detach reaps. A signal-bearing descent probe that
 //! fails for want of a resource re-latches a bounded retry rather than dropping the consumed signal.
 
-use specter_core::testkit::{PRESSURE, dir_snap, refused};
+use specter_core::testkit::{PRESSURE, dir_snap, refused, segment_observed};
 use specter_core::{
     AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent, Input,
     OverflowScope, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel,
@@ -13,7 +13,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, attach, attach_returning, attach_seeded, descent_advance, drain_due,
+    MAX_SETTLE, SETTLE, answer_probe, attach, attach_returning, attach_seeded, drain_due,
     first_probe_correlation, pre_place_dir, probe_requests,
 };
 use std::path::PathBuf;
@@ -94,7 +94,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
 
     // The descent finds the anchor present — the terminus re-installs the claim, says the park
     // lifted, and opens a cold (unwitnessed-recovery) Seed, its read in flight.
-    let out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), t3 + SETTLE);
+    let out = answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::Dir)), t3 + SETTLE);
     let fired = out.effects().len();
     assert!(
         out.diagnostics.contains(&Diagnostic::PendingPathMaterialized {
@@ -160,7 +160,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
     );
 
     // The descent finds the anchor present — claim and kernel watch re-installed at the terminus.
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t2 + SETTLE);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t2 + SETTLE);
 
     let p = e.profiles().get(pid).unwrap();
     let src_demand = e.tree().get(src).map_or(0, specter_core::Resource::watch_demand);
@@ -200,7 +200,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     // The overflow's recovery descent observes the awaited segment absent — the descent parks
     // disarmed, awaiting the next prefix signal.
-    let _ = descent_advance(&mut e, pid, None, t2 + SETTLE);
+    let _ = answer_probe(&mut e, pid, segment_observed(None), t2 + SETTLE);
     assert!(e.pending_probe_for(pid).is_none(), "segment absent: descent awaits the next event");
 
     // The parent slot still holds P's watch_root_parent claim → the event passes the head guard and
@@ -481,7 +481,7 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
     assert_eq!(e.profiles().nonsteady(), 1, "a live descent is a counted carrier");
 
     // Terminus: the awaited segment exists — materialize, then the cold Seed opens.
-    let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), t0 + SETTLE);
+    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t0 + SETTLE);
     assert_eq!(
         e.profiles().nonsteady(),
         0,

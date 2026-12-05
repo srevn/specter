@@ -466,11 +466,12 @@ mod tests {
     use super::{Against, claim_watch, release_watch};
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
-        descent_advance, pre_place_dir, respond_anchor_file, verify_walk,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_probe, attach_returning,
+        attach_seeded, pre_place_dir, verify_walk,
     };
     use specter_core::testkit::{
-        PRESSURE, covered_at, dir_snap, dir_snap_nested, file_leaf, refused, watch_response,
+        PRESSURE, anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, refused,
+        segment_observed, watch_response,
     };
     use specter_core::{
         ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMeta,
@@ -634,8 +635,8 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let _ = descent_advance(&mut e, pid, Some(EntryKind::File), now);
-        let _ = respond_anchor_file(&mut e, pid, 7, now);
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), now);
+        let _ = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 7)), now);
         assert_eq!(label(&e, pid), StateLabel::Idle);
         let f = e.profiles().get(pid).expect("the watch's Profile").resource();
         let placed = |stat| watch_response(f, None, WatchOutcome::Placed(stat));
