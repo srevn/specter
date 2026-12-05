@@ -16,14 +16,10 @@
 //! parser reads through `from_ne_bytes`, which works on any Linux architecture without endianness
 //! ceremony.
 //!
-//! ## What a record keeps and what it throws away
+//! ## What a record keeps
 //!
-//! The engine's watcher collapses every name-bearing structure event into a directory's `structure`
-//! change ([`specter_core::FsEvent::Changed`]) and re-discovers the delta via a parent probe, so it
-//! reads neither `cookie` nor `name`; the config watcher reads `name`, to pick its file's records
-//! out of its parent's. The parser preserves `cookie` too so a future optimization that mints a typed
-//! `Input::ChildEvent { parent, name, kind }` directly from inotify does not have to reshape the
-//! record API. Cost is one byte-slice borrow per record on the hot path.
+//! The watch, the mask and the name. The cookie that pairs a move's two records is read past: nothing
+//! pairs them.
 //!
 //! ## Truncation discipline
 //!
@@ -46,15 +42,10 @@ const HEADER_SIZE: usize = std::mem::size_of::<libc::inotify_event>();
 /// (`IN_DELETE_SELF`, `IN_UNMOUNT`, etc.) report `len = 0`, surfaced here as an empty slice.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Record<'a> {
-    /// Watch descriptor identifying which install fired this event. Maps to `ResourceId` via the
-    /// watcher's `wd → r` index.
+    /// Watch descriptor identifying which install fired this event.
     pub wd: c_int,
-    /// Bit set of `IN_*` flags; consumed by [`super::normalize`].
+    /// Bit set of `IN_*` flags.
     pub mask: u32,
-    /// Pairing token for `IN_MOVED_FROM` ↔ `IN_MOVED_TO`. Nothing matches move pairs (the engine
-    /// reads the parent at its `structure` change), so nothing reads it.
-    #[allow(dead_code)]
-    pub cookie: u32,
     /// Basename portion (NUL padding stripped). Empty for non-name events. Borrows from the watcher's
     /// drain buffer; lifetime matches the parser's input slice.
     pub name: &'a [u8],
@@ -77,34 +68,19 @@ impl<'a> Iterator for RecordIter<'a> {
     type Item = Record<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Defensive: a truncated header is impossible from a real `read(inotify_fd)` (the kernel
+        // Defensive: a truncated record is impossible from a real `read(inotify_fd)` (the kernel
         // never half-fills a record), but ending iteration silently is safer than panicking on a
-        // fuzzed input.
-        if self.remaining.len() < HEADER_SIZE {
-            return None;
-        }
-
-        let header: &[u8; HEADER_SIZE] = self.remaining[..HEADER_SIZE]
-            .try_into()
-            .expect("slicing 16 bytes from a 16+ byte slice always yields a [u8; 16]");
-
+        // fuzzed input — a header short of its size, or a `len` the buffer cannot honour (the
+        // discipline note in the module header).
+        let (header, rest) = self.remaining.split_first_chunk::<HEADER_SIZE>()?;
         let wd = i32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
         let mask = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
-        let cookie = u32::from_ne_bytes([header[8], header[9], header[10], header[11]]);
-        // `len` is `__u32` per `linux/inotify.h`; widening to `usize` is exact on 64-bit
-        // (specter-sensor's only Linux target — see the 32-bit compile_error in
+        // Bytes 8 to 11 are the cookie. `len` is `__u32` per `linux/inotify.h`; widening to `usize`
+        // is exact on 64-bit (specter-sensor's only Linux target — see the 32-bit compile_error in
         // `super::super::inotify`).
         let len = u32::from_ne_bytes([header[12], header[13], header[14], header[15]]) as usize;
+        let (name_with_padding, rest) = rest.split_at_checked(len)?;
 
-        let payload_end = match HEADER_SIZE.checked_add(len) {
-            Some(end) if end <= self.remaining.len() => end,
-            // Either the kernel claimed a length the buffer can't honour (truncation — see the
-            // discipline note in the module header), or `len` arithmetic overflowed `usize`
-            // (impossible on 64-bit but defended for completeness).
-            _ => return None,
-        };
-
-        let name_with_padding = &self.remaining[HEADER_SIZE..payload_end];
         // Strip trailing NUL padding to get the basename. The kernel pads to align the next record;
         // `position` returns `None` only when `len = 0` (no name), in which case `name` is an empty
         // slice.
@@ -112,9 +88,9 @@ impl<'a> Iterator for RecordIter<'a> {
             name_with_padding.iter().position(|&b| b == 0).unwrap_or(name_with_padding.len());
         let name = &name_with_padding[..name_end];
 
-        self.remaining = &self.remaining[payload_end..];
+        self.remaining = rest;
 
-        Some(Record { wd, mask, cookie, name })
+        Some(Record { wd, mask, name })
     }
 }
 
@@ -123,13 +99,13 @@ mod tests {
     use super::{HEADER_SIZE, parse};
 
     /// Convenience: encode one record into a `Vec<u8>` ready for [`parse`]. Mirrors what the kernel
-    /// writes onto the inotify_fd's read buffer (native byte order, padded name).
-    fn encode(wd: i32, mask: u32, cookie: u32, name: &[u8], padding: usize) -> Vec<u8> {
+    /// writes onto the inotify_fd's read buffer (native byte order, padded name), its cookie 0.
+    fn encode(wd: i32, mask: u32, name: &[u8], padding: usize) -> Vec<u8> {
         let len = name.len() + padding;
         let mut out = Vec::with_capacity(HEADER_SIZE + len);
         out.extend_from_slice(&wd.to_ne_bytes());
         out.extend_from_slice(&mask.to_ne_bytes());
-        out.extend_from_slice(&cookie.to_ne_bytes());
+        out.extend_from_slice(&0_u32.to_ne_bytes());
         out.extend_from_slice(&u32::try_from(len).unwrap().to_ne_bytes());
         out.extend_from_slice(name);
         out.extend(std::iter::repeat_n(0u8, padding));
@@ -139,20 +115,19 @@ mod tests {
     #[test]
     fn parses_single_record_with_no_name() {
         // IN_MOVE_SELF — slot-final, no name, len = 0.
-        let buf = encode(5, 0x40, 0x1234, b"", 0);
+        let buf = encode(5, 0x40, b"", 0);
         let recs: Vec<_> = parse(&buf).collect();
         assert_eq!(recs.len(), 1);
         let r = &recs[0];
         assert_eq!(r.wd, 5);
         assert_eq!(r.mask, 0x40);
-        assert_eq!(r.cookie, 0x1234);
         assert_eq!(r.name, []);
     }
 
     #[test]
     fn parses_multiple_records_with_names() {
-        let mut buf = encode(3, libc::IN_CREATE, 0, b"hello", 3);
-        buf.extend(encode(4, libc::IN_DELETE, 0, b"x", 3));
+        let mut buf = encode(3, libc::IN_CREATE, b"hello", 3);
+        buf.extend(encode(4, libc::IN_DELETE, b"x", 3));
 
         let recs: Vec<_> = parse(&buf).collect();
         assert_eq!(recs.len(), 2);
@@ -163,24 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn cookie_paired_records_round_trip() {
-        // IN_MOVED_FROM and IN_MOVED_TO share a cookie under the kernel's pairing protocol, which
-        // the parser preserves though nothing pairs them.
-        let cookie = 0xDEAD_BEEF;
-        let mut buf = encode(7, libc::IN_MOVED_FROM, cookie, b"old", 1);
-        buf.extend(encode(7, libc::IN_MOVED_TO, cookie, b"new", 1));
-        let recs: Vec<_> = parse(&buf).collect();
-        assert_eq!(recs.len(), 2);
-        assert_eq!(recs[0].cookie, cookie);
-        assert_eq!(recs[1].cookie, cookie);
-        assert_eq!(recs[0].name, b"old");
-        assert_eq!(recs[1].name, b"new");
-    }
-
-    #[test]
     fn name_with_no_padding_round_trips() {
         // len = name.len() exactly; no NUL padding; name has no NULs.
-        let buf = encode(1, libc::IN_CREATE, 0, b"abcd", 0);
+        let buf = encode(1, libc::IN_CREATE, b"abcd", 0);
         let recs: Vec<_> = parse(&buf).collect();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].name, b"abcd");
@@ -214,9 +174,9 @@ mod tests {
     fn iter_advances_through_padded_records_in_order() {
         // Three back-to-back records with varying name lengths and padding; verify the iterator hands
         // them back in order.
-        let mut buf = encode(10, libc::IN_CREATE, 0, b"a", 3);
-        buf.extend(encode(11, libc::IN_DELETE, 0, b"bb", 2));
-        buf.extend(encode(12, libc::IN_ATTRIB, 0, b"ccc", 1));
+        let mut buf = encode(10, libc::IN_CREATE, b"a", 3);
+        buf.extend(encode(11, libc::IN_DELETE, b"bb", 2));
+        buf.extend(encode(12, libc::IN_ATTRIB, b"ccc", 1));
 
         let wds: Vec<_> = parse(&buf).map(|r| r.wd).collect();
         assert_eq!(wds, vec![10, 11, 12]);
