@@ -509,6 +509,7 @@ mod tests {
     use std::ops::ControlFlow;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
+    use std::str::FromStr;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use tracing::Dispatch;

@@ -5,6 +5,7 @@ use specter_config::{Config, ConfigError, IssueKind, WatchTarget};
 use specter_core::program::{BranchTarget, SpawnBody};
 use specter_core::{ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan};
 use std::num::NonZeroU32;
+use std::str::FromStr;
 use std::time::Duration;
 
 #[test]

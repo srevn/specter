@@ -284,15 +284,6 @@ impl Config {
         self.watches.iter().filter(|s| !s.enabled).map(|s| s.name.as_str()).collect()
     }
 
-    /// Parse a TOML string into a validated `Config`.
-    ///
-    /// Inherent name shadows `std::str::FromStr::from_str` (which is also implemented for ergonomic
-    /// `"...".parse::<Config>()` use); both resolve to the same logic.
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Result<Self, ConfigError> {
-        Self::from_str_inner(s, None)
-    }
-
     /// Atomic content + filesystem-identity capture: opens `path`, captures [`FileMeta`] from the
     /// bound inode, then reads the content from the same handle. The inode is pinned by `f`, so a
     /// concurrent `rename(2)` over `path` (atomic-save) cannot rotate the meta out from under the
@@ -1254,6 +1245,7 @@ mod tests {
     };
     use std::num::NonZeroU32;
     use std::path::Path;
+    use std::str::FromStr;
     use std::sync::Arc;
     use std::time::Duration;
 

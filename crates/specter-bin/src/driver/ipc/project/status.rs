@@ -56,6 +56,7 @@ mod tests {
     use specter_sensor::WatchCount;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+    use std::str::FromStr;
     use std::thread::sleep;
     use std::time::Duration;
 

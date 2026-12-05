@@ -2,6 +2,7 @@
 
 use super::validation_errors;
 use specter_config::{Config, IssueKind, WatchTarget};
+use std::str::FromStr;
 
 const ROOT: &str = "/";
 

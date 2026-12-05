@@ -81,6 +81,7 @@ mod tests {
     use crate::config::Config;
     use compact_str::CompactString;
     use specter_core::SubAttachTarget;
+    use std::str::FromStr;
 
     const ROOT: &str = "/";
 

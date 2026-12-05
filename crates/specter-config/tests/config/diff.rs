@@ -3,6 +3,7 @@
 use super::load;
 use compact_str::CompactString;
 use specter_config::{Config, diff};
+use std::str::FromStr;
 
 #[test]
 fn three_watches_against_minimal_classifies_each_correctly() {

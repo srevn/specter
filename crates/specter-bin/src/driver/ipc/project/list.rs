@@ -124,6 +124,7 @@ mod tests {
     use specter_engine::Engine;
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
+    use std::str::FromStr;
 
     /// All three sources contribute rows; output is name-keyed and alphabetic.
     #[test]

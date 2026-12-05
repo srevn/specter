@@ -275,6 +275,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::path::Path;
+    use std::str::FromStr;
     use std::sync::Arc;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
