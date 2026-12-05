@@ -1,43 +1,29 @@
-//! The daemon's log: the subscriber every line reaches, the handle a reload takes, and the thread
-//! that writes a log file; [`line`](mod@line) renders a line's bytes.
-//!
-//! A log file is its writer thread's alone, for its whole life. Three ends of one bounded queue reach
-//! it, and it takes their orders in the order they were given: the subscriber's, which hands it each
-//! line and never waits; the handle's, which asks a reopen; the guard's, which asks the stop. Stderr
-//! has no thread and no queue: a line is written as it is logged.
+//! The daemon's log: the subscriber every line reaches, the handle a reload takes, and the guard
+//! that stops a log file's writer. [`line`](mod@line) renders a line's bytes and [`file`](mod@file)
+//! writes them to a log file; on stderr a line is written as it is logged, with no thread and no
+//! queue.
 
+mod file;
 mod line;
 
 use crate::ipc::render::style::{self, Stream, Styler};
-use crossbeam::channel::{self, Receiver, Sender};
+use file::LogWriter;
 use specter_config::{ColorWhen, LogConfig, LogDestination, LogLevel};
 use std::cell::Cell;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write as _};
-use std::iter;
-use std::path::Path;
+use std::io::{self, Write as _};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 use tracing::level_filters::LevelFilter;
 use tracing::{Dispatch, Event, Metadata, Subscriber, span};
-
-/// How many lines a log file's queue holds, about 1–2 MB at most: at info level the daemon writes a
-/// few lines a run, so only a stalled disk fills it, and a debug or trace burst on a healthy disk
-/// is written long before.
-const QUEUED_LINES: usize = 8_192;
-
-/// How long the exit waits for a log file's writer to write what is queued: a hung disk, a stalled
-/// network mount, holds the exit no longer, and what is still queued then is lost.
-const EXIT_WAIT: Duration = Duration::from_secs(1);
 
 /// The log's controls a reload takes: its level, and its file's reopen.
 #[derive(Debug)]
 pub(crate) struct ObservabilityHandle {
     level: Arc<AtomicLevel>,
     /// Where the log is a file, its writer.
-    writer: Option<Sender<Order>>,
+    writer: Option<LogWriter>,
 }
 
 impl ObservabilityHandle {
@@ -48,36 +34,27 @@ impl ObservabilityHandle {
         tracing::callsite::rebuild_interest_cache();
     }
 
-    /// Have the writer open the log file again at its path, so a rotation can move it: a line logged
-    /// before this lands in the file the writer had, a line logged after it in the file at the path.
-    /// Where the log is stderr, nothing.
+    /// Have a log file's writer open the file again at its path, so a rotation can move it
+    /// ([`LogWriter::reopen`]). Where the log is stderr, nothing.
     pub(crate) fn reopen_file(&self) {
         if let Some(writer) = &self.writer {
-            // With the queue full this waits for a slot: a reopen the writer never took would write
-            // on into a file the rotator then deletes. A stopped writer takes no order, and no line
-            // could say so.
-            let _ = writer.send(Order::Reopen);
+            writer.reopen();
         }
     }
 }
 
-/// Stops the log file's writer when dropped, once it has written the lines queued before, waiting
-/// at most [`EXIT_WAIT`].
+/// Stops a log file's writer when dropped ([`LogWriter::stop`]).
 #[derive(Debug)]
 #[must_use = "the log's writer stops when this drops: hold it until the last line is logged"]
 pub(crate) struct ObservabilityGuard {
     /// Where the log is a file, its writer.
-    writer: Option<Sender<Order>>,
+    writer: Option<LogWriter>,
 }
 
 impl Drop for ObservabilityGuard {
     fn drop(&mut self) {
-        let Some(writer) = &self.writer else { return };
-        // One deadline for both waits: a slot in a full queue, then the writer's answer.
-        let deadline = Instant::now() + EXIT_WAIT;
-        let (answer, answered) = channel::bounded(1);
-        if writer.send_deadline(Order::Stop(answer), deadline).is_ok() {
-            let _ = answered.recv_deadline(deadline);
+        if let Some(writer) = &self.writer {
+            writer.stop();
         }
     }
 }
@@ -115,15 +92,8 @@ pub(crate) fn build(
                     "LogDestination::File requires a path; caller must validate",
                 )
             })?;
-            let file = open_log(path)?;
-            let (writer, orders) = channel::bounded(QUEUED_LINES);
-            let dropped = Arc::new(AtomicU64::new(0));
-            thread::Builder::new().name("log-writer".into()).spawn({
-                let (path, dropped) = (path.clone(), Arc::clone(&dropped));
-                move || write_lines(&orders, &path, file, &dropped)
-            })?;
-            let (subscriber, level) =
-                subscriber(cfg.level, LogQueue { writer: writer.clone(), dropped }, Styler::Plain);
+            let (writer, queue) = file::spawn_writer(path)?;
+            let (subscriber, level) = subscriber(cfg.level, queue, Styler::Plain);
             Ok((
                 subscriber,
                 ObservabilityHandle { level, writer: Some(writer.clone()) },
@@ -231,123 +201,16 @@ where
     fn exit(&self, _: &span::Id) {}
 }
 
-/// What a log file's writer does next, in the order it was asked.
-enum Order {
-    /// Write one event's line.
-    Line(Box<[u8]>),
-    /// Open the path again, every line before written to the file the writer had.
-    Reopen,
-    /// Write every line before, flush, answer and end.
-    Stop(Sender<()>),
-}
-
-/// A log file's writer as the log takes it: each line queued for the writer thread, or dropped and
-/// counted where the queue is full. [`Log::event`] hands a line over with one `write_all`, so an
-/// order is a line.
-struct LogQueue {
-    writer: Sender<Order>,
-    /// The lines the full queue refused since the writer last said how many.
-    dropped: Arc<AtomicU64>,
-}
-
-impl io::Write for &LogQueue {
-    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-        // Taken either way: the count is a dropped line's record, and `Log::event` has nowhere to
-        // say a write's error.
-        if self.writer.try_send(Order::Line(line.into())).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(line.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// A log file's writer, on a thread of its own: each order in its turn, the file flushed after each
-/// batch, and then the lines the full queue dropped meanwhile said at warn, through the subscriber
-/// like any line. A batch is what the queue held when the writer woke, so a storm that keeps it full
-/// is said a queue's worth at a time.
-///
-/// A write that fails loses its line, and the line is not counted: on a full disk the count's own
-/// line would fail and count again. What [`BufWriter`] holds goes out with its next flush. A reopen
-/// that cannot open warns and writes on to the file the writer has. `Stop` is answered once its flush
-/// is done, which is what the guard waits for.
-fn write_lines(orders: &Receiver<Order>, path: &Path, file: File, dropped: &AtomicU64) {
-    let mut file = BufWriter::new(file);
-    while let Ok(first) = orders.recv() {
-        for order in iter::once(first).chain(orders.try_iter().take(orders.len())) {
-            match order {
-                Order::Line(line) => {
-                    let _ = file.write_all(&line);
-                }
-                Order::Reopen => {
-                    let _ = file.flush();
-                    match open_log(path) {
-                        Ok(next) => file = BufWriter::new(next),
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "log file reopen failed; keeping existing fd"
-                        ),
-                    }
-                }
-                Order::Stop(answer) => {
-                    let _ = file.flush();
-                    let _ = answer.send(());
-                    return;
-                }
-            }
-        }
-        let _ = file.flush();
-        let lost = dropped.swap(0, Ordering::Relaxed);
-        if lost > 0 {
-            tracing::warn!(dropped = lost, "log file fell behind");
-        }
-    }
-}
-
-/// Open the log file at `path` for appending; the error names the path, which the open's does not.
-fn open_log(path: &Path) -> io::Result<File> {
-    OpenOptions::new().create(true).append(true).open(path).map_err(|e| {
-        io::Error::new(e.kind(), format!("failed to open log file `{}`: {e}", path.display()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossbeam::channel::{self, Sender};
     use jiff::Timestamp;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
     use tracing::Level;
-
-    /// The log file at `path` as the daemon builds it.
-    fn file_log(path: &Path) -> (Dispatch, ObservabilityHandle, ObservabilityGuard) {
-        let cfg = LogConfig {
-            level: LogLevel::Info,
-            destination: LogDestination::File,
-            path: Some(path.to_path_buf()),
-        };
-        build(&cfg).expect("the log file opens")
-    }
-
-    /// Stop `guard`'s writer once it has written what was queued, waiting longer than the guard's
-    /// drop would: a starved runner can outlast [`EXIT_WAIT`].
-    fn stop(guard: &ObservabilityGuard) {
-        let (answer, answered) = channel::bounded(1);
-        let writer = guard.writer.as_ref().expect("a log file's guard");
-        writer.send(Order::Stop(answer)).expect("the writer takes its stop");
-        answered.recv_timeout(Duration::from_secs(10)).expect("the writer answers its stop");
-    }
-
-    /// Each line's message, after its target.
-    fn messages(text: &str) -> Vec<&str> {
-        text.lines()
-            .map(|line| line.split_once(": ").map_or(line, |(_, message)| message))
-            .collect()
-    }
 
     /// The target of every line the tests say: the module they say their events in.
     const TARGET: &str = "specter_bin::observability::tests";
@@ -390,12 +253,25 @@ mod tests {
         tracing::info!(only = 1);
     }
 
+    /// A log's writer that sends each line it is handed whole, as a log file's queue takes it.
+    struct LineSender(Sender<Vec<u8>>);
+
+    impl io::Write for &LineSender {
+        fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(line.to_vec());
+            Ok(line.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// The lines `say`'s events wrote on a thread named `thread`, to a log of every level painted
-    /// by `sty`: each the one order its event queued, its time taken out by [`untimed`].
+    /// by `sty`: each the one write its event made, its time taken out by [`untimed`].
     fn lines(thread: &str, sty: Styler, say: fn()) -> Vec<String> {
         let (said, heard) = channel::unbounded();
-        let (log, _) =
-            subscriber(LogLevel::Trace, LogQueue { writer: said, dropped: Arc::default() }, sty);
+        let (log, _) = subscriber(LogLevel::Trace, LineSender(said), sty);
         thread::Builder::new()
             .name(thread.to_owned())
             // A scoped default is its thread's alone: the thread that says the events sets it.
@@ -405,10 +281,7 @@ mod tests {
             .expect("the thread says its events");
         heard
             .try_iter()
-            .map(|order| {
-                let Order::Line(line) = order else { panic!("the log queues lines alone") };
-                untimed(&String::from_utf8(line.into_vec()).expect("a line is UTF-8"))
-            })
+            .map(|line| untimed(&String::from_utf8(line).expect("a line is UTF-8")))
             .collect()
     }
 
@@ -423,91 +296,29 @@ mod tests {
         [before, &line[end..]].concat()
     }
 
+    /// A log file's lines carry no colour, whatever stderr is.
     #[test]
-    fn a_reopen_writes_the_lines_after_it_to_the_file_at_the_path() {
-        let tmp = TempDir::new().expect("tempdir");
-        let (path, rotated) = (tmp.path().join("specter.log"), tmp.path().join("specter.log.1"));
-        let (log, handle, guard) = file_log(&path);
-        tracing::dispatcher::with_default(&log, || {
-            tracing::info!("before the reopen");
-            fs::rename(&path, &rotated).expect("the rotator moves the file");
-            handle.reopen_file();
-            tracing::info!("after it");
-        });
-        stop(&guard);
-        let rotated = fs::read_to_string(&rotated).expect("the rotated file");
-        let at_path = fs::read_to_string(&path).expect("the file at the path");
-        assert_eq!(messages(&rotated), ["before the reopen"]);
-        assert_eq!(messages(&at_path), ["after it"]);
-        assert!(!(rotated + &at_path).contains('\x1b'), "a log file's lines carry no colour");
-    }
-
-    #[test]
-    fn a_reopen_that_cannot_open_writes_on_to_the_file_it_had() {
-        let tmp = TempDir::new().expect("tempdir");
-        let (path, moved) = (tmp.path().join("specter.log"), tmp.path().join("specter.log.1"));
-        let (log, handle, guard) = file_log(&path);
-        fs::rename(&path, &moved).expect("the rotator moves the file");
-        fs::create_dir(&path).expect("a directory takes its path");
-        tracing::dispatcher::with_default(&log, || {
-            handle.reopen_file();
-            tracing::info!("after the reopen");
-        });
-        stop(&guard);
-        let moved = fs::read_to_string(&moved).expect("the moved file");
-        assert_eq!(messages(&moved), ["after the reopen"]);
-    }
-
-    #[test]
-    fn a_full_queue_drops_a_line_and_the_writer_says_how_many() {
+    fn a_log_files_lines_carry_no_colour() {
         let tmp = TempDir::new().expect("tempdir");
         let path = tmp.path().join("specter.log");
-        let (writer, orders) = channel::bounded(1);
-        let dropped = Arc::new(AtomicU64::new(0));
-        let queue = LogQueue { writer, dropped: Arc::clone(&dropped) };
-        for line in [&b"kept\n"[..], b"dropped\n"] {
-            (&queue).write_all(line).expect("a line is taken either way");
-        }
-        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the line the full queue refused");
-
-        // The writer's body on this thread, where a subscriber of the test's own hears it; the
-        // queue's one sender gone, it ends once the queue is empty.
-        drop(queue);
-        let (said, heard) = channel::unbounded();
-        let (capture, _) = subscriber(
-            LogLevel::Info,
-            LogQueue { writer: said, dropped: Arc::default() },
-            Styler::Plain,
-        );
-        tracing::dispatcher::with_default(&capture, || {
-            write_lines(&orders, &path, open_log(&path).expect("the log file opens"), &dropped);
-        });
-        assert_eq!(fs::read_to_string(&path).expect("the log file"), "kept\n");
-        assert_eq!(dropped.load(Ordering::Relaxed), 0, "the count is reset once said");
-        let Ok(Order::Line(line)) = heard.try_recv() else { panic!("the writer says nothing") };
-        assert_eq!(messages(&String::from_utf8_lossy(&line)), ["log file fell behind dropped=1"]);
-    }
-
-    #[test]
-    fn a_guard_waits_for_its_writer_up_to_exit_wait() {
-        // Writers that never answer: one with room for the stop, one whose queue is full.
-        let (room, _room_orders) = channel::bounded(1);
-        let (full, _full_orders) = channel::bounded(1);
-        full.send(Order::Reopen).expect("one order fills the queue");
-        let (returned, returns) = channel::unbounded();
-        let deadline = Instant::now() + 2 * EXIT_WAIT;
-        for writer in [room, full] {
-            let returned = returned.clone();
-            thread::spawn(move || {
-                let dropping = Instant::now();
-                drop(ObservabilityGuard { writer: Some(writer) });
-                let _ = returned.send(dropping.elapsed());
-            });
-        }
-        for _ in 0..2 {
-            let waited = returns.recv_deadline(deadline).expect("a guard's drop returns");
-            assert!(waited >= EXIT_WAIT, "a guard waits for its writer's answer: {waited:?}");
-        }
+        let cfg = LogConfig {
+            level: LogLevel::Info,
+            destination: LogDestination::File,
+            path: Some(path.clone()),
+        };
+        let (log, _, _guard) = build(&cfg).expect("the log file opens");
+        tracing::dispatcher::with_default(&log, || tracing::warn!(count = 1, "a warning"));
+        // Read again until the writer, on a thread of its own, has written the line.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let text = loop {
+            let text = fs::read_to_string(&path).expect("the log file");
+            if text.contains("a warning") || Instant::now() > deadline {
+                break text;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(text.contains(" WARN "), "the line is written: {text:?}");
+        assert!(!text.contains('\x1b'), "a log file's line carries no colour: {text:?}");
     }
 
     #[test]
