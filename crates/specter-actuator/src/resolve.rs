@@ -611,11 +611,10 @@ mod tests {
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::program::SpawnBody;
-    use specter_core::testkit::single_exec_program;
+    use specter_core::testkit::{effect_common, single_exec_program};
     use specter_core::{
         ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon, EffectScope, EntryKind,
-        EntryRef, ExecAction, FsIdentity, Placeholder, ProfileId, Rename, ResourceId, ResourceKind,
-        SubId,
+        EntryRef, ExecAction, FsIdentity, Placeholder, Rename, ResourceId,
     };
     use std::borrow::Cow;
     use std::path::Path;
@@ -658,33 +657,24 @@ mod tests {
     /// per-file segment); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
     fn make_effect(
         sub_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
-        target_relative: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
+        segment: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
     ) -> Effect {
         let common = EffectCommon {
-            sub: SubId::default(),
-            profile: ProfileId::default(),
-            anchor: ResourceId::default(),
             correlation,
             forced,
             sub_name: CompactString::from(sub_name),
             program: single_exec_program(argv, Duration::MAX),
-            anchor_path: Arc::from(anchor_path.to_path_buf()),
-            anchor_kind: ResourceKind::Dir,
-            exclude: Arc::from(Vec::<CompactString>::new()),
+            anchor_path: Arc::from(anchor_path),
+            ..effect_common()
         };
         match scope {
             EffectScope::SubtreeRoot => Effect::subtree(common, diff),
             EffectScope::PerStableFile => {
                 // PerFile diff is mandatory. Callers that passed `None` did not reference a
-                // diff-derived placeholder; an empty `Diff::default()` renders those placeholders
-                // identically to the old absent-diff path.
+                // diff-derived placeholder, which an empty `Diff::default()` renders as no diff
+                // would.
                 let diff = diff.unwrap_or_else(|| Arc::new(Diff::default()));
-                Effect::per_file(
-                    common,
-                    ResourceId::default(),
-                    CompactString::from(target_relative),
-                    diff,
-                )
+                Effect::per_file(common, ResourceId::default(), CompactString::from(segment), diff)
             }
         }
     }

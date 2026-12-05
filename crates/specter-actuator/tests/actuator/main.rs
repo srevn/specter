@@ -14,10 +14,10 @@ use specter_actuator::{
     EffectCompleteSender, RunWiring, SendError as ActSendError, SubprocessActuator,
 };
 use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
-use specter_core::testkit::{key, single_exec_program};
+use specter_core::testkit::{effect_common, key, single_exec_program};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-    EffectCompletion, ExecAction, Input, ResourceKind,
+    EffectCompletion, ExecAction, Input,
 };
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -166,20 +166,15 @@ fn perfile_effect_with_program(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
     cwd: &Path,
 ) -> Effect {
-    let resource = key(res_seed);
     let common = EffectCommon {
         sub: key(sub_seed),
         profile: key(profile_seed),
-        anchor: resource,
         correlation: CorrelationId::from(corr),
-        forced: false,
-        sub_name: CompactString::new(""),
         program,
         anchor_path: Arc::from(cwd),
-        anchor_kind: ResourceKind::Dir,
-        exclude: Arc::from(Vec::<CompactString>::new()),
+        ..effect_common()
     };
-    Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
+    Effect::per_file(common, key(res_seed), CompactString::new(""), Arc::new(Diff::default()))
 }
 
 /// Build a PerFile Effect with a literal `argv` and the given correlation.
@@ -193,41 +188,28 @@ fn perfile_effect_with_program(
 fn perfile_effect(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
 ) -> Effect {
-    let resource = key(res_seed);
     let common = EffectCommon {
         sub: key(sub_seed),
         profile: key(profile_seed),
-        anchor: resource,
         correlation: CorrelationId::from(corr),
-        forced: false,
-        sub_name: CompactString::new(""),
         program: literal_program(argv),
         anchor_path: Arc::from(cwd),
-        anchor_kind: ResourceKind::Dir,
-        exclude: Arc::from(Vec::<CompactString>::new()),
+        ..effect_common()
     };
-    Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
+    Effect::per_file(common, key(res_seed), CompactString::new(""), Arc::new(Diff::default()))
 }
 
 /// Build a Subtree Effect with a literal `argv`.
-///
-/// The actuator does not consult `target`; the field is set to a stable per-Profile sentinel
-/// (`key(profile_seed)`) so fixtures remain comparable across calls without leaking
-/// engine-internal anchor identity into the actuator's tests.
 fn subtree_effect(
     sub_seed: u64, profile_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
 ) -> Effect {
     let common = EffectCommon {
         sub: key(sub_seed),
         profile: key(profile_seed),
-        anchor: key(profile_seed),
         correlation: CorrelationId::from(corr),
-        forced: false,
-        sub_name: CompactString::new(""),
         program: literal_program(argv),
         anchor_path: Arc::from(cwd),
-        anchor_kind: ResourceKind::Dir,
-        exclude: Arc::from(Vec::<CompactString>::new()),
+        ..effect_common()
     };
     Effect::subtree(common, None)
 }

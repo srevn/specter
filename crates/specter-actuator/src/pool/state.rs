@@ -524,10 +524,10 @@ mod tests {
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
-    use specter_core::testkit::key;
+    use specter_core::testkit::{effect_common, key};
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectKey, EffectOutcome, ExecAction, Input, ResourceKind, Termination,
+        EffectCompletion, EffectKey, EffectOutcome, ExecAction, Input, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
@@ -653,14 +653,9 @@ mod tests {
         let common = EffectCommon {
             sub,
             profile,
-            anchor: resource,
             correlation: CorrelationId::from(corr),
-            forced: false,
-            sub_name: CompactString::new(""),
             program: n_step_program(steps),
-            anchor_path: Arc::from(PathBuf::from("/tmp")),
-            anchor_kind: ResourceKind::Dir,
-            exclude: Arc::from(Vec::<CompactString>::new()),
+            ..effect_common()
         };
         Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
     }

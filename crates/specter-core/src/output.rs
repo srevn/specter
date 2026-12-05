@@ -189,48 +189,23 @@ mod tests {
     use super::*;
     use crate::diff::Diff;
     use crate::effect::{EffectCommon, EffectKey};
-    use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId};
+    use crate::ids::{ProbeCorrelation, ProfileId, ResourceId, SubId};
     use crate::op::ProbeRequest;
-    use crate::program::{
-        ActionProgram, ArgPart, ArgTemplate, BranchTarget, ExecAction, ProgramBuilder, SpawnBody,
-    };
-    use crate::resource::ResourceKind;
     use crate::sub::ClassSet;
-    use crate::testkit::key;
+    use crate::testkit::{effect_common, key};
     use compact_str::CompactString;
-    use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
 
-    /// Minimal one-op program for fixture construction; the body content doesn't matter for the
-    /// sort-emission tests below, only that the field is well-typed and non-empty.
-    fn fixture_program() -> Arc<ActionProgram> {
-        let mut b = ProgramBuilder::new();
-        let h = b.emit(SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            Duration::MAX,
-        )));
-        b.patch_on_ok(h, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-        Arc::new(b.build().unwrap())
-    }
-
-    /// Test fixture for an [`Effect`] when only `(key, target)` matter (sort tests). Other fields
-    /// take their natural empty values. `anchor` doubles as the Subtree sort resource: setting it
-    /// to `target` keeps `sort_key().1 == target` for the Subtree arm. The PerFile arm keys on its
-    /// own `resource`, which the test always passes equal to `target`.
+    /// Test fixture for an [`Effect`] when only `(key, target)` matter (sort tests). `anchor` doubles
+    /// as the Subtree sort resource: setting it to `target` keeps `sort_key().1 == target` for the
+    /// Subtree arm. The PerFile arm keys on its own `resource`, which the test always passes equal
+    /// to `target`.
     fn effect(key: EffectKey, target: ResourceId) -> Effect {
         let common = EffectCommon {
             sub: key.sub(),
             profile: key.profile(),
             anchor: target,
-            correlation: CorrelationId::default(),
-            forced: false,
-            sub_name: CompactString::new(""),
-            program: fixture_program(),
-            anchor_path: Arc::from(PathBuf::new()),
-            anchor_kind: ResourceKind::Dir,
-            exclude: Arc::from(Vec::<CompactString>::new()),
+            ..effect_common()
         };
         match key {
             EffectKey::Subtree { .. } => Effect::subtree(common, None::<Arc<Diff>>),

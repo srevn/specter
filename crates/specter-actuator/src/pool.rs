@@ -268,14 +268,13 @@ mod tests {
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
-    use specter_core::testkit::{key, predicate_then_program, single_exec_program};
+    use specter_core::testkit::{effect_common, key, predicate_then_program, single_exec_program};
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectOutcome, EffectTarget, ExecAction, Input, ResourceKind,
-        Termination,
+        EffectCompletion, EffectOutcome, EffectTarget, ExecAction, Input, Termination,
     };
     use std::num::NonZeroUsize;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -335,34 +334,23 @@ mod tests {
     fn make_effect_perfile_with_program(
         sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
     ) -> Effect {
-        let resource = key(res_seed);
         let common = EffectCommon {
             sub: key(sub_seed),
             profile: key(profile_seed),
-            anchor: resource,
             correlation: CorrelationId::from(corr),
-            forced: false,
-            sub_name: CompactString::new(""),
             program,
-            anchor_path: Arc::from(PathBuf::from("/tmp")),
-            anchor_kind: ResourceKind::Dir,
-            exclude: Arc::from(Vec::<CompactString>::new()),
+            ..effect_common()
         };
-        Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
+        Effect::per_file(common, key(res_seed), CompactString::new(""), Arc::new(Diff::default()))
     }
 
     fn make_effect_subtree(sub_seed: u64, profile_seed: u64, corr: u64) -> Effect {
         let common = EffectCommon {
             sub: key(sub_seed),
             profile: key(profile_seed),
-            anchor: key(profile_seed),
             correlation: CorrelationId::from(corr),
-            forced: false,
-            sub_name: CompactString::new(""),
             program: literal_program(),
-            anchor_path: Arc::from(PathBuf::from("/tmp")),
-            anchor_kind: ResourceKind::Dir,
-            exclude: Arc::from(Vec::<CompactString>::new()),
+            ..effect_common()
         };
         Effect::subtree(common, None)
     }

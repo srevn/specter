@@ -490,7 +490,9 @@ mod tests {
     use crossbeam::channel::Sender;
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMeta, LogConfig};
-    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, key, leaf, proven};
+    use specter_core::testkit::{
+        covered_at, dir_snap, dir_snap_nested, effect_common, key, leaf, proven,
+    };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
         OverflowScope, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
@@ -2258,33 +2260,6 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     // ============================================================
-    // forward: effects + cancel ordering
-    // ============================================================
-
-    /// A subtree Effect of a watch the engine does not hold, for a test of the forward alone.
-    fn subtree_effect() -> Effect {
-        use specter_core::testkit::single_exec_program;
-        use specter_core::{ArgPart, ArgTemplate, CorrelationId, EffectCommon};
-
-        let common = EffectCommon {
-            sub: SubId::default(),
-            profile: key(0x30),
-            anchor: ResourceId::default(),
-            correlation: CorrelationId::default(),
-            forced: false,
-            sub_name: CompactString::new(""),
-            program: single_exec_program(
-                [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                Duration::MAX,
-            ),
-            anchor_path: Arc::from(PathBuf::new()),
-            anchor_kind: specter_core::ResourceKind::Dir,
-            exclude: Arc::from(Vec::<CompactString>::new()),
-        };
-        Effect::subtree(common, None)
-    }
-
-    // ============================================================
     // forward: the effects channel
     // ============================================================
 
@@ -2348,7 +2323,7 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
-        let effect = subtree_effect();
+        let effect = Effect::subtree(effect_common(), None);
         let mut out = StepOutput::default();
         for correlation in 0..3000 {
             out.push_effect(Effect { correlation: correlation.into(), ..effect.clone() });
