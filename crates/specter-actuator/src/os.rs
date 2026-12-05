@@ -447,87 +447,38 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     mod macos {
-        #![allow(unsafe_code)] // opens descriptors as the kqueue watcher does, and reads the limit.
+        //! A spawn past the descriptors macOS's `posix_spawn` takes.
 
         use super::super::*;
         use crate::testkit::stage;
-        use std::os::fd::OwnedFd;
+        use std::fs::File;
+        use std::iter;
 
-        /// macOS `posix_spawn` returns `EBADF` once the parent process holds more than ~10,200 open
-        /// file descriptors (the kernel's `OPEN_MAX = 10240`). Specter's kqueue watcher opens one
-        /// `O_EVTONLY` fd per watched directory, so trees with ~10k+ directories trip this limit on
-        /// the first Effect spawn — the user-visible symptom is "deep tree, file changed, command
-        /// silently never runs". The fix routes spawn through fork+exec via a `pre_exec` hook,
-        /// installed there whatever it sets.
-        ///
-        /// This test pre-opens enough `O_EVTONLY` fds to push the process across the `OPEN_MAX`
-        /// boundary, then asserts that `OsSpawner::spawn` succeeds. macOS-only: Linux/glibc
-        /// `posix_spawn` is implemented as fork+exec under the hood and has no equivalent cap, so
-        /// the test would be a no-op there (and would simply burn ~10k fds).
+        /// A command spawns while the process holds more descriptors than macOS's `posix_spawn`
+        /// takes, `OPEN_MAX` (10 240): `build_command`'s hook has std fork and exec it. The test
+        /// raises its own soft limit to hold them, from the 256 a macOS process may start with, and
+        /// is skipped where the host lets a process hold fewer.
         #[test]
         fn spawn_succeeds_above_macos_posix_spawn_open_max() {
-            // The kernel's `OPEN_MAX` is 10240 on every supported macOS version. Open `OPEN_MAX +
-            // headroom` fds so we are unambiguously past the failure threshold for the posix_spawn
-            // path; even if a future macOS update raises the limit, this test still exercises the
-            // fork+exec route at scale.
-            const FDS_TO_OPEN: usize = 10_500;
-
-            // The process's `RLIMIT_NOFILE` may be lower than what we need; skip cleanly if so rather
-            // than failing for an environment reason unrelated to the spawn behavior we want to
-            // assert. CI on macOS typically allows 16k or more.
-            let nofile_soft = unsafe {
-                let mut rlim: libc::rlimit = std::mem::zeroed();
-                if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rlim) != 0 {
-                    return;
-                }
-                rlim.rlim_cur
-            };
-            if nofile_soft < FDS_TO_OPEN as u64 + 256 {
+            const HELD: usize = 10_500;
+            let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+            // Room beside the held descriptors for the process's own and the spawn's.
+            setrlimit(Resource::RLIMIT_NOFILE, hard.min(HELD as rlim_t + 256), hard)
+                .expect("setrlimit");
+            let Ok(held) =
+                iter::repeat_with(|| File::open("/")).take(HELD).collect::<io::Result<Vec<_>>>()
+            else {
                 eprintln!(
-                    "skipping spawn_succeeds_above_macos_posix_spawn_open_max: \
-                     RLIMIT_NOFILE soft = {nofile_soft}, need >= {}",
-                    FDS_TO_OPEN + 256,
+                    "skipping spawn_succeeds_above_macos_posix_spawn_open_max: the host lets a \
+                     process hold fewer than {HELD} descriptors"
                 );
                 return;
-            }
-
-            // Open `FDS_TO_OPEN` directory fds as the kqueue watcher does: event-only, closed on
-            // exec. We stat any always-present path; the fd count is what matters, not what's behind
-            // it.
-            let cstr = std::ffi::CString::new("/").unwrap();
-            let mut fds: Vec<OwnedFd> = Vec::with_capacity(FDS_TO_OPEN);
-            for _ in 0..FDS_TO_OPEN {
-                let raw = unsafe { libc::open(cstr.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
-                if raw < 0 {
-                    // If we couldn't open enough fds (RLIMIT_NOFILE, EMFILE), skip — the test's
-                    // premise (cross OPEN_MAX) hasn't been met.
-                    eprintln!(
-                        "skipping spawn_succeeds_above_macos_posix_spawn_open_max: \
-                         open() failed at fd #{} (errno={})",
-                        fds.len(),
-                        std::io::Error::last_os_error(),
-                    );
-                    return;
-                }
-                fds.push(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) });
-            }
-            assert!(fds.len() >= FDS_TO_OPEN, "must open enough fds to trip OPEN_MAX");
-
-            // The actual assertion: `OsSpawner::spawn` must succeed. Without the `pre_exec` hook,
-            // Rust std would route through posix_spawn and fail with EBADF here. With the hook,
-            // fork+exec is used and succeeds.
-            let spawner = OsSpawner { open_file_limit: None };
-            let cwd = Path::new("/tmp");
-            let children = spawner
-                .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], cwd)
-                .expect("spawn must succeed under high fd pressure (fork+exec route)");
-            let outcome = children[0].wait().expect("wait must succeed for a spawned child");
-            assert_eq!(outcome, EffectOutcome::Ok, "child exited cleanly; outcome should be Ok");
-
-            // Drop the OwnedFds explicitly; closing 10k+ fds at end-of-test adds visible time to
-            // the test runner output and we'd rather log the close-time once than have it linger in
-            // `Drop`.
-            drop(fds);
+            };
+            let children = OsSpawner { open_file_limit: None }
+                .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], Path::new("/tmp"))
+                .expect("spawn");
+            assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
+            drop(held);
         }
     }
 }
