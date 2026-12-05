@@ -260,12 +260,6 @@ impl SubprocessActuator {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::items_after_statements,
-    clippy::missing_const_for_fn,
-    clippy::needless_pass_by_value,
-    clippy::too_many_lines
-)]
 mod tests {
     use super::RunWiring;
     use crate::env::EnvSnapshot;
