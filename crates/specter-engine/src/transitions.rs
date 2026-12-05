@@ -5707,15 +5707,18 @@ mod tests {
 
         let fire_snap = dir_snap(&[("draft", EntryKind::File, 1)]);
         let fire_start = seed_done + Duration::from_millis(1);
-        let stable_out = crate::testkit::drive_standard_until_fired(
-            &mut e,
-            pid,
-            r,
-            &[Arc::clone(&fire_snap), Arc::clone(&fire_snap)],
+        e.step(
+            Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             fire_start,
         );
-        let effect = &stable_out.effects()[0];
-        let after_fire = fire_start + SETTLE * 4 + Duration::from_millis(1);
+        let fired = crate::testkit::conclude_with(
+            &mut e,
+            pid,
+            || proven(Arc::clone(&fire_snap)),
+            fire_start,
+        );
+        let effect = &fired.out.effects()[0];
+        let after_fire = fired.at + Duration::from_millis(1);
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
 
         // The command left the tree other than the fire read it.

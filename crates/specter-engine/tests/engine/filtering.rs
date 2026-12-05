@@ -8,6 +8,7 @@
 //! counterpart — exercising whole-Engine flows (attach → Seed-Ok → FsEvent → optional Effect) rather
 //! than dispatch handlers in isolation.
 
+use super::assert_seed_verifying;
 use specter_core::testkit::{
     anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, leaf, proven,
 };
@@ -18,7 +19,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, anchor_dir, answer_probe, assert_seed_verifying, attach, attach_returning,
+    MAX_SETTLE, SETTLE, anchor_dir, answer_probe, attach, attach_returning,
     complete_effect_to_rebasing, conclude_with, drain_due, pre_place_dir, seed_to_idle,
     seed_to_idle_with,
 };
@@ -67,7 +68,7 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     // Answer the cold Seed's walk with one File child. The commit grafts against prior=None ⇒
     // `Diff::all_created` pure-create path: with has_per_file_fds=true the File child gets a Watch
     // op on this very (first) response.
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
 
@@ -112,7 +113,7 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     );
 
     // The first Seed probe fires one settle window after attach.
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
 
@@ -758,7 +759,7 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
     // Seed Vanished: anchor was found at attach but disappeared before the (settle-deferred) probe
     // could read. Drive the first Seed probe out, then answer Vanished — terminal on the first
     // response (the failure helper runs immediately).
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
     let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0);
 
     // Anchor's contribution is released, and the loss step re-entered descent at the parent — the
@@ -804,7 +805,7 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
 
     // Step 2: Seed Vanished (the probe fires one settle window after attach; Vanished is terminal
     // on the first response).
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
     answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0);
 
     // Step 3: a structure change at watch_root_parent triggers recovery.
@@ -855,7 +856,7 @@ fn seed_failed_releases_anchor_claim() {
     );
 
     // The Seed probe fires one settle window after attach. Failed is terminal on the first response.
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
     let _out =
         answer_probe(&mut e, pid, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t0);
 

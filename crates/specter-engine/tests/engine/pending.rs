@@ -6,6 +6,7 @@
 //! never write the witness, so sibling churn at a shared prefix can't fire a Sub whose anchor sat
 //! unchanged on disk.
 
+use super::fire_standard_once;
 use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, segment_observed};
 use specter_core::{
     ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, Forced, FsEvent, Input,
@@ -15,7 +16,7 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_probe, attach, attach_returning,
-    burst_deadline_id, complete_effect_to_rebasing, conclude_with, drain_due, fire_standard_once,
+    burst_deadline_id, complete_effect_to_rebasing, conclude_with, drain_due,
     first_probe_correlation, pre_place_dir, probe_requests, probed, seed_to_idle,
 };
 use std::num::NonZeroU32;

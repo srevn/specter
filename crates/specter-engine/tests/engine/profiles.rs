@@ -10,18 +10,27 @@ use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, OverflowScope,
     Owed, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, SubAttachAnchor,
-    SubAttachRequest, SubtreeScan, WatchOp,
+    ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, StepOutput,
+    SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
-    attach_returning, complete_effect_to_rebasing, conclude_with, drain_due, probe_requests,
-    probed, seed_to_idle, step_reconfirm, verify,
+    attach_returning, batching_settle_id, complete_effect_to_rebasing, conclude_with, drain_due,
+    probe_requests, probed, seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Step `pid`'s resting timer at `at`, returning the step.
+///
+/// A Draining burst a descendant's finish released rests on a timer already due, and its pop takes
+/// the reconfirm read. Stepped by its own id, so a sibling Profile's timers stay put.
+fn step_reconfirm(e: &mut Engine, pid: ProfileId, at: Instant) -> StepOutput {
+    let timer = batching_settle_id(e, pid);
+    e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: timer }, at)
+}
 
 #[test]
 fn two_profiles_one_resource_share_watch_demand() {

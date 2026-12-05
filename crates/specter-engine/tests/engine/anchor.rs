@@ -20,6 +20,7 @@
 //!   A recovery event at the anchor slot re-enters descent through the event-scan recovery arm; the
 //!   re-classifying descent feeds the kind-agnostic Subtree arm of the materialised Seed.
 
+use super::{assert_seed_verifying, fire_standard_once};
 use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven, segment_observed};
 use specter_core::{
     AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input,
@@ -28,9 +29,8 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, Verify, answer_probe, assert_seed_verifying, attach_returning,
-    complete_effect_to_rebasing, conclude_with, drain_due, fire_standard_once, pre_place_dir,
-    probe_requests, seed_to_idle, seed_to_idle_with,
+    MAX_SETTLE, SETTLE, Verify, answer_probe, attach_returning, complete_effect_to_rebasing,
+    conclude_with, drain_due, pre_place_dir, probe_requests, seed_to_idle, seed_to_idle_with,
 };
 use std::time::{Duration, Instant};
 
@@ -139,7 +139,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
 
     // Answer P's first read Vanished. discard_anchor_state clears P.kind, P.current, P.baseline,
     // P.anchor_claim. Vanished terminates the Seed on its first response.
-    assert_seed_verifying(&mut e, pid_p);
+    assert_seed_verifying(&e, pid_p);
     answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t_p);
     let p = e.profiles().get(pid_p).expect("P alive");
     assert!(p.kind().is_none(), "P.kind cleared by discard_anchor_state");
@@ -203,7 +203,7 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
 
     // Answer P's first read Vanished. The loss step clears P.kind and re-enters descent at the
     // parent.
-    assert_seed_verifying(&mut e, pid_p);
+    assert_seed_verifying(&e, pid_p);
     answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t_p);
     assert!(e.profiles().get(pid_p).unwrap().kind().is_none());
     assert!(matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)));
@@ -257,7 +257,7 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
 
     // Answer P's first read Failed. dispatch_pre_fire_failed clears P.kind and terminates the Seed
     // on its first response.
-    assert_seed_verifying(&mut e, pid_p);
+    assert_seed_verifying(&e, pid_p);
     answer_probe(&mut e, pid_p, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }), t_p);
     assert!(e.profiles().get(pid_p).unwrap().kind().is_none());
 

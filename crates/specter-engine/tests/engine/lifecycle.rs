@@ -8,6 +8,7 @@
 //! - **The lifecycle**: full `Idle ↔ Active(Burst)` flows driven through `Engine::step`, each read
 //!   off the `StepOutput` it returns.
 
+use super::assert_seed_verifying;
 use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
     ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input, ProbeCorrelation,
@@ -16,9 +17,8 @@ use specter_core::{
     Tree, WatchOp,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, answer_probe, assert_seed_verifying,
-    attach_returning, complete_effect_to_rebasing, first_probe_correlation, probe_requests,
-    seed_to_idle,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, answer_probe, attach_returning,
+    complete_effect_to_rebasing, first_probe_correlation, probe_requests, seed_to_idle,
 };
 use specter_engine::{Engine, covers};
 use std::num::NonZeroU32;
@@ -278,7 +278,7 @@ fn vanished_during_seed_diagnoses() {
 
     // The cold Seed's read at its birth answers Vanished — terminal, no further sample needed.
     assert!(probe_requests(&out).next().is_some(), "a Seed reads at its birth");
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
 
     let resp_out =
         answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0 + SETTLE + Duration::from_millis(1));
@@ -303,7 +303,7 @@ fn seed_burst_descendants_watched_via_first_probe() {
     // The cold Seed walks at attach, and its descendants are watched from that walk's answer, which
     // is committed when it arrives.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
 
     let snap =
         dir_snap_nested(&[("foo.rs", leaf(EntryKind::File, 1)), ("bar", covered_at(2, &[]))]);
@@ -384,7 +384,7 @@ fn step_output_is_sorted() {
     // StepOutput is the *first* Seed probe response, where descendants reconcile — assert sortedness
     // there.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    assert_seed_verifying(&mut e, pid);
+    assert_seed_verifying(&e, pid);
     let dirs: Vec<(String, ChildEntry)> =
         (0..5).map(|i| (format!("dir-{i}"), covered_at(100 + i, &[]))).collect();
     let snap =
@@ -434,8 +434,8 @@ fn cancel_all_in_flight_probes_returns_sealed_output() {
     );
 
     // Expire each Profile's own Batching settle so both reach Verifying with a Seed probe in flight.
-    assert_seed_verifying(&mut e, pid1);
-    assert_seed_verifying(&mut e, pid2);
+    assert_seed_verifying(&e, pid1);
+    assert_seed_verifying(&e, pid2);
 
     let out = e.cancel_all_in_flight_probes();
 

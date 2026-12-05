@@ -16,3 +16,64 @@ mod refcounts;
 mod refusal;
 mod reload;
 mod seed;
+
+use specter_core::testkit::{anchor_ok, file_leaf};
+use specter_core::{
+    ActiveBurst, ClassSet, EntryKind, FsEvent, Input, PreFirePhase, ProfileId, ProfileState,
+    ResourceId, SubId,
+};
+use specter_engine::Engine;
+use specter_engine::testkit::{
+    SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, pid_of,
+};
+use std::time::Instant;
+
+/// Assert `pid` is in `Active(PreFire(Verifying))`, its read in flight.
+///
+/// A Seed reads at its birth: its probe is in flight from the step that started it, with no Batching
+/// settle to drain on the way in.
+fn assert_seed_verifying(e: &Engine, pid: ProfileId) {
+    match e.profiles().get(pid).unwrap().state() {
+        ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
+            matches!(pre.phase, PreFirePhase::Verifying { .. }),
+            "expected {pid:?} in Active(PreFire(Verifying)), got phase {:?}",
+            pre.phase,
+        ),
+        other => panic!("expected {pid:?} Active(PreFire(Verifying)), got {other:?}"),
+    }
+    assert!(e.pending_probe_for(pid).is_some(), "a Seed's read in flight from its birth");
+}
+
+/// Drive one full Standard fire cycle on a File anchor.
+///
+/// A `content` change at `anchor` → the window's close → a read (`AnchorOk`, `inode`) → the read a
+/// `settle` on fires exactly one Effect → `EffectComplete(Ok)` → the rebase (same `inode`) commits
+/// → Idle. Returns the instant the cycle rests at.
+///
+/// `inode` should differ from the baseline's, so the view differs from it and the read fires. Another
+/// object under the anchor's name is a change its own event did not announce, so the first read
+/// reopens the window and the second, finding nothing new, fires.
+#[must_use]
+fn fire_standard_once(
+    e: &mut Engine, sid: SubId, anchor: ResourceId, inode: u64, now: Instant,
+) -> Instant {
+    let pid = pid_of(e, sid);
+    let _ = e
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
+    let at = now + SETTLE * 2;
+    drain_due(e, at);
+    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
+    let at = at + SETTLE * 2;
+    drain_due(e, at);
+    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
+    let _ = complete_effect_to_rebasing(e, &out.effects()[0], at);
+    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    assert!(out.effects().is_empty(), "rebase commits without re-firing");
+    assert!(
+        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
+        "fire cycle rests at Idle for {pid:?}",
+    );
+    at
+}

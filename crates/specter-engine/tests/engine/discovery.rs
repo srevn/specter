@@ -9,6 +9,7 @@
 //! Assertions are **converged-state** (the minted registry after quiescence), never step traces —
 //! probe cadence is an implementation detail; only the resulting registry is the contract.
 
+use super::fire_standard_once;
 use specter_core::testkit::{
     anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program, file_leaf,
     leaf, proven, segment_observed, uncovered,
@@ -25,8 +26,8 @@ use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_discovery,
     attach_discovery_returning, attach_request, burst_deadline_id, complete_effect_to_rebasing,
-    conclude_with, discovery_req, drain_due, fire_standard_once, is_draining, last_probe_path,
-    minted_subs_of, pid_of, pre_place_dir, probed, seed_to_idle, seed_to_idle_with,
+    conclude_with, discovery_req, drain_due, last_probe_path, minted_subs_of, pid_of,
+    pre_place_dir, probed, seed_to_idle, seed_to_idle_with,
 };
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -1659,7 +1660,10 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
     // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
     // was told: its answer is `apps`' listing as the view holds it.
     let out = answer_probe(&mut e, outer_pid, proven(dir_snap(&[])), t2);
-    assert!(!is_draining(&e, outer_pid), "a chain-shaped descendant burst never holds the gate");
+    assert!(
+        !e.profiles().get(outer_pid).unwrap().state().is_draining(),
+        "a chain-shaped descendant burst never holds the gate",
+    );
     assert!(!out.effects().is_empty(), "outer fires through — the filter, not the gate, decided");
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -1712,7 +1716,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     // was told: its answer is `apps`' listing as the view holds it.
     let out = answer_probe(&mut e, outer_pid, proven(dir_snap(&[])), t2);
     assert!(
-        is_draining(&e, outer_pid),
+        e.profiles().get(outer_pid).unwrap().state().is_draining(),
         "a minted descendant holds the outer Profile through the discovery hop",
     );
     assert!(out.effects().is_empty(), "deferred, not fired");

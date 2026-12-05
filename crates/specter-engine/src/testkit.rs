@@ -10,13 +10,13 @@
 //! test's claim stay at the call site — the harness drives, the test proves.
 
 use crate::Engine;
-use specter_core::testkit::{anchor_ok, file_leaf, proven, target_path};
+use specter_core::testkit::{proven, target_path};
 use specter_core::{
     ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
-    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId, TimerKind,
+    EffectOutcome, EffectScope, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec, PreFirePhase,
+    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
+    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -125,24 +125,6 @@ pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
     }
 }
 
-/// Step `pid`'s resting timer at `at`, returning the step.
-///
-/// A Draining burst a descendant's finish released rests on a timer already due, and its pop takes
-/// the reconfirm read. Stepped by its own id, so a sibling Profile's timers stay put.
-pub fn step_reconfirm(e: &mut Engine, pid: ProfileId, at: Instant) -> StepOutput {
-    let timer = batching_settle_id(e, pid);
-    e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: timer }, at)
-}
-
-/// `pid`'s burst is in the `Draining` phase.
-///
-/// Phase-only: this does **not** assert the `BurstFinish` directive — a test that pins `ReturnToIdle`
-/// vs `Reap` keeps that match inline (it is the test's claim, not drive mechanism).
-#[must_use]
-pub fn is_draining(e: &Engine, pid: ProfileId) -> bool {
-    e.profiles().get(pid).unwrap().state().is_draining()
-}
-
 /// Step `req` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
 #[must_use]
 pub fn attach_request(
@@ -242,59 +224,6 @@ pub fn attach_structure_only(
     (sid, pid)
 }
 
-/// Drive a Standard burst from `start_event` to a fire, answering each read with the next of
-/// `responses`, and return the output of the read that fired.
-///
-/// Opens the burst with a `structure` change ([`FsEvent::Changed`]) on `start_event` at `now`, on a
-/// mask that holds `structure`. Each read is drained `SETTLE * 2` after the last and answered where
-/// it is sent — the first the look the change owes, each later one the window's close: well past
-/// the timer's instant, without reaching the deadline at `now + MAX_SETTLE`.
-///
-/// A read that shows what the window reopens for — an entry for the first time, a change no event
-/// announced — is followed by another, and so is a look, so the canonical shapes are `[s, s]` for
-/// an arrival and `[s1, s2, s2]` for a writer no event announces: `s1` reopens, `s2` reopens by a
-/// surprise, and the agreeing `s2` fires.
-///
-/// Panics if `responses` is empty or the loop exhausts the slice without firing — the test author
-/// chose the sequence, so a non-fire is a test setup bug.
-#[must_use]
-pub fn drive_standard_until_fired(
-    e: &mut Engine, pid: ProfileId, start_event: ResourceId, responses: &[Arc<DirSnapshot>],
-    now: Instant,
-) -> StepOutput {
-    assert!(!responses.is_empty(), "drive_standard_until_fired needs at least one read's answer");
-
-    let event = FsEvent::Changed(ClassSet::STRUCTURE);
-    let _ = e.step(Input::FsEvent { resource: start_event, event }, now);
-
-    let mut at = now;
-    for snap in responses {
-        at += SETTLE * 2;
-        drain_due(e, at);
-        let out = answer_probe(e, pid, proven(Arc::clone(snap)), at);
-        if !out.effects().is_empty() {
-            return out;
-        }
-    }
-    panic!("drive_standard_until_fired: {} answer(s) exhausted without firing", responses.len());
-}
-
-/// Assert `pid` is in `Active(PreFire(Verifying))`, its read in flight.
-///
-/// A Seed reads at its birth: its probe is in flight from the step that started it, with no Batching
-/// settle to drain on the way in.
-pub fn assert_seed_verifying(e: &mut Engine, pid: ProfileId) {
-    match e.profiles().get(pid).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
-            matches!(pre.phase, PreFirePhase::Verifying { .. }),
-            "expected {pid:?} in Active(PreFire(Verifying)), got phase {:?}",
-            pre.phase,
-        ),
-        other => panic!("expected {pid:?} Active(PreFire(Verifying)), got {other:?}"),
-    }
-    assert!(e.pending_probe_for(pid).is_some(), "a Seed's read in flight from its birth");
-}
-
 /// Drive a fresh cold Seed burst for `pid` through its quiescence verdict to pinned `Idle`, answering
 /// its read at its birth with `outcome`.
 ///
@@ -336,7 +265,7 @@ pub fn seed_to_idle(
 ///
 /// One read's outcome: a read whose window stays closed fires or pins in it; one whose commit reopens
 /// the window rests, and a test chains a second [`verify`] after draining the window's close, or
-/// reaches for [`drive_standard_until_fired`] when the intermediate state is uninteresting.
+/// reaches for [`conclude_with`] when the intermediate state is uninteresting.
 #[derive(Debug)]
 pub struct Verify {
     pub out: StepOutput,
@@ -393,40 +322,6 @@ pub fn conclude_with(
         }
     }
     panic!("conclude_with: {pid:?}'s burst kept reopening");
-}
-
-/// Drive one full Standard fire cycle on a File anchor.
-///
-/// A `content` change at `anchor` → the window's close → a read (`AnchorOk`, `inode`) → the read a
-/// `settle` on fires exactly one Effect → `EffectComplete(Ok)` → the rebase (same `inode`) commits
-/// → Idle. Returns the instant the cycle rests at.
-///
-/// `inode` should differ from the baseline's, so the view differs from it and the read fires. Another
-/// object under the anchor's name is a change its own event did not announce, so the first read
-/// reopens the window and the second, finding nothing new, fires.
-#[must_use]
-pub fn fire_standard_once(
-    e: &mut Engine, sid: SubId, anchor: ResourceId, inode: u64, now: Instant,
-) -> Instant {
-    let pid = pid_of(e, sid);
-    let _ = e
-        .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-    let at = now + SETTLE * 2;
-    drain_due(e, at);
-    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
-    assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
-    let at = at + SETTLE * 2;
-    drain_due(e, at);
-    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
-    assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
-    let _ = complete_effect_to_rebasing(e, &out.effects()[0], at);
-    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
-    assert!(out.effects().is_empty(), "rebase commits without re-firing");
-    assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "fire cycle rests at Idle for {pid:?}",
-    );
-    at
 }
 
 /// Drive the burst's single fired Effect, `effect`, into Rebasing, as a command that wrote its tree.
