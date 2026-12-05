@@ -6,18 +6,18 @@
 //! when no covered descendant holds it, robust under mid-burst topology moves (interpose / reap)
 //! and across a restart from what a rebase leaves.
 
-use specter_core::testkit::{dir_snap, empty_program, proven};
+use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
-    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EffectScope, EntryKind, FsEvent, Input,
-    OverflowScope, Owed, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ProfileId, ProfileState, ProofAuthority, ProofObligation, ResourceId, ResourceKind,
-    ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan, WatchOp,
+    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, OverflowScope,
+    Owed, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, SubAttachAnchor,
+    SubAttachRequest, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, complete_effect_to_rebasing,
-    conclude_with, drain_due, probe_requests, probed, rebase_post_fire_to_idle, seed_to_idle,
-    step_reconfirm, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_walk, attach,
+    attach_returning, complete_effect_to_rebasing, conclude_with, drain_due, probe_requests,
+    probed, rebase_post_fire_to_idle, seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -34,31 +34,15 @@ fn two_profiles_one_resource_share_watch_demand() {
     let cfg_a = SubtreeScan::builder().build();
     let cfg_b = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
 
-    let req_a = SubAttachRequest::for_anchor(
-        "build".into(),
-        SubAttachAnchor::Resource(r),
-        cfg_a,
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        NO_EVENTS,
-    );
+    let req_a =
+        SubAttachRequest { scan: cfg_a, ..anchor_req("build", SubAttachAnchor::Resource(r)) };
     let out_a = e.step(Input::AttachSub(req_a), Instant::now());
     let watch_count_a =
         out_a.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     assert_eq!(watch_count_a, 1, "0→1 edge emits one Watch");
 
-    let req_b = SubAttachRequest::for_anchor(
-        "lint".into(),
-        SubAttachAnchor::Resource(r),
-        cfg_b,
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        NO_EVENTS,
-    );
+    let req_b =
+        SubAttachRequest { scan: cfg_b, ..anchor_req("lint", SubAttachAnchor::Resource(r)) };
     let out_b = e.step(Input::AttachSub(req_b), Instant::now());
     let watch_count_b =
         out_b.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
@@ -99,42 +83,30 @@ fn parent_stays_gated_across_child_run_restart() {
     // Parent: recursive @ /src, `metadata` alone — its own anchor's change drives it, and the content
     // events below it do not (the test's later residual-absorb step drives only the child). No watch
     // speaks for its subtree, so every closing read reads it whole. Driven inline below.
-    let out_p = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "parent".into(),
-            SubAttachAnchor::Resource(src),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            ClassSet::METADATA,
-        )),
+    let (_, pid_parent) = attach(
+        &mut e,
+        "parent",
+        SubAttachAnchor::Resource(src),
+        cfg.clone(),
+        ClassSet::METADATA,
+        MAX_SETTLE,
         now,
     );
-    let sid_p = specter_core::testkit::first_attached_sub(&out_p).expect("attach_sub succeeded");
-    let pid_parent = e.subs().get(sid_p).unwrap().profile();
     // The parent's cold Seed pins on one Authoritative response — drive it to a settled `Idle`
     // baseline before the child attach so the child's Seed has a clean settle window.
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
 
     // Child: recursive @ /src/foo, CONTENT mask so a content change at /src/foo/bar reaches the
     // child's post-fire burst.
-    let out_c = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "child".into(),
-            SubAttachAnchor::Resource(foo),
-            cfg,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            ClassSet::CONTENT,
-        )),
+    let (_, pid_child) = attach(
+        &mut e,
+        "child",
+        SubAttachAnchor::Resource(foo),
+        cfg,
+        ClassSet::CONTENT,
+        MAX_SETTLE,
         now,
     );
-    let sid_c = specter_core::testkit::first_attached_sub(&out_c).expect("attach_sub succeeded");
-    let pid_child = e.subs().get(sid_c).unwrap().profile();
     // Drive the child's cold Seed to Idle past the parent's consumed settle windows so the Standard
     // timeline below is quiet-window-clean.
     let child_seed_done = seed_to_idle(&mut e, pid_child, &child_snap, parent_seed_done);
@@ -325,24 +297,25 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     let foo = e.tree_mut().ensure_child(src, "foo", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(foo, ResourceKind::Dir);
     let now = Instant::now();
-    let attach = |e: &mut Engine, name: &str, anchor: ResourceId| {
-        let request = SubAttachRequest::for_anchor(
-            name.into(),
-            SubAttachAnchor::Resource(anchor),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        );
-        let out = e.step(Input::AttachSub(request), now);
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        e.subs().get(sid).unwrap().profile()
-    };
-    let parent = attach(&mut e, "parent", src);
+    let (_, parent) = attach(
+        &mut e,
+        "parent",
+        SubAttachAnchor::Resource(src),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
     let parent_seeded = seed_to_idle(&mut e, parent, &dir_snap(&[]), now);
-    let child = attach(&mut e, "child", foo);
+    let (_, child) = attach(
+        &mut e,
+        "child",
+        SubAttachAnchor::Resource(foo),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
     let child_seeded = seed_to_idle(&mut e, child, &dir_snap(&[]), parent_seeded);
 
     // One change at `foo` opens both bursts, each with a look at once; the parent's look shows `x`,
@@ -398,40 +371,28 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // Parent @ /src (recursive) — covers /src/mid/foo, no Profile at /src/mid yet, so the child's
     // covering chain is child → parent. DEFAULT_EVENTS so the parent's closing read folds to Stable
     // (the gated-Draining path the test pins).
-    let out_p = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "parent".into(),
-            SubAttachAnchor::Resource(src),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
+    let (_, pid_parent) = attach(
+        &mut e,
+        "parent",
+        SubAttachAnchor::Resource(src),
+        cfg.clone(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_p = specter_core::testkit::first_attached_sub(&out_p).expect("attach_sub succeeded");
-    let pid_parent = e.subs().get(sid_p).unwrap().profile();
     // Drive the parent's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the
     // child Seed below stays untouched).
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
 
-    let out_c = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "child".into(),
-            SubAttachAnchor::Resource(foo),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
+    let (_, pid_child) = attach(
+        &mut e,
+        "child",
+        SubAttachAnchor::Resource(foo),
+        cfg.clone(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_c = specter_core::testkit::first_attached_sub(&out_c).expect("attach_sub succeeded");
-    let pid_child = e.subs().get(sid_c).unwrap().profile();
     // Drive the child's Seed, rebased strictly past the parent Seed's consumed settle window.
     let child_seed_done = seed_to_idle(&mut e, pid_child, &dir_snap(&[]), parent_seed_done);
 
@@ -468,21 +429,15 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // HOT-RELOAD INTERPOSE: attach a new covering Profile at /src/mid while the child is mid-burst
     // and the parent is Draining. This is the exact mid-burst topology move that desynced the old
     // refcount's `+1` / `-1` chain walks.
-    let out_m = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "mid".into(),
-            SubAttachAnchor::Resource(mid),
-            cfg,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+    let (_, pid_mid, out_m) = attach_returning(
+        &mut e,
+        "mid",
+        SubAttachAnchor::Resource(mid),
+        cfg,
+        NO_EVENTS,
+        MAX_SETTLE,
         parent_parked_at,
     );
-    let sid_m = specter_core::testkit::first_attached_sub(&out_m).expect("attach_sub succeeded");
-    let pid_mid = e.subs().get(sid_m).unwrap().profile();
     assert!(!probed(&out_m, pid_parent), "the interpose itself must not reconfirm the parent");
     // Interposed Profile is in its own Seed burst — not Standard, so it does not itself gate the
     // parent.
@@ -570,21 +525,8 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
 
     // A: DEFAULT_EVENTS, so a closing read that shows nothing new folds to Stable. max_depth=1 keeps
     // A off P's covering set anyway, so the descendant `foo` event never reaches A.
-    let out_a = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "a".into(),
-            SubAttachAnchor::Resource(src),
-            a_cfg,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
-        now,
-    );
-    let sid_a = specter_core::testkit::first_attached_sub(&out_a).expect("attach_sub succeeded");
-    let pid_a = e.subs().get(sid_a).unwrap().profile();
+    let (_, pid_a) =
+        attach(&mut e, "a", SubAttachAnchor::Resource(src), a_cfg, DEFAULT_EVENTS, MAX_SETTLE, now);
     // Drive A's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the B and P Seeds
     // below stay untouched).
     let a_seed_done = seed_to_idle(&mut e, pid_a, &dir_snap(&[]), now);
@@ -592,42 +534,30 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // B @ /src/mid (recursive): covers /src/mid/foo, so it sits on P's chain (P → B → A). It never
     // bursts — the only event under it is the `foo` content change, a descendant CONTENT event its
     // NO_EVENTS mask drops — so DetachSub reaps it immediately.
-    let out_b = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "b".into(),
-            SubAttachAnchor::Resource(mid),
-            unbounded.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+    let (sid_b, pid_b) = attach(
+        &mut e,
+        "b",
+        SubAttachAnchor::Resource(mid),
+        unbounded.clone(),
+        NO_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_b = specter_core::testkit::first_attached_sub(&out_b).expect("attach_sub succeeded");
-    let pid_b = e.subs().get(sid_b).unwrap().profile();
     // Drive B's Seed, rebased strictly past A's consumed settle window. B then sits pinned at `Idle`
     // — exactly the state the later immediate-reap detach requires.
     let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), a_seed_done);
 
     // P @ /src/mid/foo (recursive), on DEFAULT_EVENTS: a closing read that shows nothing new fires,
     // and the rebase concludes on its one fully read answer.
-    let out_pp = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "p".into(),
-            SubAttachAnchor::Resource(foo),
-            unbounded,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
+    let (_, pid_p) = attach(
+        &mut e,
+        "p",
+        SubAttachAnchor::Resource(foo),
+        unbounded,
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_p = specter_core::testkit::first_attached_sub(&out_pp).expect("attach_sub succeeded");
-    let pid_p = e.subs().get(sid_p).unwrap().profile();
     // Drive P's Seed, rebased strictly past B's consumed settle window.
     let p_seed_done = seed_to_idle(&mut e, pid_p, &dir_snap(&[]), b_seed_done);
 
@@ -739,39 +669,11 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     let cfg_b = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let now = Instant::now();
 
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "a".into(),
-            SubAttachAnchor::Resource(r),
-            cfg_a,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
-        now,
-    );
-    let sid_a =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid_a = e.subs().get(sid_a).unwrap().profile();
+    let (_, pid_a) =
+        attach(&mut e, "a", SubAttachAnchor::Resource(r), cfg_a, DEFAULT_EVENTS, MAX_SETTLE, now);
 
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "b".into(),
-            SubAttachAnchor::Resource(r),
-            cfg_b,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
-        now,
-    );
-    let sid_b =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid_b = e.subs().get(sid_b).unwrap().profile();
+    let (_, pid_b) =
+        attach(&mut e, "b", SubAttachAnchor::Resource(r), cfg_b, DEFAULT_EVENTS, MAX_SETTLE, now);
 
     assert_ne!(pid_a, pid_b, "distinct config_hash ⇒ distinct Profiles");
     assert_eq!(
@@ -849,43 +751,29 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     let now = Instant::now();
 
     // Child `D` @ /src/child.
-    let out_c = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "child".into(),
-            SubAttachAnchor::Resource(child_dir),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
+    let (_, pid_child) = attach(
+        &mut e,
+        "child",
+        SubAttachAnchor::Resource(child_dir),
+        cfg.clone(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_child =
-        specter_core::testkit::first_attached_sub(&out_c).expect("attach_sub succeeded");
-    let pid_child = e.subs().get(sid_child).unwrap().profile();
     // Drive the child's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the
     // parent Seed below stays untouched).
     let child_seed_done = seed_to_idle(&mut e, pid_child, &dir_snap(&[]), now);
 
     // Parent `A` @ /src — recursive, so it covers /src/child.
-    let out_p = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "parent".into(),
-            SubAttachAnchor::Resource(src),
-            cfg,
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
+    let (_, pid_parent) = attach(
+        &mut e,
+        "parent",
+        SubAttachAnchor::Resource(src),
+        cfg,
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_parent =
-        specter_core::testkit::first_attached_sub(&out_p).expect("attach_sub succeeded");
-    let pid_parent = e.subs().get(sid_parent).unwrap().profile();
     // Drive the parent's Seed, rebased strictly past the child Seed's consumed settle window.
     let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), child_seed_done);
 

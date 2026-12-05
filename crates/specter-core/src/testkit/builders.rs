@@ -5,9 +5,8 @@
 
 use crate::testkit::single_exec_program;
 use crate::{
-    ActionProgram, ArgPart, ArgTemplate, ChildEntry, ClassSet, DirChild, DirMeta, DirSnapshot,
-    EffectScope, EntryKind, FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProofAuthority,
-    SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams, SubtreeScan,
+    ActionProgram, ArgPart, ArgTemplate, ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind,
+    FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProofAuthority,
 };
 use compact_str::CompactString;
 use slotmap::KeyData;
@@ -196,23 +195,4 @@ pub fn key<K: From<KeyData>>(n: u64) -> K {
 #[must_use]
 pub const fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("a concurrency a test writes is not zero")
-}
-
-impl SubAttachRequest {
-    /// A request for one Sub at `anchor`, every knob an argument — the fixtures' flat spelling of
-    /// what config lowering writes as a struct.
-    #[must_use]
-    pub fn for_anchor(
-        name: CompactString, anchor: SubAttachAnchor, scan: SubtreeScan, max_settle: Duration,
-        settle: Duration, program: Arc<ActionProgram>, scope: EffectScope, events: ClassSet,
-    ) -> Self {
-        Self {
-            name,
-            target: SubAttachTarget::At(anchor),
-            scan,
-            max_settle,
-            events,
-            params: SubParams { settle, spawn: SpawnSpec::new(program, scope) },
-        }
-    }
 }

@@ -7,13 +7,13 @@ use specter_core::{
     ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
     EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, Input, MintEntry,
     ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest,
-    SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
+    SubParams, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_walk, attach_request,
-    conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir, probe_requests,
-    probed, seed_to_idle, verify,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_req, answer_walk, attach,
+    attach_request, conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir,
+    probe_requests, probed, seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -29,35 +29,14 @@ fn config_diff_add_sub_to_existing_profile() {
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let cfg = SubtreeScan::builder().build();
     let now = Instant::now();
-    let attach = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(r),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
-        now,
-    );
-    let sid_a = specter_core::testkit::first_attached_sub(&attach).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid_a).unwrap().profile();
+    let (_, pid) =
+        attach(&mut e, "A", SubAttachAnchor::Resource(r), cfg.clone(), NO_EVENTS, MAX_SETTLE, now);
     assert_eq!(e.subs().at(pid).len(), 1);
 
     // ConfigDiff with one added Sub at the same anchor + same cfg.
     let mut diff = SubRegistryDiff::default();
-    diff.added.push(SubAttachRequest::for_anchor(
-        "B".into(),
-        SubAttachAnchor::Resource(r),
-        cfg,
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        NO_EVENTS,
-    ));
+    diff.added
+        .push(SubAttachRequest { scan: cfg, ..anchor_req("B", SubAttachAnchor::Resource(r)) });
     let out = e.step(Input::ConfigDiff(diff), now);
 
     assert_eq!(e.subs().at(pid).len(), 2);
@@ -76,21 +55,16 @@ fn config_diff_remove_sole_sub_reaps_profile() {
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "A".into(),
+    let now = Instant::now();
+    let (_, pid) = attach(
+        &mut e,
+        "A",
         SubAttachAnchor::Resource(r),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let now = Instant::now();
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid_a =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid_a).unwrap().profile();
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Profile is Idle. Remove via ConfigDiff (by operator watch name).
@@ -116,22 +90,15 @@ fn config_diff_mid_burst_remove_defers_reap() {
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        )),
+    let (_, pid) = attach(
+        &mut e,
+        "A",
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_a =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid_a).unwrap().profile();
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Drive a Standard burst (after the Seed's two settle windows).
@@ -175,22 +142,8 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
     let cfg = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(r),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
-        now,
-    );
-    let sid_a =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid_a).unwrap().profile();
+    let (sid_a, pid) =
+        attach(&mut e, "A", SubAttachAnchor::Resource(r), cfg.clone(), NO_EVENTS, MAX_SETTLE, now);
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Drive a Standard burst (after the Seed's two settle windows).
@@ -201,16 +154,8 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
     // Mid-burst ConfigDiff: rebind the watch "A" via `modified_params` (same identity; different
     // per-Sub field — same `empty_program` here, but the path is exercised by the bucket choice).
     let mut diff = SubRegistryDiff::default();
-    diff.modified_params.push(SubAttachRequest::for_anchor(
-        "A".into(),
-        SubAttachAnchor::Resource(r),
-        cfg,
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        NO_EVENTS,
-    ));
+    diff.modified_params
+        .push(SubAttachRequest { scan: cfg, ..anchor_req("A", SubAttachAnchor::Resource(r)) });
     let out = e.step(Input::ConfigDiff(diff), t1);
 
     // Rebind preserves the SubId — `A` still resolves to `sid_a`.
@@ -254,36 +199,29 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
     let cfg = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(r),
-            cfg.clone(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            ClassSet::DEFAULT_SUBTREE_ROOT,
-        )),
+    let (sid, pid) = attach(
+        &mut e,
+        "A",
+        SubAttachAnchor::Resource(r),
+        cfg.clone(),
+        ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
         now,
     );
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Rebind to a longer settle. Everything else identical, including the program Arc.
     let new_settle = SETTLE + SETTLE; // doubled
     let mut diff = SubRegistryDiff::default();
-    diff.modified_params.push(SubAttachRequest::for_anchor(
-        "A".into(),
-        SubAttachAnchor::Resource(r),
-        cfg,
-        MAX_SETTLE,
-        new_settle,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        ClassSet::DEFAULT_SUBTREE_ROOT,
-    ));
+    diff.modified_params.push(SubAttachRequest {
+        scan: cfg,
+        events: ClassSet::DEFAULT_SUBTREE_ROOT,
+        params: SubParams {
+            settle: new_settle,
+            spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
+        },
+        ..anchor_req("A", SubAttachAnchor::Resource(r))
+    });
     let watch_demand_before = e.tree().get(r).unwrap().watch_demand();
 
     let post_seed = now + SETTLE + SETTLE + SETTLE; // safely past the seed window
@@ -334,36 +272,24 @@ fn config_diff_modified_identity_validate_failure_leaves_old_sub_in_place() {
     let r = e.tree_mut().ensure_path(&["/", "src"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Path(PathBuf::from("/src")),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+    let (sid, pid) = attach(
+        &mut e,
+        "A",
+        SubAttachAnchor::Path(PathBuf::from("/src")),
+        SubtreeScan::builder().build(),
+        NO_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // modified_identity with a malformed path — `Tree::parse_attach_path` rejects relative paths,
     // so this fails validation.
     let mut diff = SubRegistryDiff::default();
-    diff.modified_identity.push(SubAttachRequest::for_anchor(
-        "A".into(),
-        SubAttachAnchor::Path(PathBuf::from("relative/path")),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        NO_EVENTS,
-    ));
+    diff.modified_identity.push(SubAttachRequest {
+        scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+        ..anchor_req("A", SubAttachAnchor::Path(PathBuf::from("relative/path")))
+    });
     let post_seed = now + SETTLE + SETTLE + SETTLE;
     let out = e.step(Input::ConfigDiff(diff), post_seed);
 
@@ -393,21 +319,15 @@ fn effect_complete_after_detach_drops_silently() {
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+    let (sid, pid) = attach(
+        &mut e,
+        "A",
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+        NO_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
 
     // Detach via ConfigDiff (by operator watch name).
@@ -453,38 +373,25 @@ fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
     let r = e.tree_mut().ensure_path(&["/", "src"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(r, ResourceKind::Dir);
     let now = Instant::now();
-    let attach_out = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+    let (sid_a, pid_a) = attach(
+        &mut e,
+        "A",
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        NO_EVENTS,
+        MAX_SETTLE,
         now,
     );
-    let sid_a =
-        specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid_a = e.subs().get(sid_a).unwrap().profile();
     let seed_done = seed_to_idle(&mut e, pid_a, &dir_snap(&[]), now);
 
     // Same path, different scan ⇒ `modified_identity`. Path-based anchor to exercise the
     // re-materialise-after-reap path that the prepare/commit shape would have broken.
     let post_seed = seed_done + SETTLE;
     let mut diff = SubRegistryDiff::default();
-    diff.modified_identity.push(SubAttachRequest::for_anchor(
-        "A".into(),
-        SubAttachAnchor::Path(PathBuf::from("/src")),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        NO_EVENTS,
-    ));
+    diff.modified_identity.push(SubAttachRequest {
+        scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+        ..anchor_req("A", SubAttachAnchor::Path(PathBuf::from("/src")))
+    });
     let _out = e.step(Input::ConfigDiff(diff), post_seed);
 
     // Old Sub gone; new Sub at the same name resolves to a fresh id on a fresh Profile (different
@@ -747,16 +654,14 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     let minted = e.subs().minted(template).next().expect("one match");
     let profile = pid_of(&e, minted);
     let x = e.tree().lookup(Some(srv), "x").expect("the match's slot");
-    let operator = SubAttachRequest::for_anchor(
-        "op".into(),
-        SubAttachAnchor::Resource(x),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE * 3,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        ClassSet::DEFAULT_SUBTREE_ROOT,
-    );
+    let operator = SubAttachRequest {
+        events: ClassSet::DEFAULT_SUBTREE_ROOT,
+        params: SubParams {
+            settle: SETTLE * 3,
+            spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
+        },
+        ..anchor_req("op", SubAttachAnchor::Resource(x))
+    };
     let (_, joined, _) = attach_request(&mut e, operator, now);
     assert_eq!(joined, profile, "premise: the operator's Sub shares the minted Profile");
     let mut slow = watch.clone();

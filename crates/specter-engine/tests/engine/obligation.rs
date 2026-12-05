@@ -5,18 +5,15 @@
 //! is closed. Recovery rides the next in-mask signal, never a poll: the park preserves the terminal's
 //! stop-burning-probes intent.
 
-use compact_str::CompactString;
-use specter_core::testkit::{
-    denied, dir_snap, dir_snap_nested, empty_program, first_attached_sub, leaf, proven,
-};
+use specter_core::testkit::{denied, dir_snap, dir_snap_nested, leaf, proven};
 use specter_core::{
-    ClassSet, Diagnostic, EffectScope, EntryKind, FsEvent, Input, OverflowScope, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProfileState, ProofAuthority, ProofObligation, ResourceKind,
-    ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+    ClassSet, Diagnostic, EntryKind, FsEvent, Input, OverflowScope, ProbeOutcome, ProbeRequest,
+    ProbeResponse, ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole,
+    SubAttachAnchor, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, conclude_with, drain_due, pid_of,
+    MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, attach, conclude_with, drain_due,
     probe_requests, seed_to_idle,
 };
 use std::collections::BTreeSet;
@@ -44,19 +41,15 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // `WholeSubtree`).
     let now = Instant::now();
     let snap = dir_snap(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
-    let req = SubAttachRequest::for_anchor(
-        CompactString::new("test"),
+    let (_, pid) = attach(
+        &mut e,
+        "test",
         SubAttachAnchor::Resource(r),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = first_attached_sub(&out).expect("attach succeeded");
-    let pid = pid_of(&e, sid);
     let seed_done = seed_to_idle(&mut e, pid, &snap, now);
 
     // The witnessed change: an in-mask event at `a` opens the Standard burst.
@@ -198,18 +191,15 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
 
     let now = Instant::now();
     let snap = dir_snap(&[("a", EntryKind::File, 1)]);
-    let req = SubAttachRequest::for_anchor(
-        CompactString::new("test"),
+    let (_, pid) = attach(
+        &mut e,
+        "test",
         SubAttachAnchor::Resource(r),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let pid = pid_of(&e, first_attached_sub(&out).expect("attach succeeded"));
     let seed_done = seed_to_idle(&mut e, pid, &snap, now);
 
     // A change at `a`, whose every read meets a directory it may not read, abandons at its deadline

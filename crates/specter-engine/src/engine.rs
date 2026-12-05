@@ -951,11 +951,11 @@ pub(crate) enum AttachSite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specter_core::testkit::{PRESSURE, dir_snap, proven, refused};
+    use specter_core::testkit::{PRESSURE, dir_snap, proven, refused, single_exec_program};
     use specter_core::{
-        ClassSet, EffectCompletion, EffectKey, EffectOutcome, FsEvent, Input, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, ResourceId, StepOutput, SubId, SubRegistryDiff,
-        SubtreeScan, TimerId, TimerKind, WatchOp,
+        ClassSet, EffectCompletion, EffectKey, EffectOutcome, EffectScope, FsEvent, Input,
+        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec,
+        StepOutput, SubId, SubRegistryDiff, SubtreeScan, TimerId, TimerKind, WatchOp,
     };
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
@@ -1152,16 +1152,7 @@ mod tests {
     fn attach_path_invalid_carries_offending_path() {
         let mut e = Engine::new();
         let bad = std::path::PathBuf::from("./relative/with/dot");
-        let req = SubAttachRequest::for_anchor(
-            "bad".into(),
-            SubAttachAnchor::Path(bad.clone()),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            Duration::from_millis(100),
-            Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
-            specter_core::EffectScope::SubtreeRoot,
-            specter_core::ClassSet::default(),
-        );
+        let req = crate::testkit::anchor_req("bad", SubAttachAnchor::Path(bad.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
 
         let saw = out.diagnostics.iter().any(|d| {
@@ -1184,16 +1175,7 @@ mod tests {
         let pre_profile_count = e.profiles.len();
 
         let bad = std::path::PathBuf::from("relative/path");
-        let req = SubAttachRequest::for_anchor(
-            "rel".into(),
-            SubAttachAnchor::Path(bad.clone()),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            Duration::from_millis(100),
-            Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
-            specter_core::EffectScope::SubtreeRoot,
-            specter_core::ClassSet::default(),
-        );
+        let req = crate::testkit::anchor_req("rel", SubAttachAnchor::Path(bad.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
         let sid = specter_core::testkit::first_attached_sub(&out);
 
@@ -1228,16 +1210,7 @@ mod tests {
         let pre_tree_len = e.tree.len();
         let pre_profile_count = e.profiles.len();
 
-        let req = SubAttachRequest::for_anchor(
-            "bad".into(),
-            SubAttachAnchor::Path(path.clone()),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            Duration::from_millis(100),
-            Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
-            specter_core::EffectScope::SubtreeRoot,
-            specter_core::ClassSet::default(),
-        );
+        let req = crate::testkit::anchor_req("bad", SubAttachAnchor::Path(path.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
         let sid = specter_core::testkit::first_attached_sub(&out);
 
@@ -1267,16 +1240,7 @@ mod tests {
         // `slotmap::new_key_type!` never mints the default key, so `ResourceId::default()` is
         // permanently stale.
         let stale = ResourceId::default();
-        let req = SubAttachRequest::for_anchor(
-            "stale".into(),
-            SubAttachAnchor::Resource(stale),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            Duration::from_millis(100),
-            Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
-            specter_core::EffectScope::SubtreeRoot,
-            specter_core::ClassSet::default(),
-        );
+        let req = crate::testkit::anchor_req("stale", SubAttachAnchor::Resource(stale));
         let out = e.step(Input::AttachSub(req), Instant::now());
         let sid = specter_core::testkit::first_attached_sub(&out);
 
@@ -1329,16 +1293,18 @@ mod tests {
     // ===== Zombie revival =====
 
     fn revival_attach_req(anchor: ResourceId, name: &str, settle: Duration) -> SubAttachRequest {
-        SubAttachRequest::for_anchor(
-            name.into(),
-            SubAttachAnchor::Resource(anchor),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            Duration::from_secs(6),
-            settle,
-            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
-            specter_core::EffectScope::SubtreeRoot,
-            ClassSet::DEFAULT_SUBTREE_ROOT,
-        )
+        SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            events: ClassSet::DEFAULT_SUBTREE_ROOT,
+            params: SubParams {
+                settle,
+                spawn: SpawnSpec::new(
+                    single_exec_program(std::iter::empty(), Duration::MAX),
+                    EffectScope::SubtreeRoot,
+                ),
+            },
+            ..crate::testkit::anchor_req(name, SubAttachAnchor::Resource(anchor))
+        }
     }
 
     #[test]
@@ -1357,11 +1323,11 @@ mod tests {
         e.tree.set_kind(r, specter_core::ResourceKind::Dir);
         let now = Instant::now();
 
-        let attach_out =
-            e.step(Input::AttachSub(revival_attach_req(r, "A", Duration::from_millis(50))), now);
-        let sid_a =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs().get(sid_a).unwrap().profile();
+        let (sid_a, pid, _) = crate::testkit::attach_request(
+            &mut e,
+            revival_attach_req(r, "A", Duration::from_millis(50)),
+            now,
+        );
         let watch_demand_after_attach = e.tree.get(r).unwrap().watch_demand();
         assert_eq!(watch_demand_after_attach, 1, "anchor watch_demand from A");
 
@@ -1375,11 +1341,11 @@ mod tests {
         assert_eq!(e.tree.get(r).unwrap().watch_demand(), 1);
 
         // Revive with B (settle=200ms; deliberately apart from the 50ms A left the zombie).
-        let attach_out =
-            e.step(Input::AttachSub(revival_attach_req(r, "B", Duration::from_millis(200))), now);
-        let sid_b =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid_b = e.subs().get(sid_b).unwrap().profile();
+        let (_, pid_b, attach_out) = crate::testkit::attach_request(
+            &mut e,
+            revival_attach_req(r, "B", Duration::from_millis(200)),
+            now,
+        );
 
         assert_eq!(pid_b, pid, "B reuses A's Profile");
         assert_eq!(
@@ -1433,19 +1399,20 @@ mod tests {
         e.tree.set_kind(r, specter_core::ResourceKind::Dir);
         let now = Instant::now();
 
-        let attach_out =
-            e.step(Input::AttachSub(revival_attach_req(r, "A", Duration::from_millis(50))), now);
-        let sid_a =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs().get(sid_a).unwrap().profile();
+        let (sid_a, pid, _) = crate::testkit::attach_request(
+            &mut e,
+            revival_attach_req(r, "A", Duration::from_millis(50)),
+            now,
+        );
         // The Seed's read, in flight from its birth, is answered after the revival below.
         let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
 
         let _ = e.step(Input::DetachSub(sid_a), Instant::now());
-        let attach_out =
-            e.step(Input::AttachSub(revival_attach_req(r, "B", Duration::from_millis(50))), now);
-        let sid_b =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
+        let (sid_b, _, _) = crate::testkit::attach_request(
+            &mut e,
+            revival_attach_req(r, "B", Duration::from_millis(50)),
+            now,
+        );
 
         // Drive the in-flight Seed-Verifying burst to a terminal Vanished.
         // `dispatch_pre_fire_vanished → finalize_anchor_lost → finish_burst_to_idle` would reap if
@@ -1500,8 +1467,7 @@ mod tests {
     fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {
         use compact_str::CompactString;
         use specter_core::{
-            ChildEntry, ClassSet, DirMeta, DirSnapshot, FsIdentity, LeafEntry, ResourceKind,
-            ResourceRole,
+            ChildEntry, DirMeta, DirSnapshot, FsIdentity, LeafEntry, ResourceKind, ResourceRole,
         };
         use std::collections::BTreeMap;
         use std::sync::Arc;
@@ -1514,20 +1480,19 @@ mod tests {
         e.tree.set_kind(parent, ResourceKind::Dir);
         e.tree.set_kind(anchor, ResourceKind::Dir);
 
-        let req = SubAttachRequest::for_anchor(
-            "permtest".into(),
-            SubAttachAnchor::Resource(anchor),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            Duration::from_secs(6),
-            Duration::from_millis(50),
-            specter_core::testkit::single_exec_program(std::iter::empty(), Duration::MAX),
-            specter_core::EffectScope::SubtreeRoot,
-            ClassSet::EMPTY,
-        );
+        let req = SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            params: SubParams {
+                settle: Duration::from_millis(50),
+                spawn: SpawnSpec::new(
+                    single_exec_program(std::iter::empty(), Duration::MAX),
+                    EffectScope::SubtreeRoot,
+                ),
+            },
+            ..crate::testkit::anchor_req("permtest", SubAttachAnchor::Resource(anchor))
+        };
         let now = Instant::now();
-        let out = e.step(Input::AttachSub(req), now);
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
-        let pid = e.subs().get(sid).expect("Sub alive").profile();
+        let (_, pid, out) = crate::testkit::attach_request(&mut e, req, now);
 
         // Install a Dir snapshot on Profile.current so the descendant release has a snapshot to take,
         // as a walk's commit would. One child leaf gives `release_descendant_claim` a non-trivial

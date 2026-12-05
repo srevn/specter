@@ -1,41 +1,16 @@
-use specter_core::testkit::{
-    PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, refused,
-};
+use specter_core::testkit::{PRESSURE, covered_at, dir_snap, dir_snap_nested, refused};
 use specter_core::{
-    AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, EffectScope, FsEvent,
-    Input, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind,
-    ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, WatchOp,
+    AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, FsEvent, Input, ProbeOp,
+    ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole, SubAttachAnchor,
+    SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, attach_returning, attach_seeded, first_probe_correlation, pre_place_dir,
-    seed_to_idle,
+    MAX_SETTLE, SETTLE, attach, attach_returning, attach_seeded, first_probe_correlation,
+    pre_place_dir, seed_to_idle,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-// ───────────────────────────────────────────────────────────────────────
-// Fixtures
-// ───────────────────────────────────────────────────────────────────────
-
-fn attach_subtree_root(
-    e: &mut Engine, name: &str, resource: ResourceId, max_settle: Duration, now: Instant,
-) -> (SubId, ProfileId) {
-    let req = SubAttachRequest::for_anchor(
-        name.into(),
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        max_settle,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        ClassSet::CONTENT,
-    );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
-    (sid, pid)
-}
 
 // ───────────────────────────────────────────────────────────────────────
 // Anchor case — single Profile
@@ -48,7 +23,15 @@ fn anchor_claim_purged_then_detach_no_panic() {
     e.tree_mut().set_kind(root, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (sid, pid) = attach_subtree_root(&mut e, "build", root, MAX_SETTLE, t0);
+    let (sid, pid) = attach(
+        &mut e,
+        "build",
+        SubAttachAnchor::Resource(root),
+        SubtreeScan::builder().build(),
+        ClassSet::CONTENT,
+        MAX_SETTLE,
+        t0,
+    );
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
     assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
@@ -88,10 +71,25 @@ fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
     e.tree_mut().set_kind(root, ResourceKind::Dir);
 
     let t_p = Instant::now();
-    let (_sid_p, pid_p) = attach_subtree_root(&mut e, "P", root, MAX_SETTLE, t_p);
+    let (_sid_p, pid_p) = attach(
+        &mut e,
+        "P",
+        SubAttachAnchor::Resource(root),
+        SubtreeScan::builder().build(),
+        ClassSet::CONTENT,
+        MAX_SETTLE,
+        t_p,
+    );
     let t_q = t_p + SETTLE * 4;
-    let (_sid_q, pid_q) =
-        attach_subtree_root(&mut e, "Q", root, MAX_SETTLE + Duration::from_secs(1), t_q);
+    let (_sid_q, pid_q) = attach(
+        &mut e,
+        "Q",
+        SubAttachAnchor::Resource(root),
+        SubtreeScan::builder().build(),
+        ClassSet::CONTENT,
+        MAX_SETTLE + Duration::from_secs(1),
+        t_q,
+    );
     // Each Seed burst is driven on its own settle timer (the helper steps only the named Profile's
     // Batching id), so P and Q never cross-fire despite sharing the anchor.
     let _ = seed_to_idle(&mut e, pid_p, &dir_snap(&[]), t_p);
@@ -125,10 +123,25 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     e.tree_mut().set_kind(root, ResourceKind::Dir);
 
     let t_p = Instant::now();
-    let (sid_p, pid_p) = attach_subtree_root(&mut e, "P", root, MAX_SETTLE, t_p);
+    let (sid_p, pid_p) = attach(
+        &mut e,
+        "P",
+        SubAttachAnchor::Resource(root),
+        SubtreeScan::builder().build(),
+        ClassSet::CONTENT,
+        MAX_SETTLE,
+        t_p,
+    );
     let t_q = t_p + SETTLE * 4;
-    let (_sid_q, pid_q) =
-        attach_subtree_root(&mut e, "Q", root, MAX_SETTLE + Duration::from_secs(1), t_q);
+    let (_sid_q, pid_q) = attach(
+        &mut e,
+        "Q",
+        SubAttachAnchor::Resource(root),
+        SubtreeScan::builder().build(),
+        ClassSet::CONTENT,
+        MAX_SETTLE + Duration::from_secs(1),
+        t_q,
+    );
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
     // Per-Profile settle stepping keeps P and Q from cross-firing.
     let _ = seed_to_idle(&mut e, pid_p, &dir_snap(&[]), t_p);
@@ -187,7 +200,15 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
     e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (sid, pid) = attach_subtree_root(&mut e, "watch", anchor, MAX_SETTLE, t0);
+    let (sid, pid) = attach(
+        &mut e,
+        "watch",
+        SubAttachAnchor::Resource(anchor),
+        SubtreeScan::builder().build(),
+        ClassSet::CONTENT,
+        MAX_SETTLE,
+        t0,
+    );
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
     // The attach installed the watch-root parent claim; parent has +1 STRUCTURE.
     assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), Some(parent));
@@ -230,19 +251,15 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
         e.tree_mut().ensure_path(&["/", "foo"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(foo, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "watch",
         SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::EMPTY,
+        MAX_SETTLE,
+        Instant::now(),
     );
-    let attach_out = e.step(Input::AttachSub(req), Instant::now());
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let initial_corr = first_probe_correlation(&attach_out).expect("descent probe");
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 

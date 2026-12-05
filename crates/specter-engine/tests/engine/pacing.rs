@@ -3,15 +3,15 @@
 //! neither backs off — so a storm's burst converges a `settle` after the storm stops, unforced.
 
 use compact_str::CompactString;
-use specter_core::testkit::{dir_snap, dir_snap_nested, empty_program};
+use specter_core::testkit::{dir_snap, dir_snap_nested};
 use specter_core::{
-    ChildEntry, ClassSet, DirMeta, DirSnapshot, EffectScope, EntryKind, FsEvent, FsIdentity, Input,
-    LeafEntry, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubAttachRequest, SubtreeScan,
+    ChildEntry, ClassSet, DirMeta, DirSnapshot, EntryKind, FsEvent, FsIdentity, Input, LeafEntry,
+    ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole, SubAttachAnchor,
+    SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, first_probe_correlation, probe_requests, seed_to_idle,
+    MAX_SETTLE, SETTLE, attach_returning, first_probe_correlation, probe_requests, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -24,19 +24,15 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     e.tree_mut().set_kind(r, ResourceKind::Dir);
 
     let now = Instant::now();
-    let req = SubAttachRequest::for_anchor(
-        "build".into(),
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "build",
         SubAttachAnchor::Resource(r),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::CONTENT,
+        MAX_SETTLE,
+        now,
     );
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).expect("sub").profile();
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
@@ -137,19 +133,15 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     e.tree_mut().set_kind(r, ResourceKind::Dir);
 
     let now = Instant::now();
-    let req = SubAttachRequest::for_anchor(
-        "build".into(),
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "build",
         SubAttachAnchor::Resource(r),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::CONTENT,
+        MAX_SETTLE,
+        now,
     );
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).expect("sub").profile();
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.

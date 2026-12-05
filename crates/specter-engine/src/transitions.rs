@@ -1560,8 +1560,8 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests,
-        probed,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, attach, attach_request,
+        attach_returning, first_probe_correlation, probe_requests, probed,
     };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
@@ -1577,9 +1577,9 @@ mod tests {
         NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
         PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened,
-        ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest,
-        SubAttachTarget, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, Unsettled,
-        WatchOp,
+        ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
+        SubAttachRequest, SubParams, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot,
+        Unsettled, WatchOp,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1603,19 +1603,15 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let (sid, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             DEFAULT_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let out = e.step(Input::AttachSub(req), now);
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         (e, pid, sid, r, now)
     }
 
@@ -1724,20 +1720,15 @@ mod tests {
         // by any prior probe.
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
 
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
@@ -1782,21 +1773,16 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         // Leave the Resource Unknown — anchor_kind from `Resource::kind()` collapses Unknown to None,
         // so Profile.kind starts as None.
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let now = Instant::now();
+        let (_, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let now = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             None,
@@ -1839,21 +1825,16 @@ mod tests {
         // path for AnchorOk; the walker never produces this response shape against a Subtree request,
         // but the engine's classification logic must still fall out correctly if it ever does
         // (defense-in-depth + symmetry with the SubtreeProven arm).
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let now = Instant::now();
+        let (_, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let now = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             None,
@@ -1898,21 +1879,16 @@ mod tests {
             .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
             .expect("non-empty fixture");
         e.tree.set_kind(foo, ResourceKind::Dir);
-        let req = SubAttachRequest::for_anchor(
-            "guard".into(),
+        let now = Instant::now();
+        let (_, pid) = attach(
+            &mut e,
+            "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/bar")),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let now = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         assert!(
             matches!(
                 e.profiles.get(pid).map(specter_core::Profile::state),
@@ -1984,21 +1960,16 @@ mod tests {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::File);
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let now = Instant::now();
+        let (_, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             ClassSet::METADATA,
+            MAX_SETTLE,
+            now,
         );
-        let now = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
         let mut at = now + SETTLE;
         let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
@@ -2054,20 +2025,17 @@ mod tests {
 
         // Second attach with the same config_hash — must match the fixture's events mask, since
         // `events` folds into `config_hash`.
-        let req = SubAttachRequest::for_anchor(
-            "second".into(),
+        let (_, pid2, out) = attach_returning(
+            &mut e,
+            "second",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             DEFAULT_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let out = e.step(Input::AttachSub(req), now);
-        let sid2 = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
         assert_eq!(e.subs.at(pid).len(), pre_count + 1);
-        assert_eq!(e.subs.get(sid2).unwrap().profile(), pid, "shared Profile");
+        assert_eq!(pid2, pid, "shared Profile");
         // No fresh watch/probe emitted: existing Profile already has them.
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
@@ -2293,20 +2261,15 @@ mod tests {
             e.tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(file_anchor, ResourceKind::File);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "build".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "build",
             SubAttachAnchor::Resource(file_anchor),
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             DEFAULT_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         // Seed → Idle: a cold Seed reads at its birth, and a single Authoritative response pins →
         // Idle.
         let snap = file_tree_snap(EntryKind::File, 0, std::time::UNIX_EPOCH, 1);
@@ -2379,20 +2342,15 @@ mod tests {
             e.tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(file_anchor, ResourceKind::File);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "build".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "build",
             SubAttachAnchor::Resource(file_anchor),
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             DEFAULT_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
 
         // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
         let snap = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
@@ -2774,19 +2732,15 @@ mod tests {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             ClassSet::CONTENT,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let out = e.step(Input::AttachSub(req), Instant::now());
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         complete_seed_burst(&mut e, pid);
 
         let out = e.step(
@@ -2872,19 +2826,15 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let (sid, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             ClassSet::STRUCTURE,
+            MAX_SETTLE,
+            now,
         );
-        let out = e.step(Input::AttachSub(req), now);
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         complete_seed_burst(&mut e, pid);
 
         let child = e.tree.ensure_child(r, "f.txt", ResourceRole::User).expect("test live parent");
@@ -3321,19 +3271,16 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "fmt".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            diff_program(), // references ${specter.created}
-            EffectScope::SubtreeRoot,
-            DEFAULT_EVENTS,
-        );
-        let out = e.step(Input::AttachSub(req), now);
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
+        let req = SubAttachRequest {
+            events: DEFAULT_EVENTS,
+            params: SubParams {
+                settle: SETTLE,
+                // The program references ${specter.created}.
+                spawn: SpawnSpec::new(diff_program(), EffectScope::SubtreeRoot),
+            },
+            ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+        };
+        let (sid, pid, _) = attach_request(&mut e, req, now);
         assert!(e.subs.get(sid).unwrap().spawn_spec().unwrap().needs_diff());
 
         // Seed burst → baseline = empty snapshot.
@@ -3428,16 +3375,10 @@ mod tests {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("log.txt", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::File);
-        let req = SubAttachRequest::for_anchor(
-            "file-sub".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        );
+        let req = SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("file-sub", SubAttachAnchor::Resource(r))
+        };
         let now = Instant::now();
         let attach_out = e.step(Input::AttachSub(req), now);
         // A Seed reads at its birth: the probe emits during `attach_sub`, not on a timer's expiry.
@@ -3470,21 +3411,15 @@ mod tests {
             .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
             .expect("non-empty fixture");
         e.tree.set_kind(foo, ResourceKind::Dir);
-        let req = SubAttachRequest::for_anchor(
-            "guard".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/bar")),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let _ = e.step(Input::AttachSub(req), Instant::now());
-        let pid = {
-            let mut iter = e.profiles.iter();
-            iter.next().expect("profile exists").0
-        };
         assert!(e.descent_state(pid).is_some());
         let initial_corr = e.pending_probe_for(pid).expect("first probe in flight");
         let initial_demand = e.tree.get(foo).unwrap().watch_demand();
@@ -3564,34 +3499,24 @@ mod tests {
             .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
             .expect("non-empty fixture");
         e.tree.set_kind(foo, ResourceKind::Dir);
-        let req_a = SubAttachRequest::for_anchor(
-            "a".into(),
+        let (_, pid_a) = attach(
+            &mut e,
+            "a",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/sib_a")),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let req_b = SubAttachRequest::for_anchor(
-            "b".into(),
+        let (_, pid_b) = attach(
+            &mut e,
+            "b",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/sib_b")),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let attach_out = e.step(Input::AttachSub(req_a), Instant::now());
-        let sid_a =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let attach_out = e.step(Input::AttachSub(req_b), Instant::now());
-        let sid_b =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid_a = e.subs.get(sid_a).unwrap().profile();
-        let pid_b = e.subs.get(sid_b).unwrap().profile();
         // Both descents at /foo (different anchors).
         assert!(e.descent_state(pid_a).is_some());
         assert!(e.descent_state(pid_b).is_some());
@@ -3844,21 +3769,15 @@ mod tests {
         // own response dispatch repays the debt with a fresh probe that reads the post-overflow tree.
         // Pins both halves: the latch (overflow step) and the repay (response step).
         let mut e = Engine::new();
-        let req = SubAttachRequest::for_anchor(
-            "guard".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/missing/anchor")),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let _ = e.step(Input::AttachSub(req), Instant::now());
-        let pid = {
-            let mut iter = e.profiles.iter();
-            iter.next().expect("profile exists").0
-        };
         assert!(e.descent_state(pid).is_some(), "fixture: profile is in Pending(_)");
         let in_flight_corr = e.pending_probe_for(pid).expect("fixture: descent probe in flight");
 
@@ -3928,21 +3847,15 @@ mod tests {
             .ensure_path(&[FS_ROOT_SEGMENT, "a"], ResourceRole::User)
             .expect("non-empty fixture");
         e.tree.set_kind(a, ResourceKind::Dir);
-        let req = SubAttachRequest::for_anchor(
-            "guard".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/a/b")),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let _ = e.step(Input::AttachSub(req), Instant::now());
-        let pid = {
-            let mut iter = e.profiles.iter();
-            iter.next().expect("profile exists").0
-        };
         let corr = e.pending_probe_for(pid).expect("fixture: descent probe in flight at /a");
 
         // Failed response: descent retains state (current_prefix = /a) but the slot disarms — the
@@ -3987,29 +3900,24 @@ mod tests {
         let b = e.tree.ensure_child(parent, "b", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(b, ResourceKind::Dir);
         let now = Instant::now();
-        let req_a = SubAttachRequest::for_anchor(
-            "sub-a".into(),
+        let (_, pid_a) = attach(
+            &mut e,
+            "sub-a",
             SubAttachAnchor::Resource(a),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             NO_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let req_b = SubAttachRequest {
-            name: "sub-b".into(),
-            target: SubAttachTarget::At(SubAttachAnchor::Resource(b)),
-            ..req_a.clone()
-        };
-        let attach_out = e.step(Input::AttachSub(req_a), now);
-        let sid_a =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let attach_out = e.step(Input::AttachSub(req_b), now);
-        let sid_b =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid_a = e.subs.get(sid_a).unwrap().profile();
-        let pid_b = e.subs.get(sid_b).unwrap().profile();
+        let (_, pid_b) = attach(
+            &mut e,
+            "sub-b",
+            SubAttachAnchor::Resource(b),
+            SubtreeScan::builder().build(),
+            NO_EVENTS,
+            MAX_SETTLE,
+            now,
+        );
         complete_seed_burst(&mut e, pid_a);
         complete_seed_burst(&mut e, pid_b);
         assert!(matches!(e.profiles.get(pid_a).unwrap().state(), ProfileState::Idle));
@@ -4283,25 +4191,17 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let mut attach = |name: &str, settle: Duration| {
-            let out = e.step(
-                Input::AttachSub(SubAttachRequest::for_anchor(
-                    name.into(),
-                    SubAttachAnchor::Resource(r),
-                    SubtreeScan::builder().build(),
-                    MAX_SETTLE,
-                    settle,
-                    empty_program(),
-                    EffectScope::SubtreeRoot,
-                    DEFAULT_EVENTS,
-                )),
-                now,
-            );
-            specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded")
+        let request = |name: &str, settle: Duration| SubAttachRequest {
+            events: DEFAULT_EVENTS,
+            params: SubParams {
+                settle,
+                spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
+            },
+            ..anchor_req(name, SubAttachAnchor::Resource(r))
         };
-        let fast = attach("fast", Duration::from_millis(50));
-        let slow = attach("slow", Duration::from_millis(200));
-        let pid = e.subs.get(fast).unwrap().profile();
+        let (fast, pid, _) =
+            attach_request(&mut e, request("fast", Duration::from_millis(50)), now);
+        let (slow, _, _) = attach_request(&mut e, request("slow", Duration::from_millis(200)), now);
         (e, pid, fast, slow, r)
     }
 
@@ -4353,16 +4253,10 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
 
-        let req = SubAttachRequest::for_anchor(
-            "added".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        );
+        let req = SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("added", SubAttachAnchor::Resource(r))
+        };
         let mut diff = specter_core::SubRegistryDiff::default();
         diff.added.push(req);
 
@@ -4395,17 +4289,11 @@ mod tests {
         complete_seed_burst(&mut e, pid_a);
 
         // Path-based add — the engine re-materializes if needed.
-        let req_b = SubAttachRequest::for_anchor(
-            "B".into(),
-            SubAttachAnchor::Path(std::path::PathBuf::from("/anchor")),
+        let req_b = SubAttachRequest {
             // different config_hash (non-recursive)
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        );
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("B", SubAttachAnchor::Path(std::path::PathBuf::from("/anchor")))
+        };
         let mut diff = specter_core::SubRegistryDiff::default();
         diff.removed.push(CompactString::from("test-sub"));
         diff.added.push(req_b);
@@ -4432,16 +4320,13 @@ mod tests {
     fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
         let mut e = Engine::new();
 
-        let revenant = SubAttachRequest::for_anchor(
-            "revenant".into(),
-            SubAttachAnchor::Path(std::path::PathBuf::from("/revenant-anchor")),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        );
+        let revenant = SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req(
+                "revenant",
+                SubAttachAnchor::Path(std::path::PathBuf::from("/revenant-anchor")),
+            )
+        };
         let mut subs = specter_core::SubRegistryDiff::default();
         subs.removed.push(CompactString::from("ghost")); // never attached
         subs.modified_params.push(revenant); // never attached ⇒ attach-only fallback
@@ -4491,20 +4376,15 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "fmt".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            diff_program(),
-            EffectScope::PerStableFile,
-            ClassSet::DEFAULT_PER_FILE,
-        );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
+        let req = SubAttachRequest {
+            events: ClassSet::DEFAULT_PER_FILE,
+            params: SubParams {
+                settle: SETTLE,
+                spawn: SpawnSpec::new(diff_program(), EffectScope::PerStableFile),
+            },
+            ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+        };
+        let (sid, pid, _) = attach_request(&mut e, req, now);
 
         // Complete Seed with empty baseline.
         complete_seed_burst(&mut e, pid);
@@ -4573,20 +4453,15 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "fmt".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            diff_program(),
-            EffectScope::PerStableFile,
-            ClassSet::DEFAULT_PER_FILE,
-        );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
+        let req = SubAttachRequest {
+            events: ClassSet::DEFAULT_PER_FILE,
+            params: SubParams {
+                settle: SETTLE,
+                spawn: SpawnSpec::new(diff_program(), EffectScope::PerStableFile),
+            },
+            ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+        };
+        let (sid, pid, _) = attach_request(&mut e, req, now);
         complete_seed_burst_with(&mut e, pid, dir_snap(&[("a.rs.tmp", EntryKind::File, 7)]));
 
         let out = drive_standard_verdict(
@@ -4613,20 +4488,15 @@ mod tests {
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "fmt".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            diff_program(),
-            EffectScope::PerStableFile,
-            ClassSet::DEFAULT_PER_FILE,
-        );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
+        let req = SubAttachRequest {
+            events: ClassSet::DEFAULT_PER_FILE,
+            params: SubParams {
+                settle: SETTLE,
+                spawn: SpawnSpec::new(diff_program(), EffectScope::PerStableFile),
+            },
+            ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+        };
+        let (sid, pid, _) = attach_request(&mut e, req, now);
 
         // Seed completes against a snapshot already containing one Dir (`subdir`). After Seed,
         // `subdir` is in the baseline and won't re-appear as `created` later.
@@ -4805,19 +4675,15 @@ mod tests {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
-        let req = SubAttachRequest::for_anchor(
-            "formatter".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::PerStableFile,
-            ClassSet::CONTENT,
-        );
-        let out = e.step(Input::AttachSub(req), Instant::now());
-        let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
+        let req = SubAttachRequest {
+            events: ClassSet::CONTENT,
+            params: SubParams {
+                settle: SETTLE,
+                spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+            },
+            ..anchor_req("formatter", SubAttachAnchor::Resource(r))
+        };
+        let (sid, pid, _) = attach_request(&mut e, req, Instant::now());
         assert!(
             e.profiles.get(pid).unwrap().has_per_file_fds(),
             "CONTENT-mask Profile has has_per_file_fds = true at construction",
@@ -4825,16 +4691,14 @@ mod tests {
 
         // A Sub with the same `(resource, max_settle, scan, events)` shares the existing Profile;
         // the flag stays true.
-        let req2 = SubAttachRequest::for_anchor(
-            "formatter-2".into(),
-            SubAttachAnchor::Resource(r),
-            SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::PerStableFile,
-            ClassSet::CONTENT,
-        );
+        let req2 = SubAttachRequest {
+            events: ClassSet::CONTENT,
+            params: SubParams {
+                settle: SETTLE,
+                spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+            },
+            ..anchor_req("formatter-2", SubAttachAnchor::Resource(r))
+        };
         let _ = e.step(Input::AttachSub(req2), Instant::now());
         assert!(e.profiles.get(pid).unwrap().has_per_file_fds());
 
@@ -4852,20 +4716,15 @@ mod tests {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(r, ResourceKind::Dir);
-        let req = SubAttachRequest::for_anchor(
-            "ls-only".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "ls-only",
             SubAttachAnchor::Resource(r),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             ClassSet::STRUCTURE,
+            MAX_SETTLE,
+            Instant::now(),
         );
-        let attach_out = e.step(Input::AttachSub(req), Instant::now());
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
         assert!(!e.profiles.get(pid).unwrap().has_per_file_fds());
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -5404,20 +5263,15 @@ mod tests {
         let root = e.tree.ensure_root("anchor", ResourceRole::User);
         e.tree.set_kind(root, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest::for_anchor(
-            "test-sub".into(),
+        let (_, pid) = attach(
+            &mut e,
+            "test-sub",
             SubAttachAnchor::Resource(root),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             DEFAULT_EVENTS,
+            MAX_SETTLE,
+            now,
         );
-        let attach_out = e.step(Input::AttachSub(req), now);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs.get(sid).unwrap().profile();
 
         let stable_out = drive_to_first_effect(&mut e, pid, root, now);
         assert_eq!(stable_out.effects().len(), 1, "stable verdict fires Effect");
@@ -6993,19 +6847,15 @@ mod tests {
             let r = e.tree.ensure_root("anchor", ResourceRole::User);
             e.tree.set_kind(r, ResourceKind::Dir);
             let now = Instant::now();
-            let req = SubAttachRequest::for_anchor(
-                "test".into(),
+            let (sid, _, out) = attach_returning(
+                &mut e,
+                "test",
                 SubAttachAnchor::Resource(r),
                 SubtreeScan::builder().build(),
-                MAX_SETTLE,
-                SETTLE,
-                empty_program(),
-                EffectScope::SubtreeRoot,
                 NO_EVENTS,
+                MAX_SETTLE,
+                now,
             );
-            let out = e.step(Input::AttachSub(req), now);
-            let sid =
-                specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
             let probe = first_probe_correlation(&out);
             (e, sid, r, now, Last { probe, effect: None })
         }

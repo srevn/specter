@@ -287,12 +287,11 @@ mod tests {
     //! fields (`events_union`, `has_per_file_fds`).
 
     use crate::Engine;
-    use crate::testkit::{MAX_SETTLE, SETTLE, seed_to_idle};
-    use specter_core::testkit::{PRESSURE, covered_at, dir_snap_nested, empty_program, refused};
+    use crate::testkit::{MAX_SETTLE, attach, seed_to_idle};
+    use specter_core::testkit::{PRESSURE, covered_at, dir_snap_nested, refused};
     use specter_core::{
-        AnchorClaim, Baseline, ClassSet, EffectScope, FsEvent, Input, ProfileId, ResourceId,
-        ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubAttachRequest, SubId,
-        SubtreeScan, TreeSnapshot, WatchOp,
+        AnchorClaim, Baseline, ClassSet, FsEvent, Input, ProfileId, ResourceId, ResourceKind,
+        ResourceRole, StepOutput, SubAttachAnchor, SubId, SubtreeScan, TreeSnapshot, WatchOp,
     };
     use std::time::Instant;
 
@@ -309,21 +308,16 @@ mod tests {
             e.tree_mut().ensure_child(parent, "log", ResourceRole::User).expect("test live parent");
         e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
-        let req = SubAttachRequest::for_anchor(
-            "watch".into(),
+        let t0 = Instant::now();
+        let (sid, pid) = attach(
+            &mut e,
+            "watch",
             SubAttachAnchor::Resource(anchor),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             events,
+            MAX_SETTLE,
+            t0,
         );
-        let t0 = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), t0);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs().get(sid).unwrap().profile();
 
         // Drive the cold Seed through its quiescence proof so `current` and `baseline` pin to the
         // empty-dir observation.
@@ -466,21 +460,16 @@ mod tests {
         let anchor = e.tree_mut().ensure_root("src", ResourceRole::User);
         e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
-        let req = SubAttachRequest::for_anchor(
-            "watch".into(),
+        let t0 = Instant::now();
+        let (sid, pid) = attach(
+            &mut e,
+            "watch",
             SubAttachAnchor::Resource(anchor),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             ClassSet::EMPTY,
+            MAX_SETTLE,
+            t0,
         );
-        let t0 = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), t0);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs().get(sid).unwrap().profile();
         let _ = seed_to_idle(&mut e, pid, &dir_snap_nested(&[("nested", covered_at(1, &[]))]), t0);
 
         // Confirm the child slot is materialised + watched.
@@ -521,21 +510,16 @@ mod tests {
         let anchor = e.tree_mut().ensure_root("a", ResourceRole::User);
         e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
-        let req = SubAttachRequest::for_anchor(
-            "watch".into(),
+        let t0 = Instant::now();
+        let (_, pid) = attach(
+            &mut e,
+            "watch",
             SubAttachAnchor::Resource(anchor),
             SubtreeScan::builder().build(),
-            MAX_SETTLE,
-            SETTLE,
-            empty_program(),
-            EffectScope::SubtreeRoot,
             ClassSet::STRUCTURE,
+            MAX_SETTLE,
+            t0,
         );
-        let t0 = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), t0);
-        let sid =
-            specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-        let pid = e.subs().get(sid).unwrap().profile();
 
         // Seed-Ok response materialises descendant /a/b as a Dir.
         let seeded = dir_snap_nested(&[("b", covered_at(7, &[]))]);

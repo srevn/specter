@@ -4,11 +4,10 @@
 
 use specter_core::testkit::dir_snap;
 use specter_core::{
-    EffectScope, Input, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
-    WatchOp,
+    Input, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, seed_to_idle};
+use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, anchor_req, attach, seed_to_idle};
 use std::num::NonZeroU32;
 use std::time::Instant;
 
@@ -22,19 +21,15 @@ fn attach_sub_creates_watch_root_parent_contribution() {
     let src = e.tree_mut().ensure_child(root, "src", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(src, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let (_, pid) = attach(
+        &mut e,
+        "watch",
         SubAttachAnchor::Resource(src),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        specter_core::testkit::empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        Instant::now(),
     );
-    let out = e.step(Input::AttachSub(req), Instant::now());
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
 
     assert_eq!(e.tree().get(src).unwrap().watch_demand(), 1, "anchor watched");
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1, "watch_root_parent contributes");
@@ -53,19 +48,15 @@ fn root_anchor_has_no_watch_root_parent() {
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(src, ResourceKind::Dir);
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let (_, pid) = attach(
+        &mut e,
+        "watch",
         SubAttachAnchor::Resource(src),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        specter_core::testkit::empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        Instant::now(),
     );
-    let attach_out = e.step(Input::AttachSub(req), Instant::now());
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     assert!(e.profiles().get(pid).unwrap().watch_root_parent().is_none());
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -79,19 +70,15 @@ fn detach_sub_releases_watch_root_parent_contribution() {
     e.tree_mut().set_kind(src, ResourceKind::Dir);
 
     let now = Instant::now();
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let (sid, pid) = attach(
+        &mut e,
+        "watch",
         SubAttachAnchor::Resource(src),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        specter_core::testkit::empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
 
     // Drive Seed → Idle.
     let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
@@ -127,29 +114,17 @@ fn multiple_profiles_share_one_watch_root_parent() {
 
     let now = Instant::now();
     let _ = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "A".into(),
-            SubAttachAnchor::Resource(src_a),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            specter_core::testkit::empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+        Input::AttachSub(SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("A", SubAttachAnchor::Resource(src_a))
+        }),
         now,
     );
     let _ = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "B".into(),
-            SubAttachAnchor::Resource(src_b),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            specter_core::testkit::empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+        Input::AttachSub(SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("B", SubAttachAnchor::Resource(src_b))
+        }),
         now,
     );
     assert_eq!(
@@ -173,32 +148,20 @@ fn watch_root_parent_role_stays_user_when_already_user() {
     let now = Instant::now();
     // Sub at /root.
     let _ = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "outer".into(),
-            SubAttachAnchor::Resource(root),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            specter_core::testkit::empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+        Input::AttachSub(SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("outer", SubAttachAnchor::Resource(root))
+        }),
         now,
     );
     assert!(matches!(e.tree().get(root).unwrap().role, ResourceRole::User));
 
     // Sub at /root/src — /root becomes its watch_root_parent.
     let _ = e.step(
-        Input::AttachSub(SubAttachRequest::for_anchor(
-            "inner".into(),
-            SubAttachAnchor::Resource(src),
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            MAX_SETTLE,
-            SETTLE,
-            specter_core::testkit::empty_program(),
-            EffectScope::SubtreeRoot,
-            NO_EVENTS,
-        )),
+        Input::AttachSub(SubAttachRequest {
+            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+            ..anchor_req("inner", SubAttachAnchor::Resource(src))
+        }),
         now,
     );
 

@@ -153,27 +153,38 @@ pub fn attach_request(
     (sid, pid, out)
 }
 
+/// The fixtures' watch at `anchor`.
+///
+/// Its Profile scans the default (unbounded) subtree under [`NO_EVENTS`] and [`MAX_SETTLE`],
+/// debounced at [`SETTLE`], and launches `/bin/true` (`empty_program`) for the subtree. A request
+/// is plain fields: a pin that needs another value writes it over this one.
+#[must_use]
+pub fn anchor_req(name: &str, anchor: SubAttachAnchor) -> SubAttachRequest {
+    SubAttachRequest {
+        name: name.into(),
+        target: SubAttachTarget::At(anchor),
+        scan: SubtreeScan::builder().build(),
+        max_settle: MAX_SETTLE,
+        events: NO_EVENTS,
+        params: SubParams {
+            settle: SETTLE,
+            spawn: SpawnSpec::new(specter_core::testkit::empty_program(), EffectScope::SubtreeRoot),
+        },
+    }
+}
+
 /// Attach a subtree-root Sub at `anchor`, returning the attach `StepOutput` too — for tests asserting
 /// on the attach step (probe present/absent, diagnostics).
 ///
-/// Fixture defaults: `SETTLE`, `/bin/true`, `EffectScope::SubtreeRoot`. `max_settle` is explicit,
-/// not defaulted: it folds into `config_hash`, so a distinct `max_settle` forks a distinct Profile
-/// — the multi-Profile fork tests rely on that.
+/// The request is [`anchor_req`]'s, scanning `scan` under `events` and `max_settle`. `max_settle`
+/// is explicit, not defaulted: it folds into `config_hash`, so a distinct `max_settle` forks a
+/// distinct Profile — the multi-Profile fork tests rely on that.
 #[must_use]
 pub fn attach_returning(
-    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, mask: ClassSet,
+    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, now: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
-    let req = SubAttachRequest::for_anchor(
-        name.into(),
-        anchor,
-        scan,
-        max_settle,
-        SETTLE,
-        specter_core::testkit::empty_program(),
-        EffectScope::SubtreeRoot,
-        mask,
-    );
+    let req = SubAttachRequest { scan, max_settle, events, ..anchor_req(name, anchor) };
     attach_request(e, req, now)
 }
 
@@ -181,10 +192,10 @@ pub fn attach_returning(
 /// ProfileId)`.
 #[must_use]
 pub fn attach(
-    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, mask: ClassSet,
+    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, now: Instant,
 ) -> (SubId, ProfileId) {
-    let (sid, pid, _) = attach_returning(e, name, anchor, scan, mask, max_settle, now);
+    let (sid, pid, _) = attach_returning(e, name, anchor, scan, events, max_settle, now);
     (sid, pid)
 }
 
@@ -192,10 +203,10 @@ pub fn attach(
 /// seed_done_instant)` — rebase later timelines strictly past `seed_done`.
 #[must_use]
 pub fn attach_seeded(
-    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, mask: ClassSet,
+    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, snap: &Arc<DirSnapshot>, start: Instant,
 ) -> (SubId, ProfileId, Instant) {
-    let (sid, pid, _) = attach_returning(e, name, anchor, scan, mask, max_settle, start);
+    let (sid, pid, _) = attach_returning(e, name, anchor, scan, events, max_settle, start);
     let done = seed_to_idle(e, pid, snap, start);
     (sid, pid, done)
 }

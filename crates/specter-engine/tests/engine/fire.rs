@@ -23,15 +23,16 @@ use specter_core::{
     DirMeta, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
     Failures, FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ProofAuthority, ResourceId, ResourceKind, ResourceRole, RunEnd, StepOutput, Sub,
-    SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, Termination, TreeSnapshot,
-    Unsettled,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, RunEnd, SpawnSpec, StepOutput, Sub,
+    SubAttachAnchor, SubAttachRequest, SubId, SubParams, SubRef, SubtreeScan, Termination,
+    TreeSnapshot, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, attach_request,
-    attach_structure_only, complete_effect_to_rebasing, conclude_with, descent_advance, drain_due,
-    first_probe_correlation, pid_of, probe_requests, rebase_post_fire_to_idle, seed_to_idle,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, anchor_req, answer_walk, attach,
+    attach_request, attach_returning, attach_structure_only, complete_effect_to_rebasing,
+    conclude_with, descent_advance, drain_due, first_probe_correlation, probe_requests,
+    rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -58,46 +59,13 @@ fn sized_file_snap(
     Arc::new(DirSnapshot::new(DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)), 0, map))
 }
 
-/// Subtree-root attach request returning a recursive Sub with `/bin/true`, on [`DEFAULT_EVENTS`] —
-/// the canonical shape every test in this file relies on. Tests that need a different mask construct
-/// their own request inline.
-fn subtree_request(name: &str, r: ResourceId) -> SubAttachRequest {
-    SubAttachRequest::for_anchor(
-        name.into(),
-        SubAttachAnchor::Resource(r),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        DEFAULT_EVENTS,
-    )
-}
-
-/// Same as `subtree_request` but with `CONTENT` in the events mask so descendant `content` changes
-/// pass the class filter.
-fn subtree_request_with_content(name: &str, r: ResourceId) -> SubAttachRequest {
-    SubAttachRequest::for_anchor(
-        name.into(),
-        SubAttachAnchor::Resource(r),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
-        ClassSet::CONTENT,
-    )
-}
-
 /// Drive a fresh attach (with the supplied request) through the cold Seed proof → Idle. Asserts the
 /// attach `StepOutput` emits the Seed's read at its birth. Returns the `SubId`, `ProfileId`, and
 /// the instant the Seed completed.
 fn attach_and_complete_seed_with(
     e: &mut Engine, req: SubAttachRequest, snap: &std::sync::Arc<DirSnapshot>, now: Instant,
 ) -> (SubId, ProfileId, Instant) {
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-    let pid = pid_of(e, sid);
+    let (sid, pid, out) = attach_request(e, req, now);
     assert!(
         probe_requests(&out).next().is_some(),
         "a Seed reads at its birth: the attach emits its probe",
@@ -111,7 +79,11 @@ fn attach_and_complete_seed_with(
 fn attach_and_complete_seed(
     e: &mut Engine, r: ResourceId, snap: &std::sync::Arc<DirSnapshot>, now: Instant,
 ) -> (SubId, ProfileId, Instant) {
-    attach_and_complete_seed_with(e, subtree_request("test", r), snap, now)
+    let req = SubAttachRequest {
+        events: DEFAULT_EVENTS,
+        ..anchor_req("test", SubAttachAnchor::Resource(r))
+    };
+    attach_and_complete_seed_with(e, req, snap, now)
 }
 
 /// Drain timers and inject probe responses until the Standard burst reaches a stable verdict and
@@ -228,7 +200,10 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     let snap_with_child = dir_snap_nested(&[("child", covered_at(7, &[]))]);
     let (_sid, pid, seed_done) = attach_and_complete_seed_with(
         &mut e,
-        subtree_request_with_content("test", r),
+        SubAttachRequest {
+            events: ClassSet::CONTENT,
+            ..anchor_req("test", SubAttachAnchor::Resource(r))
+        },
         &snap_with_child,
         now,
     );
@@ -292,8 +267,15 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
     let snap = dir_snap_nested(&[("child", covered_at(7, &[]))]);
-    let (_sid, pid, seed_done) =
-        attach_and_complete_seed_with(&mut e, subtree_request_with_content("test", r), &snap, now);
+    let (_sid, pid, seed_done) = attach_and_complete_seed_with(
+        &mut e,
+        SubAttachRequest {
+            events: ClassSet::CONTENT,
+            ..anchor_req("test", SubAttachAnchor::Resource(r))
+        },
+        &snap,
+        now,
+    );
     let changed =
         dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
 
@@ -546,9 +528,15 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let out = e.step(Input::AttachSub(subtree_request("test", r)), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
-    let pid = pid_of(&e, sid);
+    let (_, pid, out) = attach_returning(
+        &mut e,
+        "test",
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
     assert!(
         probe_requests(&out).next().is_some(),
         "a Seed reads at its birth: the attach emits its probe",
@@ -588,16 +576,14 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let now = Instant::now();
 
     // Per-stable-file requires CONTENT in the events mask.
-    let req = SubAttachRequest::for_anchor(
-        "fmt".into(),
-        SubAttachAnchor::Resource(r),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::PerStableFile,
-        ClassSet::CONTENT,
-    );
+    let req = SubAttachRequest {
+        events: ClassSet::CONTENT,
+        params: SubParams {
+            settle: SETTLE,
+            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+        },
+        ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+    };
     let (sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
     let last_run = |e: &Engine| e.subs().get(sid).and_then(Sub::fire_history)?.last_run;
 
@@ -675,8 +661,24 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let (a, pid, _) = attach_request(&mut e, subtree_request("a", r), now);
-    let (b, pid_b, _) = attach_request(&mut e, subtree_request("b", r), now);
+    let (a, pid) = attach(
+        &mut e,
+        "a",
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
+    let (b, pid_b) = attach(
+        &mut e,
+        "b",
+        SubAttachAnchor::Resource(r),
+        SubtreeScan::builder().build(),
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
     assert_eq!(pid_b, pid, "both watches share one Profile");
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
     let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
@@ -892,7 +894,10 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     let snap_initial = dir_snap_nested(&[("child", covered_at(7, &[]))]);
     let (_sid, pid, seed_done) = attach_and_complete_seed_with(
         &mut e,
-        subtree_request_with_content("test", r),
+        SubAttachRequest {
+            events: ClassSet::CONTENT,
+            ..anchor_req("test", SubAttachAnchor::Resource(r))
+        },
         &snap_initial,
         now,
     );
@@ -1027,16 +1032,14 @@ fn fire_cycle_perfile_change_holding_no_file_pins_its_view() {
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let req = SubAttachRequest::for_anchor(
-        "fmt".into(),
-        SubAttachAnchor::Resource(r),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::PerStableFile,
-        ClassSet::CONTENT,
-    );
+    let req = SubAttachRequest {
+        events: ClassSet::CONTENT,
+        params: SubParams {
+            settle: SETTLE,
+            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+        },
+        ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+    };
     let seeded = dir_snap(&[("x", EntryKind::File, 1)]);
     let (_sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &seeded, now);
 
@@ -1066,16 +1069,14 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
 
     // PerStableFile Sub on the anchor; CONTENT events so per-leaf FDs are issued. Seed baseline
     // empty.
-    let req = SubAttachRequest::for_anchor(
-        "fmt".into(),
-        SubAttachAnchor::Resource(r),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::PerStableFile,
-        ClassSet::CONTENT,
-    );
+    let req = SubAttachRequest {
+        events: ClassSet::CONTENT,
+        params: SubParams {
+            settle: SETTLE,
+            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+        },
+        ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+    };
     let (_sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
 
     // Burst 1 — verify response = pre_emit (foo.rs at inode 42, size 0). The Seed → Standard diff
@@ -1133,16 +1134,14 @@ fn fire_cycle_perfile_refires_on_real_change() {
 
     // PerStableFile Sub on the anchor; CONTENT events so per-leaf FDs are issued. Seed baseline
     // empty.
-    let req = SubAttachRequest::for_anchor(
-        "fmt".into(),
-        SubAttachAnchor::Resource(r),
-        SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::PerStableFile,
-        ClassSet::CONTENT,
-    );
+    let req = SubAttachRequest {
+        events: ClassSet::CONTENT,
+        params: SubParams {
+            settle: SETTLE,
+            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+        },
+        ..anchor_req("fmt", SubAttachAnchor::Resource(r))
+    };
     let (sid, pid, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
 
     // Burst 1 — foo.rs created (inode 42, size 0). Seed → Standard diff (created foo.rs) drives
