@@ -67,11 +67,8 @@ fn assert_env_var_received(
 
 #[test]
 fn child_receives_specter_path() {
-    // `SPECTER_PATH` mirrors the resolver-derived `target_path` —
-    // `anchor_path.join(target_relative)`. The fixture defaults `anchor_path = cwd` (the tempdir)
-    // and `target_relative = ""`, so setting `target_relative = "src/a.c"` produces `SPECTER_PATH =
-    // <tempdir>/src/a.c`. The cwd-derivation `expected_for` keeps the assertion symmetrical with
-    // the actual join the resolver performs.
+    // `SPECTER_PATH` is the Effect's target path: its anchor, the test's directory, joined to the
+    // per-file segment `set_relative` gives it.
     assert_env_var_received(
         "SPECTER_PATH",
         |dir| dir.join("src/a.c").to_string_lossy().into_owned(),

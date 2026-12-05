@@ -10,18 +10,13 @@
 //!
 //! # The `(Effect, ExecAction)` split
 //!
-//! Per-Effect-stable values live on [`Effect`] (`anchor_path`, `target_relative`, `sub_name`,
-//! `exclude`, `diff`, `key`, `forced`, `correlation`); the per-stage argv template lives on
-//! [`ExecAction`]. The caller resolves each stage of the op at `effect.program.ops()[cursor]` in
-//! turn.
+//! Per-Effect-stable values live on [`Effect`]; the per-stage argv template lives on [`ExecAction`].
+//! The caller resolves each stage of the op at `effect.program.ops()[cursor]` in turn.
 //!
 //! # `target_path` is derived, not stored
 //!
-//! The Effect carries `anchor_path: Arc<Path>` and `target_relative: CompactString`; the resolver
-//! derives `target_path` (`${specter.path}` / `SPECTER_PATH`) by joining the two when
-//! `target_relative` is non-empty, or by borrowing `anchor_path` when it is. Subtree fires (always
-//! empty relative) avoid the `PathBuf` allocation entirely; PerFile fires allocate exactly once per
-//! resolve, at the spawn boundary.
+//! `${specter.path}` and `SPECTER_PATH` render [`Effect::target_path`], which the Effect derives
+//! from its anchor and, for a per-file fire, its file's segment.
 //!
 //! # `SPECTER_DIFF_PATH` slots in alphabetically
 //!
@@ -536,11 +531,11 @@ const SPECTER_ENV_BASE_COUNT: usize = 15;
 /// placeholders.
 ///
 /// Values are `Cow<'a, str>` so the resolver borrows whenever the byte sequence already lives
-/// somewhere stable across the resolve call — the [`Effect`]'s `target_relative` / `sub_name`, the
-/// `diff_path` argument, the static `event_kind` / `SPECTER_FORCED` literals, the empty-multivalue
-/// short-circuit, and `derived`'s `path_lossy` / `anchor_lossy` / `parent_lossy` fields when
-/// [`render_target_paths`] returned `Cow::Borrowed` (Subtree fires on the UTF-8 fast path). Owned
-/// strings are emitted only when synthesising bytes that did not previously exist
+/// somewhere stable across the resolve call — the [`Effect`]'s file segment ([`Effect::relative`])
+/// and `sub_name`, the `diff_path` argument, the static `event_kind` / `SPECTER_FORCED` literals,
+/// the empty-multivalue short-circuit, and `derived`'s `path_lossy` / `anchor_lossy` / `parent_lossy`
+/// fields when [`render_target_paths`] returned `Cow::Borrowed` (Subtree fires on the UTF-8 fast
+/// path). Owned strings are emitted only when synthesising bytes that did not previously exist
 /// (`SPECTER_CORRELATION`'s decimal render, populated multi-value joins, `SPECTER_TIME`'s RFC 3339
 /// string), or when `derived`'s path-derived fields fall through PerFile's Owned arm. Keys are always
 /// `&'static str`.
