@@ -58,8 +58,8 @@
 //! is back." A lone `IN_DELETE_SELF`/`IN_IGNORED` without a parent record means the file is gone
 //! and the recreate has not yet happened; reopening on that signal alone is premature.
 //!
-//! Failure (`ENOENT` because recreate has not happened yet, any other errno) logs at `warn!` and
-//! the next basename-matched parent event retries.
+//! A name that holds nothing yet waits for the next basename-matched parent event; any other failure
+//! logs at `warn!`, and that event retries.
 //!
 //! # IN_IGNORED disposition
 //!
@@ -181,14 +181,10 @@ pub struct InotifyConfigWatcher {
     /// on this wd) propagates `Err` to the bin and exits the watcher thread.
     parent_wd: c_int,
 
-    /// Canonicalised parent path. Used by [`Self::try_reopen`] to rebuild the full file path; held
-    /// as `PathBuf` (not just an `Arc<Path>`) because tests + diagnostics want owned values readily.
+    /// The config file's directory, by its canonical path.
     parent_path: PathBuf,
 
-    /// Final path component of the canonical config path, captured once at construction. Used by
-    /// [`Self::try_reopen`] to rebuild the full file path, and by `drain_ready()` for the
-    /// parent-event basename filter (`rec.name == self.config_basename.as_bytes()`). Stored as
-    /// `OsString` to round-trip raw bytes losslessly across non-UTF-8 names.
+    /// The config file's name in its directory.
     config_basename: OsString,
 
     /// Drain buffer for `read_inotify`. Sized at construction and reused across `drain_ready` calls
@@ -197,19 +193,12 @@ pub struct InotifyConfigWatcher {
 }
 
 impl InotifyConfigWatcher {
-    /// Construct a watcher bound to `path`.
-    ///
-    /// Steps (each failure is fatal — the bin warn-logs and falls back to SIGHUP-only):
-    ///
-    /// 1. `canonicalize(path)` — resolves every symlink. ELOOP on a cyclic symlink, ENOENT if the
-    ///    file doesn't exist. Subsequent leaf-symlink retargets after this point are documented as
-    ///    restart-required.
-    /// 2. Split into `parent_path` + `config_basename`.
-    /// 3. Create the inotify fd.
-    /// 4. `inotify_add_watch(parent_path, PARENT_MASK)` — captures the parent wd.
-    /// 5. `open_o_path(canonical) → /proc/self/fd/N → inotify_add_watch(FILE_MASK)` — race-free
-    ///    install for the file. `ENOENT` from the open is non-fatal (TOCTOU after canonicalize):
-    ///    leave `file_wd = None` and re-attach on the next parent event.
+    /// A watcher of the config file `path` names, resolved once: a leaf symlink retargeted later is
+    /// restart-required. Every failure is fatal, and the bin then warns and runs on SIGHUP alone:
+    /// `path` resolving to nothing (`ENOENT`) or through a cyclic symlink (`ELOOP`), naming no entry
+    /// of a directory (`InvalidInput`), or an inotify call failing. A file gone from its name since
+    /// `path` resolved is no failure: the next record of the name in the directory looks for it
+    /// again.
     pub fn new(path: &Path) -> io::Result<Self> {
         let canonical = path.canonicalize()?;
         let parent_path = canonical
@@ -236,76 +225,63 @@ impl InotifyConfigWatcher {
         // landing between the two collapses to "file vanished" → leave `file_wd = None`; the bin's
         // post-init `FileMeta::from_path` lstat compares against the captured meta to drive an
         // immediate reload pulse if the on-disk state diverged.
-        let file_wd = match ffi::open_o_path(&canonical) {
-            Ok(fd) => {
-                let wd = ffi::inotify_add_watch_fd(&inotify_fd, fd.as_fd(), FILE_MASK)?;
-                // `fd` drops at end of scope; the kernel watches the inode the fd resolved to at
-                // `add_watch` time, independent of fd lifetime (per `inotify(7)`).
-                Some(wd)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-
-        tracing::debug!(
-            path = %canonical.display(),
-            parent = %parent_path.display(),
-            parent_wd,
-            file_present = file_wd.is_some(),
-            "inotify config-watcher initialised"
-        );
-
-        Ok(Self {
+        let mut watcher = Self {
             inotify_fd,
-            file_wd,
+            file_wd: None,
             parent_wd,
             parent_path,
             config_basename,
             read_buf: vec![0u8; READ_BUF_BYTES],
-        })
+        };
+        watcher.file_wd = watcher.open_file()?;
+
+        tracing::debug!(
+            path = %canonical.display(),
+            parent = %watcher.parent_path.display(),
+            parent_wd,
+            file_present = watcher.file_wd.is_some(),
+            "inotify config-watcher initialised"
+        );
+        Ok(watcher)
     }
 
-    /// Attempt to re-install the file watch at the cached path. Idempotent: if `file_wd` is already
-    /// `Some`, no-ops.
-    ///
-    /// Failures other than `NotFound` log at `warn!`; the next parent event retries. The file is
-    /// found by its path, where the kqueue twin looks its name up in a descriptor of the directory
+    /// The config file's watch, installed by its path; `None` where no entry has the name. The file
+    /// is found by its path, where the kqueue twin looks its name up in a descriptor of the directory
     /// it holds: a descriptor held here would keep the directory's removal from raising the
     /// `IN_IGNORED` this watcher sees its loss by until it closed (`fs/dcache.c` `d_delete`).
+    fn open_file(&self) -> io::Result<Option<c_int>> {
+        let fd = match ffi::open_o_path(&self.parent_path.join(&self.config_basename)) {
+            Ok(fd) => fd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // `fd` drops at the end of the call; the kernel watches the inode the fd resolved to at
+        // `add_watch` time, independent of fd lifetime (per `inotify(7)`).
+        ffi::inotify_add_watch_fd(&self.inotify_fd, fd.as_fd(), FILE_MASK).map(Some)
+    }
+
+    /// Attempt to watch the file again, by its path. Idempotent: if `file_wd` is already `Some`,
+    /// no-ops. Any failure is logged at `warn!`; the next parent event retries.
     fn try_reopen(&mut self) {
         if self.file_wd.is_some() {
             return;
         }
-        let path = self.parent_path.join(&self.config_basename);
-        match ffi::open_o_path(&path) {
-            Ok(fd) => {
-                match ffi::inotify_add_watch_fd(&self.inotify_fd, fd.as_fd(), FILE_MASK) {
-                    Ok(wd) => {
-                        tracing::debug!(
-                            path = %path.display(),
-                            wd,
-                            "inotify config-watcher reopened file"
-                        );
-                        self.file_wd = Some(wd);
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            ?e,
-                            path = %path.display(),
-                            "inotify config-watcher re-add failed",
-                        );
-                    }
-                }
-                // `fd` drops at end of scope (success and failure paths).
+        match self.open_file() {
+            Ok(Some(wd)) => {
+                tracing::debug!(
+                    name = %self.config_basename.to_string_lossy(),
+                    wd,
+                    "inotify config-watcher reopened file"
+                );
+                self.file_wd = Some(wd);
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // Recreate hasn't materialised yet; the next parent event triggers another attempt.
-            }
+            // Recreate hasn't materialised yet; the next parent event triggers another attempt.
+            Ok(None) => {}
             Err(e) => {
                 tracing::warn!(
                     ?e,
-                    path = %path.display(),
-                    "inotify config-watcher re-open failed",
+                    name = %self.config_basename.to_string_lossy(),
+                    "inotify config-watcher reopen failed",
                 );
             }
         }
