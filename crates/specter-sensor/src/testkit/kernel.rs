@@ -14,7 +14,7 @@ use std::ptr;
 /// # Errors
 ///
 /// A `path` holding a NUL byte, or the `mkfifo(2)` failure.
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "std's mkfifo is unstable, and the sensor may not take nix")]
 pub fn make_fifo(path: &Path) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -31,7 +31,7 @@ pub fn make_fifo(path: &Path) -> io::Result<()> {
 /// # Errors
 ///
 /// The open, `mmap(2)` or `munmap(2)` failure; an empty file cannot be mapped (`EINVAL`).
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "a mapping is memory another process may change")]
 pub fn map_read(path: &Path) -> io::Result<()> {
     let file = File::open(path)?;
     let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
@@ -55,7 +55,7 @@ pub fn map_read(path: &Path) -> io::Result<()> {
 /// # Errors
 ///
 /// The open, `mmap(2)`, `msync(2)` or `munmap(2)` failure; an empty file cannot be mapped (`EINVAL`).
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "a mapping is memory another process may change")]
 pub fn map_write(path: &Path) -> io::Result<()> {
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
@@ -97,7 +97,7 @@ pub fn map_write(path: &Path) -> io::Result<()> {
 ///
 /// A `path` holding a NUL byte, or the call's failure: a file system that holds no extended
 /// attributes refuses it.
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "neither std nor nix sets an extended attribute")]
 pub fn set_xattr(path: &Path) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     let value = b"1";

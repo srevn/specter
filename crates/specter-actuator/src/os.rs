@@ -92,7 +92,7 @@ fn build_command(stage: &StageSpec<'_>, cwd: &Path, open_file_limit: Option<rlim
     if cfg!(target_os = "macos") || open_file_limit.is_some() {
         // SAFETY: the hook makes two syscalls and allocates nothing, so it may run between a fork
         // and an exec while another thread of the parent holds a lock.
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "pre_exec is unsafe: its hook runs between fork and exec")]
         unsafe {
             cmd.pre_exec(move || open_file_limit.map_or(Ok(()), set_open_file_limit));
         }
@@ -136,13 +136,11 @@ impl Child for OsChild {
     }
 
     fn wait(&self) -> io::Result<EffectOutcome> {
-        // The status is read as std reads it: nix's `waitpid` decodes it into its own `Signal`, which
-        // names no real-time signal, so a process one killed would be reaped and answered `EINVAL`.
         let pid = pid_from_u32(self.pid).as_raw();
         let mut status: libc::c_int = 0;
         loop {
             // SAFETY: the call writes `status`, a local, and waits on this daemon's own child.
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "nix's waitpid decodes no real-time signal")]
             let reaped = unsafe { libc::waitpid(pid, &raw mut status, 0) };
             if reaped != -1 {
                 break;

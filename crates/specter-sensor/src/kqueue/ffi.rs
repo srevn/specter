@@ -1,6 +1,6 @@
-//! Thin libc wrappers — the lone `unsafe` surface in this module. Module-level
-//! `#[allow(unsafe_code)]` keeps the audit boundary at the file edge; every direct syscall in the
-//! kqueue backend lives here. Mirror of `crate::inotify::ffi`'s discipline.
+//! The kqueue backend's syscalls, each behind a safe fn: the backend's one `unsafe` surface, which
+//! the module's expectation of `unsafe_code` covers whole, so code that makes no call lives
+//! elsewhere. Mirror of `crate::inotify::ffi`'s discipline.
 //!
 //! The surface is three-flavoured:
 //!
@@ -23,7 +23,7 @@
 //! loop; callers block at the reactor level on [`std::os::fd::AsFd::as_fd`] of the watcher, never
 //! inside the FFI.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "the kqueue backend makes its syscalls here, behind safe fns")]
 
 use crate::uninterrupted;
 use libc::{c_int, kevent, kqueue, timespec};

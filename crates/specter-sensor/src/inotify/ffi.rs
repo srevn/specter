@@ -1,6 +1,6 @@
-//! Thin libc wrappers over the inotify syscalls — the lone `unsafe` surface in this module. Each
-//! function below is a direct syscall; module-level `#[allow(unsafe_code)]` keeps the audit boundary
-//! at the file edge, mirroring `crate::kqueue::ffi`.
+//! The inotify backend's syscalls, each behind a safe fn: the backend's one `unsafe` surface, which
+//! the module's expectation of `unsafe_code` covers whole, so code that makes no call lives
+//! elsewhere. Mirror of `crate::kqueue::ffi`'s discipline.
 //!
 //! ## CLOEXEC discipline
 //!
@@ -17,7 +17,7 @@
 //! `Ok(0)`; callers block at the reactor level on [`std::os::fd::AsFd::as_fd`] of the watcher, never
 //! inside the FFI.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "the inotify backend makes its syscalls here, behind safe fns")]
 
 use crate::uninterrupted;
 use libc::{self, IN_CLOEXEC, IN_NONBLOCK, c_int, c_void};
