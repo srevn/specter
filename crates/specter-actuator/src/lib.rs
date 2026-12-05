@@ -17,12 +17,11 @@
 //! is a trait ([`EffectCompleteSender`]), so the actuator never names the engine's `Input`
 //! vocabulary; the bin's `WakingEffectCompleteSender` implements it.
 
-// The actuator's production surface (fork+exec, pipe(2), waitpid, signal delivery) is unix-only;
-// every internal module would otherwise carry `#[cfg(unix)]`. A single crate-root gate is the honest
-// expression of the target constraint and removes drift: a new module added later cannot silently
-// lose its `#[cfg(unix)]` marker, because the crate fails to compile on non-unix outright.
-#[cfg(not(unix))]
-compile_error!("specter-actuator requires a unix target (linux / macOS / freebsd)");
+// The actuator spawns, waits on and signals processes on the workspace's three targets. The crate
+// states them here, once: another unix would build it untested, and any other target stop at its
+// first `std::os::unix` import, saying nothing of why; no module carries a gate the crate states.
+#[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
+compile_error!("specter-actuator requires macOS, FreeBSD or Linux");
 
 mod env;
 mod lifecycle;
