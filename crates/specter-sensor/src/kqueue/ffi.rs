@@ -106,7 +106,7 @@ pub(super) fn register_vnode(
     })
 }
 
-/// Drain pending events into `out`. Retries on `EINTR`.
+/// Drain pending events into `out`, made again where interrupted.
 ///
 /// Non-blocking: passes a zero `timespec` (NOT a NULL pointer — that would block indefinitely, the
 /// opposite of what the trait contract needs) so `kevent(2)` returns immediately whether or not
@@ -116,15 +116,13 @@ pub(super) fn register_vnode(
 /// Returns the number of slots in `out` populated by the kernel.
 pub(super) fn kevent_drain(kq: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize> {
     let len_c: c_int = c_int::try_from(out.len()).unwrap_or(c_int::MAX);
-    // SAFETY: `timespec` is plain POD — `tv_sec`/`tv_nsec` are integers. A zero bit pattern is
-    // `{ tv_sec: 0, tv_nsec: 0 }`, the non-blocking signal documented for `kevent(2)`.
-    let ts: timespec = unsafe { MaybeUninit::zeroed().assume_init() };
-    loop {
+    let timeout = timespec { tv_sec: 0, tv_nsec: 0 };
+    uninterrupted(|| {
         // SAFETY: `out` is a `&mut [Kevent]` of length `out.len()`; `Kevent` is
         // `#[repr(transparent)]` over `libc::kevent`, so the slice's start pointer is a valid `*mut
         // libc::kevent` for `len_c` elements. The kernel writes only the first `n` (returned) slots
-        // and treats the rest as undefined; callers consume only `out[..n]`. `ts` is a stack binding
-        // that outlives the syscall; `&ts` is a non-NULL pointer to a zero `timespec`.
+        // and treats the rest as undefined; callers consume only `out[..n]`. `timeout` is a stack
+        // binding that outlives the syscall.
         let n = unsafe {
             kevent(
                 kq.as_raw_fd(),
@@ -132,19 +130,12 @@ pub(super) fn kevent_drain(kq: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize
                 0,
                 out.as_mut_ptr().cast::<libc::kevent>(),
                 len_c,
-                std::ptr::from_ref(&ts),
+                &raw const timeout,
             )
         };
-        if n >= 0 {
-            // n was non-negative; cast to usize is exact.
-            return Ok(usize::try_from(n).unwrap_or(0));
-        }
-        let e = Error::last_os_error();
-        if e.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(e);
-    }
+        // A negative count is the call failing, as `errno` says.
+        usize::try_from(n).map_err(|_| Error::last_os_error())
+    })
 }
 
 /// Open `path` with the kqueue-friendly flag set for the current target, made again where

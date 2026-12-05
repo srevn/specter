@@ -170,30 +170,25 @@ pub(super) fn inotify_rm_watch(fd: &OwnedFd, wd: c_int) -> io::Result<()> {
     Ok(())
 }
 
-/// Read pending inotify records into `buf`.
+/// Read pending inotify records into `buf`, made again where interrupted.
 ///
 /// `EAGAIN` (kernel's `IN_NONBLOCK` short-circuit on an empty queue) returns `Ok(0)` rather than an
-/// error — consistent with kqueue's "no events available" outcome. `EINTR` retries internally so a
-/// stray signal during the syscall doesn't surface as a false drain failure.
+/// error — consistent with kqueue's "no events available" outcome.
 ///
 /// Truncated records are impossible on this code path: the kernel returns `EINVAL` if `buf.len()`
 /// is below the per-event floor (`sizeof(struct inotify_event) + NAME_MAX + 1`, ~273 bytes), and
 /// the watcher sizes its buffer well above that.
 pub(super) fn read_inotify(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
+    match uninterrupted(|| {
         // SAFETY: `buf` is a `&mut [u8]` with valid length; `fd` is a valid open inotify_fd. The
         // kernel writes whole records into the prefix; the trailing tail is undefined but the caller
         // consumes only the returned `n` bytes.
         let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
-        if n >= 0 {
-            return Ok(usize::try_from(n).unwrap_or(0));
-        }
-        let e = Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EAGAIN) => return Ok(0),
-            Some(libc::EINTR) => {}
-            _ => return Err(e),
-        }
+        // A negative count is the call failing, as `errno` says.
+        usize::try_from(n).map_err(|_| Error::last_os_error())
+    }) {
+        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(0),
+        answer => answer,
     }
 }
 
