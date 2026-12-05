@@ -865,23 +865,8 @@ impl DescentRemaining {
         &self.inner[self.inner.len() - 1]
     }
 
-    /// Number of remaining segments. Always `>= 1` by invariant.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.inner.len()
-    }
-
-    /// Always `false` — non-emptiness is a type-level invariant upheld by [`Self::from_vec`] (rejects
-    /// empty inputs) and the mutators ([`Self::advance`] / [`Self::prepend`]). Implemented so the
-    /// `len() / is_empty()` pair is complete by Rust convention; production callers should prefer
-    /// [`Self::is_terminal`].
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        false
-    }
-
-    /// True iff only the head remains (`len() == 1`). The descent dispatcher's terminal arm consumes
-    /// the head via anchor materialization on this edge and never calls [`Self::advance`].
+    /// True iff only the head remains. The descent dispatcher's terminal arm consumes the head via
+    /// anchor materialization on this edge and never calls [`Self::advance`].
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
         self.inner.len() == 1
@@ -915,8 +900,7 @@ impl DescentRemaining {
     }
 
     /// Iterate the components in descent (logical) order. For test assertions and diagnostics only
-    /// — production code uses [`head`](Self::head) / [`len`](Self::len) /
-    /// [`is_terminal`](Self::is_terminal).
+    /// — production code uses [`head`](Self::head) / [`is_terminal`](Self::is_terminal).
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
         self.inner.iter().rev()
     }

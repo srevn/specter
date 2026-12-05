@@ -106,19 +106,6 @@ impl TreePath {
     pub fn segments(&self) -> &[CompactString] {
         &self.segments
     }
-
-    /// Segment count. Always `>= 1` by type invariant.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.segments.len()
-    }
-
-    /// Always `false` by type invariant. Method present for API completeness so clippy's
-    /// `len_without_is_empty` is happy.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        false
-    }
 }
 
 /// Why a claimed slot's watch is not taken to be on the object under its name.
@@ -1187,8 +1174,10 @@ mod tests {
     #[test]
     fn parse_attach_path_root_only_path_is_single_segment() {
         let p = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
-        assert_eq!(p.len(), 1);
-        assert_eq!(p.segments()[0].as_str(), FS_ROOT_SEGMENT);
+        assert_eq!(
+            p.segments().iter().map(CompactString::as_str).collect::<Vec<_>>(),
+            vec![FS_ROOT_SEGMENT],
+        );
     }
 
     #[test]

@@ -51,21 +51,6 @@ impl NonEmptyPathSet {
         first.ancestors().nth(first.components().count() - shared).unwrap_or_else(|| Path::new(""))
     }
 
-    /// Number of paths. Always `>= 1` by construction; pair with [`Self::is_empty`] to satisfy
-    /// clippy's `len_without_is_empty` lint with a structural proof rather than `#[allow]`.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Always `false` — the wrapper's load-bearing invariant. `const` so the proof is inspectable
-    /// at compile time; pairs with [`Self::len`] to satisfy `len_without_is_empty` without
-    /// `#[allow]`.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        false
-    }
-
     /// True iff some path is at-or-under `frame`, component-wise: `/a` holds `/a/b/c` and not `/ab`.
     /// `Path` orders by component, so the paths at or under `frame` sort together from `frame` on:
     /// the least path not before `frame` is one of them if any is.
@@ -427,7 +412,7 @@ mod tests {
         let populated: BTreeSet<Arc<Path>> =
             ["/w/b", "/w/a"].into_iter().map(|p| Arc::from(Path::new(p))).collect();
         let wrapped = NonEmptyPathSet::new(populated).expect("non-empty wraps");
-        assert_eq!(wrapped.len(), 2);
+        assert_eq!(wrapped.iter().count(), 2);
         assert_eq!(wrapped.first().as_ref(), Path::new("/w/a"), "first is the least path");
     }
 

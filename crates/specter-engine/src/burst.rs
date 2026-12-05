@@ -2054,7 +2054,7 @@ mod tests {
                 assert!(has(&ap), "the trigger is a chain");
                 assert!(has(&bp), "a sibling chain is not filtered");
                 assert!(has(&rp), "an ancestor's chain is not filtered out");
-                assert_eq!(chains.len(), 3, "exactly what it was told, no more");
+                assert_eq!(chains.iter().count(), 3, "exactly what it was told, no more");
             }
             other => panic!("a Standard burst's closing read reads chains; got {other:?}"),
         }
@@ -2175,7 +2175,7 @@ mod tests {
                 let ProofObligation::Chains(chains) = obligation else {
                     panic!("Standard burst obligation must be Chains; got {obligation:?}");
                 };
-                assert_eq!(chains.len(), 2);
+                assert_eq!(chains.iter().count(), 2);
             }
             other => panic!(
                 "Standard burst on Dir-anchored Profile must emit ProbeRequest::Subtree; \
