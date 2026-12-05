@@ -9,18 +9,24 @@
 //!
 //! Two registrations on the same kqueue fd:
 //!
-//! - **File fd** — registered against the canonicalised config file with the full file mask
-//!   (`NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME | NOTE_LINK | NOTE_REVOKE |
-//!   NOTE_ATTRIB`). Catches in-place edits, atomic-rename source side, terminal flags (delete / move
-//!   / revoke), and `chmod` / `chown` (NOTE_ATTRIB; the driver's lstat filter then sees the mode /
-//!   ownership delta). `NOTE_ATTRIB` also fires on `setxattr` / `chflags` / `utimes` — noisy on macOS
-//!   where LaunchServices writes `com.apple.lastuseddate#PS` on every Finder open / Quick Look —
-//!   but the driver's `FileMeta` fingerprints only mode / uid / gid (not ctime), so those wakes
-//!   collapse to a no-op at the convergence point. Dropped to `None` on any terminal flag.
+//! - **File fd** — the config file, opened by its name in the directory below and registered with
+//!   the full file mask (`NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME | NOTE_LINK |
+//!   NOTE_REVOKE | NOTE_ATTRIB`). Catches in-place edits, atomic-rename source side, terminal flags
+//!   (delete / move / revoke), and `chmod` / `chown` (NOTE_ATTRIB; the driver's lstat filter then
+//!   sees the mode / ownership delta). `NOTE_ATTRIB` also fires on `setxattr` / `chflags` / `utimes`
+//!   — noisy on macOS where LaunchServices writes `com.apple.lastuseddate#PS` on every Finder open
+//!   / Quick Look — but the driver's `FileMeta` fingerprints only mode / uid / gid (not ctime), so
+//!   those wakes collapse to a no-op at the convergence point. Dropped to `None` on any terminal
+//!   flag.
 //!
-//! - **Parent dir fd** — registered with bare `NOTE_WRITE`. Fires on any dir-contents change (atomic
-//!   save's rename, delete, recreate, sibling activity). Held for the watcher's lifetime; if it goes
-//!   stale (parent dir moved / removed) the watcher is documented as restart-required.
+//! - **Parent dir fd** — the directory the file is a name in, opened by its canonical path once and
+//!   registered with bare `NOTE_WRITE`. Fires on any dir-contents change (atomic save's rename,
+//!   delete, recreate, sibling activity). Held for the watcher's lifetime, and what every open of
+//!   the file looks its name up in.
+//!
+//! The watcher follows the directory it holds. Once that directory is renamed, a file made again in
+//! it is still found and heard, while a reload reads the configured path: the two part, and
+//! auto-reload is restart-required there, as it is once the directory is removed.
 //!
 //! Kqueue events carry no name on the parent fd, so the watcher cannot pre-classify "this was about
 //! my basename" without an extra syscall. Every parent pulse becomes an `Ok(true)` return; the
@@ -43,15 +49,16 @@
 //! Default field-order drop:
 //! - `file_fd` (`Option<OwnedFd>`) — kernel auto-removes the vnode registration when the fd closes.
 //! - `parent_fd` ([`OwnedFd`]) — same.
-//! - `parent_path`, `config_basename` — heap drops, no syscalls.
+//! - `name` — a heap drop, no syscall.
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any queued events.
 
 use crate::ConfigWatcher;
 use crate::kqueue::ffi;
-use std::ffi::OsString;
+use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 /// `udata` correlation tokens for the two vnode registrations.
 ///
@@ -112,62 +119,35 @@ pub struct KqueueConfigWatcher {
     /// auto-removes the vnode registration when the fd closes, so a drop here is sufficient — no
     /// explicit deregister syscall.
     file_fd: Option<OwnedFd>,
-    /// Parent-dir fd. Held for the watcher's lifetime; never dropped short of the watcher itself.
-    /// If the parent inode is unlinked underneath us, this fd keeps the inode pinned but observes
-    /// no further events — the documented restart-required path.
-    ///
-    /// The field is read by no method — it exists purely so its `Drop` closes the fd, which the
-    /// kernel uses as the deregister signal for the vnode watch installed against it. Without storage
-    /// in the struct the registration would be torn down at the end of `new()`.
-    #[allow(dead_code)]
+    /// The directory the config file is a name in: watched for its entries, and what
+    /// [`Self::open_file`] looks the name up in. If the directory is removed, the fd keeps it but
+    /// observes no further events — the documented restart-required path.
     parent_fd: OwnedFd,
-    /// Canonicalised parent path. Used by [`Self::try_reopen`] to rebuild the full file path; held
-    /// as `PathBuf` (not just an `Arc<Path>`) because tests + diagnostics want owned values readily.
-    parent_path: PathBuf,
-    /// Final path component of the canonical config path. Used by [`Self::try_reopen`] to rebuild
-    /// the full file path. Stored as `OsString` to round-trip raw bytes losslessly across platforms.
-    config_basename: OsString,
+    /// The config file's name in its directory.
+    name: CString,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
     kq: OwnedFd,
 }
 
 impl KqueueConfigWatcher {
-    /// Construct a watcher bound to `path`.
-    ///
-    /// Steps (each failure is fatal — the bin warn-logs and falls back to SIGHUP-only):
-    ///
-    /// 1. `canonicalize(path)` — resolves every symlink. ELOOP on a cyclic symlink, ENOENT if the
-    ///    file doesn't exist. Subsequent leaf-symlink retargets after this point are documented as
-    ///    restart-required.
-    /// 2. Split into `parent_path` + `config_basename`. Pathological paths (`/`, names with no file
-    ///    component) yield `InvalidInput`.
-    /// 3. Create a fresh kqueue fd.
-    /// 4. Open the parent dir; register vnode with `PARENT_FFLAGS`.
-    /// 5. Open the config file; register vnode with `FILE_FFLAGS`. `ENOENT` here (TOCTOU after
-    ///    canonicalize) is non-fatal — we leave `file_fd = None` and re-open on the next parent
-    ///    event.
+    /// A watcher of the config file `path` names, resolved once: a leaf symlink retargeted later is
+    /// restart-required. Every failure is fatal, and the bin then warns and runs on SIGHUP alone:
+    /// `path` resolving to nothing (`ENOENT`) or through a cyclic symlink (`ELOOP`), naming no entry
+    /// of a directory (`InvalidInput`), or a kqueue call failing. A file gone from its name since
+    /// `path` resolved is no failure: the next note on the directory looks for it again.
     pub fn new(path: &Path) -> io::Result<Self> {
         let canonical = path.canonicalize()?;
-        let parent_path = canonical
-            .parent()
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent directory")
-            })?
-            .to_path_buf();
-        let config_basename = canonical
-            .file_name()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "config path has no file-name component",
-                )
-            })?
-            .to_os_string();
+        let parent = canonical.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent directory")
+        })?;
+        let name = canonical.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "config path has no file-name component")
+        })?;
+        let name = CString::new(name.as_bytes())?;
 
         let kq = ffi::kqueue_new()?;
-
-        let parent_fd = ffi::open_for_watch(&parent_path)?;
+        let parent_fd = ffi::open_for_watch(parent)?;
         ffi::register_vnode(&kq, parent_fd.as_fd(), PARENT_UDATA, PARENT_FFLAGS)?;
 
         // The TOCTOU window here is the price of `Config::from_path_with_meta` running before the
@@ -175,59 +155,53 @@ impl KqueueConfigWatcher {
         // landing between the two collapses to "file vanished" → leave `file_fd = None`; the bin's
         // post-init `FileMeta::from_path` lstat compares against the captured meta to drive an
         // immediate `reload_signal_tx` pulse if the on-disk state diverged.
-        let file_fd = match ffi::open_for_watch(&canonical) {
-            Ok(fd) => {
-                ffi::register_vnode(&kq, fd.as_fd(), FILE_UDATA, FILE_FFLAGS)?;
-                Some(fd)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let mut watcher = Self { file_fd: None, parent_fd, name, kq };
+        watcher.file_fd = watcher.open_file()?;
 
         tracing::debug!(
             path = %canonical.display(),
-            parent = %parent_path.display(),
-            file_present = file_fd.is_some(),
+            parent = %parent.display(),
+            file_present = watcher.file_fd.is_some(),
             "kqueue config-watcher initialised"
         );
-
-        Ok(Self { file_fd, parent_fd, parent_path, config_basename, kq })
+        Ok(watcher)
     }
 
-    /// Attempt to re-open + re-register the file fd at the cached path. Idempotent: if `file_fd` is
-    /// already `Some`, no-ops. Any failure other than `NotFound` is logged at `warn!`; the next
-    /// parent event retries.
+    /// The config file, opened by its name in the directory the watcher holds and registered; `None`
+    /// where no entry has the name.
+    fn open_file(&self) -> io::Result<Option<OwnedFd>> {
+        let fd = match ffi::open_for_watch_at(self.parent_fd.as_fd(), &self.name) {
+            Ok(fd) => fd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        ffi::register_vnode(&self.kq, fd.as_fd(), FILE_UDATA, FILE_FFLAGS)?;
+        Ok(Some(fd))
+    }
+
+    /// Attempt to open and register the file again, by its name in the directory the watcher holds.
+    /// Idempotent: if `file_fd` is already `Some`, no-ops. Any failure is logged at `warn!`; the
+    /// next parent event retries.
     fn try_reopen(&mut self) {
         if self.file_fd.is_some() {
             return;
         }
-        let path = self.parent_path.join(&self.config_basename);
-        match ffi::open_for_watch(&path) {
-            Ok(fd) => match ffi::register_vnode(&self.kq, fd.as_fd(), FILE_UDATA, FILE_FFLAGS) {
-                Ok(()) => {
-                    tracing::debug!(
-                        path = %path.display(),
-                        "kqueue config-watcher reopened file"
-                    );
-                    self.file_fd = Some(fd);
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        ?e,
-                        path = %path.display(),
-                        "kqueue config-watcher re-register failed",
-                    );
-                }
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // Recreate hasn't materialised yet; the next parent NOTE_WRITE event triggers another
-                // attempt.
+        match self.open_file() {
+            Ok(Some(fd)) => {
+                tracing::debug!(
+                    name = %self.name.to_string_lossy(),
+                    "kqueue config-watcher reopened file"
+                );
+                self.file_fd = Some(fd);
             }
+            // Recreate hasn't materialised yet; the next parent NOTE_WRITE event triggers another
+            // attempt.
+            Ok(None) => {}
             Err(e) => {
                 tracing::warn!(
                     ?e,
-                    path = %path.display(),
-                    "kqueue config-watcher re-open failed",
+                    name = %self.name.to_string_lossy(),
+                    "kqueue config-watcher reopen failed",
                 );
             }
         }
@@ -461,6 +435,36 @@ mod tests {
         assert!(
             fire_drain(&mut w, PATIENCE).expect("drain ok"),
             "post-reopen edit must wake the watcher (Ok(true))"
+        );
+    }
+
+    /// Once its directory is renamed, the watcher looks the file's name up in the directory it holds:
+    /// a file made again there is found, and its edit pulses.
+    #[test]
+    fn wakes_on_delete_recreate_in_a_renamed_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let etc = dir.path().join("etc");
+        fs::create_dir(&etc).expect("mkdir");
+        fs::write(etc.join("specter.toml"), b"a").expect("write seed");
+
+        let mut w = KqueueConfigWatcher::new(&etc.join("specter.toml")).expect("watcher init");
+        drain_quiet(&mut w);
+
+        let moved = dir.path().join("etc.old");
+        fs::rename(&etc, &moved).expect("rename the directory");
+        let cfg = moved.join("specter.toml");
+        fs::remove_file(&cfg).expect("unlink");
+        assert!(fire_drain(&mut w, PATIENCE).expect("drain ok"), "delete must wake the watcher");
+        drain_quiet(&mut w);
+
+        fs::write(&cfg, b"b").expect("recreate in the renamed directory");
+        assert!(fire_drain(&mut w, PATIENCE).expect("drain ok"), "recreate must wake the watcher");
+        drain_quiet(&mut w);
+
+        fs::write(&cfg, b"c").expect("edit the file made again");
+        assert!(
+            fire_drain(&mut w, PATIENCE).expect("drain ok"),
+            "an edit of the file made again in the renamed directory must wake the watcher"
         );
     }
 

@@ -9,9 +9,9 @@
 //!   libc::kevent`. Accessors return raw `fflags` / `udata`; the `udata` token is opaque at this
 //!   layer — consumers encode/decode at their own boundary.
 //!
-//! - **The path-to-FD primitive** ([`open_for_watch`]): open with the platform's "event-only" flag.
-//!   The inotify backend's twin is `crate::inotify::ffi::open_o_path`; each keeps its backend's
-//!   `unsafe` surface in one file.
+//! - **The opens** ([`open_for_watch`], [`open_for_watch_at`]): a path, or a name in a directory a
+//!   descriptor holds, opened with the platform's "event-only" flag. The inotify backend's twin is
+//!   `crate::inotify::ffi::open_o_path`; each keeps its backend's `unsafe` surface in one file.
 //!
 //! - **The open-file limit** ([`open_file_limit`], [`set_open_file_limit`],
 //!   [`max_files_per_process`]): what the process may hold, which a watch spends one of.
@@ -27,7 +27,7 @@
 
 use crate::uninterrupted;
 use libc::{c_int, kevent, kqueue, timespec};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::{self, Error};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -138,38 +138,49 @@ pub(super) fn kevent_drain(kq: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize
     })
 }
 
-/// Open `path` with the kqueue-friendly flag set for the current target, made again where
-/// interrupted. macOS uses `O_EVTONLY` (Darwin-private flag for "open for event monitoring only" —
-/// won't pin the file against `unlink`); FreeBSD falls back to `O_RDONLY`. Both unconditionally apply
-/// `O_NOFOLLOW` — a symlink fails the open rather than being followed; no setting follows one. Both
-/// close on exec: every command the daemon spawns would otherwise inherit one descriptor per watched
-/// entry. Both open non-blocking: a bind opens no FIFO it has looked at, but one made at the name
-/// in the instant between would otherwise make the `open` wait for a writer on the thread that
-/// applies every watch op; the descriptor is only registered and `fstat`ed, so nothing else reads
-/// the flag.
+/// The flags a watch opens what it watches with, for the current target. macOS uses `O_EVTONLY`
+/// (Darwin-private flag for "open for event monitoring only" — won't pin the file against `unlink`);
+/// FreeBSD falls back to `O_RDONLY`. Both unconditionally apply `O_NOFOLLOW` — a symlink fails the
+/// open rather than being followed; no setting follows one. Both close on exec: every command the
+/// daemon spawns would otherwise inherit one descriptor per watched entry. Both open non-blocking:
+/// a bind opens no FIFO it has looked at, but one made at the name in the instant between would
+/// otherwise make the `open` wait for a writer on the thread that applies every watch op; the
+/// descriptor is only registered and `fstat`ed, so nothing else reads the flag.
+#[cfg(target_os = "macos")]
+const OPEN_FLAGS: c_int = libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+#[cfg(target_os = "freebsd")]
+const OPEN_FLAGS: c_int = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+
+/// Open `path` with [`OPEN_FLAGS`], made again where interrupted.
 ///
 /// Errors propagate verbatim: `EMFILE` / `ENFILE` want of a descriptor, `ENOENT` nothing at the name,
 /// `EACCES` an entry the daemon may not open, `ELOOP` a symlink (`EMLINK` on FreeBSD).
 pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
     let cstr = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::other("path contains NUL byte"))?;
-
-    #[cfg(target_os = "macos")]
-    let access = libc::O_EVTONLY;
-
-    #[cfg(target_os = "freebsd")]
-    let access = libc::O_RDONLY;
-
-    let flags = access | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
-
     uninterrupted(|| {
-        // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call; `flags`
-        // is a valid `O_*` bit set. `open` returns a non-negative fd or -1 on error.
-        let raw = unsafe { libc::open(cstr.as_ptr(), flags) };
+        // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call. `open`
+        // returns a non-negative fd or -1 on error.
+        let raw = unsafe { libc::open(cstr.as_ptr(), OPEN_FLAGS) };
         if raw < 0 {
             return Err(Error::last_os_error());
         }
         // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
+        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    })
+}
+
+/// Open `name` in the directory `dir` holds, as [`open_for_watch`] opens a path: the entry the name
+/// holds now, wherever the directory has moved since `dir` was opened.
+pub(super) fn open_for_watch_at(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
+    uninterrupted(|| {
+        // SAFETY: `name` is a valid NUL-terminated C string for the duration of the call, and `dir`
+        // an open descriptor. `openat` returns a non-negative fd or -1 on error.
+        let raw = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), OPEN_FLAGS) };
+        if raw < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: `raw >= 0` ⇒ `openat` handed us a fresh fd we now own.
         Ok(unsafe { OwnedFd::from_raw_fd(raw) })
     })
 }

@@ -268,8 +268,10 @@ impl InotifyConfigWatcher {
     /// Attempt to re-install the file watch at the cached path. Idempotent: if `file_wd` is already
     /// `Some`, no-ops.
     ///
-    /// Failures other than `NotFound` log at `warn!`; the next parent event retries. Mirrors the
-    /// kqueue config watcher's re-open discipline.
+    /// Failures other than `NotFound` log at `warn!`; the next parent event retries. The file is
+    /// found by its path, where the kqueue twin looks its name up in a descriptor of the directory
+    /// it holds: a descriptor held here would keep the directory's removal from raising the
+    /// `IN_IGNORED` this watcher sees its loss by until it closed (`fs/dcache.c` `d_delete`).
     fn try_reopen(&mut self) {
         if self.file_wd.is_some() {
             return;
