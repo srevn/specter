@@ -1,6 +1,5 @@
 //! Integration: the global concurrency cap, and a Sub's Effects one at a time, with real
 //! subprocesses.
-#![allow(clippy::redundant_clone, clippy::useless_conversion)]
 
 use super::{Harness, nz, perfile_effect};
 use specter_core::Input;
@@ -12,17 +11,15 @@ fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
     // child's runtime, not ~4x.
     let mut h = Harness::new(nz(2));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().to_path_buf();
-    let script = "sleep 0.2".to_string();
     let start = Instant::now();
     for i in 0..4 {
         h.submit(perfile_effect(
             i + 1,
             i + 1,
             i + 1,
-            u64::from(i + 1),
-            vec!["/bin/sh".into(), "-c".into(), script.clone()],
-            cwd.clone(),
+            i + 1,
+            vec!["/bin/sh".into(), "-c".into(), "sleep 0.2".into()],
+            dir.path(),
         ));
     }
     h.wait_for_effect_completes(4, Duration::from_secs(5));
@@ -45,17 +42,15 @@ fn per_sub_serializes_per_file_burst() {
     // Sub's Effects run one at a time all the same. Expect wall-time ~4x a single child's runtime.
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().to_path_buf();
-    let script = "sleep 0.15".to_string();
     let start = Instant::now();
     for i in 0..4 {
         h.submit(perfile_effect(
             42, // same Sub
             42,
             i + 1,
-            u64::from(i + 1),
-            vec!["/bin/sh".into(), "-c".into(), script.clone()],
-            cwd.clone(),
+            i + 1,
+            vec!["/bin/sh".into(), "-c".into(), "sleep 0.15".into()],
+            dir.path(),
         ));
     }
     h.wait_for_effect_completes(4, Duration::from_secs(5));
@@ -73,17 +68,15 @@ fn distinct_subs_run_concurrently_under_cap() {
     // Distinct Subs and cap=4 → all 4 run concurrently; wall-time ~1x.
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().to_path_buf();
-    let script = "sleep 0.15".to_string();
     let start = Instant::now();
     for i in 0..4 {
         h.submit(perfile_effect(
             i + 1, // distinct Subs
             i + 1,
             i + 1,
-            u64::from(i + 1),
-            vec!["/bin/sh".into(), "-c".into(), script.clone()],
-            cwd.clone(),
+            i + 1,
+            vec!["/bin/sh".into(), "-c".into(), "sleep 0.15".into()],
+            dir.path(),
         ));
     }
     let completions = h.wait_for_effect_completes(4, Duration::from_secs(5));
@@ -102,23 +95,21 @@ fn engine_receives_one_effect_complete_per_spawn() {
     // Sanity: the actuator emits exactly one EffectComplete per Effect; the wait_for helper counts.
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().to_path_buf();
-    let script = "exit 0".to_string();
     h.submit(perfile_effect(
         1,
         1,
         1,
         1,
-        vec!["/bin/sh".into(), "-c".into(), script.clone()],
-        cwd.clone(),
+        vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+        dir.path(),
     ));
     h.submit(perfile_effect(
         2,
         2,
         2,
         2,
-        vec!["/bin/sh".into(), "-c".into(), script.clone()],
-        cwd.clone(),
+        vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+        dir.path(),
     ));
     let completions = h.wait_for_effect_completes(2, Duration::from_secs(5));
     h.shutdown();

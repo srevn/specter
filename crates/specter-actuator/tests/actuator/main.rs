@@ -20,7 +20,7 @@ use specter_core::{
     EffectCompletion, ExecAction, Input, ProfileId, ResourceId, ResourceKind, SubId,
 };
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -179,7 +179,7 @@ fn literal_multi_program(steps: Vec<Vec<String>>) -> Arc<ActionProgram> {
 /// to assert program-snapshot invariants by re-using the same `Arc` across multiple fixtures.
 fn perfile_effect_with_program(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
-    cwd: PathBuf,
+    cwd: &Path,
 ) -> Effect {
     let resource = unique_resource_id(res_seed);
     let common = EffectCommon {
@@ -206,7 +206,7 @@ fn perfile_effect_with_program(
 /// returns the same path. The Effect's per-file segment is empty; a test asserting on `SPECTER_PATH`
 /// gives it one.
 fn perfile_effect(
-    sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: PathBuf,
+    sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
 ) -> Effect {
     let resource = unique_resource_id(res_seed);
     let common = EffectCommon {
@@ -230,7 +230,7 @@ fn perfile_effect(
 /// (`unique_resource_id(profile_seed)`) so fixtures remain comparable across calls without leaking
 /// engine-internal anchor identity into the actuator's tests.
 fn subtree_effect(
-    sub_seed: u64, profile_seed: u64, corr: u64, argv: Vec<String>, cwd: PathBuf,
+    sub_seed: u64, profile_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
 ) -> Effect {
     let common = EffectCommon {
         sub: unique_sub_id(sub_seed),

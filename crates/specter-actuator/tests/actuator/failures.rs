@@ -2,13 +2,13 @@
 
 use super::{Harness, nz, perfile_effect};
 use specter_core::{EffectOutcome, Input, Termination};
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 #[test]
 fn non_existent_command_returns_failed() {
     let mut h = Harness::new(nz(2));
-    h.submit(perfile_effect(1, 1, 1, 1, vec!["/no/such/binary".into()], std::env::temp_dir()));
+    h.submit(perfile_effect(1, 1, 1, 1, vec!["/no/such/binary".into()], &std::env::temp_dir()));
     let completions = h.wait_for_effect_completes(1, Duration::from_secs(2));
     match &completions[0] {
         Input::EffectComplete(c) => {
@@ -28,7 +28,7 @@ fn non_zero_exit_returns_failed_with_exit_code() {
         1,
         1,
         vec!["/bin/sh".into(), "-c".into(), "exit 42".into()],
-        std::env::temp_dir(),
+        &std::env::temp_dir(),
     ));
     let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
@@ -52,7 +52,7 @@ fn zero_exit_returns_ok() {
         1,
         1,
         vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
-        std::env::temp_dir(),
+        &std::env::temp_dir(),
     ));
     let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
@@ -71,7 +71,7 @@ fn nonexistent_cwd_returns_failed() {
         1,
         1,
         vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
-        PathBuf::from("/this/path/does/not/exist"),
+        Path::new("/this/path/does/not/exist"),
     ));
     let completions = h.wait_for_effect_completes(1, Duration::from_secs(2));
     match &completions[0] {
@@ -86,7 +86,7 @@ fn nonexistent_cwd_returns_failed() {
 #[test]
 fn empty_argv_returns_failed() {
     let mut h = Harness::new(nz(2));
-    h.submit(perfile_effect(1, 1, 1, 1, vec![], std::env::temp_dir()));
+    h.submit(perfile_effect(1, 1, 1, 1, vec![], &std::env::temp_dir()));
     let completions = h.wait_for_effect_completes(1, Duration::from_secs(2));
     match &completions[0] {
         Input::EffectComplete(c) => {

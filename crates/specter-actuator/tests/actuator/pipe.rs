@@ -7,7 +7,7 @@ use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody}
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, EffectOutcome, ExecAction, Input, Termination,
 };
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -50,7 +50,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
         sub_seed,
         next_corr(),
         program,
-        PathBuf::from("/tmp"),
+        Path::new("/tmp"),
     ));
 
     let start = Instant::now();
@@ -87,7 +87,7 @@ fn pipe_drain_all_ok_completes_ok() {
         sub_seed,
         next_corr(),
         program,
-        PathBuf::from("/tmp"),
+        Path::new("/tmp"),
     ));
     let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(10));
     match &inputs[0] {
@@ -121,7 +121,7 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
         sub_seed,
         next_corr(),
         program,
-        PathBuf::from("/tmp"),
+        Path::new("/tmp"),
     ));
     let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(20));
     match &inputs[0] {

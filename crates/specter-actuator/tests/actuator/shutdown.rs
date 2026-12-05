@@ -10,10 +10,16 @@ fn shutdown_sigkills_term_resistant_child() {
     // and the child, told to stop, ends stopped.
     let mut h = Harness::new(nz(2));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().to_path_buf();
     // Trap TERM (no-op) and loop until the SIGKILL.
-    let script = "trap '' TERM; while :; do sleep 0.05; done".to_string();
-    h.submit(perfile_effect(1, 1, 1, 1, vec!["/bin/sh".into(), "-c".into(), script], cwd));
+    let script = "trap '' TERM; while :; do sleep 0.05; done";
+    h.submit(perfile_effect(
+        1,
+        1,
+        1,
+        1,
+        vec!["/bin/sh".into(), "-c".into(), script.into()],
+        dir.path(),
+    ));
     std::thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
     h.shutdown_tx.send(()).expect("shutdown");

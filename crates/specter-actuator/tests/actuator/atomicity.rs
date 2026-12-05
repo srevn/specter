@@ -33,7 +33,6 @@ use std::time::Duration;
 fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = dir.path().to_path_buf();
     // `/bin/sleep` accepts decimal-seconds on BSD, GNU coreutils, and macOS — we hand it the literal
     // seconds string so we don't need a `u64 → f64` cast.
     let touch = |marker: &str, sleep_secs: &str| {
@@ -57,7 +56,7 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
         key_seeds.2,
         next_corr(),
         plan_a,
-        cwd.clone(),
+        dir.path(),
     ));
     // Give step 0 a head start so submit-2 races into `pending` (not into the empty slot that would
     // have spawned plan_b first). 60ms is comfortably less than step 0's 200ms sleep, so step 0 is
@@ -69,7 +68,7 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
         key_seeds.2,
         next_corr(),
         plan_b,
-        cwd,
+        dir.path(),
     ));
 
     let completions = h.wait_for_effect_completes(2, Duration::from_secs(10));
