@@ -31,7 +31,7 @@ use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, attach_request,
     attach_structure_only, complete_effect_to_rebasing, conclude_with, descent_advance, drain_due,
-    first_probe_correlation, pid_of, rebase_post_fire_to_idle, seed_to_idle,
+    first_probe_correlation, pid_of, probe_requests, rebase_post_fire_to_idle, seed_to_idle,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -99,7 +99,7 @@ fn attach_and_complete_seed_with(
     let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
     let pid = pid_of(e, sid);
     assert!(
-        first_probe_correlation(&out).is_some(),
+        probe_requests(&out).next().is_some(),
         "a Seed reads at its birth: the attach emits its probe",
     );
     let done = seed_to_idle(e, pid, snap, now);
@@ -370,7 +370,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
 
     // No immediate re-probe — the restart re-enters the settle debounce, so it cannot livelock.
     assert!(
-        first_probe_correlation(&restart_out).is_none(),
+        probe_requests(&restart_out).next().is_none(),
         "restart re-enters Batching, emits no probe",
     );
 
@@ -550,7 +550,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     let sid = specter_core::testkit::first_attached_sub(&out).expect("attach_sub succeeded");
     let pid = pid_of(&e, sid);
     assert!(
-        first_probe_correlation(&out).is_some(),
+        probe_requests(&out).next().is_some(),
         "a Seed reads at its birth: the attach emits its probe",
     );
 
@@ -662,7 +662,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
             if matches!(post.phase, PostFirePhase::Rebasing { .. }),
     ));
     assert!(
-        first_probe_correlation(&rebase_out).is_some(),
+        probe_requests(&rebase_out).next().is_some(),
         "rebase probe emitted probe-first on the last EffectComplete"
     );
     let _ = e.cancel_all_in_flight_probes();

@@ -1034,17 +1034,17 @@ mod tests {
 
     use super::LOOK_REST;
     use crate::Engine;
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE};
+    use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests};
     use crate::transitions::Said;
     use specter_core::testkit::{
         covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
     };
     use specter_core::{
         ActiveBurst, ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind,
-        FsIdentity, Input, LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure, ProbeOp,
-        ProbeOutcome, ProbeRequest, Profile, ProfileIdentity, ProfileState, ProofAuthority,
-        ProofObligation, Reach, Reopened, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
-        SubParams, SubtreeScan, TimerKind, Unsettled,
+        FsIdentity, Input, LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure, ProbeOutcome,
+        ProbeRequest, Profile, ProfileIdentity, ProfileState, ProofAuthority, ProofObligation,
+        Reach, Reopened, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub, SubParams,
+        SubtreeScan, TimerKind, Unsettled,
     };
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -1171,11 +1171,7 @@ mod tests {
             e.pending_probe_for(pid).expect("Verifying probe in flight on the state slot");
 
         // Output: one Probe whose correlation matches.
-        let probe_correlation = out.probe_ops().iter().find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.correlation()),
-            _ => None,
-        });
-        assert_eq!(probe_correlation, Some(correlation));
+        assert_eq!(first_probe_correlation(&out), Some(correlation));
         let _ = e.cancel_all_in_flight_probes();
     }
 
@@ -1252,7 +1248,7 @@ mod tests {
         let look = crate::testkit::batching_settle_id(&e, pid);
         let out =
             e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
-        match probe_request(&out) {
+        match probe_requests(&out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
                 assert_eq!(read, [&*ap, &*bp], "the listing, and the one that held what left");
@@ -1797,17 +1793,6 @@ mod tests {
         walk(e.profiles.get(pid).unwrap(), Owed::Paths(paths), &e.tree).expect("paths to read").0
     }
 
-    /// The probe `out` carries — its one `Probe` op.
-    fn probe_request(out: &StepOutput) -> &ProbeRequest {
-        out.probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("a probe emitted")
-    }
-
     #[test]
     fn walk_over_no_paths_is_no_walk() {
         // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
@@ -2076,14 +2061,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
-        let req = probe_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("Standard probe emitted");
+        let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = e.tree.path_of(file_anchor).expect("anchor path resolves");
         assert!(
             matches!(
@@ -2113,7 +2091,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
-        match probe_request(&probe_out) {
+        match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
                 let has = |want: &Path| chains.iter().any(|p| p.as_ref() == want);
                 assert!(has(&ap), "the trigger is a chain");
@@ -2135,7 +2113,7 @@ mod tests {
         e.start_standard_burst(pid, trigger, now, &mut out);
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
-        let read = match probe_request(&probe_out) {
+        let read = match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree {
                 target_path,
                 obligation: ProofObligation::Chains(chains),
@@ -2172,7 +2150,7 @@ mod tests {
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
-        match probe_request(&probe_out) {
+        match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree {
                 target_path,
                 obligation: ProofObligation::Chains(chains),
@@ -2227,14 +2205,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
-        let req = probe_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("Standard probe emitted");
+        let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         // Subtree variant carries `target_path` and the proof `obligation`; a Standard burst on a
         // Dir-anchored Profile produces `Chains`.
         let anchor_path = e.tree.path_of(root).expect("anchor path resolves");
@@ -2274,14 +2245,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
-        let req = probe_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("Standard probe emitted");
+        let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = e.tree.path_of(root).expect("anchor path resolves");
         match req {
             ProbeRequest::Subtree { target_path, obligation, .. } => {
@@ -2341,14 +2305,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
-        let req = probe_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("Standard probe emitted");
+        let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let sub_path = e.tree.path_of(sub).expect("sub path resolves");
         let root_path = e.tree.path_of(root).expect("anchor path resolves");
         match req {
@@ -2383,14 +2340,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
 
-        let req = probe_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("Standard probe emitted");
+        let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = e.tree.path_of(root).expect("anchor path resolves");
         match req {
             ProbeRequest::Subtree { target_path, anchor_path: emitted_anchor, .. } => {

@@ -16,7 +16,7 @@ use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, NO_EVENTS, SETTLE, Verify, burst_deadline_id, complete_effect_to_rebasing,
     conclude_with, descent_advance, drain_due, fire_standard_once, first_probe_correlation,
-    pre_place_dir, respond_anchor_file, seed_to_idle,
+    pre_place_dir, probe_requests, respond_anchor_file, seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -100,7 +100,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
         s => panic!("expected Active(PreFire(Seed)), got {s:?}"),
     }
     assert!(
-        first_probe_correlation(&myapp_materialize).is_some(),
+        probe_requests(&myapp_materialize).next().is_some(),
         "a Seed reads at its birth (materialization)",
     );
 
@@ -277,7 +277,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         "racing event leaves the in-flight probe untouched (latched, not superseded)",
     );
     assert!(
-        !out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+        probe_requests(&out).next().is_none(),
         "racing event emits no probe — the debt is latched",
     );
 
@@ -293,7 +293,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         .expect("re-probe-owed debt repaid: a postdating descent probe is in flight");
     assert_ne!(corr1, corr2);
     assert!(
-        out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+        probe_requests(&out).next().is_some(),
         "the repay probe is emitted in the park's dispatch step",
     );
 
@@ -582,7 +582,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs().get(sid).unwrap().profile();
     // The immediate Seed reads at its birth: a probe at attach.
-    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the Seed proof → Idle (`t0` is the attach instant).
     let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
@@ -811,7 +811,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     let sid_b =
         specter_core::testkit::first_attached_sub(&attach_b_out).expect("attach_sub succeeded");
     let pid_b = e.subs().get(sid_b).unwrap().profile();
-    assert!(first_probe_correlation(&attach_b_out).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&attach_b_out).next().is_some(), "a Seed reads at its birth");
     // Drive B's Seed proof → Idle (`t0` is B's attach instant). A is Pending with an empty descent
     // slot (no settle timer), so its timers do not interfere with B's settle drain.
     let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), now);
@@ -864,7 +864,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     let sid_c =
         specter_core::testkit::first_attached_sub(&attach_c_out).expect("attach_sub succeeded");
     let pid_c = e.subs().get(sid_c).unwrap().profile();
-    assert!(first_probe_correlation(&attach_c_out).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&attach_c_out).next().is_some(), "a Seed reads at its birth");
     // Drive C's Seed proof → Idle (`t0` is C's attach instant).
     let c_seed_done = seed_to_idle(&mut e, pid_c, &dir_snap(&[]), c_attach);
     assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));

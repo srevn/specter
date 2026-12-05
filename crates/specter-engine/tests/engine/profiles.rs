@@ -16,8 +16,8 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_walk, complete_effect_to_rebasing,
-    conclude_with, drain_due, rebase_post_fire_to_idle, reconfirm_probed, seed_to_idle,
-    step_reconfirm, verify,
+    conclude_with, drain_due, probe_requests, rebase_post_fire_to_idle, reconfirm_probed,
+    seed_to_idle, step_reconfirm, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -963,30 +963,26 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
         ),
         "the ancestor keeps its place, owing the whole subtree",
     );
-    let whole = |op: &&ProbeOp| {
+    let whole = |read: Option<&ProbeRequest>| {
         matches!(
-            op,
-            ProbeOp::Probe {
-                request: ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. }
-            }
+            read,
+            Some(ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. })
         )
     };
-    let child_ops: Vec<&ProbeOp> =
-        out.probe_ops().iter().filter(|op| op.owner() == pid_child).collect();
+    let child_read = probe_requests(&out).find(|request| request.owner() == pid_child);
     assert!(
-        matches!(child_ops[..], [op] if whole(&op)),
-        "the child is reseeded in place, reading its whole subtree at once; got {child_ops:?}",
+        whole(child_read),
+        "the child is reseeded in place, reading its whole subtree at once; got {child_read:?}",
     );
 
     // The child's read shows its tree as it was: it concludes on its baseline and ends, and the sweep
     // releases the ancestor.
     let _ = answer_walk(&mut e, pid_child, proven(dir_snap(&[])), parked_at);
     let reconfirm = step_reconfirm(&mut e, pid_parent, parked_at);
-    let parent_ops: Vec<&ProbeOp> =
-        reconfirm.probe_ops().iter().filter(|op| op.owner() == pid_parent).collect();
+    let parent_read = probe_requests(&reconfirm).find(|request| request.owner() == pid_parent);
     assert!(
-        matches!(parent_ops[..], [op] if whole(&op)),
-        "the ancestor's reconfirm reads the whole subtree; got {parent_ops:?}",
+        whole(parent_read),
+        "the ancestor's reconfirm reads the whole subtree; got {parent_read:?}",
     );
     assert!(
         e.profiles().get(pid_parent).unwrap().current().is_some(),

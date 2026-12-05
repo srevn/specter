@@ -14,8 +14,8 @@ use specter_core::testkit::{anchor_ok, file_leaf, proven, segment_observed, targ
 use specter_core::{
     ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec,
-    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
-    ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
+    PreFirePhase, ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
     SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId, TimerKind,
 };
 use std::collections::BTreeMap;
@@ -71,13 +71,24 @@ pub fn pid_of(e: &Engine, sid: SubId) -> ProfileId {
     e.subs().get(sid).expect("sub present").profile()
 }
 
-/// First in-flight `Probe` correlation in `out`, if any.
-#[must_use]
-pub fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
-    out.probe_ops().iter().find_map(|op| match op {
-        ProbeOp::Probe { request } => Some(request.correlation()),
+/// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.
+pub fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item = &ProbeRequest> {
+    out.probe_ops().iter().filter_map(|op| match op {
+        ProbeOp::Probe { request } => Some(request),
         ProbeOp::Cancel { .. } => None,
     })
+}
+
+/// The correlation of the first read `out` sends ([`probe_requests`]).
+#[must_use]
+pub fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
+    probe_requests(out).next().map(ProbeRequest::correlation)
+}
+
+/// The path the last read `out` sends targets ([`probe_requests`]).
+#[must_use]
+pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
+    probe_requests(out).next_back().map(|request| target_path(request).to_path_buf())
 }
 
 /// Read `pid`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
@@ -644,13 +655,4 @@ pub fn verify_walk(e: &mut Engine, at: Instant) -> Option<PathBuf> {
         walked = last_probe_path(&out).or(walked);
     }
     walked
-}
-
-/// The latest outstanding probe target-path in emission order.
-#[must_use]
-pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
-    out.probe_ops().iter().rev().find_map(|op| match op {
-        ProbeOp::Probe { request } => Some(target_path(request).to_path_buf()),
-        ProbeOp::Cancel { .. } => None,
-    })
 }

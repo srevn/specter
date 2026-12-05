@@ -922,7 +922,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, attach_returning, attach_seeded,
-        descent_advance, pre_place_dir,
+        descent_advance, pre_place_dir, probe_requests,
     };
     use compact_str::CompactString;
     use specter_core::testkit::{PRESSURE, dir_snap, empty_program, refused};
@@ -1009,7 +1009,7 @@ mod tests {
             "materialization starts the Seed burst (Active, not Idle)",
         );
         assert!(
-            out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+            probe_requests(&out).next().is_some(),
             "a Seed reads at its birth (materialization)",
         );
         // The terminus says the anchor live, and that an attach found it there.
@@ -1365,17 +1365,10 @@ mod tests {
             ["foo", "bar"],
         );
         assert_eq!(descent.witness(), DescentWitness::Absent, "the departure is the absence half");
-        let walks: Vec<&ProbeRequest> = out
-            .probe_ops()
-            .iter()
-            .filter_map(|op| match op {
-                ProbeOp::Probe { request } if request.owner() == pid => Some(request),
-                _ => None,
-            })
-            .collect();
+        let walk = probe_requests(&out).find(|request| request.owner() == pid);
         assert!(
-            matches!(walks.as_slice(), [ProbeRequest::Descent { segment, .. }] if segment == "foo"),
-            "one walk, at the parent: {walks:?}",
+            matches!(walk, Some(ProbeRequest::Descent { segment, .. }) if segment == "foo"),
+            "one walk, at the parent: {walk:?}",
         );
         assert_ne!(e.pending_probe_for(pid), Some(at_foo), "the walk at foo is superseded");
         assert!(out.diagnostics.iter().any(|d| matches!(
@@ -1423,7 +1416,7 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            !out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+            probe_requests(&out).next().is_none(),
             "event during in-flight probe latches the debt, emits no probe",
         );
         assert_eq!(
@@ -1574,7 +1567,7 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            !out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+            probe_requests(&out).next().is_none(),
             "event during in-flight probe latches, emits no probe",
         );
 
@@ -1610,7 +1603,7 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            !out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+            probe_requests(&out).next().is_none(),
             "no spurious probe after the park — the latch did not survive the advance",
         );
         assert!(
@@ -1767,10 +1760,10 @@ mod tests {
         );
 
         // The probe op for the descent also carries an absolute prefix path.
-        let probe_path = out.probe_ops().iter().find_map(|op| match op {
-            ProbeOp::Probe {
-                request: ProbeRequest::Descent { owner: profile, target_path, .. },
-            } if *profile == pid => Some(target_path.as_ref()),
+        let probe_path = probe_requests(&out).find_map(|request| match request {
+            ProbeRequest::Descent { owner, target_path, .. } if *owner == pid => {
+                Some(target_path.as_ref())
+            }
             _ => None,
         });
         assert_eq!(probe_path, Some(Path::new("/")));
@@ -1878,10 +1871,8 @@ mod tests {
         );
         let out = e.step(Input::AttachSub(req), Instant::now());
 
-        let descent_emitted = out
-            .probe_ops()
-            .iter()
-            .any(|op| matches!(op, ProbeOp::Probe { request: ProbeRequest::Descent { .. } }));
+        let descent_emitted =
+            probe_requests(&out).any(|request| matches!(request, ProbeRequest::Descent { .. }));
         assert!(
             descent_emitted,
             "Pending descent must emit ProbeRequest::Descent (not Subtree); \
@@ -2327,9 +2318,9 @@ mod tests {
         // path-of(foo) against the request's `target_path`.
         let foo_path = e.tree().path_of(foo).expect("foo path resolves");
         assert!(
-            out.probe_ops().iter().any(|op| matches!(op,
-                ProbeOp::Probe { request: ProbeRequest::Descent { owner: profile, target_path, .. } }
-                    if *profile == pid && *target_path == foo_path)),
+            probe_requests(&out).any(|request| matches!(request,
+                ProbeRequest::Descent { owner, target_path, .. }
+                    if *owner == pid && *target_path == foo_path)),
             "descent probe emitted at the parent prefix; got {:?}",
             out.probe_ops(),
         );

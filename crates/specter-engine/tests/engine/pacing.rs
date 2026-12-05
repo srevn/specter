@@ -10,7 +10,9 @@ use specter_core::{
     SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{MAX_SETTLE, SETTLE, first_probe_correlation, seed_to_idle};
+use specter_engine::testkit::{
+    MAX_SETTLE, SETTLE, first_probe_correlation, probe_requests, seed_to_idle,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -35,7 +37,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let attach_out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs().get(sid).expect("sub").profile();
-    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
@@ -148,7 +150,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     let attach_out = e.step(Input::AttachSub(req), now);
     let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
     let pid = e.subs().get(sid).expect("sub").profile();
-    assert!(first_probe_correlation(&attach_out).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
     let seed_settled = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);

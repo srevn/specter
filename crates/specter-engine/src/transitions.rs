@@ -1559,7 +1559,9 @@ mod tests {
     //! full-lifecycle flows.
 
     use crate::Engine;
-    use crate::testkit::{DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation};
+    use crate::testkit::{
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests,
+    };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
@@ -2418,11 +2420,7 @@ mod tests {
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 t2,
             );
-            for op in out.probe_ops().iter() {
-                if let ProbeOp::Probe { request } = op {
-                    probe_request = Some(request.clone());
-                }
-            }
+            probe_request = probe_requests(&out).next_back().cloned().or(probe_request);
         }
 
         // (1) The Standard probe is `AnchorFile` and its `target_path` is the anchor's filesystem
@@ -3100,8 +3098,7 @@ mod tests {
             p.state(),
             ProfileState::Active(_, _) // Verifying
         ));
-        let probes =
-            out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();
+        let probes = probe_requests(&out).count();
         assert_eq!(probes, 1);
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -3192,8 +3189,7 @@ mod tests {
             tb,
         );
         assert!(e.pop_expired(tb).is_none(), "exactly one settle timer pending after the re-arm");
-        let probes =
-            out_d.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();
+        let probes = probe_requests(&out_d).count();
         assert_eq!(probes, 1, "rescheduled settle transitions to one verify");
         assert!(out_d.effects().is_empty(), "no fire before the verify responds");
 
@@ -3444,12 +3440,8 @@ mod tests {
         let now = Instant::now();
         let attach_out = e.step(Input::AttachSub(req), now);
         // A Seed reads at its birth: the probe emits during `attach_sub`, not on a timer's expiry.
-        let probe_request = attach_out.probe_ops().iter().find_map(|op| match op {
-            ProbeOp::Probe { request } => Some(request.clone()),
-            ProbeOp::Cancel { .. } => None,
-        });
         assert!(
-            matches!(probe_request, Some(ProbeRequest::AnchorFile { .. })),
+            matches!(probe_requests(&attach_out).next(), Some(ProbeRequest::AnchorFile { .. })),
             "File-anchored Profile's Seed must emit ProbeRequest::AnchorFile at attach",
         );
         let _ = e.cancel_all_in_flight_probes();
@@ -3793,7 +3785,7 @@ mod tests {
             )),
             now + SETTLE * 4,
         );
-        assert!(crate::testkit::first_probe_correlation(&out).is_some(), "and its rebase reads it");
+        assert!(probe_requests(&out).next().is_some(), "and its rebase reads it");
         let _ = e.cancel_all_in_flight_probes();
     }
 
@@ -3901,7 +3893,7 @@ mod tests {
              probe's own observations carry whatever witness is due",
         );
         assert!(
-            !out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+            probe_requests(&out).next().is_none(),
             "overflow latches the debt rather than emitting a second probe",
         );
         assert_eq!(
@@ -3990,13 +3982,11 @@ mod tests {
 
         let a_path = e.tree.path_of(a).expect("a path resolves");
         assert!(
-            out.probe_ops().iter().any(|op| {
-                matches!(
-                    op,
-                    ProbeOp::Probe { request: ProbeRequest::Descent { owner, target_path, .. } }
-                        if *owner == pid && **target_path == *a_path,
-                )
-            }),
+            probe_requests(&out).any(|request| matches!(
+                request,
+                ProbeRequest::Descent { owner, target_path, .. }
+                    if *owner == pid && **target_path == *a_path,
+            )),
             "fresh descent probe at the current prefix /a",
         );
         assert!(e.pending_probe_for(pid).is_some(), "descent slot re-armed post-overflow");
@@ -4399,7 +4389,7 @@ mod tests {
         assert!(out.watch_ops.iter().any(|op| matches!(op, WatchOp::Watch { .. })));
         // A Seed reads at its birth: the attach starts the burst AND emits its probe.
         assert!(
-            out.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
+            probe_requests(&out).next().is_some(),
             "a Seed reads at its birth: the attach emits its probe",
         );
         let (_pid, p) = e.profiles.iter().next().expect("one Profile attached");
@@ -5493,13 +5483,8 @@ mod tests {
             now + SETTLE * 3,
         );
 
-        let req = rebase_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
+        let req = probe_requests(&rebase_out)
+            .next()
             .expect("Rebase probe minted on EffectComplete (Awaiting → Rebasing)");
         let (anchor, written) =
             (e.tree.path_of(root).unwrap(), e.tree.path_of(descendant).unwrap());
@@ -5562,13 +5547,8 @@ mod tests {
             now + SETTLE * 3,
         );
 
-        let req = out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request),
-                ProbeOp::Cancel { .. } => None,
-            })
+        let req = probe_requests(&out)
+            .next()
             .expect("the rebase is sent for the entry no watch speaks for");
         let (anchor, unwatched) = (e.tree.path_of(root).unwrap(), e.tree.path_of(refused).unwrap());
         match req {
@@ -5640,7 +5620,7 @@ mod tests {
         );
 
         assert!(
-            crate::testkit::first_probe_correlation(&out).is_some(),
+            probe_requests(&out).next().is_some(),
             "the rebase is sent for what the residual owes",
         );
         let _ = e.cancel_all_in_flight_probes();
@@ -5851,13 +5831,10 @@ mod tests {
             said_at + SETTLE,
         );
         assert!(
-            close.probe_ops().iter().any(|op| matches!(
-                op,
-                ProbeOp::Probe {
-                    request: ProbeRequest::Subtree {
-                        obligation: ProofObligation::Chains(chains), ..
-                    },
-                } if chains.iter().eq([&anchor, &file])
+            probe_requests(&close).any(|request| matches!(
+                request,
+                ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. }
+                    if chains.iter().eq([&anchor, &file])
             )),
             "the next burst's closing read reads the parked chains; got {:?}",
             close.probe_ops(),
@@ -5989,14 +5966,12 @@ mod tests {
         );
         let (d, f) = (e.tree.path_of(d).unwrap(), e.tree.path_of(f).unwrap());
         assert!(
-            out.probe_ops().iter().any(|op| matches!(
-                op,
-                ProbeOp::Probe {
-                    request: ProbeRequest::Subtree {
-                        target_path,
-                        obligation: ProofObligation::Chains(chains),
-                        ..
-                    },
+            probe_requests(&out).any(|request| matches!(
+                request,
+                ProbeRequest::Subtree {
+                    target_path,
+                    obligation: ProofObligation::Chains(chains),
+                    ..
                 } if *target_path == d && chains.iter().eq([&f])
             )),
             "fixture: the rebase roots at d to read d/f; got {:?}",
@@ -6225,14 +6200,8 @@ mod tests {
             Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: bd_id },
             burst_start + MAX_SETTLE + Duration::from_millis(1),
         );
-        let corr2 = bd_out
-            .probe_ops()
-            .iter()
-            .find_map(|op| match op {
-                ProbeOp::Probe { request } => Some(request.correlation()),
-                ProbeOp::Cancel { .. } => None,
-            })
-            .expect("the reached deadline takes the read at once");
+        let corr2 =
+            first_probe_correlation(&bd_out).expect("the reached deadline takes the read at once");
 
         // Read 2, at the reached deadline: `late`, first seen and announced by nothing — a surprise
         // holds the window open ⇒ Stable(Forced(Surprise)) + fire.
@@ -7125,11 +7094,7 @@ mod tests {
                     // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
                     // as -1; the test doesn't care about the difference, only that the running count
                     // stays ≤ 1.)
-                    let probes_emitted = out
-                        .probe_ops()
-                        .iter()
-                        .filter(|op| matches!(op, ProbeOp::Probe { .. }))
-                        .count();
+                    let probes_emitted = probe_requests(&out).count();
                     let cancels_emitted = out
                         .probe_ops()
                         .iter()

@@ -12,8 +12,8 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_walk, attach_request,
-    conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir, seed_to_idle,
-    verify,
+    conclude_with, discovery_req, drain_due, minted_subs_of, pid_of, pre_place_dir, probe_requests,
+    seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -62,8 +62,7 @@ fn config_diff_add_sub_to_existing_profile() {
 
     assert_eq!(e.subs().at(pid).len(), 2);
     let new_watches = out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
-    let new_probes =
-        out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();
+    let new_probes = probe_requests(&out).count();
     assert_eq!(new_watches, 0, "no fresh Watch on existing Profile");
     assert_eq!(new_probes, 0, "no fresh Probe on existing Profile");
     let _ = e.cancel_all_in_flight_probes();
@@ -236,8 +235,7 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
         "modified_params does not go through detach+reap_pending+revival; \
          ReapPendingCancelled must not appear",
     );
-    let new_probes =
-        out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();
+    let new_probes = probe_requests(&out).count();
     assert_eq!(
         new_probes, 0,
         "rebind doesn't emit probes — existing Standard burst's settle timer owns the lifecycle",
@@ -299,8 +297,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
         watch_demand_before,
         "rebind doesn't touch kernel watches",
     );
-    let new_probes =
-        out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();
+    let new_probes = probe_requests(&out).count();
     assert_eq!(new_probes, 0, "rebind doesn't probe");
     assert!(
         !out.watch_ops.iter().any(|op| matches!(op, WatchOp::Unwatch { .. })),
@@ -437,8 +434,7 @@ fn effect_complete_after_detach_drops_silently() {
         outcome,
     }));
     // No Probe re-emitted (no reseed).
-    let new_probes =
-        out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count();
+    let new_probes = probe_requests(&out).count();
     assert_eq!(new_probes, 0);
 }
 

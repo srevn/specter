@@ -14,7 +14,7 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, attach, attach_returning, attach_seeded, descent_advance, drain_due,
-    first_probe_correlation, pre_place_dir,
+    first_probe_correlation, pre_place_dir, probe_requests,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -216,7 +216,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
         p.state().discriminant(),
     );
     assert!(
-        first_probe_correlation(&out).is_some(),
+        probe_requests(&out).next().is_some(),
         "parent structure change re-probes the live descent",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -271,7 +271,7 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
         p.state().discriminant(),
     );
     assert!(
-        first_probe_correlation(&join_out).is_some(),
+        probe_requests(&join_out).next().is_some(),
         "the rejoin's recovery descent emits its entry probe",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -555,7 +555,7 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
         "rejoin re-enters recovery descent at the cached channel",
     );
     assert!(
-        first_probe_correlation(&join_out).is_some(),
+        probe_requests(&join_out).next().is_some(),
         "descent entry probe emitted on the attach step",
     );
     let _ = e.cancel_all_in_flight_probes();
@@ -596,7 +596,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
         "overflow re-enters recovery descent",
     );
-    assert!(first_probe_correlation(&out).is_some(), "one descent probe per overflow");
+    assert!(probe_requests(&out).next().is_some(), "one descent probe per overflow");
     assert!(
         out.watch_ops
             .iter()

@@ -495,14 +495,14 @@ mod tests {
     };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
-        OverflowScope, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
-        Stamp, StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan,
-        WatchFailure, WatchOp, WatchOutcome,
+        OverflowScope, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp,
+        StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure,
+        WatchOp, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_walk, attach, attach_returning,
-        attach_seeded, drain_due, pid_of, pre_place_dir, seed_to_idle, verify,
+        attach_seeded, drain_due, pid_of, pre_place_dir, probe_requests, seed_to_idle, verify,
     };
     use specter_sensor::FsWatcher;
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
@@ -2422,10 +2422,7 @@ actions   = [{{ exec = ["true"] }}]
             "the anchor's watch is the step's one op: {:?}",
             found.watch_ops,
         );
-        assert!(
-            found.probe_ops().iter().any(|op| matches!(op, ProbeOp::Probe { .. })),
-            "the Seed's walk is emitted beside it",
-        );
+        assert!(probe_requests(&found).next().is_some(), "the Seed's walk is emitted beside it");
         rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
 
         assert_eq!(rig.driver.forward(found, now), ControlFlow::Continue(()));

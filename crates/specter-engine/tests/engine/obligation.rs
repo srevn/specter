@@ -10,14 +10,14 @@ use specter_core::testkit::{
     denied, dir_snap, dir_snap_nested, empty_program, first_attached_sub, leaf, proven,
 };
 use specter_core::{
-    ClassSet, Diagnostic, EffectScope, EntryKind, FsEvent, Input, OverflowScope, ProbeOp,
-    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileState, ProofAuthority, ProofObligation,
-    ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
+    ClassSet, Diagnostic, EffectScope, EntryKind, FsEvent, Input, OverflowScope, ProbeOutcome,
+    ProbeRequest, ProbeResponse, ProfileState, ProofAuthority, ProofObligation, ResourceKind,
+    ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_walk, conclude_with, drain_due, pid_of,
-    seed_to_idle,
+    probe_requests, seed_to_idle,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -143,11 +143,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
             t4,
         );
-        for op in s.probe_ops().iter() {
-            if let ProbeOp::Probe { request } = op {
-                probe_req = Some(request.clone());
-            }
-        }
+        probe_req = probe_requests(&s).next_back().cloned().or(probe_req);
     }
     let corr = match probe_req.expect("settle expiry drives the fresh burst's Verifying") {
         ProbeRequest::Subtree { correlation, obligation, .. } => {

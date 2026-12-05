@@ -23,27 +23,16 @@
 use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven};
 use specter_core::{
     AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
-    ResourceId, ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan,
+    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId,
+    ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, Verify, assert_seed_verifying, attach_returning,
     complete_effect_to_rebasing, conclude_with, descent_advance, drain_due, fire_standard_once,
-    first_probe_correlation, pre_place_dir, respond_anchor_file, seed_to_idle, seed_to_idle_with,
+    pre_place_dir, probe_requests, respond_anchor_file, seed_to_idle, seed_to_idle_with,
 };
 use std::time::{Duration, Instant};
-
-fn first_probe_request(out: &StepOutput) -> Option<&ProbeRequest> {
-    out.probe_ops().iter().find_map(|op| match op {
-        ProbeOp::Probe { request } => Some(request),
-        ProbeOp::Cancel { .. } => None,
-    })
-}
-
-fn count_probes(out: &StepOutput) -> usize {
-    out.probe_ops().iter().filter(|op| matches!(op, ProbeOp::Probe { .. })).count()
-}
 
 /// [`attach_returning`] at a pre-placed anchor with the suite's recursive `Subtree` config.
 fn attach_at(
@@ -132,7 +121,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     let t_q = Instant::now();
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
-    assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
     let _ = seed_to_idle_with(&mut e, pid_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
     assert_eq!(e.profiles().get(pid_q).unwrap().kind(), Some(ResourceKind::File));
 
@@ -140,7 +129,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // windows.
     let t_p = t_q + SETTLE * 3;
     let (_sid_p, pid_p, out_p) = attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
-    assert!(first_probe_correlation(&out_p).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_p).next().is_some(), "a Seed reads at its birth");
     // `Profile.kind` is pinned at construction from the anchor's classified kind, independent of
     // the Seed.
     assert_eq!(e.profiles().get(pid_p).unwrap().kind(), Some(ResourceKind::File));
@@ -183,13 +172,8 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
         Some(ResourceKind::Dir),
         "kind re-classified from the parent's directory listing",
     );
-    let p_probe = mat_out
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } if request.owner() == pid_p => Some(request),
-            _ => None,
-        })
+    let p_probe = probe_requests(&mat_out)
+        .find(|request| request.owner() == pid_p)
         .expect("P emits a recovery Seed probe");
     assert!(
         matches!(p_probe, ProbeRequest::Subtree { .. }),
@@ -214,14 +198,14 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     let t_q = Instant::now();
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
-    assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
     let _ = seed_to_idle(&mut e, pid_q, &dir_snap(&[]), t_q);
 
     // P attaches strictly after Q's two settle windows. `Profile.kind` is pinned at construction
     // from the anchor's classified kind, independent of the Seed's read.
     let t_p = t_q + SETTLE * 3;
     let (_sid_p, pid_p, out_p) = attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
-    assert!(first_probe_correlation(&out_p).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_p).next().is_some(), "a Seed reads at its birth");
     assert_eq!(e.profiles().get(pid_p).unwrap().kind(), Some(ResourceKind::Dir));
 
     // Answer P's first read Vanished. The loss step clears P.kind and re-enters descent at the
@@ -249,8 +233,12 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
         Some(ResourceKind::File),
         "kind re-classified from the descent probe's segment answer",
     );
-    assert_eq!(count_probes(&mat_out), 1, "exactly one anchor probe emitted for P during recovery");
-    let p_probe = first_probe_request(&mat_out).expect("recovery probe emitted");
+    assert_eq!(
+        probe_requests(&mat_out).count(),
+        1,
+        "exactly one anchor probe emitted for P during recovery",
+    );
+    let p_probe = probe_requests(&mat_out).next().expect("recovery probe emitted");
     assert!(
         matches!(p_probe, ProbeRequest::AnchorFile { .. }),
         "Dir→File recovery probes the freshly-observed File shape; got {p_probe:?}",
@@ -273,13 +261,13 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     let t_q = Instant::now();
     let (_sid_q, pid_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
-    assert!(first_probe_correlation(&out_q).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
     let _ = seed_to_idle_with(&mut e, pid_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
 
     // P attaches strictly after Q's two settle windows, its Seed reading at its birth.
     let t_p = t_q + SETTLE * 3;
     let (_sid_p, pid_p, out_p) = attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
-    assert!(first_probe_correlation(&out_p).is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_p).next().is_some(), "a Seed reads at its birth");
 
     // Answer P's first read Failed. dispatch_pre_fire_failed clears P.kind and terminates the Seed
     // on its first response.
@@ -307,7 +295,7 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
         "recovery from a probe-Failed park re-enters descent",
     );
     assert_eq!(
-        count_probes(&recovery_out),
+        probe_requests(&recovery_out).count(),
         1,
         "the recovery descent probes the parent prefix immediately",
     );
@@ -317,13 +305,8 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     // response and must be Subtree-shaped: the Failed-driven discard left kind=None, and the descent
     // observed a Dir.
     let settle_out = descent_advance(&mut e, pid_p, Some(EntryKind::Dir), recovery_t0);
-    let p_probe = settle_out
-        .probe_ops()
-        .iter()
-        .find_map(|op| match op {
-            ProbeOp::Probe { request } if request.owner() == pid_p => Some(request),
-            _ => None,
-        })
+    let p_probe = probe_requests(&settle_out)
+        .find(|request| request.owner() == pid_p)
         .expect("P emits a recovery Seed probe");
     assert!(matches!(p_probe, ProbeRequest::Subtree { .. }));
     let _ = e.cancel_all_in_flight_probes();
