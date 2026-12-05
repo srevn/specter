@@ -6,8 +6,8 @@
 //!
 //! - **kqueue primitives** ([`kqueue_new`], [`register_vnode`], [`kevent_drain`]). The `Kevent`
 //!   newtype is `#[repr(transparent)]` so we can hand a `&mut [Kevent]` to `kevent(2)` as a `*mut
-//!   libc::kevent`. Accessors return raw `flags` / `fflags` / `udata`; the `udata` token is opaque
-//!   at this layer — consumers encode/decode at their own boundary.
+//!   libc::kevent`. Accessors return raw `fflags` / `udata`; the `udata` token is opaque at this
+//!   layer — consumers encode/decode at their own boundary.
 //!
 //! - **The path-to-FD primitive** ([`open_for_watch`]): open with the platform's "event-only" flag.
 //!   The inotify backend's twin is `crate::inotify::ffi::open_o_path`; each keeps its backend's
@@ -34,9 +34,8 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// One `libc::kevent` slot. Constructed via `Kevent::zeroed()` for output arrays and via the per-op
-/// builders (`vnode_register`, etc.) for input changes. Copy because `libc::kevent` is plain POD on
-/// macOS / FreeBSD.
+/// One `libc::kevent` slot, zeroed for a drain's output and for [`register_vnode`]'s change. Copy
+/// because `libc::kevent` is plain POD on macOS / FreeBSD.
 #[derive(Copy, Clone, Debug)]
 #[repr(transparent)]
 pub(super) struct Kevent(libc::kevent);
@@ -73,37 +72,38 @@ pub(super) fn kqueue_new() -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-/// Register (or re-register) a vnode watch with the caller-supplied fflags mask, edge-triggered.
-/// `udata` is an opaque correlation token; events round-trip it via [`Kevent::udata`] so the watcher
-/// needs no fd↔id map. Callers should pick non-zero values — `udata == 0` is the "no payload"
-/// sentinel reserved for kernel records that lose their payload (cancelled / dropped).
-///
-/// `fflags` is the caller's responsibility — the kqueue translator
-/// (`super::translate::class_set_to_fflags`) is the single producer of the mask in the watcher's
-/// `watch()` path. `EV_ADD` on an existing `(fd, EVFILT_VNODE)` entry overwrites the prior fflags
-/// atomically.
+/// Register (or re-register) a vnode watch with the caller-supplied fflags mask, edge-triggered,
+/// made again where interrupted. `udata` is an opaque correlation token; events round-trip it via
+/// [`Kevent::udata`] so the watcher needs no fd↔id map. Callers should pick non-zero values —
+/// `udata == 0` is the "no payload" sentinel reserved for kernel records that lose their payload
+/// (cancelled / dropped). `EV_ADD` on an existing `(fd, EVFILT_VNODE)` entry overwrites the prior
+/// fflags atomically.
 pub(super) fn register_vnode(
     kq: &OwnedFd, target: BorrowedFd<'_>, udata: u64, fflags: u32,
 ) -> io::Result<()> {
-    vnode_change(kq, target, udata, libc::EV_ADD | libc::EV_CLEAR, fflags)
-}
-
-#[allow(clippy::similar_names)]
-fn vnode_change(
-    kq: &OwnedFd, target: BorrowedFd<'_>, udata: u64, flags: u16, fflags: u32,
-) -> io::Result<()> {
-    let mut ev = Kevent::zeroed();
-    // `OwnedFd::as_raw_fd` returns a non-negative `RawFd` by API contract (the type wraps an owned,
-    // opened descriptor). The conversion to `usize` is therefore lossless. Panic on the unreachable
-    // path rather than silently registering against fd 0 (stdin) — a misregistration there would
-    // corrupt the watcher's view of every resource keyed at fd 0's slot.
-    ev.0.ident = usize::try_from(target.as_raw_fd())
-        .expect("OwnedFd::as_raw_fd is non-negative by API contract");
-    ev.0.filter = libc::EVFILT_VNODE;
-    ev.0.flags = flags;
-    ev.0.fflags = fflags;
-    ev.0.udata = udata as *mut _;
-    kevent_change(kq, &ev.0)
+    let mut change = Kevent::zeroed();
+    // A negative descriptor is no descriptor: panic rather than register fd 0's.
+    change.0.ident =
+        usize::try_from(target.as_raw_fd()).expect("BorrowedFd::as_raw_fd is non-negative");
+    change.0.filter = libc::EVFILT_VNODE;
+    change.0.flags = libc::EV_ADD | libc::EV_CLEAR;
+    change.0.fflags = fflags;
+    change.0.udata = udata as *mut _;
+    uninterrupted(|| {
+        // SAFETY: `change` is one valid `libc::kevent`, which the kernel reads and does not write:
+        // `nchanges = 1`, `nevents = 0`. A NULL timeout makes the call non-blocking for changes.
+        let n = unsafe {
+            kevent(
+                kq.as_raw_fd(),
+                &raw const change.0,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if n < 0 { Err(Error::last_os_error()) } else { Ok(()) }
+    })
 }
 
 /// Drain pending events into `out`. Retries on `EINTR`.
@@ -145,27 +145,6 @@ pub(super) fn kevent_drain(kq: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize
         }
         return Err(e);
     }
-}
-
-/// Apply one vnode change (register / disable / enable). Single-shot: `kevent` with `nchanges = 1`
-/// and `nevents = 0`, made again where interrupted.
-fn kevent_change(kq: &OwnedFd, ev: &libc::kevent) -> io::Result<()> {
-    uninterrupted(|| {
-        // SAFETY: `ev` is a valid `*const libc::kevent` (single element); `nchanges = 1`, `nevents =
-        // 0`, so the kernel reads but does not write. `timeout = NULL` makes the call non-blocking
-        // for changes.
-        let n = unsafe {
-            kevent(
-                kq.as_raw_fd(),
-                std::ptr::from_ref(ev),
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        };
-        if n < 0 { Err(Error::last_os_error()) } else { Ok(()) }
-    })
 }
 
 /// Open `path` with the kqueue-friendly flag set for the current target, made again where
