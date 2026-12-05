@@ -1,22 +1,23 @@
-//! Pending-path descent end-to-end. Drives `Engine::attach_sub` with a path-based request, walks
-//! descent through scaffolds, and confirms anchor materialization triggers a Seed burst. The
-//! witnessed-appearance latch splits the materialization: a descent whose probes observed the awaited
-//! segment absent and then present (an absence→presence pair) opens a *triggered* Seed that owes a
-//! fire; a descent that found every segment on first observation stays cold and pins — prefix events
-//! drive re-probes but never write the witness, so sibling churn at a shared prefix can't fire a
-//! Sub whose anchor sat unchanged on disk.
+//! Pending-path descent end-to-end. Steps a path-anchored attach request, walks descent through
+//! scaffolds, and confirms anchor materialization triggers a Seed burst. The witnessed-appearance
+//! latch splits the materialization: a descent whose probes observed the awaited segment absent and
+//! then present (an absence→presence pair) opens a *triggered* Seed that owes a fire; a descent that
+//! found every segment on first observation stays cold and pins — prefix events drive re-probes but
+//! never write the witness, so sibling churn at a shared prefix can't fire a Sub whose anchor sat
+//! unchanged on disk.
 
-use specter_core::testkit::{anchor_ok, dir_snap, empty_program, file_leaf};
+use specter_core::testkit::{anchor_ok, dir_snap, file_leaf};
 use specter_core::{
-    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EffectScope, EntryKind, Forced,
-    FsEvent, Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind,
-    ResourceRole, Sub, SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, Unsettled,
+    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, Forced, FsEvent, Input,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
+    Sub, SubAttachAnchor, SubtreeScan, TimerKind, Unsettled,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, burst_deadline_id, complete_effect_to_rebasing,
-    conclude_with, descent_advance, drain_due, fire_standard_once, first_probe_correlation,
-    pre_place_dir, probe_requests, probed, respond_anchor_file, seed_to_idle,
+    MAX_SETTLE, NO_EVENTS, SETTLE, Verify, attach, attach_returning, burst_deadline_id,
+    complete_effect_to_rebasing, conclude_with, descent_advance, drain_due, fire_standard_once,
+    first_probe_correlation, pre_place_dir, probe_requests, probed, respond_anchor_file,
+    seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -32,20 +33,16 @@ fn attach_sub_path_pending_then_anchor_appears() {
         e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let now = Instant::now();
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/log/myapp")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let now = Instant::now();
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
 
     // Initial pending state: intermediate scaffold in place; anchor already has role=User ("role =
     // User for the anchor, role = DescentScaffold for everything else"). Pending status lives on
@@ -126,19 +123,15 @@ fn pending_path_witnessed_appearance_fires() {
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let req = SubAttachRequest::for_anchor(
-        "pending".into(),
+    let (sid, pid) = attach(
+        &mut e,
+        "pending",
         SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
     // First descent probe: file not there yet.
@@ -192,19 +185,15 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let mut e = Engine::new();
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
-    let req = SubAttachRequest::for_anchor(
-        "pending".into(),
+    let (_, pid) = attach(
+        &mut e,
+        "pending",
         SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let _ = descent_advance(&mut e, pid, None, now);
     let _ = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -248,19 +237,15 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let req = SubAttachRequest::for_anchor(
-        "pending".into(),
+    let (sid, pid) = attach(
+        &mut e,
+        "pending",
         SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let corr1 = e.pending_probe_for(pid).expect("descent probe in flight at /watch");
 
     // The file is being created: a STRUCTURE event lands at the prefix WHILE the descent probe is
@@ -340,19 +325,15 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let req = SubAttachRequest::for_anchor(
-        "churn".into(),
+    let (sid, pid) = attach(
+        &mut e,
+        "churn",
         SubAttachAnchor::Path(PathBuf::from("/watch/a/b")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     assert!(e.pending_probe_for(pid).is_some(), "attach-time descent probe in flight");
 
     // Sibling churn at /watch while the attach-time probe is in flight: the in-flight gate drops
@@ -407,19 +388,15 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     let _parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let req = SubAttachRequest::for_anchor(
-        "vanish".into(),
+    let (sid, pid) = attach(
+        &mut e,
+        "vanish",
         SubAttachAnchor::Path(PathBuf::from("/watch/a/b")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("attach succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
 
     // First probe finds `a` — first observation, descent advances to /watch/a.
     let _ = descent_advance(&mut e, pid, Some(EntryKind::Dir), now);
@@ -467,19 +444,15 @@ fn pending_path_failed_probe_retains_state() {
         e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/missing")),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        Instant::now(),
     );
-    let attach_out = e.step(Input::AttachSub(req), Instant::now());
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let corr = first_probe_correlation(&attach_out).expect("descent probe");
 
     let out = e.step(
@@ -509,19 +482,15 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
         e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/missing")),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        Instant::now(),
     );
-    let attach_out = e.step(Input::AttachSub(req), Instant::now());
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     let corr = first_probe_correlation(&attach_out).expect("descent probe");
 
     // No-progress response — descent stays pending. An attach-time (unwitnessed) park is silent:
@@ -562,20 +531,16 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
         e.tree_mut().ensure_child(root_dir, "src", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(src, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let now = Instant::now();
+    let (_, pid, attach_out) = attach_returning(
+        &mut e,
+        "watch",
         SubAttachAnchor::Resource(src),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let now = Instant::now();
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
     // The immediate Seed reads at its birth: a probe at attach.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the Seed proof → Idle (`t0` is the attach instant).
@@ -611,20 +576,16 @@ fn detach_pending_profile_with_inflight_descent_emits_cancel() {
         e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let now = Instant::now();
+    let (sid, pid, attach_out) = attach_returning(
+        &mut e,
+        "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/log/myapp")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let now = Instant::now();
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
 
     // Profile is Pending with an in-flight descent probe.
     let initial_corr = first_probe_correlation(&attach_out).expect("descent probe at attach");
@@ -670,20 +631,16 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
     let mut e = Engine::new();
     // Absolute path against an empty Tree: bootstrap creates `/`, anchor `/foo` is scaffolded under
     // `/`. Profile lands Pending with current_prefix = `/`, anchor = /foo (different slots).
-    let req = SubAttachRequest::for_anchor(
-        "watch".into(),
+    let now = Instant::now();
+    let (_, pid) = attach(
+        &mut e,
+        "watch",
         SubAttachAnchor::Path(PathBuf::from("/foo")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let now = Instant::now();
-    let attach_out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&attach_out).expect("attach_sub succeeded");
-    let pid = e.subs().get(sid).unwrap().profile();
 
     let p = e.profiles().get(pid).expect("Profile attached");
     let anchor = p.resource();
@@ -737,7 +694,6 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
 // Behavioral parity: a single FsEvent at one Resource fans out to a Pending Profile (descent
 // dispatch) AND a Parked Profile (recovery dispatch), without disturbing an unrelated Profile.
 #[test]
-#[allow(clippy::similar_names)]
 fn classifier_routes_descent_and_recovery_in_single_pass() {
     // /root and /root/bar exist; /root/foo does not. /elsewhere exists.
     let mut e = Engine::new();
@@ -757,26 +713,21 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // descent probe with a no-progress response so its `pending_probe` slot is empty before the test
     // event — on a busy slot `on_descent_event` latches a re-probe-owed debt rather than emitting,
     // so the test event would produce no fresh probe to observe.
-    let req_a = SubAttachRequest::for_anchor(
-        "watch-a".into(),
+    let now = Instant::now();
+    let (_, pid_a, out_a) = attach_returning(
+        &mut e,
+        "watch-a",
         SubAttachAnchor::Path(PathBuf::from("/root/foo")),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        now,
     );
-    let now = Instant::now();
-    let attach_a_out = e.step(Input::AttachSub(req_a), now);
-    let sid_a =
-        specter_core::testkit::first_attached_sub(&attach_a_out).expect("attach_sub succeeded");
-    let pid_a = e.subs().get(sid_a).unwrap().profile();
-    let a_corr = first_probe_correlation(&attach_a_out).expect("descent probe at attach");
+    let corr_a = first_probe_correlation(&out_a).expect("descent probe at attach");
     e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid_a,
-            correlation: a_corr,
+            correlation: corr_a,
             outcome: ProbeOutcome::SegmentObserved { kind: None },
         }),
         now,
@@ -788,24 +739,19 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
 
     // Profile B: anchor at /root/bar; drive Seed → Idle, then Removed at /root/bar → Idle with
     // current=None and watch_root_parent=/root.
-    let req_b = SubAttachRequest::for_anchor(
-        "watch-b".into(),
+    let (_, pid_b, out_b) = attach_returning(
+        &mut e,
+        "watch-b",
         SubAttachAnchor::Resource(bar),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
     );
-    let attach_b_out = e.step(Input::AttachSub(req_b), now);
-    let sid_b =
-        specter_core::testkit::first_attached_sub(&attach_b_out).expect("attach_sub succeeded");
-    let pid_b = e.subs().get(sid_b).unwrap().profile();
-    assert!(probe_requests(&attach_b_out).next().is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_b).next().is_some(), "a Seed reads at its birth");
     // Drive B's Seed proof → Idle (`t0` is B's attach instant). A is Pending with an empty descent
     // slot (no settle timer), so its timers do not interfere with B's settle drain.
-    let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), now);
+    let seed_done_b = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), now);
     assert_eq!(
         e.profiles().get(pid_b).unwrap().watch_root_parent(),
         Some(root_dir),
@@ -816,48 +762,43 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // parent re-enters descent inside the loss step and would join the *descents* class instead;
     // `Failed` is how the recoveries class is populated.) Drive a Standard burst at the anchor, then
     // fail its verify probe.
-    let after_b_seed = b_seed_done + SETTLE;
+    let after_seed_b = seed_done_b + SETTLE;
     e.step(
         Input::FsEvent { resource: bar, event: FsEvent::Changed(ClassSet::CONTENT) },
-        after_b_seed,
+        after_seed_b,
     );
-    let b_fail_at = after_b_seed + SETTLE * 2;
-    drain_due(&mut e, b_fail_at);
-    let b_corr =
+    let fail_at_b = after_seed_b + SETTLE * 2;
+    drain_due(&mut e, fail_at_b);
+    let corr_b =
         e.pending_probe_for(pid_b).expect("B's verify probe in flight after settle expiry");
     e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: pid_b,
-            correlation: b_corr,
+            correlation: corr_b,
             outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         }),
-        b_fail_at,
+        fail_at_b,
     );
     let p_b = e.profiles().get(pid_b).unwrap();
     assert!(matches!(p_b.state(), ProfileState::Parked));
     assert!(p_b.current().is_none(), "B's anchor is gone");
     assert_eq!(p_b.watch_root_parent(), Some(root_dir));
 
-    // Profile C: anchor at /elsewhere; Seed → Idle. Unrelated to /root.
-    let req_c = SubAttachRequest::for_anchor(
-        "watch-c".into(),
+    // Profile C: anchor at /elsewhere; Seed → Idle. Unrelated to /root. C attaches after B's loss;
+    // keep instants strictly monotonic.
+    let attach_at_c = fail_at_b + SETTLE;
+    let (_, pid_c, out_c) = attach_returning(
+        &mut e,
+        "watch-c",
         SubAttachAnchor::Resource(elsewhere),
         SubtreeScan::builder().build(),
-        MAX_SETTLE,
-        SETTLE,
-        empty_program(),
-        EffectScope::SubtreeRoot,
         NO_EVENTS,
+        MAX_SETTLE,
+        attach_at_c,
     );
-    // C attaches after B's loss; keep instants strictly monotonic.
-    let c_attach = b_fail_at + SETTLE;
-    let attach_c_out = e.step(Input::AttachSub(req_c), c_attach);
-    let sid_c =
-        specter_core::testkit::first_attached_sub(&attach_c_out).expect("attach_sub succeeded");
-    let pid_c = e.subs().get(sid_c).unwrap().profile();
-    assert!(probe_requests(&attach_c_out).next().is_some(), "a Seed reads at its birth");
+    assert!(probe_requests(&out_c).next().is_some(), "a Seed reads at its birth");
     // Drive C's Seed proof → Idle (`t0` is C's attach instant).
-    let c_seed_done = seed_to_idle(&mut e, pid_c, &dir_snap(&[]), c_attach);
+    let seed_done_c = seed_to_idle(&mut e, pid_c, &dir_snap(&[]), attach_at_c);
     assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));
 
     // The trigger: a single structure change at /root.
@@ -865,7 +806,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // - B is `Parked` with `watch_root_parent == /root` ⇒ recovery dispatch (Parked → Pending).
     // - C is anchored at /elsewhere ⇒ untouched. Strictly after both Seed proofs (B and C each
     //   consumed two settle windows since `now`).
-    let trigger = c_seed_done + SETTLE;
+    let trigger = seed_done_c + SETTLE;
     let out = e.step(
         Input::FsEvent { resource: root_dir, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         trigger,
