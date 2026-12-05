@@ -232,8 +232,8 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::{Held, Notes, On, Said, Seen};
-    use slotmap::SlotMap;
-    use specter_core::{ClassSet, FsIdentity, ResourceId, Stamp};
+    use specter_core::testkit::key;
+    use specter_core::{ClassSet, FsIdentity, Stamp};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
@@ -337,8 +337,7 @@ mod tests {
     /// named; a slot named again in the next drain is gathered afresh.
     #[test]
     fn notes_are_gathered_a_slot_at_a_time_in_the_order_first_named() {
-        let mut slots = SlotMap::<ResourceId, ()>::with_key();
-        let [a, b] = [slots.insert(()), slots.insert(())];
+        let [a, b] = [key(1), key(2)];
         let mut notes = Notes::default();
         notes.gather(b, 1);
         notes.gather(a, 2);

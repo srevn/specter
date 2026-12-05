@@ -7,8 +7,8 @@
 use crate::queued;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
@@ -42,8 +42,7 @@ fn drain_ready_returns_promptly_on_empty_queue() {
 fn poll_then_drain_returns_kernel_events() {
     let tmp = TempDir::new().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
@@ -87,8 +86,7 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     let f = tmp.path().join("f");
     fs::write(&f, "x").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
     let outcome = w.watch(r, &Arc::from(f.as_path()), ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
@@ -109,8 +107,7 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
         let tmp = TempDir::new().unwrap();
         let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
         let mut w = InotifyWatcher::new().unwrap();
-        let mut sm = SlotMap::<ResourceId, ()>::with_key();
-        let (ra, rb) = (sm.insert(()), sm.insert(()));
+        let (ra, rb) = (key(1), key(2));
         for (r, path) in [(ra, &a), (rb, &b)] {
             fs::write(path, "x").unwrap();
             let outcome = w.watch(r, &Arc::from(path.as_path()), ClassSet::CONTENT);

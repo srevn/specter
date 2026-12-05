@@ -14,8 +14,8 @@
 //! `crates/specter-engine/tests/engine/filtering.rs`.
 
 use crate::{changed_in, drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::path::Path;
 use std::sync::Arc;
@@ -37,10 +37,9 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
     std::fs::write(&file_path, "v1").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
-    let r_dir = sm.insert(());
-    let r_file = sm.insert(());
+    let r_dir = key(1);
+    let r_file = key(2);
     let dir: Arc<Path> = Arc::from(tmp.path());
     let dir_watch = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
     assert!(
@@ -91,8 +90,7 @@ fn in_place_edit_does_not_fire_on_structure_only_dir_watch() {
     std::fs::write(&file_path, "v1").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = sm.insert(());
+    let r_dir = key(1);
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");

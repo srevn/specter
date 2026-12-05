@@ -7,8 +7,8 @@
 //! beside it in the watcher's own tests.
 
 use crate::{drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,12 +22,11 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     // Each cycle: unwatch r_old → watch r_new on the same inode → write → drain and assert where
     // the write's records went.
     for cycle in 0..100 {
-        let r_old = sm.insert(());
+        let r_old = key(2 * cycle + 1);
         let initial = w.watch(r_old, &path, ClassSet::CONTENT);
         assert!(matches!(initial, WatchOutcome::Placed(_)), "initial watch: {initial:?}");
         // Unwatch immediately — pre-rm events queued on r_old's wd are possible if a concurrent write
@@ -35,7 +34,7 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
         // the rm.
         w.unwatch(r_old);
 
-        let r_new = sm.insert(());
+        let r_new = key(2 * cycle + 2);
         let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
         assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-unwatch re-watch: {rewatch:?}");
 
@@ -72,9 +71,8 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
-    let r_old = sm.insert(());
+    let r_old = key(1);
     let initial = w.watch(r_old, &path, ClassSet::CONTENT);
     assert!(matches!(initial, WatchOutcome::Placed(_)), "initial watch: {initial:?}");
 
@@ -86,7 +84,7 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     w.unwatch(r_old);
 
     // Reattach a fresh ResourceId on the same path.
-    let r_new = sm.insert(());
+    let r_new = key(2);
     let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
     assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-rm re-watch: {rewatch:?}");
 

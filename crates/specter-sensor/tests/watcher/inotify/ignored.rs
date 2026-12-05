@@ -20,8 +20,8 @@
 //! another task's event on the watched inode races the removal; such a late record is dropped.
 
 use crate::{changed_in, drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::path::Path;
 use std::sync::Arc;
@@ -36,8 +36,7 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     // EMPTY events suffice: `IN_DELETE_SELF` is in the identity floor.
     let first = w.watch(r, &path, ClassSet::EMPTY);
@@ -79,8 +78,7 @@ fn unwatch_then_redrain_clears_draining_flag() {
     std::fs::write(&p2, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let first = w.watch(r, &p1, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
@@ -125,11 +123,10 @@ fn a_record_queued_after_a_released_watchs_ignored_is_dropped() {
         .collect();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut slots = SlotMap::<ResourceId, ()>::with_key();
     let mut delivered = Vec::new();
     let dir: Arc<Path> = Arc::from(tmp.path());
-    for _ in 0..200 {
-        let r = slots.insert(());
+    for n in 1..=200 {
+        let r = key(n);
         let outcome = w.watch(r, &dir, ClassSet::STRUCTURE);
         assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
         std::thread::sleep(Duration::from_micros(50));

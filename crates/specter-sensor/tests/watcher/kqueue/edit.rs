@@ -13,8 +13,8 @@
 //! `default_subtree_root_emits_per_file_watch_on_leaves`.
 
 use crate::{changed_in, drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher};
 use std::path::Path;
 use std::sync::Arc;
@@ -40,12 +40,11 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
     std::fs::write(&file_path, "v1").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     // Engine's typical registration for a subtree-root × default events Sub: dir with STRUCTURE,
     // file with CONTENT.
-    let r_dir = sm.insert(());
-    let r_file = sm.insert(());
+    let r_dir = key(1);
+    let r_file = key(2);
     let dir: Arc<Path> = Arc::from(tmp.path());
     let dir_watch = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
     assert!(
@@ -85,8 +84,7 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     std::fs::write(&file_path, "v1").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = sm.insert(());
+    let r_dir = key(1);
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");

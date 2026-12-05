@@ -4,7 +4,7 @@
 //! time set alone are writes here, and a `touch` raises the attribute record alone.
 
 use crate::drain_for;
-use slotmap::SlotMap;
+use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::testkit::kernel;
 use specter_sensor::{FsWatcher, InotifyWatcher};
@@ -99,10 +99,8 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 17] {
 fn run_the_corpus(events: ClassSet, column: usize) {
     let tmp = tempfile::tempdir().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut slots = SlotMap::<ResourceId, ()>::with_key();
-    let cases: Vec<(Op, PathBuf, PathBuf, ResourceId, Option<FsEvent>)> = corpus()
-        .into_iter()
-        .enumerate()
+    let cases: Vec<(Op, PathBuf, PathBuf, ResourceId, Option<FsEvent>)> = (0..)
+        .zip(corpus())
         .map(|(i, (op, expected))| {
             let f = tmp.path().join(format!("o{i:02}"));
             let f2 = tmp.path().join(format!("o{i:02}-second"));
@@ -116,7 +114,7 @@ fn run_the_corpus(events: ClassSet, column: usize) {
             if matches!(op, Op::UnlinkSecond) {
                 fs::hard_link(&f, &f2).unwrap();
             }
-            let r = slots.insert(());
+            let r = key(i + 1);
             let placed = w.watch(r, &Arc::from(f.as_path()), events);
             assert!(matches!(placed, WatchOutcome::Placed(_)), "{op:?}: {placed:?}");
             (op, f, f2, r, expected[column])

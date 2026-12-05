@@ -5,8 +5,8 @@
 //! The lowered rlimit is the process's; nextest runs each test in a process of its own.
 
 use nix::sys::resource::{Resource, setrlimit};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatchCount, WatchFailure};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
@@ -32,11 +32,10 @@ fn watch_eventually_returns_emfile_under_low_rlimit() {
     setrlimit(Resource::RLIMIT_NOFILE, 64, 64).expect("setrlimit");
 
     let mut w = KqueueWatcher::new(usize::MAX).expect("kqueue_new under rlimit");
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     let mut emfile_seen = false;
-    for p in &paths {
-        let r = sm.insert(());
+    for (n, p) in (1..).zip(&paths) {
+        let r = key(n);
         match w.watch(r, p, ClassSet::EMPTY) {
             WatchOutcome::Placed(_) => {}
             outcome => {
@@ -72,8 +71,7 @@ fn a_watcher_keeps_to_its_share() {
     // Its open fails `EACCES`: only a refusal made before any open answers `Pressure` for it.
     fs::set_permissions(path("locked"), Permissions::from_mode(0o000)).unwrap();
     let mut w = KqueueWatcher::new(3).unwrap();
-    let mut slots = SlotMap::<ResourceId, ()>::with_key();
-    let [ra, rb, rc, rd] = std::array::from_fn(|_| slots.insert(()));
+    let [ra, rb, rc, rd] = [key(1), key(2), key(3), key(4)];
     for (r, name) in [(ra, "a"), (rb, "b"), (rc, "c")] {
         let placed = w.watch(r, &path(name), ClassSet::CONTENT);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "{name}: {placed:?}");

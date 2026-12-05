@@ -3,7 +3,7 @@
 //! the file.
 
 use crate::drain_for;
-use slotmap::SlotMap;
+use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::fs::{self, File, OpenOptions};
@@ -53,17 +53,17 @@ impl Case {
     }
 }
 
-/// A file made in `dir` under each of `names`, the first watched under `events`.
+/// A file made in `dir` under each of `names`, the first watched under `events` as slot `slot`, whose
+/// key it returns.
 fn watched(
-    w: &mut InotifyWatcher, slots: &mut SlotMap<ResourceId, ()>, dir: &Path, names: &[&str],
-    events: ClassSet,
+    w: &mut InotifyWatcher, slot: u64, dir: &Path, names: &[&str], events: ClassSet,
 ) -> ResourceId {
     fs::create_dir(dir).unwrap();
     fs::write(dir.join(names[0]), "x").unwrap();
     for name in &names[1..] {
         fs::hard_link(dir.join(names[0]), dir.join(name)).unwrap();
     }
-    let r = slots.insert(());
+    let r = key(slot);
     let placed = w.watch(r, &Arc::from(dir.join(names[0])), events);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{}: {placed:?}", dir.display());
     r
@@ -88,15 +88,13 @@ fn run_the_cases(events: ClassSet, column: usize) {
     ];
     let tmp = tempfile::tempdir().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut slots = SlotMap::<ResourceId, ()>::with_key();
-    let watched: Vec<_> = cases
-        .iter()
-        .enumerate()
+    let watched: Vec<_> = (0..)
+        .zip(&cases)
         .map(|(i, &(case, expected))| {
             let dir = tmp.path().join(format!("d{i}"));
             let names: &[&str] =
                 if matches!(case, Case::SecondNameRenamed) { &["f", "g"] } else { &["f"] };
-            let r = watched(&mut w, &mut slots, &dir, names, events);
+            let r = watched(&mut w, i + 1, &dir, names, events);
             (case, dir, r, expected[column])
         })
         .collect();
@@ -138,11 +136,10 @@ fn a_departure_is_told_only_where_the_name_no_longer_holds_the_file_under_conten
 fn a_record_whose_look_fails_keeps_its_word() {
     let tmp = tempfile::tempdir().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut slots = SlotMap::<ResourceId, ()>::with_key();
     let both = ClassSet::CONTENT | ClassSet::METADATA;
     let [chmodded, moved] = [tmp.path().join("chmodded"), tmp.path().join("moved")];
-    let r_chmodded = watched(&mut w, &mut slots, &chmodded, &["f"], both);
-    let r_moved = watched(&mut w, &mut slots, &moved, &["f", "g"], both);
+    let r_chmodded = watched(&mut w, 1, &chmodded, &["f"], both);
+    let r_moved = watched(&mut w, 2, &moved, &["f", "g"], both);
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     fs::set_permissions(chmodded.join("f"), fs::Permissions::from_mode(0o600)).unwrap();

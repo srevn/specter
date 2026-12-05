@@ -1,8 +1,8 @@
 //! A watched name whose object is replaced by one of another kind: the slot's watch is on the old
 //! inode, and asking again puts it on what the name holds now.
 
-use slotmap::SlotMap;
-use specter_core::{ClassSet, EntryStat, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, EntryStat, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::path::Path;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ fn a_slot_asked_again_after_its_directory_became_a_file_is_placed_on_the_file() 
     let anchor: Arc<Path> = Arc::from(tmp.path().join("anchor"));
     std::fs::create_dir(&anchor).unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let r = SlotMap::<ResourceId, ()>::with_key().insert(());
+    let r = key(1);
     let first = w.watch(r, &anchor, ClassSet::STRUCTURE);
     assert!(matches!(first, WatchOutcome::Placed(EntryStat::Dir(_))), "{first:?}");
 

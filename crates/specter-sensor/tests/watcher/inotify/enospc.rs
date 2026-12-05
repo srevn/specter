@@ -10,8 +10,8 @@
 //! - Otherwise, skip cleanly with an informational message — exhausting 500k+ watches is too slow
 //!   and would impact concurrent tests sharing the per-user limit.
 
-use slotmap::SlotMap;
-use specter_core::{ClassSet, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatchFailure};
 use std::path::Path;
 use std::sync::Arc;
@@ -61,12 +61,11 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
     }
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
 
     let mut pressure_seen = false;
     let mut installed = 0usize;
-    for p in &paths {
-        let r = sm.insert(());
+    for (n, p) in (1..).zip(&paths) {
+        let r = key(n);
         match w.watch(r, p, ClassSet::EMPTY) {
             WatchOutcome::Placed(_) => installed += 1,
             outcome => {

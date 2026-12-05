@@ -2,8 +2,8 @@
 //! it: the same notes are raised where another of its names is unlinked.
 
 use crate::drain_for;
-use slotmap::SlotMap;
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher};
 use std::fs;
 use std::io;
@@ -62,10 +62,8 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
     ];
     let tmp = tempfile::tempdir().unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut slots = SlotMap::<ResourceId, ()>::with_key();
-    let watched: Vec<_> = cases
-        .iter()
-        .enumerate()
+    let watched: Vec<_> = (0..)
+        .zip(&cases)
         .map(|(i, &(case, expected))| {
             let dir = tmp.path().join(format!("d{i}"));
             fs::create_dir(&dir).unwrap();
@@ -73,7 +71,7 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
             if matches!(case, Case::SecondNameRenamed) {
                 fs::hard_link(dir.join("f"), dir.join("g")).unwrap();
             }
-            let r = slots.insert(());
+            let r = key(i + 1);
             let placed =
                 w.watch(r, &Arc::from(dir.join("f")), ClassSet::CONTENT | ClassSet::METADATA);
             assert!(matches!(placed, WatchOutcome::Placed(_)), "{case:?}: {placed:?}");
@@ -108,7 +106,7 @@ fn a_delete_whose_look_fails_is_a_departure() {
     let f = dir.join("f");
     fs::write(&f, "x").unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = SlotMap::<ResourceId, ()>::with_key().insert(());
+    let r = key(1);
     let placed = w.watch(r, &Arc::from(f.as_path()), ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
 

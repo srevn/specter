@@ -4,8 +4,8 @@
 //! updated"), and the watch is kept for the new classes.
 
 use crate::{changed_in, drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -24,8 +24,7 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     // First registration: CONTENT only, so chmod must not fire a `metadata` change.
     let first = w.watch(r, &path, ClassSet::CONTENT);
@@ -67,8 +66,7 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let first = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
@@ -102,8 +100,7 @@ fn a_touch_queued_before_a_reask_is_judged_against_the_stat_before_it() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "abcd").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let first = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
@@ -128,8 +125,7 @@ fn rewatch_with_same_mask_preserves_registration() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let first = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
@@ -152,8 +148,7 @@ fn unwatch_then_watch_starts_fresh() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let first = w.watch(r, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");

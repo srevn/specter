@@ -11,8 +11,8 @@
 //! - A `metadata` change needs [`ClassSet::METADATA`].
 
 use crate::{changed_in, drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatchFailure};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -26,8 +26,7 @@ use tempfile::TempDir;
 fn watch_dir_observes_structure_changed_on_create() {
     let tmp = TempDir::new().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = sm.insert(());
+    let r_dir = key(1);
 
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
@@ -48,8 +47,7 @@ fn watch_file_observes_content_changed_on_write() {
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
@@ -68,8 +66,7 @@ fn watch_file_observes_removed_on_unlink() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     // EMPTY events suffice: IN_DELETE_SELF is in the identity floor.
     let outcome = w.watch(r_file, &path, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
@@ -90,8 +87,7 @@ fn watch_file_observes_renamed_on_rename() {
     std::fs::write(&src, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     // EMPTY events suffice: IN_MOVE_SELF is in the identity floor.
     let outcome = w.watch(r_file, &src, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
@@ -111,8 +107,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     let outcome = w.watch(r_file, &path, ClassSet::METADATA);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
@@ -129,8 +124,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 #[test]
 fn watch_path_with_nul_byte_returns_error() {
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
     let bad_path: Arc<Path> = Arc::from(Path::new(bad));
@@ -148,8 +142,7 @@ fn watch_path_with_nul_byte_returns_error() {
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
     let res = w.watch(r, &missing, ClassSet::EMPTY);
@@ -163,8 +156,7 @@ fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     // CONTENT so the kernel actually queues an event for the write below — exercising the
     // late-event-drain path the test's contract covers.
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);

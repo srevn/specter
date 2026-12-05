@@ -6,8 +6,8 @@
 use crate::queued;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatcherEvent};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
@@ -43,8 +43,7 @@ fn drain_ready_returns_promptly_on_empty_queue() {
 fn poll_then_drain_returns_kernel_events() {
     let tmp = TempDir::new().unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
@@ -88,8 +87,7 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     let f = tmp.path().join("f");
     fs::write(&f, "x").unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
     let outcome = w.watch(r, &Arc::from(f.as_path()), ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
@@ -107,11 +105,10 @@ fn a_drain_reads_what_is_queued_when_it_is_taken() {
     const FILES: usize = 4;
     let tmp = TempDir::new().unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
     let files: Vec<PathBuf> = (0..FILES).map(|i| tmp.path().join(format!("f{i}"))).collect();
-    for f in &files {
+    for (n, f) in (1..).zip(&files) {
         fs::write(f, "").unwrap();
-        let outcome = w.watch(sm.insert(()), &Arc::from(f.as_path()), ClassSet::CONTENT);
+        let outcome = w.watch(key(n), &Arc::from(f.as_path()), ClassSet::CONTENT);
         assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch {f:?} ok: {outcome:?}");
     }
     // Each writer's first write queues its file's note before the barrier lets the drain go.

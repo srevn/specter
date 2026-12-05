@@ -180,8 +180,8 @@ impl Watches {
 mod tests {
     use super::{InotifyEntry, Watches};
     use crate::held::Held;
-    use slotmap::SlotMap;
-    use specter_core::{ClassSet, EntryStat, ResourceId};
+    use specter_core::testkit::key;
+    use specter_core::{ClassSet, EntryStat};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -193,16 +193,11 @@ mod tests {
         InotifyEntry { wd, held }
     }
 
-    fn slots<const N: usize>() -> [ResourceId; N] {
-        let mut slots = SlotMap::<ResourceId, ()>::with_key();
-        std::array::from_fn(|_| slots.insert(()))
-    }
-
     /// A watch placed over another slot's routes to its new slot alone, and the slot it was taken
     /// from is owed its departure, once.
     #[test]
     fn a_watch_placed_over_another_slots_owes_that_slot_its_departure() {
-        let [a, b] = slots();
+        let [a, b] = [key(1), key(2)];
         let mut watches = Watches::default();
         assert_eq!(watches.place(a, entry(1)), None);
         assert_eq!(watches.place(b, entry(1)), None, "the watch is not b's to give back");
@@ -216,7 +211,7 @@ mod tests {
     /// was queued on its watch would go with the watch.
     #[test]
     fn an_owed_departure_is_withdrawn_where_its_slot_lets_go_or_is_bound_again() {
-        let [a, b, c] = slots();
+        let [a, b, c] = [key(1), key(2), key(3)];
         let mut watches = Watches::default();
         watches.place(a, entry(1));
         watches.place(b, entry(1));
@@ -234,7 +229,7 @@ mod tests {
     /// placed anew what its new watch says, in the place the slot was first named.
     #[test]
     fn a_watch_that_goes_takes_what_its_records_said_with_it() {
-        let [placed, let_go, taken, kept, asker] = slots();
+        let [placed, let_go, taken, kept, asker] = [key(1), key(2), key(3), key(4), key(5)];
         let mut watches = Watches::default();
         for (r, wd) in [(placed, 1), (let_go, 2), (taken, 3), (kept, 4)] {
             watches.place(r, entry(wd));
@@ -255,7 +250,7 @@ mod tests {
     /// its release and reaps nothing, and the new watch's records after it reach the new slot.
     #[test]
     fn a_wd_handed_back_at_the_wrap_routes_to_its_new_slot_past_the_old_ignored() {
-        let [old, new] = slots();
+        let [old, new] = [key(1), key(2)];
         let mut watches = Watches::default();
         watches.place(old, entry(7));
         assert_eq!(watches.remove(old), Some(7));

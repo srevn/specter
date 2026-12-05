@@ -5,8 +5,8 @@
 //! IN_MOVED_FROM | IN_MOVED_TO` → a `structure` change).
 
 use crate::{PATIENCE, drain};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,9 +20,8 @@ fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
     std::fs::write(&target, "v1").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = sm.insert(());
-    let r_file = sm.insert(());
+    let r_dir = key(1);
+    let r_file = key(2);
 
     // Dir watch needs STRUCTURE so the kernel registers `IN_CREATE | IN_DELETE | IN_MOVED_FROM |
     // IN_MOVED_TO` on the directory and a child rename produces a `structure` change. The file watch

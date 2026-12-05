@@ -3,8 +3,8 @@
 //! holds it — as does an add at a name the watched inode has just been moved to.
 
 use crate::drain_for;
-use slotmap::SlotMap;
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchFailure, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, Departure, FsEvent, WatchFailure, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatchCount, WatcherEvent};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -27,8 +27,7 @@ fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order()
         let (a, b) = (path(&tmp, "a"), path(&tmp, "b"));
         std::fs::write(&a, "x").unwrap();
         let mut w = InotifyWatcher::new().unwrap();
-        let mut sm = SlotMap::<ResourceId, ()>::with_key();
-        let (ra, rb) = (sm.insert(()), sm.insert(()));
+        let (ra, rb) = (key(1), key(2));
         assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
         std::fs::rename(&a, &b).unwrap();
         let _ = drain_for(&mut w, Duration::from_millis(100));
@@ -65,8 +64,7 @@ fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
     std::fs::write(&a, "x").unwrap();
     std::fs::write(&b, "y").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let (ra, rb) = (sm.insert(()), sm.insert(()));
+    let (ra, rb) = (key(1), key(2));
     assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
     assert!(matches!(w.watch(rb, &b, ClassSet::CONTENT), WatchOutcome::Placed(_)));
     let _ = drain_for(&mut w, Duration::from_millis(100));
@@ -88,8 +86,7 @@ fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
     let (a, b) = (path(&tmp, "p/a"), path(&tmp, "q/a"));
     std::fs::write(&a, "x").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let (ra, rb) = (sm.insert(()), sm.insert(()));
+    let (ra, rb) = (key(1), key(2));
     assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
     std::fs::rename(tmp.path().join("p"), tmp.path().join("q")).unwrap();
     assert!(!w.owes(), "nothing is owed before the takeover");
@@ -118,8 +115,7 @@ fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
     std::fs::write(&a, "x").unwrap();
     std::fs::hard_link(&a, &b).unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let (ra, rb) = (sm.insert(()), sm.insert(()));
+    let (ra, rb) = (key(1), key(2));
     let both = ClassSet::CONTENT | ClassSet::METADATA;
     assert!(matches!(w.watch(ra, &a, both), WatchOutcome::Placed(_)));
     let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST });

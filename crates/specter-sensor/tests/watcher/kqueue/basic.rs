@@ -10,8 +10,8 @@
 //! - A `metadata` change needs [`ClassSet::METADATA`].
 
 use crate::{changed_in, drain_for, drain_until};
-use slotmap::SlotMap;
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
+use specter_core::testkit::key;
+use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
@@ -27,8 +27,7 @@ use tempfile::TempDir;
 fn watch_dir_observes_structure_changed_on_create() {
     let tmp = TempDir::new().unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_dir = sm.insert(());
+    let r_dir = key(1);
 
     let dir: Arc<Path> = Arc::from(tmp.path());
     let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
@@ -49,8 +48,7 @@ fn watch_file_observes_content_changed_on_write() {
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
@@ -69,8 +67,7 @@ fn watch_file_observes_removed_on_unlink() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     // EMPTY events suffice: NOTE_DELETE is in the identity floor.
     let outcome = w.watch(r_file, &path, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
@@ -91,8 +88,7 @@ fn watch_file_observes_renamed_on_rename() {
     std::fs::write(&src, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     // EMPTY events suffice: NOTE_RENAME is in the identity floor.
     let outcome = w.watch(r_file, &src, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
@@ -112,8 +108,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r_file = sm.insert(());
+    let r_file = key(1);
     let outcome = w.watch(r_file, &path, ClassSet::METADATA);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
@@ -130,8 +125,7 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 #[test]
 fn watch_path_with_nul_byte_returns_error() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let r = sm.insert(());
+    let r = key(1);
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
     let bad_path: Arc<Path> = Arc::from(Path::new(bad));
@@ -144,7 +138,7 @@ fn watch_path_with_nul_byte_returns_error() {
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = SlotMap::<ResourceId, ()>::with_key().insert(());
+    let r = key(1);
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
     assert_eq!(w.watch(r, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
 }
@@ -163,9 +157,8 @@ fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    for path in [&link, &socket, &fifo] {
-        let answer = w.watch(sm.insert(()), &Arc::from(path.as_path()), ClassSet::CONTENT);
+    for (n, path) in (1..).zip([&link, &socket, &fifo]) {
+        let answer = w.watch(key(n), &Arc::from(path.as_path()), ClassSet::CONTENT);
         let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
         assert_eq!(answer, refused, "{path:?}");
     }
@@ -182,7 +175,7 @@ fn a_note_queued_before_an_unwatch_is_never_drained() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = SlotMap::<ResourceId, ()>::with_key().insert(());
+    let r_file = key(1);
     let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 

@@ -13,7 +13,7 @@
 //! the rest of its drain — whether a drain read the overflow, or an ask inside a run of them, which
 //! leaves it to the next drain. Where the cap is too high for a burst to reach, they skip cleanly.
 
-use slotmap::SlotMap;
+use specter_core::testkit::key;
 use specter_core::{ClassSet, OverflowScope, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::path::Path;
@@ -74,7 +74,7 @@ fn massive_event_burst_emits_overflow() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
-    let r_dir = SlotMap::<ResourceId, ()>::with_key().insert(());
+    let r_dir = key(1);
     let Some((_tmp, mut w)) = overflowed(queue_cap, r_dir) else {
         return;
     };
@@ -101,8 +101,7 @@ fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
-    let mut sm = SlotMap::<ResourceId, ()>::with_key();
-    let (r_dir, r_other) = (sm.insert(()), sm.insert(()));
+    let (r_dir, r_other) = (key(1), key(2));
     let Some((_tmp, mut w)) = overflowed(queue_cap, r_dir) else {
         return;
     };
