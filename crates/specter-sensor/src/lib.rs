@@ -37,13 +37,13 @@ pub trait WatchFailureExt: Sized {
     ///
     /// # Preconditions
     ///
-    /// Classifies errors from **watch-install and watcher-drain syscalls only** (`inotify_add_watch`
-    /// / `open(O_EVTONLY)` / `kevent` / `read(inotify_fd)`). `ENOSPC` is interpreted as inotify
-    /// watch-limit (`max_user_watches`) exhaustion and maps to [`WatchFailure::Pressure`]; passing
-    /// an `io::Error` from a data-path syscall (where `ENOSPC` means "disk full") would misclassify
-    /// a real I/O fault as watch-pressure. Absence is the install's to draw first: a call that found
-    /// nothing at the name answers [`WatchOutcome::Vanished`], no failure. And the call was made
-    /// through `uninterrupted`, so the error is never an interruption.
+    /// Classifies errors from **watch-install syscalls only** (`inotify_add_watch` /
+    /// `open(O_EVTONLY)` / `kevent`). `ENOSPC` is interpreted as inotify watch-limit
+    /// (`max_user_watches`) exhaustion and maps to [`WatchFailure::Pressure`]; passing an `io::Error`
+    /// from a data-path syscall (where `ENOSPC` means "disk full") would misclassify a real I/O fault
+    /// as watch-pressure. Absence is the install's to draw first: a call that found nothing at the
+    /// name answers [`WatchOutcome::Vanished`], no failure. And the call was made through
+    /// `uninterrupted`, so the error is never an interruption.
     fn from_io(e: &io::Error) -> Self;
 }
 
@@ -228,10 +228,10 @@ pub trait FsWatcher: Send + AsFd {
     ///
     /// # Errors
     ///
-    /// `EINTR` is retried inside the FFI helpers. Any other syscall error classifies through
-    /// [`WatchFailureExt::from_io`] and terminates the drain mid-stream; `out` may be partially
-    /// populated on `Err`. The caller treats any `Err` as terminal for the watcher.
-    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure>;
+    /// `EINTR` is retried inside the FFI helpers. Any other syscall error ends the drain mid-stream
+    /// and is returned as the call gave it; `out` may be partially populated on `Err`. The caller
+    /// treats any `Err` as terminal for the watcher.
+    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize>;
 }
 
 /// Single-threaded watcher for the daemon's own config file.

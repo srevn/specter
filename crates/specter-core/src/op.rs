@@ -357,19 +357,6 @@ pub enum WatchFailure {
     Invariant { errno: i32 },
 }
 
-impl WatchFailure {
-    /// Underlying errno carried by every variant. Convenience for diagnostic logging — equivalent
-    /// to a three-arm `match`.
-    #[must_use]
-    pub const fn errno(&self) -> i32 {
-        match self {
-            Self::Pressure { errno } | Self::Unwatchable { errno } | Self::Invariant { errno } => {
-                *errno
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum ProbeOp {
     Probe { request: ProbeRequest },

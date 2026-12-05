@@ -199,7 +199,7 @@ impl FsWatcher for MockFsWatcher {
         WatchCount { held: self.installed.len(), share: None }
     }
 
-    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
         // 1. Drain the readiness substrate to empty. Edge-triggered reactors require this: leaving
         //    residual bytes strands the next event behind a missing not-readable→readable edge.
         let mut sink = [0u8; 64];
@@ -263,7 +263,7 @@ impl FsWatcher for PacedMockFsWatcher {
         self.0.count()
     }
 
-    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
         self.0.drain_ready(out)
     }
 }

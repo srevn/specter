@@ -20,7 +20,7 @@
 use crate::bind::{self, Kind, PressureWarning};
 use crate::held::{Held, Notes, Said};
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{FsWatcher, WatchCount, WatchFailure, WatchFailureExt, WatcherEvent, uninterrupted};
+use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
 use specter_core::{ClassSet, Departure, EntryStat, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -199,14 +199,13 @@ impl FsWatcher for KqueueWatcher {
     /// they are gathered by watch. kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR`
     /// coalesces but never silently drops.
     ///
-    /// `EINTR` retry lives inside `ffi::kevent_drain`. Any other syscall error classifies through
-    /// [`WatchFailureExt::from_io`] and terminates the drain before it makes an event.
-    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+    /// `EINTR` retry lives inside `ffi::kevent_drain`. Any other syscall error terminates the drain
+    /// before it makes an event.
+    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
         let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
         let mut read = 0;
         loop {
-            let n =
-                ffi::kevent_drain(&self.kq, &mut events).map_err(|e| WatchFailure::from_io(&e))?;
+            let n = ffi::kevent_drain(&self.kq, &mut events)?;
             read += n;
             for ev in &events[..n] {
                 match ev.udata() {

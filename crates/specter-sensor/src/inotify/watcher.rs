@@ -30,7 +30,7 @@ use crate::bind::{self, Kind, PressureWarning};
 use crate::held::{Held, Said};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, WatchCount, WatchFailure, WatchFailureExt, WatcherEvent};
+use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, OverflowScope, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -193,9 +193,9 @@ impl InotifyWatcher {
     /// the failure again and reports it.
     fn read_when_due(&mut self) {
         if self.read_at.elapsed() >= Self::PACE
-            && let Err(failure) = self.read_queue()
+            && let Err(e) = self.read_queue()
         {
-            tracing::debug!(?failure, "inotify read inside a call failed; the drain reads again");
+            tracing::debug!(error = ?e, "inotify read inside a call failed; the drain reads again");
         }
     }
 
@@ -204,10 +204,9 @@ impl InotifyWatcher {
     /// `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`: the kernel merges no records
     /// of two files, so one read can take thousands of one watch's. `EINTR` is retried inside the
     /// FFI helper; any other error stops the read.
-    fn read_queue(&mut self) -> Result<(), WatchFailure> {
+    fn read_queue(&mut self) -> io::Result<()> {
         loop {
-            let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)
-                .map_err(|e| WatchFailure::from_io(&e))?;
+            let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)?;
             if n_bytes == 0 {
                 break;
             }
@@ -268,10 +267,9 @@ impl FsWatcher for InotifyWatcher {
     /// the drain's other events: the engine reseeds every Profile in scope, and a reseed's whole
     /// read covers what they said.
     ///
-    /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error classifies
-    /// through [`WatchFailureExt::from_io`] and terminates the drain before it judges a record. The
-    /// caller treats any `Err` as terminal for the watcher.
-    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+    /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error terminates
+    /// the drain before it judges a record. The caller treats any `Err` as terminal for the watcher.
+    fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
         let before = out.len();
         out.extend(self.watches.take_owed().map(|resource| WatcherEvent::Fs {
             resource,

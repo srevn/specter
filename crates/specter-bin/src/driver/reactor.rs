@@ -397,8 +397,7 @@ impl<W: FsWatcher> Reactor<W> {
     ///
     /// # Errors
     ///
-    /// Maps [`WatchFailure`](specter_core::WatchFailure) to [`io::Error`] via the failure's `errno()`
-    /// — every drain error is structurally a syscall failure on the watcher fd. The caller
+    /// The watcher's own error, its kind kept and the drain named in its message. The caller
     /// ([`Self::poll_and_drain`]) propagates upward; the Reactor's caller treats any error as
     /// terminal.
     fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<usize> {
@@ -414,7 +413,7 @@ impl<W: FsWatcher> Reactor<W> {
                 }
             }
         }
-        read.map_err(|f| io::Error::other(format!("watcher drain failed: errno={}", f.errno())))
+        read.map_err(|e| io::Error::new(e.kind(), format!("watcher drain failed: {e}")))
     }
 
     /// Move the watcher's wake on after a drain that read `read` records ([`WatcherWake`]): its
@@ -582,7 +581,7 @@ mod tests {
     use crossbeam::channel::unbounded;
     use specter_core::{
         ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, SubId, WatchFailure, WatchOutcome,
+        ProbeOutcome, ProbeResponse, ProfileId, SubId, WatchOutcome,
     };
     use specter_sensor::WatchCount;
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
@@ -753,7 +752,7 @@ mod tests {
             self.inner.count()
         }
 
-        fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> Result<usize, WatchFailure> {
+        fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
             self.reads.push((self.probe_answers.is_empty(), self.completions.is_empty()));
             self.inner.drain_ready(out)
         }
