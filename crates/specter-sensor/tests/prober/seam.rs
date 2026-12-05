@@ -12,9 +12,9 @@
 //! Real `WorkerProber`, real `reopens`: the off-chain in-place write landing between two closing
 //! reads is a surprise (no false quiet), and once the writer stops, the next read reopens nothing.
 
-use super::{nz, sink};
+use super::sink;
 use crossbeam::channel::unbounded;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_core::{
     ClassSet, Input, Named, Noted, Owed, ProbeCorrelation, ProbeOutcome, ProbeRequest,
     ProofAuthority, ProofObligation, Reopened, ScanConfig, SubtreeScan, TreeSnapshot, Unsettled,

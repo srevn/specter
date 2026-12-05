@@ -1,9 +1,9 @@
 //! Real-fs recursive walks with `max_depth`, `exclude`, `pattern`, `hidden`. Pins the walker
 //! semantics through the `WorkerProber` → `engine_inbound` channel surface.
 
-use super::{nz, sink};
+use super::sink;
 use crossbeam::channel::unbounded;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_core::{
     ChildEntry, DirChild, DirSnapshot, GlobPattern, Input, ProbeCorrelation, ProbeOutcome,
     ProbeRequest, ProofObligation, ScanConfig, SubtreeScan,

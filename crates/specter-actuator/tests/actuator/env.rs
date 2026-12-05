@@ -1,8 +1,10 @@
 //! Integration: env vars + argv substitution + tmp diff file.
 
-use super::{Harness, next_corr, nz, perfile_effect, subtree_effect};
+use super::{Harness, next_corr};
 use compact_str::CompactString;
 use smallvec::smallvec;
+use specter_actuator::testkit::{per_file_effect, steps_program, subtree_effect};
+use specter_core::testkit::nz;
 use specter_core::{
     CorrelationId, Diff, Effect, EffectOutcome, EffectTarget, EntryKind, EntryRef, FsIdentity,
     Input,
@@ -18,7 +20,7 @@ use std::time::Duration;
 fn set_relative(seg: &'static str) -> impl FnOnce(&mut Effect) {
     move |e: &mut Effect| {
         let resource = e.sort_key().1;
-        let diff = Arc::clone(e.diff().expect("perfile_effect carries a diff"));
+        let diff = Arc::clone(e.diff().expect("per_file_effect carries a diff"));
         e.target = EffectTarget::PerFile { resource, segment: CompactString::from(seg), diff };
     }
 }
@@ -42,7 +44,14 @@ fn assert_env_var_received(
     let script =
         format!("printf '%s' \"${{{name}}}\" > {out}", name = name, out = out_path.display());
     let mut h = Harness::new(nz(2));
-    let mut e = perfile_effect(1, 1, 1, 1, vec!["/bin/sh".into(), "-c".into(), script], dir.path());
+    let mut e = per_file_effect(
+        1,
+        1,
+        1,
+        1,
+        steps_program([["/bin/sh", "-c", script.as_str()]]),
+        dir.path(),
+    );
     setup(&mut e);
     let expected = expected_for(dir.path());
     h.submit(e);
@@ -129,12 +138,12 @@ fn child_receives_specter_created_newline_separated() {
         ],
         ..Default::default()
     });
-    let mut e = perfile_effect(
+    let mut e = per_file_effect(
         1,
         1,
         1,
         next_corr(),
-        vec!["/bin/sh".into(), "-c".into(), script],
+        steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
     e.target = EffectTarget::PerFile {
@@ -177,12 +186,12 @@ fn child_receives_specter_diff_path_when_diff_present() {
     });
     // Use a per-test unique correlation to avoid colliding on the tmp file path with parallel-running
     // tests in the same binary (path = `specter-{pid}-{corr}.diff`; pid is shared per-binary).
-    let mut e = perfile_effect(
+    let mut e = per_file_effect(
         1,
         1,
         1,
         next_corr(),
-        vec!["/bin/sh".into(), "-c".into(), script],
+        steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
     e.target = EffectTarget::PerFile {
@@ -215,7 +224,8 @@ fn child_does_not_receive_specter_diff_path_without_diff() {
     let mut h = Harness::new(nz(2));
     // Subtree is the only shape that can carry no diff: a PerFile effect's diff is mandatory, so
     // "no diff" is exercised here via a diff-less Subtree fire.
-    let e = subtree_effect(1, 1, 1, vec!["/bin/sh".into(), "-c".into(), script], dir.path());
+    let e =
+        subtree_effect(1, 1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
     h.submit(e);
     let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
@@ -242,12 +252,12 @@ fn tmp_diff_file_cleaned_up_after_completion() {
         }],
         ..Default::default()
     });
-    let mut e = perfile_effect(
+    let mut e = per_file_effect(
         1,
         1,
         1,
         next_corr(),
-        vec!["/bin/sh".into(), "-c".into(), script],
+        steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
     e.target = EffectTarget::PerFile {

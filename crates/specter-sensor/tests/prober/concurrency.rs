@@ -2,9 +2,9 @@
 //! through a `Barrier`-coordinated probe — but the prober is a black box, so we use a *real-fs* slow
 //! probe (a deeply-recursive walk) instead of a test seam.
 
-use super::{anchor_request, nz, sink};
+use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_core::{Input, ProbeCorrelation};
 use specter_sensor::{Prober, WorkerProber};
 use std::time::{Duration, Instant};

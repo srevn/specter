@@ -3,10 +3,10 @@
 //! terminates workers via channel disconnect — workers run to completion on pending probes, then
 //! exit.
 
-use super::{anchor_request, nz, sink};
+use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;
 use specter_core::Input;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_sensor::{Prober, WorkerProber};
 use std::time::Duration;
 use tempfile::TempDir;

@@ -8,35 +8,14 @@ mod failures;
 mod pipe;
 mod shutdown;
 
-use compact_str::CompactString;
 use crossbeam::channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
-use specter_actuator::{
-    EffectCompleteSender, RunWiring, SendError as ActSendError, SubprocessActuator,
-};
-use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
-use specter_core::testkit::{effect_common, key, single_exec_program};
-use specter_core::{
-    ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-    EffectCompletion, ExecAction, Input,
-};
+use specter_actuator::testkit::EngineIn;
+use specter_actuator::{RunWiring, SubprocessActuator};
+use specter_core::{Effect, Input};
 use std::num::NonZeroUsize;
-use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-
-/// Test adapter that lifts the actuator's [`EffectCompletion`] into the engine-side
-/// `Input::EffectComplete` envelope, so the test's `Receiver<Input>` observes completions in the
-/// engine's vocabulary. Mirrors the bin's `WakingEffectCompleteSender` without dragging in the bin's
-/// transport identity.
-struct TestEngineIn(Sender<Input>);
-
-impl EffectCompleteSender for TestEngineIn {
-    fn send(&self, completion: EffectCompletion) -> Result<(), ActSendError> {
-        self.0.send(Input::EffectComplete(completion)).map_err(|_| ActSendError::Disconnected)
-    }
-}
 
 /// Process-wide monotonic correlation counter for tests. Production correlations come from the
 /// engine; tests need their own unique stream so parallel tests within one binary don't collide on
@@ -45,10 +24,6 @@ static NEXT_CORR: AtomicU64 = AtomicU64::new(0xdead_0000);
 
 fn next_corr() -> u64 {
     NEXT_CORR.fetch_add(1, Ordering::SeqCst)
-}
-
-const fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).expect("non-zero literal in test fixture")
 }
 
 struct Harness {
@@ -66,7 +41,7 @@ impl Harness {
         // is dropped, which `run` reads as a hard stop. So the pulse that ends one has no reader.
         let (hard_shutdown_done_tx, _) = bounded::<()>(1);
         let (engine_tx, engine_rx) = unbounded::<Input>();
-        let engine_in = TestEngineIn(engine_tx);
+        let engine_in = EngineIn(engine_tx);
         let join = thread::Builder::new()
             .name("test-actuator-controller".into())
             .spawn(move || {
@@ -118,98 +93,4 @@ impl Drop for Harness {
             self.shutdown();
         }
     }
-}
-
-/// Wrap a `Vec<String>` argv as a literal-only single-op [`ActionProgram`].
-///
-/// The resolver renders each `ArgTemplate(Literal(s))` as the slot `s`, so `literal_program(["foo",
-/// "bar"])` resolves to `argv = ["foo", "bar"]` byte-for-byte. Used by the integration helpers below
-/// to satisfy `Effect.program: Arc<ActionProgram>` while keeping fixture call sites' `Vec<String>`
-/// ergonomics intact.
-fn literal_program(argv: Vec<String>) -> Arc<ActionProgram> {
-    single_exec_program(
-        argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])),
-        Duration::MAX,
-    )
-}
-
-/// Wrap a sequence of literal argvs as a multi-op [`ActionProgram`] — one `Exec` op per inner vec,
-/// chained on `on_ok = Continue` with the final op `on_ok = Escape`; every `on_failed` is
-/// `Terminate`. The actuator walks them sequentially with stop-on-failure semantics.
-fn literal_multi_program(steps: Vec<Vec<String>>) -> Arc<ActionProgram> {
-    assert!(!steps.is_empty(), "literal_multi_program requires >=1 step");
-    let mut b = ProgramBuilder::new();
-    let mut prev: Option<specter_core::program::OpHandle> = None;
-    for argv in steps {
-        if let Some(ph) = prev {
-            let next = b.continue_to_next();
-            b.patch_on_ok(ph, next).unwrap();
-        }
-        let exec = ExecAction::new(
-            argv.into_iter().map(|s| ArgTemplate::new([ArgPart::literal(s)])),
-            Duration::MAX,
-        );
-        let h = b.emit(SpawnBody::Exec(exec));
-        b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-        prev = Some(h);
-    }
-    if let Some(last) = prev {
-        b.patch_on_ok(last, BranchTarget::Escape).unwrap();
-    }
-    Arc::new(b.build().unwrap())
-}
-
-/// PerFile Effect with an arbitrary (possibly multi-instruction) program. Mirrors [`perfile_effect`]
-/// but lets the caller supply a pre-built `Arc<ActionProgram>` directly — needed for tests that need
-/// to assert program-snapshot invariants by re-using the same `Arc` across multiple fixtures.
-fn perfile_effect_with_program(
-    sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
-    cwd: &Path,
-) -> Effect {
-    let common = EffectCommon {
-        sub: key(sub_seed),
-        profile: key(profile_seed),
-        correlation: CorrelationId::from(corr),
-        program,
-        anchor_path: Arc::from(cwd),
-        ..effect_common()
-    };
-    Effect::per_file(common, key(res_seed), CompactString::new(""), Arc::new(Diff::default()))
-}
-
-/// Build a PerFile Effect with a literal `argv` and the given correlation.
-///
-/// `profile_seed` mints the Effect's `profile` via [`key`]; tests that don't care about Profile
-/// identity can pass any stable value (e.g., the same as `sub_seed`).
-///
-/// `cwd` is mapped onto `anchor_path` with `anchor_kind = Dir`, so the actuator's `compute_cwd`
-/// returns the same path. The Effect's per-file segment is empty; a test asserting on `SPECTER_PATH`
-/// gives it one.
-fn perfile_effect(
-    sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
-) -> Effect {
-    let common = EffectCommon {
-        sub: key(sub_seed),
-        profile: key(profile_seed),
-        correlation: CorrelationId::from(corr),
-        program: literal_program(argv),
-        anchor_path: Arc::from(cwd),
-        ..effect_common()
-    };
-    Effect::per_file(common, key(res_seed), CompactString::new(""), Arc::new(Diff::default()))
-}
-
-/// Build a Subtree Effect with a literal `argv`.
-fn subtree_effect(
-    sub_seed: u64, profile_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
-) -> Effect {
-    let common = EffectCommon {
-        sub: key(sub_seed),
-        profile: key(profile_seed),
-        correlation: CorrelationId::from(corr),
-        program: literal_program(argv),
-        anchor_path: Arc::from(cwd),
-        ..effect_common()
-    };
-    Effect::subtree(common, None)
 }

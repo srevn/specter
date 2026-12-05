@@ -1,6 +1,8 @@
 //! Integration: SIGTERM-then-SIGKILL within 5s grace; pending dropped.
 
-use super::{Harness, nz, perfile_effect};
+use super::Harness;
+use specter_actuator::testkit::{per_file_effect, steps_program};
+use specter_core::testkit::nz;
 use specter_core::{EffectOutcome, Input, Termination};
 use std::time::{Duration, Instant};
 
@@ -12,14 +14,7 @@ fn shutdown_sigkills_term_resistant_child() {
     let dir = tempfile::tempdir().expect("tempdir");
     // Trap TERM (no-op) and loop until the SIGKILL.
     let script = "trap '' TERM; while :; do sleep 0.05; done";
-    h.submit(perfile_effect(
-        1,
-        1,
-        1,
-        1,
-        vec!["/bin/sh".into(), "-c".into(), script.into()],
-        dir.path(),
-    ));
+    h.submit(per_file_effect(1, 1, 1, 1, steps_program([["/bin/sh", "-c", script]]), dir.path()));
     std::thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
     h.shutdown_tx.send(()).expect("shutdown");

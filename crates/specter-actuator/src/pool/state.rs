@@ -519,44 +519,23 @@ mod tests {
     //! leaves in the slots and the queue, which the controller harness in `pool.rs` cannot see.
     use super::super::SubprocessActuator;
     use super::{ActuatorState, Reaped};
-    use crate::testkit::{MockSpawner, SignalRecord, actuator};
-    use crate::{EffectCompleteSender, SendError};
-    use compact_str::CompactString;
-    use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
-    use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
-    use specter_core::testkit::{effect_common, key};
-    use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectKey, EffectOutcome, ExecAction, Input, Termination,
+    use crate::testkit::{
+        EngineIn, MockSpawner, SignalRecord, actuator, per_file_effect, steps_program,
     };
-    use std::num::NonZeroUsize;
+    use crate::{EffectCompleteSender, SendError};
+    use crossbeam::channel::{Receiver, bounded, unbounded};
+    use specter_core::testkit::{empty_program, key, nz};
+    use specter_core::{EffectCompletion, EffectOutcome, Input, SubId, Termination};
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use std::time::Duration;
-
-    const fn nz(n: usize) -> NonZeroUsize {
-        NonZeroUsize::new(n).expect("test setup: n must be non-zero")
-    }
-
-    /// Test adapter that lifts an [`EffectCompletion`] envelope into the engine-side
-    /// `Input::EffectComplete` so the test's `Receiver<Input>` continues to observe completions in
-    /// the engine's vocabulary. Mirrors the bin's [`WakingEffectCompleteSender`] without dragging
-    /// in the bin's transport identity.
-    ///
-    /// [`WakingEffectCompleteSender`]: # "in specter-bin"
-    struct TestEngineIn(Sender<Input>);
-    impl EffectCompleteSender for TestEngineIn {
-        fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
-            self.0.send(Input::EffectComplete(completion)).map_err(|_| SendError::Disconnected)
-        }
-    }
 
     /// What a test's state runs against, built once: an actuator with an empty env snapshot, the
     /// testkit spawner, and an engine sink whose completions arrive on `completions`.
     struct Rig {
         actuator: SubprocessActuator,
         spawner: MockSpawner,
-        engine: TestEngineIn,
+        engine: EngineIn,
         completions: Receiver<Input>,
     }
 
@@ -566,7 +545,7 @@ mod tests {
             Self {
                 actuator: actuator(nz(concurrency)),
                 spawner: MockSpawner::new(),
-                engine: TestEngineIn(tx),
+                engine: EngineIn(tx),
                 completions,
             }
         }
@@ -613,53 +592,6 @@ mod tests {
         }
     }
 
-    fn perfile_key(sub_seed: u64, profile_seed: u64, res_seed: u64) -> EffectKey {
-        EffectKey::PerFile {
-            sub: key(sub_seed),
-            profile: key(profile_seed),
-            resource: key(res_seed),
-        }
-    }
-
-    /// Program with `n` literal `/bin/true` Exec ops chained on `on_ok = Continue` (final op `on_ok =
-    /// Escape`); every `on_failed = Terminate`.
-    fn n_step_program(n: usize) -> Arc<ActionProgram> {
-        assert!(n >= 1, "n_step_program requires at least one step");
-        let mut b = ProgramBuilder::new();
-        let mut prev: Option<specter_core::program::OpHandle> = None;
-        for _ in 0..n {
-            if let Some(ph) = prev {
-                let next = b.continue_to_next();
-                b.patch_on_ok(ph, next).unwrap();
-            }
-            let h = b.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                Duration::MAX,
-            )));
-            b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-            prev = Some(h);
-        }
-        if let Some(last) = prev {
-            b.patch_on_ok(last, BranchTarget::Escape).unwrap();
-        }
-        Arc::new(b.build().unwrap())
-    }
-
-    /// A per-file Effect under `key`, its program `steps` long, its correlation `corr`.
-    fn effect(key: EffectKey, corr: u64, steps: usize) -> Effect {
-        let EffectKey::PerFile { sub, profile, resource } = key else {
-            unreachable!("the tests key per-file Effects alone");
-        };
-        let common = EffectCommon {
-            sub,
-            profile,
-            correlation: CorrelationId::from(corr),
-            program: n_step_program(steps),
-            ..effect_common()
-        };
-        Effect::per_file(common, resource, CompactString::new(""), Arc::new(Diff::default()))
-    }
-
     // ---------- reaps ----------
 
     /// A reap whose slot runs no plan names nothing — a breach of the one-report-per-step rule. It
@@ -668,16 +600,18 @@ mod tests {
     fn a_reap_naming_no_running_plan_changes_nothing() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let (live, queued) = (perfile_key(20, 20, 1), perfile_key(21, 21, 2));
-        state.handle_submit(effect(live, 1, 1));
-        state.handle_submit(effect(queued, 2, 1)); // its turn waits for the one permit
+        let live = per_file_effect(20, 20, 1, 1, empty_program(), Path::new("/"));
+        let queued = per_file_effect(21, 21, 2, 2, empty_program(), Path::new("/"));
+        let (live_sub, queued_sub) = (live.sub, queued.sub);
+        state.handle_submit(live);
+        state.handle_submit(queued); // its turn waits for the one permit
 
-        state.handle_reap(Reaped { sub: queued.sub(), outcome: EffectOutcome::Ok });
+        state.handle_reap(Reaped { sub: queued_sub, outcome: EffectOutcome::Ok });
 
         assert!(rig.completions.try_recv().is_err(), "nothing is sent");
-        assert!(state.slots[&live.sub()].running.is_some(), "the live plan runs on");
-        assert_eq!(state.slots[&queued.sub()].pending.len(), 1, "the named slot keeps its Effect");
-        assert_eq!(state.ready_queue, [queued.sub()]);
+        assert!(state.slots[&live_sub].running.is_some(), "the live plan runs on");
+        assert_eq!(state.slots[&queued_sub].pending.len(), 1, "the named slot keeps its Effect");
+        assert_eq!(state.ready_queue, [queued_sub]);
     }
 
     /// A step that fails ends its plan with its outcome, its later steps never spawned; the plan's
@@ -686,8 +620,10 @@ mod tests {
     fn a_failed_step_ends_its_plan_with_its_outcome() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let key = perfile_key(11, 11, 11);
-        state.handle_submit(effect(key, 1, 3));
+        let effect =
+            per_file_effect(11, 11, 11, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
+        let key = effect.key();
+        state.handle_submit(effect);
 
         let failed = EffectOutcome::Failed(Termination::Exit(2));
         state.handle_reap(rig.reap(&reaped, rig.pid(0), failed));
@@ -706,13 +642,15 @@ mod tests {
     fn a_step_ok_short_of_the_last_spawns_the_next() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let key = perfile_key(10, 10, 10);
-        state.handle_submit(effect(key, 1, 3));
+        let effect =
+            per_file_effect(10, 10, 10, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
+        let sub = effect.sub;
+        state.handle_submit(effect);
 
         state.handle_reap(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
 
         assert_eq!(rig.spawner.spawns().len(), 2, "step 1 spawned");
-        let Some(running) = &state.slots[&key.sub()].running else {
+        let Some(running) = &state.slots[&sub].running else {
             panic!("step 1 runs in the plan's slot");
         };
         assert_eq!(running.plan.cursor, 1);
@@ -726,11 +664,12 @@ mod tests {
     fn a_plan_keeps_its_permit_between_its_steps() {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
-        state.handle_submit(effect(perfile_key(1, 1, 1), 1, 2));
-        state.handle_submit(effect(perfile_key(2, 2, 2), 2, 1));
+        let two_steps = steps_program([["/bin/true"]; 2]);
+        state.handle_submit(per_file_effect(1, 1, 1, 1, two_steps, Path::new("/")));
+        state.handle_submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
         let step0 = rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok);
 
-        state.handle_submit(effect(perfile_key(3, 3, 3), 3, 1));
+        state.handle_submit(per_file_effect(3, 3, 3, 3, empty_program(), Path::new("/")));
         assert_eq!(rig.started(), [1], "the submit starts nothing");
         state.handle_reap(step0);
         for n in 1..3 {
@@ -746,9 +685,9 @@ mod tests {
     fn a_reap_at_shutdown_ends_its_plan_and_drops_the_slot() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let key = perfile_key(15, 15, 15);
-        state.handle_submit(effect(key, 1, 3));
-        state.handle_submit(effect(key, 2, 1));
+        let three_steps = steps_program([["/bin/true"]; 3]);
+        state.handle_submit(per_file_effect(15, 15, 15, 1, three_steps, Path::new("/")));
+        state.handle_submit(per_file_effect(15, 15, 15, 2, empty_program(), Path::new("/")));
 
         state.handle_reap_drop(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
 
@@ -779,7 +718,7 @@ mod tests {
         let probe = TempDirProbe { dir: dir.path().to_path_buf(), held_a_file: Mutex::default() };
         let (reap_tx, reaped) = bounded(1);
         let mut state = ActuatorState::new(&actuator, &spawner, &probe, reap_tx);
-        state.handle_submit(effect(perfile_key(50, 50, 50), 1, 1));
+        state.handle_submit(per_file_effect(50, 50, 50, 1, empty_program(), Path::new("/")));
         let step = &spawner.spawns()[0];
         assert!(
             step.env
@@ -803,7 +742,8 @@ mod tests {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
         for (resource, corr) in [(3, 1), (1, 2), (2, 3)] {
-            state.handle_submit(effect(perfile_key(1, 1, resource), corr, 1));
+            let effect = per_file_effect(1, 1, resource, corr, empty_program(), Path::new("/"));
+            state.handle_submit(effect);
         }
         for n in 0..2 {
             state.handle_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
@@ -819,9 +759,9 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
         for corr in 1..=3 {
-            state.handle_submit(effect(perfile_key(1, 1, corr), corr, 1));
+            state.handle_submit(per_file_effect(1, 1, corr, corr, empty_program(), Path::new("/")));
         }
-        state.handle_submit(effect(perfile_key(2, 2, 9), 9, 1));
+        state.handle_submit(per_file_effect(2, 2, 9, 9, empty_program(), Path::new("/")));
         for n in 0..3 {
             state.handle_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
         }
@@ -834,12 +774,14 @@ mod tests {
     fn thirty_thousand_effects_of_one_sub_leave_one_slot_queued_once() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        state.handle_submit(effect(perfile_key(2, 2, 99), 99, 1)); // its plan holds the one permit
+        // Its plan holds the one permit.
+        state.handle_submit(per_file_effect(2, 2, 99, 99, empty_program(), Path::new("/")));
         for resource in 1..=30_000 {
-            state.handle_submit(effect(perfile_key(1, 1, resource), resource, 1));
+            let effect = per_file_effect(1, 1, resource, resource, empty_program(), Path::new("/"));
+            state.handle_submit(effect);
         }
 
-        let sub = perfile_key(1, 1, 1).sub();
+        let sub: SubId = key(1);
         assert_eq!(state.ready_queue, [sub]);
         assert_eq!(state.slots.len(), 2);
         assert_eq!(state.slots[&sub].pending.len(), 30_000);
@@ -851,10 +793,10 @@ mod tests {
     fn effects_of_one_key_wait_their_turns_and_each_is_answered() {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
-        let key = perfile_key(1, 1, 1);
-        state.handle_submit(effect(key, 1, 2));
-        state.handle_submit(effect(key, 2, 1));
-        state.handle_submit(effect(key, 3, 1));
+        let two_steps = steps_program([["/bin/true"]; 2]);
+        state.handle_submit(per_file_effect(1, 1, 1, 1, two_steps, Path::new("/")));
+        state.handle_submit(per_file_effect(1, 1, 1, 2, empty_program(), Path::new("/")));
+        state.handle_submit(per_file_effect(1, 1, 1, 3, empty_program(), Path::new("/")));
         for n in 0..4 {
             state.handle_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
         }
@@ -874,10 +816,11 @@ mod tests {
     fn a_plan_dropped_outside_finish_is_loud() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let key = perfile_key(30, 30, 30);
-        state.handle_submit(effect(key, 1, 1));
+        let effect = per_file_effect(30, 30, 30, 1, empty_program(), Path::new("/"));
+        let sub = effect.sub;
+        state.handle_submit(effect);
 
-        state.slots.get_mut(&key.sub()).expect("the plan's slot").running = None;
+        state.slots.get_mut(&sub).expect("the plan's slot").running = None;
     }
 
     /// A state dropped with a plan running, another Sub's Effect waiting for the permit, signals
@@ -887,8 +830,9 @@ mod tests {
     fn a_state_dropped_with_a_plan_running_signals_and_abandons_it() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        state.handle_submit(effect(perfile_key(31, 31, 31), 1, 2));
-        state.handle_submit(effect(perfile_key(32, 32, 32), 2, 1));
+        let two_steps = steps_program([["/bin/true"]; 2]);
+        state.handle_submit(per_file_effect(31, 31, 31, 1, two_steps, Path::new("/")));
+        state.handle_submit(per_file_effect(32, 32, 32, 2, empty_program(), Path::new("/")));
 
         drop(state);
 

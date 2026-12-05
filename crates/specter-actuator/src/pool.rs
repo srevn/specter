@@ -263,15 +263,18 @@ impl SubprocessActuator {
 mod tests {
     use super::RunWiring;
     use crate::env::EnvSnapshot;
-    use crate::testkit::{MockSpawner, SignalRecord, SpawnRecord, actuator};
-    use crate::{EffectCompleteSender, SendError, SubprocessActuator};
+    use crate::testkit::{
+        EngineIn, MockSpawner, SignalRecord, SpawnRecord, actuator, per_file_effect, pipe_program,
+        steps_program, subtree_effect,
+    };
+    use crate::{EffectCompleteSender, SubprocessActuator};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
-    use specter_core::testkit::{effect_common, key, predicate_then_program, single_exec_program};
+    use specter_core::testkit::{empty_program, nz, predicate_then_program, single_exec_program};
     use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectOutcome, EffectTarget, ExecAction, Input, Termination,
+        ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectOutcome, EffectTarget, ExecAction,
+        Input, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::Path;
@@ -279,81 +282,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    const fn nz(n: usize) -> NonZeroUsize {
-        NonZeroUsize::new(n).expect("non-zero literal in test fixture")
-    }
-
-    /// Test adapter that lifts an [`EffectCompletion`] envelope into the engine-side
-    /// `Input::EffectComplete` so the harness's `Receiver<Input>` continues to observe completions
-    /// in the engine's vocabulary. Mirrors the bin's [`WakingEffectCompleteSender`] without dragging
-    /// in the bin's transport identity.
-    ///
-    /// [`WakingEffectCompleteSender`]: # "in specter-bin"
-    struct TestEngineIn(Sender<Input>);
-    impl EffectCompleteSender for TestEngineIn {
-        fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
-            self.0.send(Input::EffectComplete(completion)).map_err(|_| SendError::Disconnected)
-        }
-    }
-
     // ---------- helpers ----------
-
-    fn literal_program() -> Arc<ActionProgram> {
-        n_step_program(1)
-    }
-
-    /// Build an `n`-op program whose every op is a literal `/bin/true` Exec, chained `on_ok =
-    /// Continue` (final op `on_ok = Escape`); every `on_failed = Terminate`. Used by multi-op tests
-    /// to drive the actuator's advance / terminate path without caring about argv shape.
-    fn n_step_program(n: usize) -> Arc<ActionProgram> {
-        assert!(n >= 1, "n_step_program requires at least one step");
-        let mut b = ProgramBuilder::new();
-        let mut prev: Option<specter_core::program::OpHandle> = None;
-        for _ in 0..n {
-            if let Some(ph) = prev {
-                let next = b.continue_to_next();
-                b.patch_on_ok(ph, next).unwrap();
-            }
-            let h = b.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                Duration::MAX,
-            )));
-            b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-            prev = Some(h);
-        }
-        if let Some(last) = prev {
-            b.patch_on_ok(last, BranchTarget::Escape).unwrap();
-        }
-        Arc::new(b.build().unwrap())
-    }
-
-    fn make_effect_perfile(sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64) -> Effect {
-        make_effect_perfile_with_program(sub_seed, profile_seed, res_seed, corr, literal_program())
-    }
-
-    fn make_effect_perfile_with_program(
-        sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
-    ) -> Effect {
-        let common = EffectCommon {
-            sub: key(sub_seed),
-            profile: key(profile_seed),
-            correlation: CorrelationId::from(corr),
-            program,
-            ..effect_common()
-        };
-        Effect::per_file(common, key(res_seed), CompactString::new(""), Arc::new(Diff::default()))
-    }
-
-    fn make_effect_subtree(sub_seed: u64, profile_seed: u64, corr: u64) -> Effect {
-        let common = EffectCommon {
-            sub: key(sub_seed),
-            profile: key(profile_seed),
-            correlation: CorrelationId::from(corr),
-            program: literal_program(),
-            ..effect_common()
-        };
-        Effect::subtree(common, None)
-    }
 
     /// Spawn the controller in a thread; return the channels + a join handle. `concurrency` is the
     /// global cap.
@@ -379,7 +308,7 @@ mod tests {
             let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
             let (engine_tx, engine_rx) = unbounded::<Input>();
-            let engine_in: Box<dyn EffectCompleteSender> = Box::new(TestEngineIn(engine_tx));
+            let engine_in: Box<dyn EffectCompleteSender> = Box::new(EngineIn(engine_tx));
             let spawner = Arc::new(MockSpawner::new());
             let spawner_clone = Arc::clone(&spawner);
             let join = thread::Builder::new()
@@ -473,7 +402,7 @@ mod tests {
     #[test]
     fn submit_to_empty_slot_spawns_immediately() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         assert_eq!(s.len(), 1);
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).expect("complete");
@@ -484,7 +413,7 @@ mod tests {
     #[test]
     fn reap_with_no_pending_emits_completion_and_clears_slot() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).unwrap();
         let completions = h.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -502,9 +431,9 @@ mod tests {
     #[test]
     fn concurrency_cap_blocks_excess() {
         let mut h = Harness::new(nz(2));
-        h.submit(make_effect_perfile(1, 1, 1, 1));
-        h.submit(make_effect_perfile(2, 2, 2, 2));
-        h.submit(make_effect_perfile(3, 3, 3, 3));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        h.submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
+        h.submit(per_file_effect(3, 3, 3, 3, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(s.len(), 2, "only 2 spawns under cap=2");
         thread::sleep(Duration::from_millis(50));
@@ -522,8 +451,8 @@ mod tests {
     fn per_sub_serializes_two_per_file_keys() {
         let mut h = Harness::new(nz(4));
         // Same Sub, different Resources → both PerFile keys, one Sub.
-        h.submit(make_effect_perfile(7, 7, 1, 1));
-        h.submit(make_effect_perfile(7, 7, 2, 2));
+        h.submit(per_file_effect(7, 7, 1, 1, empty_program(), Path::new("/")));
+        h.submit(per_file_effect(7, 7, 2, 2, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.spawner.spawns().len(), 1, "a Sub's Effects run one at a time");
@@ -539,8 +468,8 @@ mod tests {
     fn per_sub_does_not_serialize_distinct_subs() {
         let mut h = Harness::new(nz(4));
         // Distinct Subs run beside each other.
-        h.submit(make_effect_perfile(1, 1, 1, 1));
-        h.submit(make_effect_perfile(2, 2, 2, 2));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        h.submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(s.len(), 2, "distinct Subs run concurrently");
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).unwrap();
@@ -552,8 +481,8 @@ mod tests {
     #[test]
     fn subtree_and_per_file_for_same_sub_serialize() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_subtree(5, 1, 1));
-        h.submit(make_effect_perfile(5, 5, 2, 2));
+        h.submit(subtree_effect(5, 1, 1, empty_program(), Path::new("/")));
+        h.submit(per_file_effect(5, 5, 2, 2, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.spawner.spawns().len(), 1, "Subtree and PerFile for the same Sub serialize");
@@ -596,7 +525,7 @@ mod tests {
     #[test]
     fn shutdown_sigterms_running_then_drains_reap() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         let pid = s[0].pid;
         // Trigger shutdown; it'll send SIGTERM then wait up to grace.
@@ -625,7 +554,7 @@ mod tests {
             stop_grace: Duration::from_millis(150),
             ..actuator(nz(4))
         });
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         let pid = s[0].pid;
 
@@ -665,7 +594,7 @@ mod tests {
             stop_grace: Duration::from_secs(5),
             ..actuator(nz(4))
         });
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         let pid = s[0].pid;
 
@@ -709,10 +638,10 @@ mod tests {
     #[test]
     fn shutdown_drops_pending_effects() {
         let mut h = Harness::new(nz(1));
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         // Submit a second effect on the same key — it becomes pending.
-        h.submit(make_effect_perfile(1, 1, 1, 2));
+        h.submit(per_file_effect(1, 1, 1, 2, empty_program(), Path::new("/")));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.spawner.spawns().len(), 1, "pending stays pending while running");
 
@@ -745,7 +674,7 @@ mod tests {
     fn spawn_failure_synthesizes_failed_outcome() {
         let mut h = Harness::new(nz(4));
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let completions = h.wait_for_effect_completes(1, Duration::from_secs(1));
         match &completions[0] {
             Input::EffectComplete(c) => {
@@ -764,11 +693,11 @@ mod tests {
         // never spawn.
         let mut h = Harness::new(nz(1));
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        h.submit(make_effect_perfile(1, 1, 1, 1));
+        h.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         h.wait_for_effect_completes(1, Duration::from_secs(1));
         // Clear the injection; submit again — should spawn.
         h.spawner.clear_spawn_error();
-        h.submit(make_effect_perfile(2, 2, 2, 2));
+        h.submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).unwrap();
         // Engine receives one more EffectComplete (the prior call drained the first); waiting for
@@ -784,10 +713,10 @@ mod tests {
         // slot for the next Effect.
         let mut h = Harness::new(nz(4));
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        h.submit(make_effect_perfile(7, 1, 1, 1));
+        h.submit(per_file_effect(7, 1, 1, 1, empty_program(), Path::new("/")));
         h.wait_for_effect_completes(1, Duration::from_secs(1));
         h.spawner.clear_spawn_error();
-        h.submit(make_effect_perfile(7, 2, 2, 2));
+        h.submit(per_file_effect(7, 2, 2, 2, empty_program(), Path::new("/")));
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(s[0].pid, EffectOutcome::Ok).unwrap();
         h.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -811,7 +740,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let mut e = make_effect_perfile(1, 1, 1, 7);
+        let mut e = per_file_effect(1, 1, 1, 7, empty_program(), Path::new("/"));
         let resource = e.sort_key().1;
         let segment = CompactString::from(e.relative());
         e.target = EffectTarget::PerFile { resource, segment, diff: Arc::clone(&diff) };
@@ -842,7 +771,7 @@ mod tests {
     #[test]
     fn effect_without_diff_does_not_set_specter_diff_path() {
         let mut h = Harness::new(nz(4));
-        let e = make_effect_subtree(1, 1, 1);
+        let e = subtree_effect(1, 1, 1, empty_program(), Path::new("/"));
         h.submit(e);
         let s = h.wait_for_spawns(1, Duration::from_secs(1));
         assert!(s[0].env.iter().all(|(k, _)| k != "SPECTER_DIFF_PATH"));
@@ -876,7 +805,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let mut e = make_effect_perfile(1, 1, 1, 7);
+        let mut e = per_file_effect(1, 1, 1, 7, empty_program(), Path::new("/"));
         let resource = e.sort_key().1;
         let segment = CompactString::from(e.relative());
         e.target = EffectTarget::PerFile { resource, segment, diff: Arc::clone(&diff) };
@@ -907,8 +836,8 @@ mod tests {
     #[test]
     fn three_step_plan_runs_steps_sequentially_and_emits_one_complete() {
         let mut h = Harness::new(nz(4));
-        let plan = n_step_program(3);
-        h.submit(make_effect_perfile_with_program(1, 1, 1, 1, plan));
+        let plan = steps_program([["/bin/true"]; 3]);
+        h.submit(per_file_effect(1, 1, 1, 1, plan, Path::new("/")));
 
         // Step 0 spawns, reaps Ok → step 1 spawns, reaps Ok → step 2 spawns, reaps Ok → terminal
         // EffectComplete.
@@ -938,8 +867,8 @@ mod tests {
     #[test]
     fn three_step_plan_stops_on_first_failure() {
         let mut h = Harness::new(nz(4));
-        let plan = n_step_program(3);
-        h.submit(make_effect_perfile_with_program(2, 2, 2, 1, plan));
+        let plan = steps_program([["/bin/true"]; 3]);
+        h.submit(per_file_effect(2, 2, 2, 1, plan, Path::new("/")));
 
         let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(s0[0].pid, EffectOutcome::Ok).unwrap();
@@ -977,8 +906,8 @@ mod tests {
             }],
             ..Default::default()
         });
-        let plan = n_step_program(2);
-        let mut e = make_effect_perfile_with_program(3, 3, 3, 7, plan);
+        let plan = steps_program([["/bin/true"]; 2]);
+        let mut e = per_file_effect(3, 3, 3, 7, plan, Path::new("/"));
         let resource = e.sort_key().1;
         let segment = CompactString::from(e.relative());
         e.target = EffectTarget::PerFile { resource, segment, diff: Arc::clone(&diff) };
@@ -1027,12 +956,12 @@ mod tests {
     fn multi_step_plan_runs_to_terminus_before_concurrent_sub_starts() {
         let mut h = Harness::new(nz(1)); // cap=1: one global permit
         // Sub A: 2-step plan. Step 0 spawns, holding the only permit.
-        let plan = n_step_program(2);
-        h.submit(make_effect_perfile_with_program(5, 5, 5, 1, plan));
+        let plan = steps_program([["/bin/true"]; 2]);
+        h.submit(per_file_effect(5, 5, 5, 1, plan, Path::new("/")));
         let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
 
         // Sub B: 1-step plan submitted concurrently. Has to wait for the permit.
-        h.submit(make_effect_perfile(6, 6, 6, 2));
+        h.submit(per_file_effect(6, 6, 6, 2, empty_program(), Path::new("/")));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(h.spawner.spawns().len(), 1, "B is blocked on the only permit");
 
@@ -1058,8 +987,8 @@ mod tests {
     #[test]
     fn shutdown_mid_plan_abandons_remaining_steps() {
         let mut h = Harness::new(nz(4));
-        let plan = n_step_program(3);
-        h.submit(make_effect_perfile_with_program(7, 7, 7, 1, plan));
+        let plan = steps_program([["/bin/true"]; 3]);
+        h.submit(per_file_effect(7, 7, 7, 1, plan, Path::new("/")));
         let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
 
         // Trigger shutdown; complete step 0 mid-shutdown.
@@ -1110,12 +1039,13 @@ mod tests {
     #[test]
     fn env_var_unset_no_default_terminates_plan_failed_before_spawn() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile_with_program(
+        h.submit(per_file_effect(
             1,
             1,
             1,
             1,
             env_var_program("UNSET_VAR_AVOID_AMBIENT_COLLISION", None),
+            Path::new("/"),
         ));
         let completions = h.wait_for_effect_completes(1, Duration::from_secs(1));
         match &completions[0] {
@@ -1134,12 +1064,13 @@ mod tests {
     #[test]
     fn env_var_unset_with_default_renders_default_in_argv() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile_with_program(
+        h.submit(per_file_effect(
             2,
             2,
             2,
             2,
             env_var_program("UNSET_VAR_AVOID_AMBIENT_COLLISION", Some("/tmp")),
+            Path::new("/"),
         ));
         let spawns = h.wait_for_spawns(1, Duration::from_secs(1));
         assert_eq!(spawns[0].argv, vec!["/tmp".to_string()]);
@@ -1156,12 +1087,13 @@ mod tests {
             env_snapshot: EnvSnapshot::from_vars_os([("SPECTER_TEST_X".into(), "value-x".into())]),
             ..actuator(nz(4))
         });
-        h.submit(make_effect_perfile_with_program(
+        h.submit(per_file_effect(
             3,
             3,
             3,
             3,
             env_var_program("SPECTER_TEST_X", None),
+            Path::new("/"),
         ));
         let spawns = h.wait_for_spawns(1, Duration::from_secs(1));
         assert_eq!(spawns[0].argv, vec!["value-x".to_string()]);
@@ -1191,12 +1123,13 @@ mod tests {
     #[test]
     fn step_timeout_sigterms_unfinished_child_after_deadline() {
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile_with_program(
+        h.submit(per_file_effect(
             10,
             10,
             10,
             10,
             timeout_program(Duration::from_millis(50)),
+            Path::new("/"),
         ));
         let spawns = h.wait_for_spawns(1, Duration::from_secs(1));
         let pid = spawns[0].pid;
@@ -1228,12 +1161,13 @@ mod tests {
     fn step_timeout_short_circuits_when_child_completes_before_deadline() {
         // Long deadline; complete the child immediately.
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile_with_program(
+        h.submit(per_file_effect(
             11,
             11,
             11,
             11,
             timeout_program(Duration::from_mins(1)),
+            Path::new("/"),
         ));
         let spawns = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
@@ -1306,7 +1240,7 @@ mod tests {
     fn predicate_ok_spawns_then_branch_and_terminates_ok() {
         let mut h = Harness::new(nz(4));
         let program = predicate_then_else("/bin/check", "/bin/then", "/bin/else");
-        h.submit(make_effect_perfile_with_program(1, 1, 1, 1, program));
+        h.submit(per_file_effect(1, 1, 1, 1, program, Path::new("/")));
 
         // Predicate (cursor 0) spawns first.
         let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
@@ -1337,7 +1271,7 @@ mod tests {
     fn predicate_failed_spawns_else_branch_outcome_does_not_propagate() {
         let mut h = Harness::new(nz(4));
         let program = predicate_then_else("/bin/check", "/bin/then", "/bin/else");
-        h.submit(make_effect_perfile_with_program(2, 2, 2, 1, program));
+        h.submit(per_file_effect(2, 2, 2, 1, program, Path::new("/")));
 
         let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(s0[0].pid, EffectOutcome::Failed(Termination::Exit(99))).unwrap();
@@ -1366,7 +1300,7 @@ mod tests {
     fn predicate_failed_no_else_terminates_ok_without_propagation() {
         let mut h = Harness::new(nz(4));
         let program = predicate_then_no_else("/bin/check", "/bin/then");
-        h.submit(make_effect_perfile_with_program(3, 3, 3, 1, program));
+        h.submit(per_file_effect(3, 3, 3, 1, program, Path::new("/")));
 
         let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
         h.spawner.complete(s0[0].pid, EffectOutcome::Failed(Termination::Exit(7))).unwrap();
@@ -1398,7 +1332,7 @@ mod tests {
             ),
             ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/then")])], Duration::MAX),
         );
-        h.submit(make_effect_perfile_with_program(12, 12, 12, 1, program));
+        h.submit(per_file_effect(12, 12, 12, 1, program, Path::new("/")));
         let pid = h.wait_for_spawns(1, Duration::from_secs(1))[0].pid;
         h.spawner.complete_on_signal(pid, EffectOutcome::Ok);
 
@@ -1430,7 +1364,7 @@ mod tests {
         let mut h = Harness::new(nz(4));
         let program = predicate_then_no_else("/bin/check", "/bin/then");
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        h.submit(make_effect_perfile_with_program(4, 4, 4, 1, program));
+        h.submit(per_file_effect(4, 4, 4, 1, program, Path::new("/")));
 
         let completions = h.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(
@@ -1497,7 +1431,7 @@ mod tests {
             Arc::new(b.build().unwrap())
         };
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile_with_program(5, 5, 5, 1, program));
+        h.submit(per_file_effect(5, 5, 5, 1, program, Path::new("/")));
 
         // The else-branch spawn must be the only spawn recorded — the predicate's resolver-failure
         // short-circuits before any `MockSpawner::spawn` call.
@@ -1569,7 +1503,7 @@ mod tests {
         // Path 1: B reaps Ok → C runs.
         {
             let mut h = Harness::new(nz(4));
-            h.submit(make_effect_perfile_with_program(10, 10, 10, 1, prog_path()));
+            h.submit(per_file_effect(10, 10, 10, 1, prog_path(), Path::new("/")));
             let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
             assert_eq!(s0[0].argv, vec!["/bin/a".to_string()]);
             h.spawner.complete(s0[0].pid, EffectOutcome::Ok).unwrap();
@@ -1590,7 +1524,7 @@ mod tests {
         // Path 2: B reaps Failed → C is skipped, plan terminates Ok.
         {
             let mut h = Harness::new(nz(4));
-            h.submit(make_effect_perfile_with_program(11, 11, 11, 1, prog_path()));
+            h.submit(per_file_effect(11, 11, 11, 1, prog_path(), Path::new("/")));
             let s0 = h.wait_for_spawns(1, Duration::from_secs(1));
             h.spawner.complete(s0[0].pid, EffectOutcome::Ok).unwrap();
             let s1 = h.wait_for_spawns(2, Duration::from_secs(1));
@@ -1617,27 +1551,14 @@ mod tests {
     // stage with its own optional timer. These tests exercise the dispatcher wiring against the
     // testkit `MockSpawner`.
 
-    /// Build a single-op program wrapping a pipe body. `on_ok = Escape`, `on_failed = Terminate`.
-    fn pipe_program(stages: Arc<[ExecAction]>) -> Arc<ActionProgram> {
-        let mut b = ProgramBuilder::new();
-        let h = b.emit(SpawnBody::Pipe(MultiStage::new(stages).expect("test pipe has >=2 stages")));
-        b.patch_on_ok(h, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-        Arc::new(b.build().unwrap())
-    }
-
     /// Two-stage pipe with both stages Ok: aggregated outcome is Ok; the actuator emits exactly one
     /// EffectComplete (the engine's per-Effect accounting is unchanged under pipe vs single-exec).
     #[test]
     fn pipe_two_stages_both_ok_emits_single_ok_completion() {
-        let stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Duration::MAX),
-        ]);
-        let program = pipe_program(stages);
+        let program = pipe_program([["/bin/a"], ["/bin/b"]]);
 
         let mut h = Harness::new(nz(4));
-        h.submit(make_effect_perfile_with_program(50, 50, 50, 1, program));
+        h.submit(per_file_effect(50, 50, 50, 1, program, Path::new("/")));
         // Both stages spawn at once.
         let spawns = h.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(spawns.len(), 2);
@@ -1660,15 +1581,11 @@ mod tests {
     /// minted).
     #[test]
     fn pipe_spawn_failure_terminates_plan_failed() {
-        let stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Duration::MAX),
-        ]);
-        let program = pipe_program(stages);
+        let program = pipe_program([["/bin/a"], ["/bin/b"]]);
 
         let mut h = Harness::new(nz(4));
         h.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        h.submit(make_effect_perfile_with_program(52, 52, 52, 1, program));
+        h.submit(per_file_effect(52, 52, 52, 1, program, Path::new("/")));
         let completions = h.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(matches!(
             &completions[0],
@@ -1708,7 +1625,7 @@ mod tests {
         // Path 1: pipe Ok → /bin/after runs.
         {
             let mut h = Harness::new(nz(4));
-            h.submit(make_effect_perfile_with_program(53, 53, 53, 1, Arc::clone(&program)));
+            h.submit(per_file_effect(53, 53, 53, 1, Arc::clone(&program), Path::new("/")));
             let pipe_spawns = h.wait_for_spawns(2, Duration::from_secs(1));
             h.spawner.complete(pipe_spawns[0].pid, EffectOutcome::Ok).unwrap();
             h.spawner.complete(pipe_spawns[1].pid, EffectOutcome::Ok).unwrap();
@@ -1726,7 +1643,7 @@ mod tests {
         // Path 2: pipe Failed → /bin/after must NOT run.
         {
             let mut h = Harness::new(nz(4));
-            h.submit(make_effect_perfile_with_program(54, 54, 54, 1, program));
+            h.submit(per_file_effect(54, 54, 54, 1, program, Path::new("/")));
             let pipe_spawns = h.wait_for_spawns(2, Duration::from_secs(1));
             h.spawner
                 .complete(pipe_spawns[0].pid, EffectOutcome::Failed(Termination::Exit(1)))
@@ -1758,7 +1675,14 @@ mod tests {
             ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
             ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], timeout),
         ]);
-        let program = pipe_program(stages);
+        let program = {
+            let mut b = ProgramBuilder::new();
+            let p =
+                b.emit(SpawnBody::Pipe(MultiStage::new(stages).expect("test pipe has >=2 stages")));
+            b.patch_on_ok(p, BranchTarget::Escape).unwrap();
+            b.patch_on_failed(p, BranchTarget::Terminate).unwrap();
+            Arc::new(b.build().unwrap())
+        };
 
         // A short stop grace, so the SIGKILL escalation also lands inside the test window if SIGTERM
         // doesn't take effect.
@@ -1766,7 +1690,7 @@ mod tests {
             stop_grace: Duration::from_millis(20),
             ..actuator(nz(4))
         });
-        h.submit(make_effect_perfile_with_program(55, 55, 55, 1, program));
+        h.submit(per_file_effect(55, 55, 55, 1, program, Path::new("/")));
         let spawns = h.wait_for_spawns(2, Duration::from_secs(1));
         let stage0_pid = spawns[0].pid;
         let stage1_pid = spawns[1].pid;

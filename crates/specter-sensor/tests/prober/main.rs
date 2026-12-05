@@ -12,7 +12,6 @@ mod shutdown;
 use crossbeam::channel::Sender;
 use specter_core::{Input, ProbeCorrelation, ProbeRequest, ProfileId};
 use specter_sensor::{ProbeResponse, ProberResponseSender, SendError};
-use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,10 +27,6 @@ impl ProberResponseSender for Sink {
 
 fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
     Arc::new(Sink(tx))
-}
-
-const fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).expect("non-zero literal in test fixture")
 }
 
 fn anchor_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {

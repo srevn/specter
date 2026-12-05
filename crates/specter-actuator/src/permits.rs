@@ -75,14 +75,11 @@ mod tests {
     //! Sibling unit tests for [`crate::permits`].
 
     use super::*;
+    use specter_core::testkit::nz;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
     use std::time::Duration;
-
-    const fn nz(n: usize) -> NonZeroUsize {
-        NonZeroUsize::new(n).expect("test setup: n must be non-zero")
-    }
 
     #[test]
     fn permits_with_n_tokens_allows_n_acquisitions() {

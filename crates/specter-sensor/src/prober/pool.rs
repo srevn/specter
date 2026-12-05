@@ -393,22 +393,17 @@ mod tests {
     use crate::{Prober, ProberResponseSender, SendError};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, unbounded};
-    use specter_core::testkit::key;
+    use specter_core::testkit::{key, nz};
     use specter_core::{
         EntryKind, Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProfileId, ProofObligation, ScanConfig, SubtreeScan,
     };
     use std::collections::BTreeMap;
-    use std::num::NonZeroUsize;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tempfile::TempDir;
-
-    const fn nz(n: usize) -> NonZeroUsize {
-        NonZeroUsize::new(n).expect("non-zero literal in test fixture")
-    }
 
     fn fresh_expected() -> ExpectedMap {
         Arc::new(Mutex::new(BTreeMap::new()))

@@ -10,7 +10,9 @@
 //! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same Sub carrying
 //! the new plan. This test drives it end-to-end through real subprocesses.
 
-use super::{Harness, literal_multi_program, next_corr, nz, perfile_effect_with_program};
+use super::{Harness, next_corr};
+use specter_actuator::testkit::{per_file_effect, steps_program};
+use specter_core::testkit::nz;
 use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
 
@@ -44,13 +46,13 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     };
     // plan_a step 0 sleeps long enough that submit-2 is comfortably queued into pending before step
     // 0 reaps. Steps 1 and b0 are brief — we just need the ordering invariant.
-    let plan_a = literal_multi_program(vec![touch("a0", "0.2"), touch("a1", "0.05")]);
-    let plan_b = literal_multi_program(vec![touch("b0", "0.05")]);
+    let plan_a = steps_program([touch("a0", "0.2"), touch("a1", "0.05")]);
+    let plan_b = steps_program([touch("b0", "0.05")]);
 
     // Effect 1 (plan_a) and Effect 2 (plan_b) share a Sub, so submit-2 hits the same slot. Distinct
     // correlations preserve engine-side identity.
     let key_seeds = (7, 7, 7);
-    h.submit(perfile_effect_with_program(
+    h.submit(per_file_effect(
         key_seeds.0,
         key_seeds.1,
         key_seeds.2,
@@ -62,7 +64,7 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     // have spawned plan_b first). 60ms is comfortably less than step 0's 200ms sleep, so step 0 is
     // still in flight when we submit.
     std::thread::sleep(Duration::from_millis(60));
-    h.submit(perfile_effect_with_program(
+    h.submit(per_file_effect(
         key_seeds.0,
         key_seeds.1,
         key_seeds.2,

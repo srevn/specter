@@ -5,10 +5,10 @@
 //!
 //! The lowered rlimit is the process's; nextest runs each test in a process of its own.
 
-use super::{nz, sink};
+use super::sink;
 use crossbeam::channel::unbounded;
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_core::{
     Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProofObligation, ScanConfig,
     SubtreeScan,

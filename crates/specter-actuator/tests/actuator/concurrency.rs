@@ -1,8 +1,10 @@
 //! Integration: the global concurrency cap, and a Sub's Effects one at a time, with real
 //! subprocesses.
 
-use super::{Harness, nz, perfile_effect};
+use super::Harness;
+use specter_actuator::testkit::{per_file_effect, steps_program};
 use specter_core::Input;
+use specter_core::testkit::nz;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -13,12 +15,12 @@ fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for i in 0..4 {
-        h.submit(perfile_effect(
+        h.submit(per_file_effect(
             i + 1,
             i + 1,
             i + 1,
             i + 1,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 0.2".into()],
+            steps_program([["/bin/sh", "-c", "sleep 0.2"]]),
             dir.path(),
         ));
     }
@@ -44,12 +46,12 @@ fn per_sub_serializes_per_file_burst() {
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for i in 0..4 {
-        h.submit(perfile_effect(
+        h.submit(per_file_effect(
             42, // same Sub
             42,
             i + 1,
             i + 1,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 0.15".into()],
+            steps_program([["/bin/sh", "-c", "sleep 0.15"]]),
             dir.path(),
         ));
     }
@@ -70,12 +72,12 @@ fn distinct_subs_run_concurrently_under_cap() {
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for i in 0..4 {
-        h.submit(perfile_effect(
+        h.submit(per_file_effect(
             i + 1, // distinct Subs
             i + 1,
             i + 1,
             i + 1,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 0.15".into()],
+            steps_program([["/bin/sh", "-c", "sleep 0.15"]]),
             dir.path(),
         ));
     }
@@ -95,22 +97,8 @@ fn engine_receives_one_effect_complete_per_spawn() {
     // Sanity: the actuator emits exactly one EffectComplete per Effect; the wait_for helper counts.
     let mut h = Harness::new(nz(4));
     let dir = tempfile::tempdir().expect("tempdir");
-    h.submit(perfile_effect(
-        1,
-        1,
-        1,
-        1,
-        vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
-        dir.path(),
-    ));
-    h.submit(perfile_effect(
-        2,
-        2,
-        2,
-        2,
-        vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
-        dir.path(),
-    ));
+    h.submit(per_file_effect(1, 1, 1, 1, steps_program([["/bin/sh", "-c", "exit 0"]]), dir.path()));
+    h.submit(per_file_effect(2, 2, 2, 2, steps_program([["/bin/sh", "-c", "exit 0"]]), dir.path()));
     let completions = h.wait_for_effect_completes(2, Duration::from_secs(5));
     h.shutdown();
     assert_eq!(completions.len(), 2);

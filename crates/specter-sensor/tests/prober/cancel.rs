@@ -3,9 +3,9 @@
 //! The racy-by-construction "cancel skips a queued probe" case is covered by sibling unit tests via
 //! `run_worker` with a hand-seeded expectation map — that's where determinism is reachable.
 
-use super::{anchor_request, nz, sink};
+use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_core::{Input, ProbeCorrelation, ProbeOutcome};
 use specter_sensor::{Prober, WorkerProber};
 use std::time::Duration;

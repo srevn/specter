@@ -7,13 +7,21 @@
 //! are tested against it without forking real children.
 
 use crate::spawner::{Child, Spawner, StageSpec};
+use crate::{EffectCompleteSender, SendError};
+use compact_str::CompactString;
 use crossbeam::channel::{Receiver, Sender, bounded};
-use specter_core::EffectOutcome;
+use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
+use specter_core::testkit::{effect_common, key};
+use specter_core::{
+    ActionProgram, ArgPart, ArgTemplate, Effect, EffectCommon, EffectCompletion, EffectOutcome,
+    ExecAction, Input,
+};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// One recorded stage — what the controller passed to `Spawner::spawn`, a stage at a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +192,108 @@ impl Child for MockChild {
         self.receive(SignalRecord::Kill(self.pid));
         Ok(())
     }
+}
+
+/// The engine's end of the actuator, as a test holds it: each completion sent on as the
+/// `Input::EffectComplete` the engine steps.
+#[derive(Debug)]
+pub struct EngineIn(pub Sender<Input>);
+
+impl EffectCompleteSender for EngineIn {
+    fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
+        self.0.send(Input::EffectComplete(completion)).map_err(|_| SendError::Disconnected)
+    }
+}
+
+/// `steps` run in turn, each an `Exec` of its literal argv that no deadline stops: a step's success
+/// goes on to the next, the last's escapes, and any step's failure ends the plan with its outcome.
+#[must_use]
+pub fn steps_program<S, A>(steps: S) -> Arc<ActionProgram>
+where
+    S: IntoIterator<Item = A>,
+    A: IntoIterator,
+    A::Item: Into<CompactString>,
+{
+    let mut builder = ProgramBuilder::new();
+    let mut steps = steps.into_iter().peekable();
+    while let Some(argv) = steps.next() {
+        let step = builder.emit(SpawnBody::Exec(literal_exec(argv)));
+        let on_ok =
+            if steps.peek().is_some() { builder.continue_to_next() } else { BranchTarget::Escape };
+        builder.patch_on_ok(step, on_ok).expect("the next slot and an escape are both accepted");
+        builder.patch_on_failed(step, BranchTarget::Terminate).expect("a terminate is accepted");
+    }
+    Arc::new(builder.build().expect("a plan of one step or more"))
+}
+
+/// One op piping `stages`, each an `Exec` of its literal argv that no deadline stops: its success
+/// escapes and its failure ends the plan.
+#[must_use]
+pub fn pipe_program<S, A>(stages: S) -> Arc<ActionProgram>
+where
+    S: IntoIterator<Item = A>,
+    A: IntoIterator,
+    A::Item: Into<CompactString>,
+{
+    let stages = MultiStage::new(stages.into_iter().map(literal_exec).collect())
+        .expect("a pipe of two stages or more");
+    let mut builder = ProgramBuilder::new();
+    let pipe = builder.emit(SpawnBody::Pipe(stages));
+    builder.patch_on_ok(pipe, BranchTarget::Escape).expect("an escape is accepted");
+    builder.patch_on_failed(pipe, BranchTarget::Terminate).expect("a terminate is accepted");
+    Arc::new(builder.build().expect("one op, both edges patched"))
+}
+
+/// An `Exec` of the literal `argv`, which no deadline stops.
+fn literal_exec<A>(argv: A) -> ExecAction
+where
+    A: IntoIterator,
+    A::Item: Into<CompactString>,
+{
+    ExecAction::new(
+        argv.into_iter().map(|arg| ArgTemplate::new([ArgPart::literal(arg)])),
+        Duration::MAX,
+    )
+}
+
+/// The per-file Effect of Sub `sub` on Profile `profile`, for the file at slot `resource`, correlated
+/// `correlation`: `program` run in `cwd`.
+///
+/// Each id is the [`key`] of the slot its argument names, and the file's segment and diff are empty,
+/// for a test that reads either to write over.
+#[must_use]
+pub fn per_file_effect(
+    sub: u64, profile: u64, resource: u64, correlation: u64, program: Arc<ActionProgram>,
+    cwd: &Path,
+) -> Effect {
+    let common = EffectCommon {
+        sub: key(sub),
+        profile: key(profile),
+        correlation: correlation.into(),
+        program,
+        anchor_path: Arc::from(cwd),
+        ..effect_common()
+    };
+    Effect::per_file(common, key(resource), CompactString::default(), Arc::default())
+}
+
+/// The subtree Effect of Sub `sub` on Profile `profile`, correlated `correlation` and carrying no
+/// diff: `program` run in `cwd`.
+///
+/// Each id is the [`key`] of the slot its argument names.
+#[must_use]
+pub fn subtree_effect(
+    sub: u64, profile: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
+) -> Effect {
+    let common = EffectCommon {
+        sub: key(sub),
+        profile: key(profile),
+        correlation: correlation.into(),
+        program,
+        anchor_path: Arc::from(cwd),
+        ..effect_common()
+    };
+    Effect::subtree(common, None)
 }
 
 #[cfg(test)]

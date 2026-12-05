@@ -1,9 +1,9 @@
 //! `WorkerProber` round-trip smoke tests against real `tempfile::TempDir` fixtures: AnchorFile and
 //! Subtree probes, Vanished on missing/kind-mismatch.
 
-use super::{anchor_request, nz, sink};
+use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, nz};
 use specter_core::{
     EntryKind, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId, ProofObligation,
     ScanConfig, Stamp, SubtreeScan,

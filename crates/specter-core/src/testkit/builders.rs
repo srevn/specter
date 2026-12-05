@@ -12,6 +12,7 @@ use crate::{
 use compact_str::CompactString;
 use slotmap::KeyData;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -189,6 +190,12 @@ pub fn empty_program() -> Arc<ActionProgram> {
 #[must_use]
 pub fn key<K: From<KeyData>>(n: u64) -> K {
     K::from(KeyData::from_ffi(n))
+}
+
+/// `n` as a concurrency, for a count a test knows is not zero.
+#[must_use]
+pub const fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).expect("a concurrency a test writes is not zero")
 }
 
 impl SubAttachRequest {
