@@ -117,13 +117,6 @@ impl SubtreeScan {
     pub fn builder() -> SubtreeScanBuilder {
         SubtreeScanBuilder::default()
     }
-
-    /// The classes a subtree's proof object holds: the `Subtree` arm of
-    /// [`ScanConfig::proof_classes`].
-    #[must_use]
-    pub const fn proof_classes(&self) -> ClassSet {
-        ClassSet::SUBTREE_CHANGES
-    }
 }
 
 /// The one constructor of a [`SubtreeScan`].
@@ -383,7 +376,7 @@ impl ScanConfig {
     #[must_use]
     pub const fn proof_classes(&self) -> ClassSet {
         match self {
-            Self::Subtree(scan) => scan.proof_classes(),
+            Self::Subtree(_) => ClassSet::SUBTREE_CHANGES,
             Self::MatchChain(_) => ClassSet::MEMBERSHIP_CHANGES,
         }
     }
