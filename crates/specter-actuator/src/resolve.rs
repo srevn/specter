@@ -605,7 +605,6 @@ fn build_env<'a>(
 mod tests {
     //! Sibling unit tests for [`super::resolve_stage`]. Pure data work — all fixtures are inline;
     //! no I/O.
-    #![allow(clippy::items_after_statements, clippy::missing_const_for_fn, clippy::too_many_lines)]
 
     use crate::env::EnvSnapshot;
     use crate::spawner::StageSpec;
