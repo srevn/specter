@@ -512,7 +512,6 @@ mod tests {
     use std::str::FromStr;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-    use tracing::Dispatch;
 
     // ============================================================
     // Fixtures + rig
@@ -544,9 +543,6 @@ mod tests {
     /// so the listener fd closes before the tempdir reaps the socket file.
     struct TestRig<W: FsWatcher = MockFsWatcher> {
         driver: EngineDriver<W>,
-        /// The subscriber the driver's handle reloads, held so a level change reaches it as the
-        /// daemon's does.
-        _log: Dispatch,
         /// Held so the actuator-thread side of the bundle survives — `ActuatorIO::pair` returns the
         /// consumer halves here; without holding them, the driver's `effects_tx` senders would
         /// observe Disconnected on the first `try_send`.
@@ -611,9 +607,9 @@ mod tests {
 
         let log_cfg = config.log.clone();
         // Stderr's log whatever the config names: a file's would open the path and start a writer
-        // each reload reopens through. Installed nowhere, so no rig races another for the global
-        // subscriber.
-        let (log, obs_handle, _) =
+        // each reload reopens through. Its subscriber is dropped, installed nowhere: no rig races
+        // another for the global subscriber, and a reload's level is stored where nothing loads it.
+        let (_, obs_handle, _) =
             crate::observability::build(&LogConfig::default()).expect("stderr's log builds");
         let loader = Loader::new(config, log_cfg, dummy_meta());
 
@@ -632,7 +628,6 @@ mod tests {
 
         TestRig {
             driver,
-            _log: log,
             actuator_side,
             prober,
             prober_response_tx,

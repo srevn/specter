@@ -1,4 +1,4 @@
-//! Semantic color vocabulary for the operator-IPC renderers.
+//! Semantic color vocabulary for the operator-IPC renderers and the daemon's log line.
 //!
 //! Three concerns live here, each a separate layer:
 //!
@@ -160,11 +160,12 @@ macro_rules! leaf {
     )+};
 }
 
-// The exact set of types passed as `body` to `paint` across the renderers and the stderr helpers.
-// Three are reached only as shared borrows via the reference blanket above — never by value: `str`
-// (`&str` literals + keys), `String` (`show`'s unknown-name `&String`), and `WireTime` (a line's
-// time). The rest are painted by value (`fmt::Arguments` from the stderr helpers, `PadRight` / `Rule`
-// from the layout primitives, the two wire enums painted directly).
+// The exact set of types passed as `body` to `paint` across the renderers, the stderr helpers and
+// the log's line. Three are reached only as shared borrows via the reference blanket above — never
+// by value: `str` (`&str` literals + keys), `String` (`show`'s unknown-name `&String`), and
+// `WireTime` (a line's time). The rest are painted by value (`fmt::Arguments` from the stderr helpers
+// and the log line's time and level, `PadRight` / `Rule` from the layout primitives, the two wire
+// enums painted directly).
 leaf!(str, String, fmt::Arguments<'_>, PadRight<'_>, Rule, WireStateLabel, WireTime, WireErrorCode);
 
 // --- Paintable layout primitives. ------------------------------------

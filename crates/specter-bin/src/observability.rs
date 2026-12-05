@@ -1,26 +1,27 @@
 //! The daemon's log: the subscriber every line reaches, the handle a reload takes, and the thread
-//! that writes a log file.
+//! that writes a log file; [`line`](mod@line) renders a line's bytes.
 //!
 //! A log file is its writer thread's alone, for its whole life. Three ends of one bounded queue reach
 //! it, and it takes their orders in the order they were given: the subscriber's, which hands it each
 //! line and never waits; the handle's, which asks a reopen; the guard's, which asks the stop. Stderr
 //! has no thread and no queue: a line is written as it is logged.
 
+mod line;
+
 use crate::ipc::render::style::{self, Stream, Styler};
 use crossbeam::channel::{self, Receiver, Sender};
 use specter_config::{ColorWhen, LogConfig, LogDestination, LogLevel};
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write as _};
 use std::iter;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
-use tracing::Dispatch;
+use std::time::{Duration, Instant, SystemTime};
 use tracing::level_filters::LevelFilter;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::{Registry, layer::SubscriberExt as _, reload};
+use tracing::{Dispatch, Event, Metadata, Subscriber, span};
 
 /// How many lines a log file's queue holds, about 1–2 MB at most: at info level the daemon writes a
 /// few lines a run, so only a stalled disk fills it, and a debug or trace burst on a healthy disk
@@ -34,15 +35,17 @@ const EXIT_WAIT: Duration = Duration::from_secs(1);
 /// The log's controls a reload takes: its level, and its file's reopen.
 #[derive(Debug)]
 pub(crate) struct ObservabilityHandle {
-    level: reload::Handle<LevelFilter, Registry>,
+    level: Arc<AtomicLevel>,
     /// Where the log is a file, its writer.
     writer: Option<Sender<Order>>,
 }
 
 impl ObservabilityHandle {
     /// Set the finest line the log takes.
-    pub(crate) fn set_level(&self, level: LogLevel) -> Result<(), reload::Error> {
-        self.level.reload(level_filter(level))
+    pub(crate) fn set_level(&self, level: LogLevel) {
+        self.level.store(level);
+        // tracing keeps each callsite's interest as the level before gave it, until asked again.
+        tracing::callsite::rebuild_interest_cache();
     }
 
     /// Have the writer open the log file again at its path, so a rotation can move it: a line logged
@@ -94,8 +97,11 @@ pub(crate) fn build(
 ) -> io::Result<(Dispatch, ObservabilityHandle, ObservabilityGuard)> {
     match cfg.destination {
         LogDestination::Stderr => {
-            let (subscriber, level) =
-                subscriber(cfg.level, io::stderr, style::resolve(ColorWhen::Auto, Stream::Stderr));
+            let (subscriber, level) = subscriber(
+                cfg.level,
+                io::stderr(),
+                style::resolve(ColorWhen::Auto, Stream::Stderr),
+            );
             Ok((
                 subscriber,
                 ObservabilityHandle { level, writer: None },
@@ -127,35 +133,102 @@ pub(crate) fn build(
     }
 }
 
-/// The log's subscriber over `writer`: a level a reload changes, then each line formatted for
-/// `writer`, painted by `sty`.
-fn subscriber<W>(
-    level: LogLevel, writer: W, sty: Styler,
-) -> (Dispatch, reload::Handle<LevelFilter, Registry>)
+/// The log's subscriber over `writer`, its lines painted by `sty`, and the level a reload stores
+/// through.
+fn subscriber<W>(level: LogLevel, writer: W, sty: Styler) -> (Dispatch, Arc<AtomicLevel>)
 where
-    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+    W: Send + Sync + 'static,
+    for<'w> &'w W: io::Write,
 {
-    let (filter, handle) = reload::Layer::new(level_filter(level));
-    // Every setting spelled, the defaults among them: a default that moved would move every line an
-    // operator reads.
-    let lines = tracing_subscriber::fmt::layer()
-        .with_writer(writer)
-        .with_target(true)
-        .with_thread_names(true)
-        .with_file(false)
-        .with_line_number(false)
-        .with_ansi(sty == Styler::Active);
-    (Dispatch::new(tracing_subscriber::registry().with(filter).with(lines)), handle)
+    let level = Arc::new(AtomicLevel::new(level));
+    (Dispatch::new(Log { level: Arc::clone(&level), writer, sty }), level)
 }
 
-const fn level_filter(level: LogLevel) -> LevelFilter {
-    match level {
-        LogLevel::Trace => LevelFilter::TRACE,
-        LogLevel::Debug => LevelFilter::DEBUG,
-        LogLevel::Info => LevelFilter::INFO,
-        LogLevel::Warn => LevelFilter::WARN,
-        LogLevel::Error => LevelFilter::ERROR,
+/// The finest line a log takes: its subscriber loads it, and a reload stores it through the handle.
+#[derive(Debug)]
+struct AtomicLevel(AtomicUsize);
+
+impl AtomicLevel {
+    /// Each level's filter, at the place [`Self::index`] gives the level.
+    const FILTERS: [LevelFilter; 5] = [
+        LevelFilter::ERROR,
+        LevelFilter::WARN,
+        LevelFilter::INFO,
+        LevelFilter::DEBUG,
+        LevelFilter::TRACE,
+    ];
+
+    /// `level`'s place in [`Self::FILTERS`], named level by level rather than read off the order
+    /// `specter_config` declares its levels in.
+    const fn index(level: LogLevel) -> usize {
+        match level {
+            LogLevel::Error => 0,
+            LogLevel::Warn => 1,
+            LogLevel::Info => 2,
+            LogLevel::Debug => 3,
+            LogLevel::Trace => 4,
+        }
     }
+
+    const fn new(level: LogLevel) -> Self {
+        Self(AtomicUsize::new(Self::index(level)))
+    }
+
+    fn store(&self, level: LogLevel) {
+        // Relaxed: the rebuild that follows a store loads the level on the thread that stored it. A
+        // callsite another thread registers meanwhile may cache either level whatever the ordering,
+        // for tracing computes a callsite's interest and stores it in two steps.
+        self.0.store(Self::index(level), Ordering::Relaxed);
+    }
+
+    fn load(&self) -> LevelFilter {
+        Self::FILTERS[self.0.load(Ordering::Relaxed)]
+    }
+}
+
+/// The log: each event at or above its level is one line, rendered by [`line::render`] and handed
+/// to `writer` with one `write_all`. It keeps no span: no source creates one.
+struct Log<W> {
+    level: Arc<AtomicLevel>,
+    writer: W,
+    sty: Styler,
+}
+
+thread_local! {
+    /// The line a thread is writing, its allocation kept from one event to the next. An event said
+    /// once the thread's locals are destroyed, by a later local's destructor, panics here, as it
+    /// does in `thread::current`.
+    static LINE: Cell<String> = const { Cell::new(String::new()) };
+}
+
+impl<W> Subscriber for Log<W>
+where
+    W: 'static,
+    for<'w> &'w W: io::Write,
+{
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= self.level.load()
+    }
+
+    fn event(&self, event: &Event<'_>) {
+        // Taken, not borrowed: a value whose formatting logs finds an empty line of its own, and
+        // its line is written before this one.
+        let mut line = LINE.take();
+        line::render(&mut line, SystemTime::now(), &thread::current(), event, self.sty);
+        // A log that cannot write has nowhere to say so.
+        let _ = (&self.writer).write_all(line.as_bytes());
+        line.clear();
+        LINE.set(line);
+    }
+
+    // No span is kept: each is the one id, and nothing reads it.
+    fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+        span::Id::from_u64(1)
+    }
+    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+    fn enter(&self, _: &span::Id) {}
+    fn exit(&self, _: &span::Id) {}
 }
 
 /// What a log file's writer does next, in the order it was asked.
@@ -168,29 +241,19 @@ enum Order {
     Stop(Sender<()>),
 }
 
-/// A log file's writer as the fmt layer takes it: each line queued for the writer thread, or dropped
-/// and counted where the queue is full. The fmt layer writes an event with one `write_all`
-/// (tracing-subscriber `fmt/fmt_layer.rs` `on_event`), so an order is a line.
+/// A log file's writer as the log takes it: each line queued for the writer thread, or dropped and
+/// counted where the queue is full. [`Log::event`] hands a line over with one `write_all`, so an
+/// order is a line.
 struct LogQueue {
     writer: Sender<Order>,
     /// The lines the full queue refused since the writer last said how many.
     dropped: Arc<AtomicU64>,
 }
 
-impl<'a> MakeWriter<'a> for LogQueue {
-    // Borrowed, as tracing-subscriber's `File` is: no clone an event.
-    type Writer = &'a Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self
-    }
-}
-
 impl io::Write for &LogQueue {
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-        // Taken either way: the count is a dropped line's record, and the fmt layer drops its
-        // writer's error (`fmt::layer()` leaves `log_internal_errors` off: tracing-subscriber
-        // `fmt/fmt_layer.rs` `Layer::default`).
+        // Taken either way: the count is a dropped line's record, and `Log::event` has nowhere to
+        // say a write's error.
         if self.writer.try_send(Order::Line(line.into())).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -488,7 +551,7 @@ mod tests {
                 (LogLevel::Debug, [true, true, true, true, false]),
                 (LogLevel::Trace, [true, true, true, true, true]),
             ] {
-                handle.set_level(level).expect("the subscriber is held");
+                handle.set_level(level);
                 assert_eq!(takes(), taken, "{level:?}");
             }
         });
@@ -554,11 +617,11 @@ mod tests {
     }
 
     /// A `main` line once a thread with a longer name, `act-pool`, has logged: its thread column is
-    /// padded to the longest name logged.
+    /// its thread's name alone, whatever names were logged before it.
     #[test]
     fn a_main_line_once_act_pool_has_logged() {
         lines("act-pool", Styler::Plain, || tracing::info!("the pool's line"));
         let said = lines("main", Styler::Plain, || tracing::info!("an info's message"));
-        assert_eq!(said, [format!("  INFO     main {TARGET}: an info's message\n")]);
+        assert_eq!(said, [format!("  INFO main {TARGET}: an info's message\n")]);
     }
 }

@@ -19,18 +19,17 @@ specter-engine   = { path = "../specter-engine" }
 specter-sensor   = { path = "../specter-sensor" }
 specter-actuator = { path = "../specter-actuator" }
 specter-config   = { path = "../specter-config" }
-clap.workspace               = true
-anstyle.workspace            = true
-anstyle-query.workspace      = true
-crossbeam.workspace          = true
-compact_str.workspace        = true
-jiff.workspace               = true
-mio.workspace                = true
-serde.workspace              = true
-serde_json.workspace         = true
-signal-hook.workspace        = true
-tracing.workspace            = true
-tracing-subscriber.workspace = true
+clap.workspace          = true
+anstyle.workspace       = true
+anstyle-query.workspace = true
+crossbeam.workspace     = true
+compact_str.workspace   = true
+jiff.workspace          = true
+mio.workspace           = true
+serde.workspace         = true
+serde_json.workspace    = true
+signal-hook.workspace   = true
+tracing.workspace       = true
 
 [dev-dependencies]
 nix.workspace      = true

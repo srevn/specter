@@ -146,9 +146,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Per-field discipline — level and destination dispatch independently, no enum intermediate:
     ///
-    /// - **level** — hot-reloadable. When the request differs from runtime, calls
-    ///   `obs_handle.set_level`. On `Ok` the applied level is the new one; on `Err` it falls back
-    ///   to the running value (with an `error!` log).
+    /// - **level** — hot-reloadable. When the request differs from runtime, `obs_handle.set_level`
+    ///   sets it, and the applied level is the requested one.
     /// - **destination / path** — NOT hot-reloadable. When the request differs from runtime, logs
     ///   an `error!` instructing the operator to restart. The applied destination / path are always
     ///   the running values; the log does not move.
@@ -156,7 +155,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// On `merge_cli` validation failure (operator typo, missing `path` under `destination =
     /// "file"`), logs the issue and returns the running log unchanged — the watch-side reload can
     /// still proceed independently. `merge_cli` surfaces a bare [`specter_config::ValidationIssue`];
-    /// the structured `error` field renders the issue's `Display` directly (`<field>: <detail>
+    /// the structured `issue` field renders the issue's `Display` directly (`<field>: <detail>
     /// (<kind>)`), without the `<inline>: N validation error(s)` envelope the
     /// [`specter_config::ConfigError::Validate`] shape would impose on a CLI-merge failure.
     ///
@@ -185,26 +184,10 @@ impl<W: FsWatcher> EngineDriver<W> {
 
         let running = self.loader.current_log();
 
-        let applied_level = if requested.level == running.level {
-            running.level
-        } else {
-            match self.obs_handle.set_level(requested.level) {
-                Ok(()) => {
-                    tracing::info!(
-                        new_level = ?requested.level,
-                        "log level updated",
-                    );
-                    requested.level
-                }
-                Err(e) => {
-                    tracing::error!(
-                        error = ?e,
-                        "log level reload failed; keeping prior level",
-                    );
-                    running.level
-                }
-            }
-        };
+        if requested.level != running.level {
+            self.obs_handle.set_level(requested.level);
+            tracing::info!(new_level = ?requested.level, "log level updated");
+        }
 
         if requested.destination != running.destination || requested.path != running.path {
             tracing::error!(
@@ -215,11 +198,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
         }
 
-        LogConfig {
-            level: applied_level,
-            destination: running.destination,
-            path: running.path.clone(),
-        }
+        LogConfig { level: requested.level, ..running.clone() }
     }
 
     /// Compute the name-keyed diff between the running and freshly-parsed config, then strip every
