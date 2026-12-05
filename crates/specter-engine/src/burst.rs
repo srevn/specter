@@ -1023,15 +1023,6 @@ pub(crate) fn walk(p: &Profile, read: Owed, tree: &Tree) -> Option<(ResourceId, 
 
 #[cfg(test)]
 mod tests {
-    // Tests prioritize readability over the workspace's pedantic style budget.
-    #![allow(
-        clippy::manual_let_else,
-        clippy::match_wildcard_for_single_variants,
-        clippy::missing_const_for_fn,
-        clippy::needless_pass_by_value,
-        clippy::too_many_lines
-    )]
-
     use super::LOOK_REST;
     use crate::Engine;
     use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests};
@@ -1040,11 +1031,11 @@ mod tests {
         covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
     };
     use specter_core::{
-        ActiveBurst, ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind,
-        FsIdentity, Input, LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure, ProbeOutcome,
-        ProbeRequest, Profile, ProfileIdentity, ProfileState, ProofAuthority, ProofObligation,
-        Reach, Reopened, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub, SubParams,
-        SubtreeScan, TimerKind, Unsettled,
+        ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind, FsIdentity, Input,
+        LeafEntry, Noted, Opened, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, Profile,
+        ProfileIdentity, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened,
+        ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub, SubParams, SubtreeScan, TimerKind,
+        Unsettled,
     };
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -1111,11 +1102,7 @@ mod tests {
 
         // A Seed reads at its birth: Verifying at construction, ProbeSlot armed. Told nothing, owing
         // the whole subtree, and no window: nothing asked the burst for quiet.
-        let p = e.profiles.get(pid).unwrap();
-        let burst = match p.state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
-            _ => panic!("expected Active"),
-        };
+        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(burst.named.is_empty(), "nothing was said to a cold Seed");
         assert!(matches!(burst.owed, Owed::Whole), "a Seed owes the whole subtree");
@@ -1137,11 +1124,7 @@ mod tests {
         let rp = rpath(&e, r);
         e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
 
-        let p = e.profiles.get(pid).unwrap();
-        let burst = match p.state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
-            _ => panic!("expected Active"),
-        };
+        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }));
 
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
@@ -1161,12 +1144,10 @@ mod tests {
 
         e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
 
-        match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => {
-                assert!(matches!(b.phase, PreFirePhase::Verifying { .. }));
-            }
-            _ => panic!("expected Active(PreFire)"),
-        }
+        assert!(matches!(
+            e.profiles.get(pid).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
+            Some(PreFirePhase::Verifying { .. })
+        ));
         let correlation =
             e.pending_probe_for(pid).expect("Verifying probe in flight on the state slot");
 
@@ -1190,13 +1171,11 @@ mod tests {
         let projected = e.pending_probe_for(pid).expect("a verify probe is in flight");
 
         // Identity is on the Verifying slot itself.
-        let slot_correlation = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => match &b.phase {
-                PreFirePhase::Verifying { slot, .. } => slot.correlation(),
-                other => panic!("expected Verifying, got {other:?}"),
-            },
-            other => panic!("expected Active(PreFire), got {other:?}"),
+        let pre = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+        let PreFirePhase::Verifying { slot, .. } = &pre.phase else {
+            panic!("expected Verifying, got {:?}", pre.phase);
         };
+        let slot_correlation = slot.correlation();
         assert_eq!(
             slot_correlation,
             Some(projected),
@@ -1472,19 +1451,13 @@ mod tests {
         }
 
         // ── Invariant 1: the window opened at the latest note, at its entry.
-        let burst = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
-            _ => panic!("expected Active"),
-        };
+        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
         assert_eq!(
             burst.opened,
             Some(Opened { at: last_event, by: Unsettled::Event, path: Some(Arc::clone(&file)) }),
             "the window opened at the most recent note",
         );
-        let initial_settle_timer = match burst.phase {
-            PreFirePhase::Batching { timer, .. } => timer,
-            _ => panic!("expected Batching"),
-        };
+        let initial_settle_timer = crate::testkit::batching_settle_id(&e, pid);
 
         // ── Invariant 2: the storm inserted no timer. The heap holds what `start_standard_burst`
         // armed, one settle timer and the deadline, taken off it here so that what the reschedule
@@ -1503,16 +1476,7 @@ mod tests {
             expiry_now,
         );
 
-        let phase = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => &pre.phase,
-            _ => panic!("expected Active(PreFire) after reschedule"),
-        };
-        let rescheduled_timer = match phase {
-            PreFirePhase::Batching { timer, .. } => *timer,
-            PreFirePhase::Verifying { .. } | PreFirePhase::Draining => {
-                panic!("expected Batching after reschedule, got {phase:?}")
-            }
-        };
+        let rescheduled_timer = crate::testkit::batching_settle_id(&e, pid);
         assert_ne!(
             rescheduled_timer, initial_settle_timer,
             "the re-arm mints a fresh TimerId; the initial id is no longer referenced",
@@ -1532,10 +1496,8 @@ mod tests {
             Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: rescheduled_timer },
             final_expiry,
         );
-        let final_phase = match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => &pre.phase,
-            other => panic!("expected Active(PreFire), got {other:?}"),
-        };
+        let final_phase =
+            &e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst").phase;
         assert!(
             matches!(final_phase, PreFirePhase::Verifying { .. }),
             "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
@@ -1572,9 +1534,8 @@ mod tests {
         let (mut e, pid) = engine_with_profile();
         let mut out = StepOutput::default();
         e.start_seed_burst(pid, None, Instant::now(), &mut out);
-        let deadline = |e: &Engine| match e.profiles.get(pid).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre.deadline,
-            _ => panic!("expected Active(PreFire)"),
+        let deadline = |e: &Engine| {
+            e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst").deadline
         };
         let armed = deadline(&e);
         assert!(matches!(armed, Deadline::Armed(_)), "a burst arms its deadline at its birth");
@@ -1599,11 +1560,7 @@ mod tests {
 
         e.transition_to_draining(pid, &mut out);
 
-        let p = e.profiles.get(pid).unwrap();
-        let burst = match p.state() {
-            ProfileState::Active(ActiveBurst::PreFire(b), _) => b,
-            _ => panic!(),
-        };
+        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Draining));
         assert!(matches!(burst.owed, Owed::Whole), "the rest of the burst stands");
     }
@@ -2215,10 +2172,10 @@ mod tests {
                     *target_path, anchor_path,
                     "sibling component-LCA resolves to the anchor",
                 );
-                match obligation {
-                    ProofObligation::Chains(chains) => assert_eq!(chains.len(), 2),
-                    other => panic!("Standard burst obligation must be Chains; got {other:?}"),
-                }
+                let ProofObligation::Chains(chains) = obligation else {
+                    panic!("Standard burst obligation must be Chains; got {obligation:?}");
+                };
+                assert_eq!(chains.len(), 2);
             }
             other => panic!(
                 "Standard burst on Dir-anchored Profile must emit ProbeRequest::Subtree; \
