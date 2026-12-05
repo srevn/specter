@@ -309,7 +309,7 @@ impl Engine {
                 self.join_profile(profile_id, join, now, out);
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
-                    let noted = Noted::new(Arc::clone(&path), &event);
+                    let noted = Noted::new(Arc::clone(&path), event);
                     if self.drive_burst(profile_id, &noted, Said::Event, now, out)
                         == Driven::Absorbed
                     {
@@ -451,7 +451,7 @@ impl Engine {
                 if let Some(p) = self.profiles.get_mut(profile_id) {
                     p.appeared();
                 }
-                Some(Noted::new(self.anchor_path(anchor), &appearance(kind.unwrap_or_default())))
+                Some(Noted::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
             }
         };
         self.start_seed_burst(profile_id, trigger, now, out);

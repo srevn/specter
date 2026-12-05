@@ -62,7 +62,7 @@ impl Noted {
     /// registers no other class and a file never that one; any other change is a file's. So a slot
     /// whose kind is not yet known is noted truly.
     #[must_use]
-    pub const fn new(path: Arc<Path>, event: &FsEvent) -> Self {
+    pub const fn new(path: Arc<Path>, event: FsEvent) -> Self {
         match event {
             FsEvent::Changed(classes) if classes.contains(ClassSet::STRUCTURE) => {
                 Self::Listing(path)

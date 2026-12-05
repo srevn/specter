@@ -68,7 +68,7 @@ impl Engine {
         // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
         // kind, which gives a departure its class, is read off the live slot too: the departure's
         // own dispatch below can reap it. An unprobed slot reads as File-shape (`kind_or_file`).
-        let noted = Noted::new(Arc::clone(r.path()), &event);
+        let noted = Noted::new(Arc::clone(r.path()), event);
         let resource_kind = r.kind_or_file();
 
         let carriers = self.classify_event_carriers(resource);
