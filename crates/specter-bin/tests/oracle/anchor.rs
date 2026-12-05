@@ -175,18 +175,16 @@ fn a_watched_directory_rebuilt_under_an_outer_watch() {
     );
 }
 
-/// A watch at `x/build/out`; `build` holds `aaa` and `zzz` beside the anchor unless `alone`. The
-/// path is removed at 3500 by `removal`, and made again: `build` at 5500, `out` at `out`.
-fn made_again(alone: bool, removal: &[Op], out: u64) -> Scenario {
-    let tree = Scenario::new()
-        .with(Op::mkdir("x"))
-        .with(Op::mkdir("x/build"))
-        .with(Op::mkdir("x/build/out"));
-    let tree = if alone {
-        tree
-    } else {
-        tree.with(Op::write("x/build/aaa", 0)).with(Op::write("x/build/zzz", 0))
-    };
+/// A watch at `x/build/out`, with `siblings` beside it in `build`. The path is removed at 3500 by
+/// `removal`, and made again: `build` at 5500, `out` at `out`.
+fn made_again(siblings: &[&str], removal: &[Op], out: u64) -> Scenario {
+    let tree = siblings.iter().fold(
+        Scenario::new()
+            .with(Op::mkdir("x"))
+            .with(Op::mkdir("x/build"))
+            .with(Op::mkdir("x/build/out")),
+        |tree, name| tree.with(Op::write(format!("x/build/{name}"), 0)),
+    );
     removal
         .iter()
         .fold(tree.watch(Watch::at("x/build/out").settle(500)), |s, op| s.at(3500, op.clone()))
@@ -211,7 +209,7 @@ fn sibling_first() -> [Op; 5] {
 /// The anchor alone in its parent, the parent made again two seconds before the anchor.
 #[test]
 fn a_watched_path_made_again_under_its_parent_claim() {
-    made_again(true, &[Op::remove_all("x/build")], 7500).run().pins(
+    made_again(&[], &[Op::remove_all("x/build")], 7500).run().pins(
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
@@ -229,7 +227,7 @@ fn a_watched_path_made_again_under_its_parent_claim() {
 /// The path made again in one `mkdir -p`.
 #[test]
 fn a_watched_path_made_again_at_once_its_siblings_removed_first() {
-    made_again(false, &sibling_first(), 5500).run().pins(
+    made_again(&["aaa", "zzz"], &sibling_first(), 5500).run().pins(
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
@@ -247,7 +245,7 @@ fn a_watched_path_made_again_at_once_its_siblings_removed_first() {
 #[test]
 fn a_watched_path_made_again_at_once_its_anchor_removed_first() {
     made_again(
-        false,
+        &["aaa", "zzz"],
         &[
             Op::remove("x/build/out/first"),
             Op::remove_all("x/build/out"),
@@ -275,7 +273,7 @@ fn a_watched_path_made_again_at_once_its_anchor_removed_first() {
 
 #[test]
 fn a_watched_path_made_again_at_once_by_rm_rf() {
-    made_again(false, &[Op::remove_all("x/build")], 5500).run().pins(
+    made_again(&["aaa", "zzz"], &[Op::remove_all("x/build")], 5500).run().pins(
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
@@ -293,7 +291,7 @@ fn a_watched_path_made_again_at_once_by_rm_rf() {
 /// The path made again in two steps, two seconds apart.
 #[test]
 fn a_watched_path_made_again_in_two_steps() {
-    made_again(false, &sibling_first(), 7500).run().pins(
+    made_again(&["aaa", "zzz"], &sibling_first(), 7500).run().pins(
         "
         8 idle
         1504 #1 held {first=0} diff c:[first]
