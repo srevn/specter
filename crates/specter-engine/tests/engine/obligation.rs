@@ -72,30 +72,14 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // First (unforced) refusal: Retry → re-Batch for another window.
     let t1 = t0 + SETTLE * 2;
     let _ = drain_due(&mut e, t1);
-    let corr = e.pending_probe_for(pid).expect("Verifying probe in flight");
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: undischarged(),
-        }),
-        t1,
-    );
+    let _ = answer_probe(&mut e, pid, undischarged(), t1);
 
     // Past the burst deadline: the settle expiry re-enters Verifying, the deadline expiry forces
     // the in-flight verify, and the forced refusal folds `Abandon` — loud terminal, evidence parked,
     // Profile rests Idle.
     let t2 = t0 + MAX_SETTLE + Duration::from_secs(1);
     let _ = drain_due(&mut e, t2);
-    let corr = e.pending_probe_for(pid).expect("deadline-forced verify in flight");
-    let abandon_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: undischarged(),
-        }),
-        t2,
-    );
+    let abandon_out = answer_probe(&mut e, pid, undischarged(), t2);
     assert!(
         abandon_out.diagnostics.iter().any(|d| matches!(
             d,
@@ -214,15 +198,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     };
     let t1 = t0 + MAX_SETTLE + Duration::from_secs(1);
     let _ = drain_due(&mut e, t1);
-    let corr = e.pending_probe_for(pid).expect("the deadline's closing read in flight");
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: undischarged(),
-        }),
-        t1,
-    );
+    let _ = answer_probe(&mut e, pid, undischarged(), t1);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "abandoned");
 
     // An overflow reseeds the Profile over what was parked: the evidence opens the window of the

@@ -278,16 +278,10 @@ fn vanished_during_seed_diagnoses() {
 
     // The cold Seed's read at its birth answers Vanished — terminal, no further sample needed.
     assert!(probe_requests(&out).next().is_some(), "a Seed reads at its birth");
-    let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
+    assert_seed_verifying(&mut e, pid);
 
-    let resp_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        t0 + SETTLE + Duration::from_millis(1),
-    );
+    let resp_out =
+        answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0 + SETTLE + Duration::from_millis(1));
     assert!(resp_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })));
 }
 
@@ -309,14 +303,11 @@ fn seed_burst_descendants_watched_via_first_probe() {
     // The cold Seed walks at attach, and its descendants are watched from that walk's answer, which
     // is committed when it arrives.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
+    assert_seed_verifying(&mut e, pid);
 
     let snap =
         dir_snap_nested(&[("foo.rs", leaf(EntryKind::File, 1)), ("bar", covered_at(2, &[]))]);
-    let resp_out = e.step(
-        Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(snap) }),
-        t0 + SETTLE + Duration::from_millis(1),
-    );
+    let resp_out = answer_probe(&mut e, pid, proven(snap), t0 + SETTLE + Duration::from_millis(1));
     let watches =
         resp_out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     // Files don't get Watch ops; only the Dir descendant contributes. The File still materializes
@@ -393,15 +384,12 @@ fn step_output_is_sorted() {
     // StepOutput is the *first* Seed probe response, where descendants reconcile — assert sortedness
     // there.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let (correlation, _) = assert_seed_verifying(&mut e, pid, t0);
+    assert_seed_verifying(&mut e, pid);
     let dirs: Vec<(String, ChildEntry)> =
         (0..5).map(|i| (format!("dir-{i}"), covered_at(100 + i, &[]))).collect();
     let snap =
         dir_snap_nested(&dirs.iter().map(|(s, d)| (s.as_str(), d.clone())).collect::<Vec<_>>());
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(snap) }),
-        t0 + SETTLE + Duration::from_millis(1),
-    );
+    let out = answer_probe(&mut e, pid, proven(snap), t0 + SETTLE + Duration::from_millis(1));
     let resources: Vec<ResourceId> = out
         .watch_ops
         .iter()
@@ -446,8 +434,8 @@ fn cancel_all_in_flight_probes_returns_sealed_output() {
     );
 
     // Expire each Profile's own Batching settle so both reach Verifying with a Seed probe in flight.
-    let _ = assert_seed_verifying(&mut e, pid1, t0);
-    let _ = assert_seed_verifying(&mut e, pid2, t0);
+    assert_seed_verifying(&mut e, pid1);
+    assert_seed_verifying(&mut e, pid2);
 
     let out = e.cancel_all_in_flight_probes();
 

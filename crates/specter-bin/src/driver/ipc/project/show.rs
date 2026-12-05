@@ -264,8 +264,8 @@ mod tests {
     use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven, segment_observed};
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent, FsIdentity, Input,
-        LeafEntry, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, SubAttachAnchor,
-        SubtreeScan, Termination, WatchFailure, WatchOutcome, WatchResponse,
+        LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor, SubtreeScan,
+        Termination, WatchFailure, WatchOutcome, WatchResponse,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
@@ -356,13 +356,10 @@ mod tests {
 
         let grown =
             LeafEntry::synthetic(EntryKind::File, 5, UNIX_EPOCH, FsIdentity::synthetic(1, 0));
-        let correlation = engine.pending_probe_for(pid).expect("the closing read in flight");
-        let fired = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: proven(dir_snap_nested(&[("a", ChildEntry::Leaf(grown))])),
-            }),
+        let fired = answer_probe(
+            &mut engine,
+            pid,
+            proven(dir_snap_nested(&[("a", ChildEntry::Leaf(grown))])),
             sent,
         );
         let effect = fired.effects().first().expect("the grown file runs the watch").clone();
@@ -378,17 +375,14 @@ mod tests {
             Some(WireState::Rebasing { read_ms: 7 }),
         );
 
-        let correlation = engine.pending_probe_for(pid).expect("the rebase in flight");
         let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
-        let _ = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_snap(&[("a", EntryKind::File, 1)]),
-                    authority: ProofAuthority::certify(BTreeSet::from([locked])),
-                },
-            }),
+        let _ = answer_probe(
+            &mut engine,
+            pid,
+            ProbeOutcome::SubtreeProven {
+                snapshot: dir_snap(&[("a", EntryKind::File, 1)]),
+                authority: ProofAuthority::certify(BTreeSet::from([locked])),
+            },
             ended,
         );
         assert_eq!(
@@ -439,13 +433,10 @@ mod tests {
             t0,
         );
         let _ = drain_due(&mut engine, t0);
-        let correlation = engine.pending_probe_for(pid).expect("the look in flight");
-        let _ = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            }),
+        let _ = answer_probe(
+            &mut engine,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             t0,
         );
         assert_eq!(

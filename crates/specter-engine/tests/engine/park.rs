@@ -64,13 +64,10 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     let _ =
         e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
     let _ = drain_due(&mut e, t2 + SETTLE * 2);
-    let corr = e.pending_probe_for(pid_p).expect("standard verify probe in flight");
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_p,
-            correlation: corr,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-        }),
+    let _ = answer_probe(
+        &mut e,
+        pid_p,
+        ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         t2 + SETTLE * 3,
     );
     {
@@ -523,13 +520,10 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
     let _ =
         e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let _ = drain_due(&mut e, t1 + SETTLE * 2);
-    let corr = e.pending_probe_for(pid_a).expect("standard verify probe");
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_a,
-            correlation: corr,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-        }),
+    let _ = answer_probe(
+        &mut e,
+        pid_a,
+        ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         t1 + SETTLE * 3,
     );
     {

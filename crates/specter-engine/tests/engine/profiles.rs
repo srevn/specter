@@ -244,19 +244,7 @@ fn parent_stays_gated_across_child_run_restart() {
     // then finish. The Draining sweep at that finish releases the parent onto a timer already due.
     let t_rdrain = t_restart + SETTLE;
     drain_due(&mut e, t_rdrain);
-    let verify_corr =
-        e.pending_probe_for(pid_child).expect("restarted burst's Verifying probe in flight");
-    let finish_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_child,
-            correlation: verify_corr,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: child_changed.clone(),
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        t_rdrain,
-    );
+    let finish_out = answer_probe(&mut e, pid_child, proven(child_changed.clone()), t_rdrain);
     assert!(
         finish_out.effects().is_empty(),
         "restarted-burst Authoritative concludes on its baseline (baseline == current)",

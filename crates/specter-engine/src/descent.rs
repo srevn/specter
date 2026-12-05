@@ -977,7 +977,6 @@ mod tests {
         let (mut e, _sid, pid) = setup_pending_one_level();
         assert!(e.descent_state(pid).is_some());
         let descent = e.descent_state(pid).unwrap();
-        let correlation = e.pending_probe_for(pid).expect("first probe in flight");
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
@@ -985,14 +984,7 @@ mod tests {
 
         // Inject a probe response showing `bar` now exists.
         let foo = lookup_foo(&e);
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Anchor materialized: descent state cleared; a Seed reads at its birth — a probe is emitted
         // in the same step as materialization.
@@ -1031,15 +1023,7 @@ mod tests {
     fn terminus_hands_the_parent_slot_over_without_a_watch_op() {
         let (mut e, _sid, pid) = setup_pending_one_level();
         let foo = lookup_foo(&e);
-        let correlation = e.pending_probe_for(pid).expect("descent probe in flight");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         assert!(
             out.watch_ops.iter().all(|op| op.resource() != foo),
@@ -1087,14 +1071,7 @@ mod tests {
             vec![CompactString::from("bar"), CompactString::from("baz")],
         );
 
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr1,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Now descent should be at /foo/bar with remaining=[baz].
         let descent = e.descent_state(pid).expect("still pending");
@@ -1107,14 +1084,7 @@ mod tests {
         assert_ne!(corr1, corr2, "fresh correlation per descent step");
 
         // Inject "baz" appears.
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr2,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Anchor materialized.
         assert!(e.descent_state(pid).is_none());
@@ -1142,15 +1112,7 @@ mod tests {
             Instant::now(),
         );
         let answer = |e: &mut Engine, kind| {
-            let correlation = e.pending_probe_for(pid).expect("the descent walks");
-            e.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
-                    correlation,
-                    outcome: ProbeOutcome::SegmentObserved { kind: Some(kind) },
-                }),
-                Instant::now(),
-            )
+            answer_probe(e, pid, segment_observed(Some(kind)), Instant::now())
         };
 
         let _ = answer(&mut e, EntryKind::File);
@@ -1277,18 +1239,10 @@ mod tests {
     #[test]
     fn descent_no_progress_keeps_pending() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let corr = e.pending_probe_for(pid).unwrap();
 
         // The awaited `bar` segment is absent under a healthy prefix.
         let _foo = lookup_foo(&e);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: None },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
 
         // Still pending; no new probe.
         let descent = e.descent_state(pid).unwrap();
@@ -1303,16 +1257,8 @@ mod tests {
     fn descent_event_at_prefix_emits_fresh_probe() {
         let (mut e, _sid, pid) = setup_pending_one_level();
         // Drain the in-flight probe with the awaited segment still absent.
-        let corr = e.pending_probe_for(pid).unwrap();
         let foo = lookup_foo(&e);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: None },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
         // No probe in flight now.
         assert!(e.pending_probe_for(pid).is_none());
 
@@ -1421,12 +1367,10 @@ mod tests {
 
         // The repay probe also fails, with no signal latched during it. No debt is owed, so the
         // descent parks disarmed — no tight loop against a persistently-failing prefix.
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr2,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            }),
+        let _ = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             Instant::now(),
         );
         assert!(
@@ -1556,14 +1500,7 @@ mod tests {
 
         // Drive the advance probe to a park (`baz` absent). The debt was already cleared by the
         // advance step, so this park owes no re-probe: the descent converges parked, not spinning.
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr2,
-                outcome: ProbeOutcome::SegmentObserved { kind: None },
-            }),
-            Instant::now(),
-        );
+        let out = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
         assert!(
             probe_requests(&out).next().is_none(),
             "no spurious probe after the park — the latch did not survive the advance",
@@ -1577,14 +1514,11 @@ mod tests {
     #[test]
     fn descent_failed_retains_state() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let corr = e.pending_probe_for(pid).unwrap();
 
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            }),
+        let out = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             Instant::now(),
         );
 
@@ -1610,19 +1544,11 @@ mod tests {
     #[test]
     fn descent_anchor_kind_set_from_entry() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let corr = e.pending_probe_for(pid).unwrap();
         let foo = lookup_foo(&e);
         let bar = e.tree().lookup(Some(foo), "bar").expect("scaffold exists");
 
         // Inject as a Dir.
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         let res = e.tree().get(bar).unwrap();
         assert_eq!(res.kind(), Some(ResourceKind::Dir));
@@ -1644,19 +1570,11 @@ mod tests {
             "Pending Profile starts with kind = None (anchor not yet observed)",
         );
 
-        let corr = e.pending_probe_for(pid).unwrap();
         // Inject as a regular File. This pins the `Profile.kind` cache so a File-anchored
         // materialisation can never re-introduce the descendant-observation dispatch path by an
         // unprobed-anchor accident.
         let _foo = lookup_foo(&e);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::File) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), Instant::now());
 
         assert_eq!(
             e.profiles().get(pid).and_then(specter_core::Profile::kind),
@@ -1817,16 +1735,8 @@ mod tests {
     #[test]
     fn descent_materialization_sets_anchor_claim_held() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let corr = e.pending_probe_for(pid).unwrap();
         let _foo = lookup_foo(&e);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
         assert_eq!(
             e.profiles().get(pid).unwrap().anchor_claim(),
             AnchorClaim::Held,
@@ -1979,16 +1889,8 @@ mod tests {
         let (mut e, _sid, pid) = setup_pending_one_level();
         // Initially Pending.
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
-        let corr = e.pending_probe_for(pid).unwrap();
         let _foo = lookup_foo(&e);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
         // After anchor materialization: Pending → Idle, then start_seed_burst transitions Idle →
         // Active(Seed). The post-step state is Active.
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)));
@@ -2085,16 +1987,8 @@ mod tests {
     #[test]
     fn on_probe_response_routes_descent_via_state_match() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let corr = e.pending_probe_for(pid).unwrap();
         let _foo = lookup_foo(&e);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
         // Descent route fired: Pending → Idle → Active(Seed). The Profile is no longer Pending.
         assert!(e.descent_state(pid).is_none(), "descent route ran");
         assert!(matches!(
@@ -2183,16 +2077,8 @@ mod tests {
 
         // Step 1+2: Drive descent to materialization. The probe response with `bar` as a Dir entry
         // materializes the anchor.
-        let corr = e.pending_probe_for(pid).expect("descent probe in flight");
         let t_mat = Instant::now();
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            t_mat,
-        );
+        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t_mat);
         let _bar = e.tree().lookup(Some(foo), "bar").unwrap();
         // Post-materialization: Profile is Active(Seed Verifying); bar carries events_union; foo
         // carries STRUCTURE from watch_root_parent.
@@ -2208,15 +2094,7 @@ mod tests {
 
         // The materialized Seed's read, in flight from its birth, closes with Vanished (no Effect —
         // fresh Seed).
-        let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: seed_corr,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            t_mat + SETTLE,
-        );
+        let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t_mat + SETTLE);
         // dispatch_pre_fire_vanished routes through finalize_anchor_lost_and_descend: anchor
         // contribution released, baseline/current cleared, and the same step re-enters pending
         // descent at foo — the recovery overlap is established by the production loss path itself.

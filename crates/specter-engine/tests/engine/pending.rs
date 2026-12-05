@@ -403,15 +403,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     // The advanced prefix vanishes out from under the descent (`rm -rf /watch/a` mid-attach): the
     // rewind re-injects `a` as the head and records the absence observation.
     let t1 = now + Duration::from_millis(10);
-    let corr = e.pending_probe_for(pid).expect("probe at /watch/a in flight");
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        t1,
-    );
+    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t1);
     assert!(
         out.diagnostics.iter().any(|d| matches!(d, Diagnostic::PendingPathProbeVanished { .. })),
         "rewind narrated",
@@ -768,14 +760,10 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
     let fail_at_b = after_seed_b + SETTLE * 2;
     drain_due(&mut e, fail_at_b);
-    let corr_b =
-        e.pending_probe_for(pid_b).expect("B's verify probe in flight after settle expiry");
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_b,
-            correlation: corr_b,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-        }),
+    answer_probe(
+        &mut e,
+        pid_b,
+        ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         fail_at_b,
     );
     let p_b = e.profiles().get(pid_b).unwrap();

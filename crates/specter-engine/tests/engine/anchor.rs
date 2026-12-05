@@ -139,15 +139,8 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
 
     // Answer P's first read Vanished. discard_anchor_state clears P.kind, P.current, P.baseline,
     // P.anchor_claim. Vanished terminates the Seed on its first response.
-    let (p_corr, p_at) = assert_seed_verifying(&mut e, pid_p, t_p);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_p,
-            correlation: p_corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        p_at,
-    );
+    assert_seed_verifying(&mut e, pid_p);
+    answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t_p);
     let p = e.profiles().get(pid_p).expect("P alive");
     assert!(p.kind().is_none(), "P.kind cleared by discard_anchor_state");
     assert!(p.current().is_none());
@@ -165,7 +158,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // `Some(File)` cannot leak into the recovery probe's shape: the witnessed descent opens a Seed
     // told the appearance, whose read leaves with the materialization through the Subtree arm, where
     // a stale `Some(File)` would have emitted a `ProbeRequest::AnchorFile`.
-    let mat_at = p_at + SETTLE;
+    let mat_at = t_p + SETTLE;
     let mat_out = answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::Dir)), mat_at);
     assert_eq!(
         e.profiles().get(pid_p).unwrap().kind(),
@@ -210,15 +203,8 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
 
     // Answer P's first read Vanished. The loss step clears P.kind and re-enters descent at the
     // parent.
-    let (p_corr, p_at) = assert_seed_verifying(&mut e, pid_p, t_p);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_p,
-            correlation: p_corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        p_at,
-    );
+    assert_seed_verifying(&mut e, pid_p);
+    answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t_p);
     assert!(e.profiles().get(pid_p).unwrap().kind().is_none());
     assert!(matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)));
 
@@ -226,7 +212,7 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     // Seed told the appearance, whose read leaves with it. The bound: P's recovery emits exactly
     // one anchor probe, and the freshly-observed File routes it through the cheap `AnchorFile` lstat
     // shape.
-    let mat_at = p_at + SETTLE;
+    let mat_at = t_p + SETTLE;
     let mat_out = answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::File)), mat_at);
     assert_eq!(
         e.profiles().get(pid_p).unwrap().kind(),
@@ -271,21 +257,14 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
 
     // Answer P's first read Failed. dispatch_pre_fire_failed clears P.kind and terminates the Seed
     // on its first response.
-    let (p_corr, p_at) = assert_seed_verifying(&mut e, pid_p, t_p);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_p,
-            correlation: p_corr,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }),
-        }),
-        p_at,
-    );
+    assert_seed_verifying(&mut e, pid_p);
+    answer_probe(&mut e, pid_p, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }), t_p);
     assert!(e.profiles().get(pid_p).unwrap().kind().is_none());
 
     // The park left P `Parked`-anchorless. A recovery FsEvent at the anchor slot routes through the
     // event-scan recovery arm (which selects a `Parked` Profile whose own anchor slot is the event
     // resource) into a Pending descent — the descent probe materializes at the parent prefix.
-    let recovery_t0 = p_at + SETTLE;
+    let recovery_t0 = t_p + SETTLE;
     let recovery_out = e.step(
         Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
         recovery_t0,
@@ -399,15 +378,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
         e.step(Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let corr = e.pending_probe_for(pid).expect("verify probe in flight");
-    let _ = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        t2,
-    );
+    let _ = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t2);
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
         "descendant-LCA Vanished re-enters descent rather than parking a dead watch",

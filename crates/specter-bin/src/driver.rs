@@ -491,13 +491,12 @@ mod tests {
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMeta, LogConfig};
     use specter_core::testkit::{
-        covered_at, dir_snap, dir_snap_nested, effect_common, key, leaf, proven,
+        covered_at, dir_snap, dir_snap_nested, effect_common, key, leaf, proven, segment_observed,
     };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
-        OverflowScope, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, Stamp,
-        StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure,
-        WatchOp, WatchOutcome,
+        OverflowScope, ProbeRequest, ProfileId, ResourceId, Stamp, StateLabel, StepOutput, Sub,
+        SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
@@ -2402,17 +2401,10 @@ actions   = [{{ exec = ["true"] }}]
             now,
         );
         assert_eq!(rig.driver.forward(attach, now), ControlFlow::Continue(()));
-        let correlation = rig.driver.engine.pending_probe_for(pid).expect("the descent walks at w");
         let _ = rig.prober.take_submitted();
 
-        let found = rig.driver.engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
-            }),
-            now,
-        );
+        let found =
+            answer_probe(&mut rig.driver.engine, pid, segment_observed(Some(EntryKind::Dir)), now);
         let anchor = rig.driver.engine.profiles().get(pid).expect("the watch's Profile").resource();
         assert!(
             matches!(
@@ -2507,16 +2499,8 @@ actions   = [{{ exec = ["true"] }}]
             MAX_SETTLE,
             now,
         );
-        let correlation = engine.pending_probe_for(outer).expect("the outer Seed walks");
         let read = dir_snap_nested(&[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))]);
-        let first_read = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: outer,
-                correlation,
-                outcome: specter_core::testkit::proven(read),
-            }),
-            now,
-        );
+        let first_read = answer_probe(engine, outer, specter_core::testkit::proven(read), now);
         let asked: Vec<ResourceId> = first_read.watch_ops.iter().map(WatchOp::resource).collect();
         assert_eq!(asked, [w, f], "the batch widens the inner anchor, then its file");
         let watcher = rig.driver.reactor.watcher_mut();

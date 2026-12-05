@@ -13,13 +13,12 @@ use specter_core::testkit::{
 };
 use specter_core::{
     AnchorClaim, Baseline, BurstFinish, ClassSet, Departure, Diagnostic, DirMeta, DirSnapshot,
-    EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan,
-    TreeSnapshot, WatchOp,
+    EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, TreeSnapshot, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, anchor_dir, assert_seed_verifying, attach, attach_returning,
+    MAX_SETTLE, SETTLE, anchor_dir, answer_probe, assert_seed_verifying, attach, attach_returning,
     complete_effect_to_rebasing, conclude_with, drain_due, pre_place_dir, seed_to_idle,
     seed_to_idle_with,
 };
@@ -68,16 +67,9 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     // Answer the cold Seed's walk with one File child. The commit grafts against prior=None ⇒
     // `Diff::all_created` pure-create path: with has_per_file_fds=true the File child gets a Watch
     // op on this very (first) response.
-    let (corr, at) = assert_seed_verifying(&mut e, pid, t0);
+    assert_seed_verifying(&mut e, pid);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
-    let seed_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(snap),
-        }),
-        at,
-    );
+    let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
 
     // Resource was materialized.
     let file_id = e.tree().lookup(Some(root), "file.txt").expect("file slot");
@@ -120,16 +112,9 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     );
 
     // The first Seed probe fires one settle window after attach.
-    let (corr, at) = assert_seed_verifying(&mut e, pid, t0);
+    assert_seed_verifying(&mut e, pid);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
-    let seed_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(snap),
-        }),
-        at,
-    );
+    let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
 
     let file_id = e.tree().lookup(Some(root), "file.txt").expect("file slot");
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
@@ -773,15 +758,8 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
     // Seed Vanished: anchor was found at attach but disappeared before the (settle-deferred) probe
     // could read. Drive the first Seed probe out, then answer Vanished — terminal on the first
     // response (the failure helper runs immediately).
-    let (corr, at) = assert_seed_verifying(&mut e, pid, t0);
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        at,
-    );
+    assert_seed_verifying(&mut e, pid);
+    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0);
 
     // Anchor's contribution is released, and the loss step re-entered descent at the parent — the
     // trichotomy invariant is exercised by the `Pending` flip in the same step.
@@ -826,15 +804,8 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
 
     // Step 2: Seed Vanished (the probe fires one settle window after attach; Vanished is terminal
     // on the first response).
-    let (corr, at) = assert_seed_verifying(&mut e, pid, t0);
-    e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        at,
-    );
+    assert_seed_verifying(&mut e, pid);
+    answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0);
 
     // Step 3: a structure change at watch_root_parent triggers recovery.
     e.step(
@@ -884,15 +855,9 @@ fn seed_failed_releases_anchor_claim() {
     );
 
     // The Seed probe fires one settle window after attach. Failed is terminal on the first response.
-    let (corr, at) = assert_seed_verifying(&mut e, pid, t0);
-    let _out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-        }),
-        at,
-    );
+    assert_seed_verifying(&mut e, pid);
+    let _out =
+        answer_probe(&mut e, pid, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t0);
 
     assert_eq!(
         e.profiles().get(pid).unwrap().anchor_claim(),
@@ -962,17 +927,9 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
     // Drain the settle timer to advance to Probing.
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
 
     // Inject Vanished
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        t2,
-    );
+    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t2);
     assert!(e.profiles().get(pid).is_none(), "Profile reaped without panic");
     let unwatch_count = out
         .watch_ops
@@ -1002,16 +959,9 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
 
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
 
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-        }),
-        t2,
-    );
+    let out =
+        answer_probe(&mut e, pid, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t2);
     assert!(e.profiles().get(pid).is_none(), "Profile reaped without panic on Failed");
     let unwatch_count = out
         .watch_ops
@@ -1274,16 +1224,8 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
     // Drain the settle timer to advance to Verifying.
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
 
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        t2,
-    );
+    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t2);
 
     assert!(e.profiles().get(pid).is_none(), "Profile reaped");
     assert!(e.tree().get(child).is_none(), "subdir reaped via release_descendant_claim");
@@ -1370,9 +1312,6 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // at the anchor, is minted in this very step. Read its correlation straight off the in-flight
     // probe for the Vanished response below.
     let _ = complete_effect_to_rebasing(&mut e, &effect, v.at);
-    let rebase_corr = e
-        .pending_probe_for(pid)
-        .expect("EffectComplete drove Awaiting → Rebasing with the rebase probe in flight");
 
     // Pre-condition: descendant claim still intact going into Rebasing.
     assert!(
@@ -1381,14 +1320,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     );
 
     // Inject Rebase Vanished.
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: rebase_corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        v.at + SETTLE,
-    );
+    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, v.at + SETTLE);
 
     // Root anchor — the rebase-Vanished loss has no recovery parent, so the wrapper's fallback parks.
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
@@ -1468,16 +1400,8 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let correlation = e.pending_probe_for(pid_p).expect("P probe in flight");
 
-    let _out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_p,
-            correlation,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        t2,
-    );
+    let _out = answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t2);
 
     // P reaped; Q survives.
     assert!(e.profiles().get(pid_p).is_none(), "P reaped");
@@ -1557,7 +1481,6 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
-    let correlation = e.pending_probe_for(pid_p).expect("P probe in flight");
 
     // Probe response: subdir is GONE (P sees a tree where it's been deleted). `Engine::commit` →
     // graft → `release_deleted` fires `release_watch` for subdir keyed by
@@ -1567,14 +1490,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         0,
         BTreeMap::new(),
     ));
-    let _out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid_p,
-            correlation,
-            outcome: proven(response),
-        }),
-        t2,
-    );
+    let _out = answer_probe(&mut e, pid_p, proven(response), t2);
 
     // After the graft delete pass:
     // - subdir.watch_demand() goes 2 → 1 (P's ProfileDescendant entry removed).

@@ -1805,15 +1805,7 @@ fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
     let at = at + SETTLE * 2;
     drain_due(&mut e, at);
     let written = LeafEntry::synthetic(EntryKind::File, 5, UNIX_EPOCH, FsIdentity::synthetic(1, 0));
-    let correlation = e.pending_probe_for(co_pid).expect("the operator's read in flight");
-    let fired = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: co_pid,
-            correlation,
-            outcome: anchor_ok(written),
-        }),
-        at,
-    );
+    let fired = answer_probe(&mut e, co_pid, anchor_ok(written), at);
     assert_eq!(fired.effects().len(), 1, "the change runs the operator's command");
 
     let (out, _) =
@@ -2207,15 +2199,8 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
         "descent claim joins the discovery anchor's",
     );
 
-    let corr = e.pending_probe_for(static_pid).expect("descent in flight");
-    let out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: static_pid,
-            correlation: corr,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        now + Duration::from_millis(10),
-    );
+    let out =
+        answer_probe(&mut e, static_pid, ProbeOutcome::Vanished, now + Duration::from_millis(10));
 
     assert!(
         !out.watch_ops
@@ -2269,17 +2254,7 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     // and /a are gone too, so each probe answers Vanished and the descent rewinds one level,
     // re-arming at the parent.
     assert_eq!(last_probe_path(&loss), Some("/a/b".into()));
-    let vanish = |e: &mut Engine, at| {
-        let corr = e.pending_probe_for(pid).expect("descent probe in flight");
-        e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            at,
-        )
-    };
+    let vanish = |e: &mut Engine, at| answer_probe(e, pid, ProbeOutcome::Vanished, at);
     let r1 = vanish(&mut e, t1);
     assert_eq!(last_probe_path(&r1), Some("/a".into()), "first rewind");
     let r2 = vanish(&mut e, t1);

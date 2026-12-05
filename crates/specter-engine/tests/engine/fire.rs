@@ -546,15 +546,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     let snap = dir_snap(&[]);
     // The cold Seed burst pins on the first Authoritative read, which is its baseline, and finishes
     // to Idle without a post-fire Awaiting tail.
-    let corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-    let resp_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(Arc::clone(&snap)),
-        }),
-        now,
-    );
+    let resp_out = answer_probe(&mut e, pid, proven(Arc::clone(&snap)), now);
     assert!(resp_out.effects().is_empty(), "a fresh Seed's first read pins: no Effect");
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
     assert!(
@@ -1224,30 +1216,14 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
     for read in [&s1, &s2] {
         at += SETTLE * 2;
         drain_due(&mut e, at);
-        let corr = e.pending_probe_for(pid).expect("Verifying probe in flight after settle expiry");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: proven(Arc::clone(read)),
-            }),
-            at,
-        );
+        let out = answer_probe(&mut e, pid, proven(Arc::clone(read)), at);
         assert!(out.effects().is_empty(), "a read that finds the file still moving must NOT fire");
     }
 
     // Third read: the file is now stable. Nothing new ⇒ Stable ⇒ fire.
     at += SETTLE * 2;
     drain_due(&mut e, at);
-    let corr = e.pending_probe_for(pid).expect("Verifying probe in flight for the stabilised read");
-    let stable_out = e.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: pid,
-            correlation: corr,
-            outcome: proven(Arc::clone(&s2)),
-        }),
-        at,
-    );
+    let stable_out = answer_probe(&mut e, pid, proven(Arc::clone(&s2)), at);
     assert_eq!(
         stable_out.effects().len(),
         1,

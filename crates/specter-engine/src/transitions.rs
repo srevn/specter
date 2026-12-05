@@ -1560,13 +1560,13 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, attach, attach_request,
-        attach_returning, first_probe_correlation, probe_requests, probed,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
+        attach_request, attach_returning, first_probe_correlation, probe_requests, probed,
     };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, proven, refused,
+        PRESSURE, anchor_ok, covered_at, dir_snap, dir_snap_nested, empty_program, proven, refused,
         single_exec_program, watch_response,
     };
     use specter_core::{
@@ -1638,13 +1638,7 @@ mod tests {
         e: &mut Engine, pid: specter_core::ProfileId, snap: Arc<DirSnapshot>,
     ) -> StepOutput {
         let at = Instant::now();
-        let correlation = e
-            .pending_probe_for(pid)
-            .expect("cold-Seed Verifying probe in flight from start_seed_burst(None)");
-        let last = e.step(
-            Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome: proven(snap) }),
-            at,
-        );
+        let last = answer_probe(e, pid, proven(snap), at);
         assert!(
             matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
             "one Authoritative Seed sample pins the baseline → Idle",
@@ -1742,19 +1736,8 @@ mod tests {
         // Drive the first Seed verify with a Dir-shaped response. The kind-classification fallback
         // in `dispatch_burst_outcome` caches the anchor kind from the response shape on the *first*
         // response, before the first-sample `Retry` verdict re-batches.
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
         let snap = dir_snap(&[]);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            now,
-        );
+        let _ = answer_probe(&mut e, pid, proven(snap), now);
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
@@ -1790,19 +1773,8 @@ mod tests {
         );
 
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
         let snap = dir_snap(&[]);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            now,
-        );
+        let _ = answer_probe(&mut e, pid, proven(snap), now);
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
@@ -1842,16 +1814,8 @@ mod tests {
         );
 
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
         let leaf = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::AnchorOk(leaf),
-            }),
-            now,
-        );
+        let _ = answer_probe(&mut e, pid, anchor_ok(leaf), now);
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File),
@@ -1896,21 +1860,13 @@ mod tests {
             ),
             "path-based attach against an absent leaf goes Pending",
         );
-        let correlation = e.pending_probe_for(pid).expect("descent probe in flight at the prefix");
 
         // `AnchorOk` from a Descent probe is structurally impossible from the production walker —
         // `probe_descent` answers a structural query and can only yield `SegmentObserved` /
         // `Vanished` / `Failed`. We synthesise the breach to exercise the walker-contract
         // debug_assert in `walker_contract_violated_descent`.
         let leaf = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::AnchorOk(leaf),
-            }),
-            now,
-        );
+        let _ = answer_probe(&mut e, pid, anchor_ok(leaf), now);
     }
 
     /// Walker contract: a Verifying / Rebasing probe response carries a quiescence observation
@@ -1972,15 +1928,7 @@ mod tests {
         );
         // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
         let mut at = now + SETTLE;
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::AnchorOk(file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1)),
-            }),
-            at,
-        );
+        answer_probe(&mut e, pid, anchor_ok(file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1)), at);
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File)
@@ -1998,22 +1946,11 @@ mod tests {
                 settle_at,
             );
         }
-        let correlation = e.pending_probe_for(pid).expect("Standard Verifying probe in flight");
 
         // Inject the kind-mismatched response: a SubtreeProven (Dir) for a File-kinded Profile. The
         // boundary check fires the debug_assert.
         let dir = dir_snap(&[]);
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            settle_at,
-        );
+        let _ = answer_probe(&mut e, pid, proven(dir), settle_at);
     }
 
     #[test]
@@ -2075,15 +2012,7 @@ mod tests {
         let (mut e, pid, _sid, _r, now) = engine_with_attached_sub();
         // Answer the Seed's read at its birth Vanished — a terminal outcome regardless of verdict.
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            now + SETTLE,
-        );
+        let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, now + SETTLE);
         let p = e.profiles.get(pid).unwrap();
         // Root anchor — no recovery parent, so the observed-loss wrapper's fallback parks.
         assert!(matches!(p.state(), ProfileState::Parked));
@@ -2099,13 +2028,10 @@ mod tests {
         let (mut e, pid, _sid, _r, now) = engine_with_attached_sub();
         // Answer the Seed's read at its birth Failed — a terminal outcome regardless of verdict.
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            }),
+        let out = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             now + SETTLE,
         );
         let has_diag =
@@ -2273,17 +2199,7 @@ mod tests {
         // Seed → Idle: a cold Seed reads at its birth, and a single Authoritative response pins →
         // Idle.
         let snap = file_tree_snap(EntryKind::File, 0, std::time::UNIX_EPOCH, 1);
-        let seed_corr = e
-            .pending_probe_for(pid)
-            .expect("cold-Seed Verify probe in flight at burst construction");
-        e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: seed_corr,
-                outcome: ProbeOutcome::AnchorOk(snap),
-            }),
-            now + SETTLE,
-        );
+        answer_probe(&mut e, pid, anchor_ok(snap), now + SETTLE);
         // Standard burst over the file grown in place. Start it after the Seed pin so the timeline
         // stays monotonic.
         let t1 = now + SETTLE * 3;
@@ -2300,18 +2216,10 @@ mod tests {
         }
         // The file's event announced its move, so the verify response folds to
         // `Stable(StableReason::Natural)` on the first sample — single dispatch fires the Effect.
-        let std_corr = e.pending_probe_for(pid).expect("Verifying probe in flight");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: std_corr,
-                outcome: ProbeOutcome::AnchorOk(file_tree_snap(
-                    EntryKind::File,
-                    1,
-                    std::time::UNIX_EPOCH,
-                    1,
-                )),
-            }),
+        let out = answer_probe(
+            &mut e,
+            pid,
+            anchor_ok(file_tree_snap(EntryKind::File, 1, std::time::UNIX_EPOCH, 1)),
             t2,
         );
         assert_eq!(out.effects().len(), 1);
@@ -2354,15 +2262,7 @@ mod tests {
 
         // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
         let snap = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-        e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: seed_corr,
-                outcome: ProbeOutcome::AnchorOk(snap),
-            }),
-            now + SETTLE,
-        );
+        answer_probe(&mut e, pid, anchor_ok(snap), now + SETTLE);
 
         // Drive a Standard burst from an FsEvent at the file. Capture the probe request emitted on
         // the settle-timer expiry step. Start it after the Seed burst's two settle windows (monotonic
@@ -2404,13 +2304,10 @@ mod tests {
         // a move its event announced. The verify response folds through `quiescence_verdict` to
         // `Stable(StableReason::Natural)` on the first sample — single dispatch, grafts the leaf
         // into `current` and fires the Effect.
-        let std_corr = e.pending_probe_for(pid).expect("Standard verify probe in flight");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: std_corr,
-                outcome: ProbeOutcome::AnchorOk(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
-            }),
+        let out = answer_probe(
+            &mut e,
+            pid,
+            anchor_ok(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
             t2,
         );
 
@@ -2450,20 +2347,9 @@ mod tests {
         e.step(change(), held);
         let deadline = held + Duration::from_millis(1);
         crate::testkit::drain_due(&mut e, deadline);
-        let correlation = e.pending_probe_for(pid).expect("the deadline reads at once");
 
         let snap = dir_snap(&[("new.rs", EntryKind::File, 99)]);
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            deadline,
-        );
+        let out = answer_probe(&mut e, pid, proven(snap), deadline);
         // Forced fire transitions to Awaiting (Effect in flight). The post-fire rebase happens when
         // the eventual EffectComplete drives the Awaiting → Rebasing transition.
         let phase = match e.profiles.get(pid).unwrap().state() {
@@ -2523,9 +2409,8 @@ mod tests {
 
         let respond = |e: &mut Engine, at: Instant, snapshot, authority| {
             crate::testkit::drain_due(e, at);
-            let correlation = e.pending_probe_for(pid).expect("the settle's walk is in flight");
             let outcome = ProbeOutcome::SubtreeProven { snapshot, authority };
-            e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+            answer_probe(e, pid, outcome, at)
         };
 
         let read = dir_snap_nested(&[("d", covered_at(2, &[]))]);
@@ -2586,11 +2471,10 @@ mod tests {
         let _ = e.step(structure(), at);
         // Answer the walk in flight, `denied` the directories it could not read.
         let answer = |e: &mut Engine, at: Instant, denied: &[&str]| {
-            let correlation = e.pending_probe_for(pid).expect("a walk in flight");
             let authority =
                 ProofAuthority::certify(denied.iter().map(|d| Arc::from(Path::new(d))).collect());
             let outcome = ProbeOutcome::SubtreeProven { snapshot: dir_snap(&[]), authority };
-            e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+            answer_probe(e, pid, outcome, at)
         };
 
         let walks: [(&[&str], &[&str]); 3] = [
@@ -3304,18 +3188,7 @@ mod tests {
                     t,
                 );
             }
-            let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
-            let out = e.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
-                    correlation,
-                    outcome: ProbeOutcome::SubtreeProven {
-                        snapshot: snap_with_entry.clone(),
-                        authority: ProofAuthority::Authoritative,
-                    },
-                }),
-                t,
-            );
+            let out = answer_probe(&mut e, pid, proven(snap_with_entry.clone()), t);
             if !out.effects().is_empty() {
                 effect_out = Some(out);
                 break;
@@ -3344,7 +3217,6 @@ mod tests {
         let (_sid, pid) = crate::testkit::attach_structure_only(&mut e, anchor, now);
         // A Seed reads at its birth: its probe is in flight directly after `attach_sub`.
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
         // First-probe response with one File and one Dir descendant. Only the Dir gets a Watch op;
         // the File materializes without an FD contribution. The graft (and thus the descendant Watch
         // ops) runs on the first response even though its verdict is Retry.
@@ -3352,17 +3224,7 @@ mod tests {
             ("a.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
             ("subdir", specter_core::testkit::covered_at(2, &[])),
         ]);
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            now + SETTLE,
-        );
+        let out = answer_probe(&mut e, pid, proven(snap), now + SETTLE);
         // 1 Watch op (subdir Dir). File doesn't contribute Watch.
         let watches = out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
         assert_eq!(watches, 1);
@@ -3578,16 +3440,7 @@ mod tests {
         // Its closing read shows an entry no event announced: a surprise reopens the window.
         let at = now + SETTLE;
         crate::testkit::drain_due(&mut e, at);
-        let correlation =
-            e.pending_probe_for(pid).expect("the window's close sends its closing read");
-        e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: proven(dir_snap(&[("x", EntryKind::File, 7)])),
-            }),
-            at,
-        );
+        answer_probe(&mut e, pid, proven(dir_snap(&[("x", EntryKind::File, 7)])), at);
         let before = e
             .profiles
             .get(pid)
@@ -3856,17 +3709,14 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        let corr = e.pending_probe_for(pid).expect("fixture: descent probe in flight at /a");
 
         // Failed response: descent retains state (current_prefix = /a) but the slot disarms — the
         // exact "awaiting an event the kernel may have dropped" shape the overflow re-probe exists
         // for.
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            }),
+        let _ = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             Instant::now(),
         );
         assert!(e.pending_probe_for(pid).is_none(), "fixture: slot disarmed after Failed response");
@@ -4083,15 +3933,7 @@ mod tests {
         ));
 
         // Drive Seed Vanished to fire the reap.
-        let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            Instant::now(),
-        );
+        let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, Instant::now());
 
         // Profile reaped; anchor's contribution released → Unwatch emitted.
         assert!(e.profiles.get(pid).is_none(), "Profile reaped");
@@ -4164,22 +4006,11 @@ mod tests {
                 t2,
             );
         }
-        let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
 
         // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
         // dispatch. A reap-pending burst suppresses the Effect and finishes by reaping. No Effect
         // is emitted.
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_snap(&[]),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            t2,
-        );
+        let out = answer_probe(&mut e, pid, proven(dir_snap(&[])), t2);
         assert!(out.effects().is_empty(), "reap_pending suppresses Effect");
         assert!(e.profiles.get(pid).is_none(), "Profile reaped at burst end");
     }
@@ -4564,18 +4395,7 @@ mod tests {
         let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
         let read = |e: &mut Engine, at: Instant| {
             crate::testkit::drain_due(e, at);
-            let correlation = e.pending_probe_for(pid).expect("Verifying probe in flight");
-            e.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
-                    correlation,
-                    outcome: ProbeOutcome::SubtreeProven {
-                        snapshot: Arc::clone(&snap),
-                        authority: ProofAuthority::Authoritative,
-                    },
-                }),
-                at,
-            )
+            answer_probe(e, pid, proven(Arc::clone(&snap)), at)
         };
         let first = read(e, now + SETTLE);
         assert!(first.effects().is_empty(), "a first-seen entry reopens the window");
@@ -4903,15 +4723,7 @@ mod tests {
         );
         // The Seed's read at its birth is in flight; answer it Vanished.
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("Seed Verifying probe");
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            Instant::now(),
-        );
+        let _ = answer_probe(&mut e, pid, ProbeOutcome::Vanished, Instant::now());
         assert!(
             e.profiles.get(pid).unwrap().kind().is_none(),
             "Seed-Vanished must clear the cached anchor kind",
@@ -4923,13 +4735,10 @@ mod tests {
         let (mut e, pid, _sid, _r, _) = engine_with_attached_sub();
         // The Seed's read at its birth is in flight; answer it Failed.
         assert_seed_verifying(&e);
-        let correlation = e.pending_probe_for(pid).expect("Seed Verifying probe");
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }),
-            }),
+        let _ = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }),
             Instant::now(),
         );
         assert!(
@@ -5088,14 +4897,10 @@ mod tests {
                 deadline,
             );
         }
-        let correlation =
-            e.pending_probe_for(pid).expect("the walk the settle expiry sent is in flight");
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
-            }),
+        let _ = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
             deadline,
         );
 
@@ -5127,16 +4932,13 @@ mod tests {
     fn seed_pressure_retries_then_forced_finishes_without_baseline() {
         let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
         // A Seed reads at its birth: a probe in flight, no baseline yet.
-        let correlation = e.pending_probe_for(pid).expect("cold Seed Verifying probe");
         assert_eq!(baseline_hash(&e, pid), None, "a fresh Seed has no baseline");
 
         // Before the deadline: re-batch, still baseline-less, anchor watch retained.
-        let retry_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
-            }),
+        let retry_out = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
             now,
         );
         match e.profiles.get(pid).unwrap().state() {
@@ -5168,14 +4970,10 @@ mod tests {
                 deadline,
             );
         }
-        let correlation =
-            e.pending_probe_for(pid).expect("the walk the settle expiry sent is in flight");
-        let _ = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
-            }),
+        let _ = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
             deadline,
         );
 
@@ -5416,18 +5214,7 @@ mod tests {
             start,
         );
         let answer = |e: &mut Engine, listing: Arc<DirSnapshot>, at: Instant| {
-            let correlation = e.pending_probe_for(pid).expect("a walk in flight");
-            e.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
-                    correlation,
-                    outcome: ProbeOutcome::SubtreeProven {
-                        snapshot: listing,
-                        authority: ProofAuthority::Authoritative,
-                    },
-                }),
-                at,
-            )
+            answer_probe(e, pid, proven(listing), at)
         };
         crate::testkit::drain_due(&mut e, start);
         let _ = answer(&mut e, dir_snap(&[("draft", EntryKind::File, 1)]), start);
@@ -5776,15 +5563,7 @@ mod tests {
         )]);
         let read = |e: &mut Engine, at: Instant| {
             crate::testkit::drain_due(e, at);
-            let correlation = e.pending_probe_for(pid).expect("a walk in flight");
-            e.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
-                    correlation,
-                    outcome: proven(Arc::clone(&view)),
-                }),
-                at,
-            )
+            answer_probe(e, pid, proven(Arc::clone(&view)), at)
         };
         let _ = read(&mut e, now + SETTLE);
         let fired = read(&mut e, now + SETTLE * 2);
@@ -5821,15 +5600,7 @@ mod tests {
     #[test]
     fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
         let (mut e, pid, d, _f, sent) = rebasing_below_the_anchor();
-        let correlation = e.pending_probe_for(pid).expect("the rebase in flight");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            sent,
-        );
+        let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, sent);
 
         assert!(
             !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
@@ -5853,13 +5624,10 @@ mod tests {
     #[test]
     fn a_rebase_denied_its_root_below_the_anchor_parks_what_its_run_absorbed() {
         let (mut e, pid, d, f, sent) = rebasing_below_the_anchor();
-        let correlation = e.pending_probe_for(pid).expect("the rebase in flight");
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            }),
+        let out = answer_probe(
+            &mut e,
+            pid,
+            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             sent,
         );
 
@@ -5949,22 +5717,10 @@ mod tests {
         let effect = &stable_out.effects()[0];
         let after_fire = fire_start + SETTLE * 4 + Duration::from_millis(1);
         e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
-        let correlation =
-            e.pending_probe_for(pid).expect("the rebase in flight after EffectComplete");
 
         // The command left the tree other than the fire read it.
         let written = dir_snap(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
-        let out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&written),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            after_fire + SETTLE,
-        );
+        let out = answer_probe(&mut e, pid, proven(Arc::clone(&written)), after_fire + SETTLE);
 
         assert!(
             matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
@@ -6005,19 +5761,7 @@ mod tests {
         let a = dir_snap(&[("draft", EntryKind::File, 1)]);
         let s1_at = burst_start + SETTLE * 2;
         crate::testkit::drain_due(&mut e, s1_at);
-        let corr1 =
-            e.pending_probe_for(pid).expect("Verifying probe in flight after settle expiry");
-        let s1_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: corr1,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&a),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            s1_at,
-        );
+        let s1_out = answer_probe(&mut e, pid, proven(Arc::clone(&a)), s1_at);
         assert!(
             s1_out.effects().is_empty(),
             "read 1: a first-seen entry ⇒ Retry ⇒ no fire (re-Batching)",
@@ -6458,18 +6202,7 @@ mod tests {
 
         // Answer the cold Seed's probe Authoritative with the baseline's tree: the view equals its
         // baseline, so it pins and the fold is inert.
-        let correlation = e.pending_probe_for(pid).expect("cold Seed Verifying probe in flight");
-        let seed_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_snap(&[]),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            now,
-        );
+        let seed_out = answer_probe(&mut e, pid, proven(dir_snap(&[])), now);
         assert!(seed_out.effects().is_empty(), "a reseed over an unchanged tree runs nothing");
         assert!(
             !seed_out
@@ -6578,20 +6311,13 @@ mod tests {
             Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: settle_timer },
             restart_at + SETTLE,
         );
-        let restart_probe =
-            e.pending_probe_for(pid).expect("restarted burst's Verifying probe in flight");
-        let fold_out = e.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: pid,
-                correlation: restart_probe,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_snap_nested(&[(
-                        "a.rs",
-                        ChildEntry::Leaf(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
-                    )]),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
+        let fold_out = answer_probe(
+            &mut e,
+            pid,
+            proven(dir_snap_nested(&[(
+                "a.rs",
+                ChildEntry::Leaf(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
+            )])),
             restart_at + SETTLE + Duration::from_millis(1),
         );
         assert!(
@@ -6984,9 +6710,6 @@ mod tests {
                 let pid = e.subs.get(sid).unwrap().profile();
                 // The Seed's read at its birth is in flight; answer it with the random outcome.
                 assert_seed_verifying(&e);
-                let corr = e
-                    .pending_probe_for(pid)
-                    .expect("a Seed's read in flight from its birth");
                 let outcome = match seed_outcome {
                     0 => ProbeOutcome::SubtreeProven {
                         snapshot: dir_snap(&[]),
@@ -6995,13 +6718,7 @@ mod tests {
                     1 => ProbeOutcome::Vanished,
                     _ => ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
                 };
-                let out = e.step(
-                    Input::ProbeResponse(ProbeResponse { owner: pid,
-                        correlation: corr,
-                        outcome,
-                    }),
-                    now + SETTLE,
-                );
+                let out = answer_probe(&mut e, pid, outcome, now + SETTLE);
                 prop_assert!(
                     out.effects().is_empty(),
                     "a fresh Seed that witnessed no activity emits no Effects"

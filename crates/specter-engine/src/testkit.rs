@@ -279,16 +279,11 @@ pub fn drive_standard_until_fired(
     panic!("drive_standard_until_fired: {} answer(s) exhausted without firing", responses.len());
 }
 
-/// Assert `pid` is in `Active(PreFire(Verifying))` and read its in-flight probe correlation.
+/// Assert `pid` is in `Active(PreFire(Verifying))`, its read in flight.
 ///
-/// A Seed reads at its birth: its probe is in flight from the step that started it (no Batching
-/// settle to drain on the way in), so the helper is a state projection — it asserts the phase and
-/// returns the correlation plus `at` unchanged so call sites stay symmetric with helpers that do
-/// advance time.
-#[must_use]
-pub fn assert_seed_verifying(
-    e: &mut Engine, pid: ProfileId, at: Instant,
-) -> (ProbeCorrelation, Instant) {
+/// A Seed reads at its birth: its probe is in flight from the step that started it, with no Batching
+/// settle to drain on the way in.
+pub fn assert_seed_verifying(e: &mut Engine, pid: ProfileId) {
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
             matches!(pre.phase, PreFirePhase::Verifying { .. }),
@@ -297,8 +292,7 @@ pub fn assert_seed_verifying(
         ),
         other => panic!("expected {pid:?} Active(PreFire(Verifying)), got {other:?}"),
     }
-    let correlation = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
-    (correlation, at)
+    assert!(e.pending_probe_for(pid).is_some(), "a Seed's read in flight from its birth");
 }
 
 /// Drive a fresh cold Seed burst for `pid` through its quiescence verdict to pinned `Idle`, answering
