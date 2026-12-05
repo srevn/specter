@@ -274,8 +274,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
     use tracing::field::{Field, Visit};
-    use tracing::{Event, Level, Subscriber};
-    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+    use tracing::{Event, Level, Metadata, Subscriber, span};
 
     /// Every event the log takes: its level and its message.
     #[derive(Clone, Default)]
@@ -292,12 +291,25 @@ mod tests {
         }
     }
 
-    impl<S: Subscriber> Layer<S> for Logged {
-        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+    impl Subscriber for Logged {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn event(&self, event: &Event<'_>) {
             let mut message = Message(String::new());
             event.record(&mut message);
             self.0.lock().expect("one test thread").push((*event.metadata().level(), message.0));
         }
+
+        // No span is kept: each is the one id, and nothing reads it.
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
     }
 
     /// The log takes each line at its level, its message the line's tag and fields as `tail` prints
@@ -305,9 +317,8 @@ mod tests {
     #[test]
     fn the_log_takes_each_line_at_its_level() {
         let logged = Logged::default();
-        let subscriber = tracing_subscriber::registry().with(logged.clone());
         let lines = diagnostic_lines();
-        tracing::subscriber::with_default(subscriber, || {
+        tracing::subscriber::with_default(logged.clone(), || {
             for (diagnostic, _, _) in &lines {
                 log(&WireDiagnostic::from(diagnostic));
             }
