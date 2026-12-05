@@ -6,10 +6,11 @@
 //! line and never waits; the handle's, which asks a reopen; the guard's, which asks the stop. Stderr
 //! has no thread and no queue: a line is written as it is logged.
 
+use crate::ipc::render::style::{self, Stream, Styler};
 use crossbeam::channel::{self, Receiver, Sender};
-use specter_config::{LogConfig, LogDestination, LogLevel};
+use specter_config::{ColorWhen, LogConfig, LogDestination, LogLevel};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, IsTerminal as _, Write as _};
+use std::io::{self, BufWriter, Write as _};
 use std::iter;
 use std::path::Path;
 use std::sync::Arc;
@@ -93,7 +94,8 @@ pub(crate) fn build(
 ) -> io::Result<(Dispatch, ObservabilityHandle, ObservabilityGuard)> {
     match cfg.destination {
         LogDestination::Stderr => {
-            let (subscriber, level) = subscriber(cfg.level, io::stderr, io::stderr().is_terminal());
+            let (subscriber, level) =
+                subscriber(cfg.level, io::stderr, style::resolve(ColorWhen::Auto, Stream::Stderr));
             Ok((
                 subscriber,
                 ObservabilityHandle { level, writer: None },
@@ -115,7 +117,7 @@ pub(crate) fn build(
                 move || write_lines(&orders, &path, file, &dropped)
             })?;
             let (subscriber, level) =
-                subscriber(cfg.level, LogQueue { writer: writer.clone(), dropped }, false);
+                subscriber(cfg.level, LogQueue { writer: writer.clone(), dropped }, Styler::Plain);
             Ok((
                 subscriber,
                 ObservabilityHandle { level, writer: Some(writer.clone()) },
@@ -126,9 +128,9 @@ pub(crate) fn build(
 }
 
 /// The log's subscriber over `writer`: a level a reload changes, then each line formatted for
-/// `writer`, coloured where `ansi`.
+/// `writer`, painted by `sty`.
 fn subscriber<W>(
-    level: LogLevel, writer: W, ansi: bool,
+    level: LogLevel, writer: W, sty: Styler,
 ) -> (Dispatch, reload::Handle<LevelFilter, Registry>)
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
@@ -142,7 +144,7 @@ where
         .with_thread_names(true)
         .with_file(false)
         .with_line_number(false)
-        .with_ansi(ansi);
+        .with_ansi(sty == Styler::Active);
     (Dispatch::new(tracing_subscriber::registry().with(filter).with(lines)), handle)
 }
 
@@ -334,8 +336,11 @@ mod tests {
         // queue's one sender gone, it ends once the queue is empty.
         drop(queue);
         let (said, heard) = channel::unbounded();
-        let (capture, _) =
-            subscriber(LogLevel::Info, LogQueue { writer: said, dropped: Arc::default() }, false);
+        let (capture, _) = subscriber(
+            LogLevel::Info,
+            LogQueue { writer: said, dropped: Arc::default() },
+            Styler::Plain,
+        );
         tracing::dispatcher::with_default(&capture, || {
             write_lines(&orders, &path, open_log(&path).expect("the log file opens"), &dropped);
         });

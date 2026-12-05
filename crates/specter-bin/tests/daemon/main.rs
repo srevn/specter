@@ -1,11 +1,12 @@
 //! The daemon whole: each test spawns the built `specter` against a sandbox of its own and drives
-//! it through its socket (`ipc`) or its config file (`reload`).
+//! it through its socket (`ipc`) or its config file (`reload`), or reads its stderr (`log`).
 //!
 //! One daemon a test, in a process of its own, keeps apart what the daemon holds process-wide: its
 //! signal handlers, which would receive another test's signals; its subscriber, which installs once
 //! a process; its kqueue or inotify descriptors.
 
 mod ipc;
+mod log;
 mod reload;
 
 use nix::sys::signal::{Signal, kill};
