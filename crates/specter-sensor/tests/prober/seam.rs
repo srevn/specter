@@ -14,7 +14,7 @@
 
 use super::{nz, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::fresh_profile_id;
+use specter_core::testkit::key;
 use specter_core::{
     ClassSet, Input, Named, Noted, Owed, ProbeCorrelation, ProbeOutcome, ProbeRequest,
     ProofAuthority, ProofObligation, Reopened, ScanConfig, SubtreeScan, TreeSnapshot, Unsettled,
@@ -48,7 +48,7 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     let scan_config = Arc::new(ScanConfig::from(SubtreeScan::builder().build()));
     let target: Arc<Path> = Arc::from(root.to_path_buf());
 

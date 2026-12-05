@@ -282,14 +282,11 @@ impl std::error::Error for SendError {}
 #[cfg(test)]
 mod tests {
     use super::EffectKey;
-    use crate::ids::{ProfileId, ResourceId, SubId};
-    use slotmap::KeyData;
+    use crate::testkit::key;
 
     #[test]
     fn profile_returns_owning_profile_for_both_variants() {
-        let p = ProfileId::from(KeyData::from_ffi(7));
-        let s = SubId::from(KeyData::from_ffi(11));
-        let r = ResourceId::from(KeyData::from_ffi(13));
+        let (p, s, r) = (key(7), key(11), key(13));
         let perfile = EffectKey::PerFile { sub: s, profile: p, resource: r };
         let subtree = EffectKey::Subtree { sub: s, profile: p };
         assert_eq!(perfile.profile(), p, "PerFile.profile() returns the owning Profile");

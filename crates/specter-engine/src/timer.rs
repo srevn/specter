@@ -105,13 +105,9 @@ impl TimerHeap {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use slotmap::KeyData;
+    use specter_core::testkit::key;
     use specter_core::{ProfileId, TimerKind};
     use std::time::{Duration, Instant};
-
-    fn pid(n: u64) -> ProfileId {
-        ProfileId::from(KeyData::from_ffi(n))
-    }
 
     #[test]
     fn empty_heap_peek_and_pop_return_none() {
@@ -162,8 +158,8 @@ mod tests {
         // — confirms profile-tier tie-break.
         let mut h = TimerHeap::default();
         let when = Instant::now();
-        let p_high = pid(0xdead_beef);
-        let p_low = pid(0x0001);
+        let p_high = key(0xdead_beef);
+        let p_low = key(0x0001);
         let id_first = h.schedule(when, p_high, TimerKind::Settle);
         let id_second = h.schedule(when, p_low, TimerKind::Settle);
         let first = h.pop_top().unwrap();
@@ -182,7 +178,7 @@ mod tests {
         // ever change.
         let mut h = TimerHeap::default();
         let when = Instant::now();
-        let p = pid(1);
+        let p = key(1);
         let id_a = h.schedule(when, p, TimerKind::Settle);
         let id_b = h.schedule(when, p, TimerKind::Settle);
         let first = h.pop_top().unwrap().id;

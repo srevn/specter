@@ -2,8 +2,9 @@
 //! upstream of it, the stages after it read what it wrote, and the pipe ends as its rightmost failed
 //! stage did. `pipe::tests` pins the same rule over stub stages.
 
-use super::{Harness, next_corr, nz, perfile_effect_with_program, unique_sub_id};
+use super::{Harness, next_corr, nz, perfile_effect_with_program};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
+use specter_core::testkit::key;
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, EffectOutcome, ExecAction, Input, Termination,
 };
@@ -65,7 +66,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
 
     match &inputs[0] {
         Input::EffectComplete(c) => {
-            assert_eq!(c.key.sub(), unique_sub_id(sub_seed));
+            assert_eq!(c.key.sub(), key(sub_seed));
             assert_eq!(c.outcome, EffectOutcome::Failed(Termination::Exit(7)));
         }
         other => panic!("expected EffectComplete, got {other:?}"),

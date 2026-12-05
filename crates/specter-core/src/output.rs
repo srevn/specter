@@ -196,23 +196,11 @@ mod tests {
     };
     use crate::resource::ResourceKind;
     use crate::sub::ClassSet;
+    use crate::testkit::key;
     use compact_str::CompactString;
-    use slotmap::KeyData;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
-
-    fn rid(n: u64) -> ResourceId {
-        ResourceId::from(KeyData::from_ffi(n))
-    }
-
-    fn pidn(n: u64) -> ProfileId {
-        ProfileId::from(KeyData::from_ffi(n))
-    }
-
-    fn sidn(n: u64) -> SubId {
-        SubId::from(KeyData::from_ffi(n))
-    }
 
     /// Minimal one-op program for fixture construction; the body content doesn't matter for the
     /// sort-emission tests below, only that the field is well-typed and non-empty.
@@ -257,9 +245,9 @@ mod tests {
 
     #[test]
     fn sort_for_emission_orders_watch_ops_by_resource_id() {
-        let r1 = rid(1);
-        let r2 = rid(2);
-        let r3 = rid(3);
+        let r1 = key(1);
+        let r2 = key(2);
+        let r3 = key(3);
         let mut out = StepOutput::default();
         out.watch_ops.push(WatchOp::Unwatch { resource: r3 });
         out.watch_ops.push(WatchOp::Watch {
@@ -282,8 +270,8 @@ mod tests {
     /// `probe_ops`).
     #[test]
     fn probe_ops_iterate_in_owner_order_without_a_sort() {
-        let p1 = pidn(1);
-        let p2 = pidn(2);
+        let p1 = key(1);
+        let p2 = key(2);
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Cancel { owner: p2 });
         out.push_probe_op(ProbeOp::Probe {
@@ -310,7 +298,7 @@ mod tests {
     /// violation is unrepresentable, not asserted-against.
     #[test]
     fn push_probe_op_replaces_prior_op_for_same_owner() {
-        let p = pidn(1);
+        let p = key(1);
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
@@ -333,8 +321,8 @@ mod tests {
     /// not a single slot — the per-owner replace must not collapse different owners.
     #[test]
     fn push_probe_op_keeps_distinct_owners() {
-        let p1 = pidn(1);
-        let p2 = pidn(2);
+        let p1 = key(1);
+        let p2 = key(2);
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Cancel { owner: p2 });
         out.push_probe_op(ProbeOp::Probe {
@@ -354,7 +342,7 @@ mod tests {
     /// owner in the place of this one's, its diagnostics after these.
     #[test]
     fn extend_takes_a_later_steps_output_in_after_this_ones() {
-        let (r1, r2, p) = (rid(1), rid(2), pidn(1));
+        let (r1, r2, p) = (key(1), key(2), key(1));
         let mut out = StepOutput::default();
         out.watch_ops.push(WatchOp::Unwatch { resource: r2 });
         out.push_probe_op(ProbeOp::Probe {
@@ -404,11 +392,11 @@ mod tests {
     /// independent of `ProfileMap`.
     #[test]
     fn sort_for_emission_orders_effects_by_sub_then_target() {
-        let sub_a = sidn(2);
-        let sub_b = sidn(5);
-        let prof = pidn(7);
-        let r_lo = rid(1);
-        let r_hi = rid(9);
+        let sub_a = key(2);
+        let sub_b = key(5);
+        let prof = key(7);
+        let r_lo = key(1);
+        let r_hi = key(9);
         // Push out of order: (sub_b, hi), (sub_a, hi), (sub_a, lo).
         let mut out = StepOutput::default();
         out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile: prof }, r_hi));

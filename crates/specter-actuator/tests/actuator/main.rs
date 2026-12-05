@@ -14,10 +14,10 @@ use specter_actuator::{
     EffectCompleteSender, RunWiring, SendError as ActSendError, SubprocessActuator,
 };
 use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
-use specter_core::testkit::single_exec_program;
+use specter_core::testkit::{key, single_exec_program};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-    EffectCompletion, ExecAction, Input, ProfileId, ResourceId, ResourceKind, SubId,
+    EffectCompletion, ExecAction, Input, ResourceKind,
 };
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -49,21 +49,6 @@ fn next_corr() -> u64 {
 
 const fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("non-zero literal in test fixture")
-}
-
-fn unique_sub_id(seed: u64) -> SubId {
-    use slotmap::KeyData;
-    SubId::from(KeyData::from_ffi(seed))
-}
-
-fn unique_resource_id(seed: u64) -> ResourceId {
-    use slotmap::KeyData;
-    ResourceId::from(KeyData::from_ffi(seed))
-}
-
-fn unique_profile_id(seed: u64) -> ProfileId {
-    use slotmap::KeyData;
-    ProfileId::from(KeyData::from_ffi(seed))
 }
 
 struct Harness {
@@ -181,10 +166,10 @@ fn perfile_effect_with_program(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
     cwd: &Path,
 ) -> Effect {
-    let resource = unique_resource_id(res_seed);
+    let resource = key(res_seed);
     let common = EffectCommon {
-        sub: unique_sub_id(sub_seed),
-        profile: unique_profile_id(profile_seed),
+        sub: key(sub_seed),
+        profile: key(profile_seed),
         anchor: resource,
         correlation: CorrelationId::from(corr),
         forced: false,
@@ -199,8 +184,8 @@ fn perfile_effect_with_program(
 
 /// Build a PerFile Effect with a literal `argv` and the given correlation.
 ///
-/// `profile_seed` mints the Effect's `profile` via [`unique_profile_id`]; tests that don't care about
-/// Profile identity can pass any stable value (e.g., the same as `sub_seed`).
+/// `profile_seed` mints the Effect's `profile` via [`key`]; tests that don't care about Profile
+/// identity can pass any stable value (e.g., the same as `sub_seed`).
 ///
 /// `cwd` is mapped onto `anchor_path` with `anchor_kind = Dir`, so the actuator's `compute_cwd`
 /// returns the same path. The Effect's per-file segment is empty; a test asserting on `SPECTER_PATH`
@@ -208,10 +193,10 @@ fn perfile_effect_with_program(
 fn perfile_effect(
     sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
 ) -> Effect {
-    let resource = unique_resource_id(res_seed);
+    let resource = key(res_seed);
     let common = EffectCommon {
-        sub: unique_sub_id(sub_seed),
-        profile: unique_profile_id(profile_seed),
+        sub: key(sub_seed),
+        profile: key(profile_seed),
         anchor: resource,
         correlation: CorrelationId::from(corr),
         forced: false,
@@ -227,15 +212,15 @@ fn perfile_effect(
 /// Build a Subtree Effect with a literal `argv`.
 ///
 /// The actuator does not consult `target`; the field is set to a stable per-Profile sentinel
-/// (`unique_resource_id(profile_seed)`) so fixtures remain comparable across calls without leaking
+/// (`key(profile_seed)`) so fixtures remain comparable across calls without leaking
 /// engine-internal anchor identity into the actuator's tests.
 fn subtree_effect(
     sub_seed: u64, profile_seed: u64, corr: u64, argv: Vec<String>, cwd: &Path,
 ) -> Effect {
     let common = EffectCommon {
-        sub: unique_sub_id(sub_seed),
-        profile: unique_profile_id(profile_seed),
-        anchor: unique_resource_id(profile_seed),
+        sub: key(sub_seed),
+        profile: key(profile_seed),
+        anchor: key(profile_seed),
         correlation: CorrelationId::from(corr),
         forced: false,
         sub_name: CompactString::new(""),

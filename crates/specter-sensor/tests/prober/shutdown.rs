@@ -6,7 +6,7 @@
 use super::{anchor_request, nz, sink};
 use crossbeam::channel::unbounded;
 use specter_core::Input;
-use specter_core::testkit::fresh_profile_id;
+use specter_core::testkit::key;
 use specter_sensor::{Prober, WorkerProber};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -30,7 +30,7 @@ fn shutdown_after_completed_probe_returns_ok() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(2)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(anchor_request(p, path, 1));
     let _ = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     let results = prober.shutdown();
@@ -49,7 +49,7 @@ fn drop_without_shutdown_terminates_workers_via_channel_disconnect() {
     let (tx, rx) = unbounded::<Input>();
     {
         let prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-        let p = fresh_profile_id();
+        let p = key(1);
         prober.submit(anchor_request(p, path, 1));
         // Wait for response before dropping — workers process the pending probe before the queue
         // Sender drop reaches them.

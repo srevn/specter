@@ -1,11 +1,11 @@
 //! Bursts built by hand in a chosen phase, with the runs and paths they carry, for tests of the
 //! carriers themselves.
 
+use crate::testkit::key;
 use crate::{
     CorrelationId, Named, Owed, PathSet, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeSlot, ProofObligation, Residual, ResourceId, Run, SubId, SubRef, SubRun, TimerId,
+    ProbeSlot, ProofObligation, Residual, ResourceId, Run, SubRef, SubRun, TimerId,
 };
-use slotmap::KeyData;
 use smallvec::smallvec;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -20,7 +20,7 @@ pub fn tid(n: u64) -> TimerId {
 /// The watch `w<n>`, declared.
 #[must_use]
 pub fn sub_ref(n: u64) -> SubRef {
-    SubRef { id: SubId::from(KeyData::from_ffi(n)), name: format!("w{n}").into(), minted_by: None }
+    SubRef { id: key(n), name: format!("w{n}").into(), minted_by: None }
 }
 
 /// Sub `n`'s share of the `len` Effects whose correlations follow on from `first`.

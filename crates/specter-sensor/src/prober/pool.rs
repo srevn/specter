@@ -393,7 +393,7 @@ mod tests {
     use crate::{Prober, ProberResponseSender, SendError};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, unbounded};
-    use specter_core::testkit::fresh_profile_ids;
+    use specter_core::testkit::key;
     use specter_core::{
         EntryKind, Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProfileId, ProofObligation, ScanConfig, SubtreeScan,
@@ -449,8 +449,7 @@ mod tests {
 
     #[test]
     fn run_probe_dispatches_anchor_file_to_probe_anchor_file() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
         let tmp = TempDir::new().unwrap();
         let file_path = tmp.path().join("foo.c");
         std::fs::write(&file_path, b"hi").unwrap();
@@ -473,8 +472,7 @@ mod tests {
 
     #[test]
     fn run_probe_dispatches_descent_to_probe_descent() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("alpha"), b"x").unwrap();
 
@@ -520,8 +518,7 @@ mod tests {
 
     #[test]
     fn run_worker_skips_when_correlation_does_not_match() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -547,8 +544,7 @@ mod tests {
 
     #[test]
     fn run_worker_runs_when_correlation_matches() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -568,8 +564,7 @@ mod tests {
 
     #[test]
     fn run_worker_panic_in_probe_emits_failed_eio() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -591,7 +586,7 @@ mod tests {
 
     #[test]
     fn run_worker_panic_does_not_kill_loop() {
-        let pids = fresh_profile_ids(2);
+        let pids = [key(1), key(2)];
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -620,8 +615,7 @@ mod tests {
 
     #[test]
     fn run_worker_post_run_cleanup_removes_entry() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -641,8 +635,7 @@ mod tests {
 
     #[test]
     fn run_worker_post_run_cleanup_preserves_resubmit() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -673,8 +666,7 @@ mod tests {
 
     #[test]
     fn run_worker_exits_cleanly_when_sink_disconnects() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
@@ -711,7 +703,7 @@ mod tests {
 
         // The helper recovers the inner state and hands back a usable guard; the caller writes
         // through it normally.
-        let pid = fresh_profile_ids(1)[0];
+        let pid = key(1);
         {
             let mut guard = lock_expected(&map);
             guard.insert(pid, ProbeCorrelation::from(42));
@@ -735,7 +727,7 @@ mod tests {
 
     #[test]
     fn worker_prober_submit_records_expectation_and_runs_probe() {
-        let pids = fresh_profile_ids(1);
+        let p = key(1);
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
@@ -744,7 +736,7 @@ mod tests {
         let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
 
         let request = ProbeRequest::AnchorFile {
-            owner: pids[0],
+            owner: p,
             correlation: ProbeCorrelation::from(42),
             target_path: Arc::from(path.as_path()),
         };
@@ -755,7 +747,7 @@ mod tests {
                 Input::ProbeResponse(r) => r,
                 other => panic!("unexpected: {other:?}"),
             };
-        assert_eq!(resp.owner, pids[0]);
+        assert_eq!(resp.owner, p);
         assert_eq!(resp.correlation, ProbeCorrelation::from(42));
         assert!(matches!(resp.outcome, ProbeOutcome::AnchorOk(_)));
 
@@ -767,12 +759,12 @@ mod tests {
 
     #[test]
     fn worker_prober_cancel_removes_expectation() {
-        let pids = fresh_profile_ids(1);
+        let p = key(1);
         let (out_tx, _out_rx) = unbounded::<Input>();
         let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
 
         // Cancel without submit is a no-op — verify no panic.
-        prober.cancel(pids[0]);
+        prober.cancel(p);
         assert_eq!(lock_expected(&prober.expected).len(), 0);
 
         let _ = prober.shutdown();
@@ -798,8 +790,7 @@ mod tests {
 
     #[test]
     fn worker_prober_resubmit_after_cancel_runs() {
-        let pids = fresh_profile_ids(1);
-        let p = pids[0];
+        let p = key(1);
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
@@ -843,10 +834,9 @@ mod tests {
         let path = tmp.path().join("f.c");
         std::fs::write(&path, b"x").unwrap();
 
-        // Three sender threads × 5 submits each = 15 total. Allocate the ProfileIds up front from a
-        // single SlotMap so each request hits a distinct expectation slot — fresh per-thread SlotMaps
-        // would hand out colliding keys (each starts from `(0, 1)`).
-        let pids = fresh_profile_ids(15);
+        // Three sender threads × 5 submits each = 15 total, each for a Profile of its own, so each
+        // request takes an expectation slot of its own.
+        let pids: Vec<ProfileId> = (1..=15).map(key).collect();
         let pid_chunks: Vec<Vec<ProfileId>> = pids.chunks(5).map(<[ProfileId]>::to_vec).collect();
 
         let mut senders = Vec::new();
@@ -924,7 +914,7 @@ mod tests {
 
         let (out_tx, out_rx) = unbounded::<Input>();
         let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
-        let p = fresh_profile_ids(1)[0];
+        let p = key(1);
         let root: Arc<Path> = Arc::from(tmp.path());
         prober.submit(ProbeRequest::Subtree {
             owner: p,

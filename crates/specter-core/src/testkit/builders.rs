@@ -6,12 +6,11 @@
 use crate::testkit::single_exec_program;
 use crate::{
     ActionProgram, ArgPart, ArgTemplate, ChildEntry, ClassSet, DirChild, DirMeta, DirSnapshot,
-    EffectScope, EntryKind, FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProfileId,
-    ProofAuthority, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
-    SubtreeScan,
+    EffectScope, EntryKind, FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProofAuthority,
+    SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams, SubtreeScan,
 };
 use compact_str::CompactString;
-use slotmap::SlotMap;
+use slotmap::KeyData;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -186,19 +185,10 @@ pub fn empty_program() -> Arc<ActionProgram> {
     single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
 }
 
-/// Mint one fresh `ProfileId` from a throwaway slotmap — for sensor / prober tests that need a
-/// correlation owner without a live `Engine`.
+/// Slot `n`'s first key, of the family its field asks for.
 #[must_use]
-pub fn fresh_profile_id() -> ProfileId {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    sm.insert(())
-}
-
-/// Mint `n` distinct fresh `ProfileId`s from one throwaway slotmap.
-#[must_use]
-pub fn fresh_profile_ids(n: usize) -> Vec<ProfileId> {
-    let mut sm = SlotMap::<ProfileId, ()>::with_key();
-    (0..n).map(|_| sm.insert(())).collect()
+pub fn key<K: From<KeyData>>(n: u64) -> K {
+    K::from(KeyData::from_ffi(n))
 }
 
 impl SubAttachRequest {

@@ -3,7 +3,7 @@
 
 use super::{anchor_request, nz, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::fresh_profile_id;
+use specter_core::testkit::key;
 use specter_core::{
     EntryKind, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId, ProofObligation,
     ScanConfig, Stamp, SubtreeScan,
@@ -45,7 +45,7 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
 
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(anchor_request(p, path, 1));
 
     let resp = recv_response(&rx);
@@ -70,7 +70,7 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
 
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(subtree_request(p, tmp.path().to_path_buf(), 7));
 
     let resp = recv_response(&rx);
@@ -94,7 +94,7 @@ fn anchor_file_missing_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(anchor_request(p, path, 1));
 
     let resp = recv_response(&rx);
@@ -110,7 +110,7 @@ fn subtree_missing_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(subtree_request(p, path, 1));
 
     let resp = recv_response(&rx);
@@ -125,7 +125,7 @@ fn anchor_file_on_directory_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(anchor_request(p, tmp.path().to_path_buf(), 1));
 
     let resp = recv_response(&rx);
@@ -142,7 +142,7 @@ fn subtree_on_file_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(subtree_request(p, path, 1));
 
     let resp = recv_response(&rx);
@@ -159,7 +159,7 @@ fn correlation_is_echoed_unchanged() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
     prober.submit(anchor_request(p, path, 99));
 
     let resp = recv_response(&rx);

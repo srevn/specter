@@ -5,7 +5,7 @@
 
 use super::{anchor_request, nz, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::fresh_profile_id;
+use specter_core::testkit::key;
 use specter_core::{Input, ProbeCorrelation, ProbeOutcome};
 use specter_sensor::{Prober, WorkerProber};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use tempfile::TempDir;
 fn cancel_without_prior_submit_is_noop() {
     let (tx, _rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
 
     // No panic; subsequent submits unaffected.
     prober.cancel(p);
@@ -31,7 +31,7 @@ fn cancel_after_completion_is_noop() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
 
     prober.submit(anchor_request(p, path, 1));
     let resp = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {
@@ -55,7 +55,7 @@ fn resubmit_after_cancel_runs_with_new_correlation() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = fresh_profile_id();
+    let p = key(1);
 
     prober.submit(anchor_request(p, path.clone(), 1));
     prober.cancel(p);

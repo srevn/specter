@@ -490,7 +490,7 @@ mod tests {
     use crossbeam::channel::Sender;
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMeta, LogConfig};
-    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
+    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, key, leaf, proven};
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
         OverflowScope, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
@@ -2263,13 +2263,12 @@ actions   = [{{ exec = ["true"] }}]
 
     /// A subtree Effect of a watch the engine does not hold, for a test of the forward alone.
     fn subtree_effect() -> Effect {
-        use slotmap::KeyData;
         use specter_core::testkit::single_exec_program;
         use specter_core::{ArgPart, ArgTemplate, CorrelationId, EffectCommon};
 
         let common = EffectCommon {
             sub: SubId::default(),
-            profile: ProfileId::from(KeyData::from_ffi(0x30)),
+            profile: key(0x30),
             anchor: ResourceId::default(),
             correlation: CorrelationId::default(),
             forced: false,
@@ -2747,7 +2746,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, cfg_path);
         let expected_socket = rig.socket_path.clone();
         let watched: Arc<Path> = Arc::from(tmp.path());
-        let slot = slotmap::SlotMap::<ResourceId, ()>::with_key().insert(());
+        let slot = key(1);
         let placed = rig.driver.reactor.watcher_mut().watch(slot, &watched, ClassSet::STRUCTURE);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "fixture: the watcher holds one watch");
         let mut client = ipc_connect(&rig);

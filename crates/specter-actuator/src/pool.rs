@@ -268,11 +268,11 @@ mod tests {
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
-    use specter_core::testkit::{predicate_then_program, single_exec_program};
+    use specter_core::testkit::{key, predicate_then_program, single_exec_program};
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectOutcome, EffectTarget, ExecAction, Input, ProfileId, ResourceId,
-        ResourceKind, SubId, Termination,
+        EffectCompletion, EffectOutcome, EffectTarget, ExecAction, Input, ResourceKind,
+        Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
@@ -298,21 +298,6 @@ mod tests {
     }
 
     // ---------- helpers ----------
-
-    fn unique_sub_id(seed: u64) -> SubId {
-        use slotmap::KeyData;
-        SubId::from(KeyData::from_ffi(seed))
-    }
-
-    fn unique_resource_id(seed: u64) -> ResourceId {
-        use slotmap::KeyData;
-        ResourceId::from(KeyData::from_ffi(seed))
-    }
-
-    fn unique_profile_id(seed: u64) -> ProfileId {
-        use slotmap::KeyData;
-        ProfileId::from(KeyData::from_ffi(seed))
-    }
 
     fn literal_program() -> Arc<ActionProgram> {
         n_step_program(1)
@@ -350,10 +335,10 @@ mod tests {
     fn make_effect_perfile_with_program(
         sub_seed: u64, profile_seed: u64, res_seed: u64, corr: u64, program: Arc<ActionProgram>,
     ) -> Effect {
-        let resource = unique_resource_id(res_seed);
+        let resource = key(res_seed);
         let common = EffectCommon {
-            sub: unique_sub_id(sub_seed),
-            profile: unique_profile_id(profile_seed),
+            sub: key(sub_seed),
+            profile: key(profile_seed),
             anchor: resource,
             correlation: CorrelationId::from(corr),
             forced: false,
@@ -368,9 +353,9 @@ mod tests {
 
     fn make_effect_subtree(sub_seed: u64, profile_seed: u64, corr: u64) -> Effect {
         let common = EffectCommon {
-            sub: unique_sub_id(sub_seed),
-            profile: unique_profile_id(profile_seed),
-            anchor: unique_resource_id(profile_seed),
+            sub: key(sub_seed),
+            profile: key(profile_seed),
+            anchor: key(profile_seed),
             correlation: CorrelationId::from(corr),
             forced: false,
             sub_name: CompactString::new(""),

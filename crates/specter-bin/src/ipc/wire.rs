@@ -2467,12 +2467,12 @@ mod tests {
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
     use serde_json::Value;
-    use slotmap::KeyData;
+    use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
         DetachReason, EffectOutcome, EffectScope, FsEvent, MintEntry, OverflowScope, ProbeFailure,
-        ProfileStateDiscriminant, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
-        StateLabel, Termination, Unsettled, UnwatchableKind, WatchFailure,
+        ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel,
+        Termination, Unsettled, UnwatchableKind, WatchFailure,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2935,7 +2935,7 @@ mod tests {
                 WireWatchFailure::Invariant { errno: 9 },
             ],
         );
-        let resource = ResourceId::from(KeyData::from_ffi(13));
+        let resource = key(13);
         onto(
             [OverflowScope::Resource(resource), OverflowScope::Global],
             [

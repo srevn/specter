@@ -4,7 +4,7 @@
 
 use super::{anchor_request, nz, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::fresh_profile_ids;
+use specter_core::testkit::key;
 use specter_core::{Input, ProbeCorrelation};
 use specter_sensor::{Prober, WorkerProber};
 use std::time::{Duration, Instant};
@@ -18,10 +18,9 @@ fn single_worker_drains_more_than_concurrency_serially() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let pids = fresh_profile_ids(5);
 
-    for (i, p) in pids.iter().enumerate() {
-        prober.submit(anchor_request(*p, path.clone(), i as u64 + 1));
+    for n in 1..=5 {
+        prober.submit(anchor_request(key(n), path.clone(), n));
     }
 
     // Single worker → responses arrive in submit order (FIFO).
@@ -55,10 +54,9 @@ fn pool_with_four_workers_handles_burst() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(4)).unwrap();
-    let pids = fresh_profile_ids(20);
 
-    for (i, p) in pids.iter().enumerate() {
-        prober.submit(anchor_request(*p, path.clone(), i as u64 + 1));
+    for n in 1..=20 {
+        prober.submit(anchor_request(key(n), path.clone(), n));
     }
 
     let mut received = 0;

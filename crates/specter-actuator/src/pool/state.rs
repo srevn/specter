@@ -524,10 +524,10 @@ mod tests {
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
+    use specter_core::testkit::key;
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon,
-        EffectCompletion, EffectKey, EffectOutcome, ExecAction, Input, ProfileId, ResourceId,
-        ResourceKind, SubId, Termination,
+        EffectCompletion, EffectKey, EffectOutcome, ExecAction, Input, ResourceKind, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
@@ -614,11 +614,10 @@ mod tests {
     }
 
     fn perfile_key(sub_seed: u64, profile_seed: u64, res_seed: u64) -> EffectKey {
-        use slotmap::KeyData;
         EffectKey::PerFile {
-            sub: SubId::from(KeyData::from_ffi(sub_seed)),
-            profile: ProfileId::from(KeyData::from_ffi(profile_seed)),
-            resource: ResourceId::from(KeyData::from_ffi(res_seed)),
+            sub: key(sub_seed),
+            profile: key(profile_seed),
+            resource: key(res_seed),
         }
     }
 

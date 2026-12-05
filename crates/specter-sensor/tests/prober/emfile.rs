@@ -8,7 +8,7 @@
 use super::{nz, sink};
 use crossbeam::channel::unbounded;
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
-use specter_core::testkit::fresh_profile_id;
+use specter_core::testkit::key;
 use specter_core::{
     Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProofObligation, ScanConfig,
     SubtreeScan,
@@ -27,7 +27,7 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
     std::fs::write(tmp.path().join("a/b/f"), b"x").unwrap();
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let owner = fresh_profile_id();
+    let owner = key(1);
     let root: Arc<Path> = Arc::from(tmp.path());
 
     // Lower the soft limit; each walk is made with every descriptor it leaves held but `free`.

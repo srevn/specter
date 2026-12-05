@@ -4,9 +4,8 @@
 pub mod world;
 
 use serde_json::{Value, json};
-use slotmap::KeyData;
 use specter_config::Config;
-use specter_core::testkit::{dir_snap, proven};
+use specter_core::testkit::{dir_snap, key, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, Forced,
@@ -638,12 +637,7 @@ fn at_the_epoch(mut line: Value) -> Value {
     line
 }
 
-/// Slot `n`'s first key, of the family its field asks for.
-fn key<K: From<KeyData>>(n: u64) -> K {
-    K::from(KeyData::from_ffi(n))
-}
-
 /// The number the wire carries for slot `n`'s first key.
 fn id(n: u64) -> u64 {
-    KeyData::from_ffi(n).as_ffi()
+    key::<SubId>(n).as_u64()
 }

@@ -931,7 +931,7 @@ mod tests {
     };
     use crate::ids::{ProfileId, SubId};
     use crate::program::{ArgPart, ArgTemplate, Placeholder};
-    use crate::testkit::single_exec_program;
+    use crate::testkit::{key, single_exec_program};
     use compact_str::CompactString;
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -1220,8 +1220,7 @@ mod tests {
     /// template's mint there is no answer, and a Profile the template never minted on has none.
     #[test]
     fn minted_at_reads_only_the_templates_own_sub_on_a_profile() {
-        let profile = |n| ProfileId::from(slotmap::KeyData::from_ffi(n));
-        let (discovery, shared) = (profile(1), profile(2));
+        let (discovery, shared) = (key(1), key(2));
         let mut reg = SubRegistry::new();
         let alpha = reg.insert(template(discovery, "alpha"));
         let beta = reg.insert(template(discovery, "beta"));
@@ -1433,8 +1432,7 @@ mod tests {
     /// and state stand, as does each minted Sub's history.
     #[test]
     fn rebind_of_a_template_reaches_what_it_minted_and_nothing_beside() {
-        let profile = |n| ProfileId::from(slotmap::KeyData::from_ffi(n));
-        let (discovery, at_a, at_b) = (profile(1), profile(2), profile(3));
+        let (discovery, at_a, at_b) = (key(1), key(2), key(3));
         let mut reg = SubRegistry::new();
         let disc = reg.insert(template(discovery, "disc"));
         let other = reg.insert(template(discovery, "other"));

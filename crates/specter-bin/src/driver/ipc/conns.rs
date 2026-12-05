@@ -427,7 +427,7 @@ impl std::fmt::Debug for ConnRole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slotmap::KeyData;
+    use specter_core::testkit::key;
     use std::time::{Duration, SystemTime};
 
     /// The time `secs` past the epoch, as a line carries it.
@@ -442,13 +442,6 @@ mod tests {
     fn fresh_conn() -> (ConnState, mio::net::UnixStream) {
         let (a, b) = mio::net::UnixStream::pair().expect("socketpair");
         (ConnState::new(a, mio::Token(0x100)), b)
-    }
-
-    /// Synthesize a deterministic [`SubId`] for filter-axis tests. The raw u64 is arbitrary — the
-    /// only requirement is that it round-trips through [`slotmap::KeyData::from_ffi`] to the same
-    /// id across calls in one test.
-    fn make_sid(raw: u64) -> SubId {
-        SubId::from(KeyData::from_ffi(raw))
     }
 
     /// A fresh conn lands in `Reqs` with empty buffers and no pending close — the structural floor
@@ -520,10 +513,10 @@ mod tests {
     #[test]
     fn try_dispatch_diag_skips_on_filter_mismatch() {
         let (mut conn, _peer) = fresh_conn();
-        let want = make_sid(0x42);
+        let want = key(0x42);
         conn.transition_to_sub(Some(want));
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let other = DiagSub { sub: make_sid(0x99), minted_by: None };
+        let other = DiagSub { sub: key(0x99), minted_by: None };
         let outcome = conn.try_dispatch_diag(line, Some(other), &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty());
@@ -534,12 +527,12 @@ mod tests {
     #[test]
     fn try_dispatch_diag_filtered_on_a_template_takes_what_it_minted() {
         let (mut conn, _peer) = fresh_conn();
-        let template = make_sid(0x42);
+        let template = key(0x42);
         conn.transition_to_sub(Some(template));
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let minted = DiagSub { sub: make_sid(0x43), minted_by: Some(template) };
+        let minted = DiagSub { sub: key(0x43), minted_by: Some(template) };
         assert_eq!(conn.try_dispatch_diag(line, Some(minted), &at(0)), DispatchOutcome::Accepted,);
-        let foreign = DiagSub { sub: make_sid(0x44), minted_by: Some(make_sid(0x99)) };
+        let foreign = DiagSub { sub: key(0x44), minted_by: Some(key(0x99)) };
         assert_eq!(conn.try_dispatch_diag(line, Some(foreign), &at(0)), DispatchOutcome::Skipped,);
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         assert_eq!(queued, line, "the minted Sub's line alone is queued");

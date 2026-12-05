@@ -260,11 +260,10 @@ mod tests {
     use crate::ipc::wire::WireDiagnostic;
     use crate::testkit::diagnostic_lines;
     use compact_str::CompactString;
-    use slotmap::KeyData;
+    use specter_core::testkit::key;
     use specter_core::{
         CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, ProbeCorrelation,
-        ProfileId, StateLabel, SubAttachAnchor, SubId, SubRef, SubtreeScan, Termination,
-        WatchOutcome,
+        StateLabel, SubAttachAnchor, SubRef, SubtreeScan, Termination, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
@@ -354,22 +353,12 @@ mod tests {
         let _ = engine.cancel_all_in_flight_probes();
     }
 
-    /// Mint a non-default [`SubId`] from a raw FFI value — the fan-out filter keys on `Some(sid)`
-    /// vs `None`, so a slotmap default would be indistinguishable from an absent id.
-    fn sid(raw: u64) -> SubId {
-        SubId::from(KeyData::from_ffi(raw))
-    }
-
-    fn pid(raw: u64) -> ProfileId {
-        ProfileId::from(KeyData::from_ffi(raw))
-    }
-
     /// Every per-Sub [`Diagnostic`] variant projects to its Sub, a line about a Sub the engine holds
     /// with the template that minted it, a reap with both the match and its template, and a pass's
     /// line to its template. A regression here is a `wait <name>` bug.
     #[test]
     fn diag_sub_pairs_each_line_with_its_template() {
-        let (s, t, p) = (sid(1), sid(2), pid(0xAA));
+        let (s, t, p) = (key(1), key(2), key(0xAA));
         let about = |sub, minted_by| Some(DiagSub { sub, minted_by });
         let held = SubRef { id: s, name: CompactString::const_new("t@/srv/a"), minted_by: Some(t) };
         for line in [
@@ -430,7 +419,7 @@ mod tests {
     /// in the wrong arm.
     #[test]
     fn diag_sub_profile_keyed_returns_none() {
-        let p = pid(0xAA);
+        let p = key(0xAA);
         assert_eq!(
             diag_sub(&Diagnostic::ProfileReaped {
                 profile: p,

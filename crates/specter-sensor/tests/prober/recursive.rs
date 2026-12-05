@@ -3,7 +3,7 @@
 
 use super::{nz, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::fresh_profile_id;
+use specter_core::testkit::key;
 use specter_core::{
     ChildEntry, DirChild, DirSnapshot, GlobPattern, Input, ProbeCorrelation, ProbeOutcome,
     ProbeRequest, ProofObligation, ScanConfig, SubtreeScan,
@@ -20,7 +20,7 @@ fn segments(
     prober: &WorkerProber, rx: &crossbeam::channel::Receiver<Input>, anchor: PathBuf,
     cfg: ScanConfig,
 ) -> BTreeSet<String> {
-    let p = fresh_profile_id();
+    let p = key(1);
     let target_path: Arc<Path> = Arc::from(anchor);
     let anchor_path = Arc::clone(&target_path);
     prober.submit(ProbeRequest::Subtree {
