@@ -643,7 +643,7 @@ impl DescentState {
     }
 
     /// The deepest currently-Watched ancestor on the descent path. Carries this Profile's `+1
-    /// STRUCTURE` [`crate::ContribKey::ProfileDescent`] contribution.
+    /// STRUCTURE` [`crate::ContribKey::DescentPrefix`] contribution.
     #[must_use]
     pub const fn current_prefix(&self) -> ResourceId {
         self.current_prefix
@@ -1067,11 +1067,11 @@ impl ProfileConfig {
 /// decomposition removes.
 #[derive(Debug)]
 struct TreeContributions {
-    /// "Do I owe `release_watch(resource, ProfileAnchor(pid))`?" — the anchor contribution flag.
+    /// "Do I owe `release_watch(resource, ContribKey::Anchor(pid))`?" — the anchor contribution flag.
     /// The reap-time trichotomy (materialized / pending / purged) emerges from `(state,
     /// anchor_claim)`, so this stays orthogonal to the classification sum.
     anchor_claim: AnchorClaim,
-    /// Cached parent Resource carrying this Profile's `ContribKey::ProfileParent` STRUCTURE
+    /// Cached parent Resource carrying this Profile's `ContribKey::WatchRootParent` STRUCTURE
     /// contribution. `None` when the anchor is itself a Tree root (root rename detection then
     /// unavailable). Also the anchor-loss recovery channel — deliberately preserved across
     /// `discard_anchor_state`; released only by reap / a refused watch op's purge. A stale cache
@@ -1450,7 +1450,7 @@ impl Profile {
         self.contributions.anchor_claim = AnchorClaim::None;
     }
 
-    /// The cached watch-root parent Resource, if this Profile owes a `ContribKey::ProfileParent`
+    /// The cached watch-root parent Resource, if this Profile owes a `ContribKey::WatchRootParent`
     /// STRUCTURE contribution there. `None` for a root anchor. Read seam over the release-ledger
     /// field; `Engine::install_watch_root_parent_claim` uses it for its idempotence check,
     /// `classify_event_carriers` for the anchor-recovery channel.

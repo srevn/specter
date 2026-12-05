@@ -617,7 +617,7 @@ impl Engine {
     pub fn unwatched(
         &self, profile_id: ProfileId,
     ) -> Unwatched<impl Iterator<Item = &Arc<Path>> + '_> {
-        let key = ContribKey::ProfileDescendant(profile_id);
+        let key = ContribKey::Descendant(profile_id);
         Unwatched {
             unannounced: self
                 .profiles
@@ -2133,7 +2133,7 @@ mod tests {
     fn a_closing_read_reads_every_unbound_slot_of_its_view() {
         let (mut e, pid, root, a, b) = engine_with_two_children();
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
-        let _ = e.tree.claim(b, ContribKey::ProfileDescendant(pid), EVENTS_COMPLETE);
+        let _ = e.tree.claim(b, ContribKey::Descendant(pid), EVENTS_COMPLETE);
         assert_eq!(
             closing_read(&mut e, pid, Noted::Listing(Arc::clone(&ap))),
             (Arc::clone(&ap), vec![Arc::clone(&ap)]),

@@ -553,7 +553,7 @@ mod tests {
             let _ = engine.step(
                 Input::WatchResponse(WatchResponse {
                     resource,
-                    asker: Some(ContribKey::ProfileDescendant(pid)),
+                    asker: Some(ContribKey::Descendant(pid)),
                     outcome: WatchOutcome::Failed(WatchFailure::Pressure { errno: 24 }),
                 }),
                 now,

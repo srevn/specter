@@ -255,7 +255,7 @@ pub(crate) fn nearest_covering_ancestor(
 ///
 /// **Pending and Parked Profiles are filtered at the source — load-bearing routing policy, not
 /// belt-and-braces.** Neither holds an anchor-side `watch_demand` of its own (a Pending descent's
-/// prefix carries it via [`specter_core::ContribKey::ProfileDescent`]; a park holds nothing), but
+/// prefix carries it via [`specter_core::ContribKey::DescentPrefix`]; a park holds nothing), but
 /// the anchor *slot* can stay kernel-watched through a co-claimer — another Profile's
 /// `watch_root_parent` claim, a co-anchored Profile, a descent prefix — so events at it do pass the
 /// head guard and would otherwise dispatch here: an unfiltered park would run a full unanchored fire

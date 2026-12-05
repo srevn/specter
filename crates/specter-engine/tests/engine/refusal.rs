@@ -343,7 +343,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     );
     let claims: Vec<ContribKey> =
         e.tree().get(w).expect("the view holds w").contributions().keys().copied().collect();
-    assert_eq!(claims, [ContribKey::ProfileDescendant(outer)], "the view's claim stays");
+    assert_eq!(claims, [ContribKey::Descendant(outer)], "the view's claim stays");
 
     let (_, late, attach) = attach_returning(
         &mut e,
@@ -358,7 +358,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
         attach.watch_ops.iter().any(|op| matches!(
             op,
             WatchOp::Watch { resource, asker: Some(key), .. }
-                if *resource == w && *key == ContribKey::ProfileAnchor(late)
+                if *resource == w && *key == ContribKey::Anchor(late)
         )),
         "the next claim to arrive asks: {:?}",
         attach.watch_ops,

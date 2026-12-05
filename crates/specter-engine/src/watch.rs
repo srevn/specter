@@ -90,7 +90,7 @@ impl EventCarriers {
     /// The carriers but the descent that asked for the slot's watch: its walk went with the ask,
     /// and follows the registration.
     fn but_asker(mut self, asker: Option<ContribKey>) -> Self {
-        if let Some(ContribKey::ProfileDescent(owner)) = asker {
+        if let Some(ContribKey::DescentPrefix(owner)) = asker {
             self.descents.retain(|descent| *descent != owner);
         }
         self
@@ -117,8 +117,8 @@ impl Viewer {
     /// another — or no claim, as an overflow's ask and a narrowed union's are.
     fn told_by(self, asker: Option<ContribKey>) -> Said {
         let own = match self {
-            Self::Anchor(pid) => ContribKey::ProfileAnchor(pid),
-            Self::Entry(pid) => ContribKey::ProfileDescendant(pid),
+            Self::Anchor(pid) => ContribKey::Anchor(pid),
+            Self::Entry(pid) => ContribKey::Descendant(pid),
         };
         if asker == Some(own) { Said::Own } else { Said::Other }
     }
@@ -282,7 +282,7 @@ impl Engine {
             // The watch stood: only a claim that read its entry before it asked holds a read the
             // watch did not cover. One let go since its ask took its entry out of the view with it.
             WatchOutcome::Kept(bound) => {
-                if let Some(ContribKey::ProfileDescendant(pid)) = asker {
+                if let Some(ContribKey::Descendant(pid)) = asker {
                     self.check_view(Viewer::Entry(pid), Said::Own, resource, &bound, now, out);
                 }
             }
@@ -317,9 +317,9 @@ impl Engine {
         slot.contributions()
             .keys()
             .filter_map(|key| match *key {
-                ContribKey::ProfileAnchor(pid) => Some(Viewer::Anchor(pid)),
-                ContribKey::ProfileDescendant(pid) => Some(Viewer::Entry(pid)),
-                ContribKey::ProfileParent(_) | ContribKey::ProfileDescent(_) => None,
+                ContribKey::Anchor(pid) => Some(Viewer::Anchor(pid)),
+                ContribKey::Descendant(pid) => Some(Viewer::Entry(pid)),
+                ContribKey::WatchRootParent(_) | ContribKey::DescentPrefix(_) => None,
             })
             .collect()
     }
@@ -431,25 +431,25 @@ impl Engine {
                 // on disk, the kernel refused the watch, so a descent would loop materialize → Watch
                 // → reject. Recovery: a parent or anchor-slot event, an overflow's one descent
                 // attempt (re-trying the watch the kernel may now accept), or an operator re-attach.
-                ContribKey::ProfileAnchor(pid) => {
+                ContribKey::Anchor(pid) => {
                     self.finalize_anchor_lost_and_park(pid, out);
                     (pid, ClaimKind::Anchor)
                 }
                 // The Profile's anchor stays watched (another slot), but re-establishing the parent
                 // watch after a rename or recreation requires an operator restart.
-                ContribKey::ProfileParent(pid) => {
+                ContribKey::WatchRootParent(pid) => {
                     self.release_watch_root_parent_claim(pid, out);
                     (pid, ClaimKind::WatchRootParent)
                 }
                 // The descent parks; its probe in flight is cancelled first, the release's contract.
-                ContribKey::ProfileDescent(pid) => {
+                ContribKey::DescentPrefix(pid) => {
                     self.cancel_owner_probe(pid, out);
                     self.release_descent_prefix_claim(pid, ParkNarration::Operational, out);
                     (pid, ClaimKind::DescentPrefix)
                 }
                 // A view's claim stays on the unbound slot, its entry in the view, and the next claim
                 // that arrives there asks again.
-                ContribKey::ProfileDescendant(_) => continue,
+                ContribKey::Descendant(_) => continue,
             };
             out.diagnostics.push(Diagnostic::ProfileClaimPurged {
                 profile,
@@ -557,9 +557,8 @@ mod tests {
             Instant::now(),
         );
         let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
-        let kept = |stat| {
-            watch_response(d, Some(ContribKey::ProfileDescendant(pid)), WatchOutcome::Kept(stat))
-        };
+        let kept =
+            |stat| watch_response(d, Some(ContribKey::Descendant(pid)), WatchOutcome::Kept(stat));
 
         let as_read = e.step(kept(dir(2, 0)), at);
         assert_eq!(unread(&as_read), []);
@@ -689,7 +688,7 @@ mod tests {
         let _ = e.step(
             watch_response(
                 q,
-                Some(ContribKey::ProfileDescent(asker)),
+                Some(ContribKey::DescentPrefix(asker)),
                 WatchOutcome::Placed(dir(4, 0)),
             ),
             now,
@@ -726,7 +725,7 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let asker = ContribKey::ProfileDescent(pid);
+        let asker = ContribKey::DescentPrefix(pid);
         assert!(attach.watch_ops.iter().any(|op| matches!(
             op,
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == foo && *key == asker
@@ -804,7 +803,7 @@ mod tests {
             now,
         );
         assert!(e.pending_probe_for(pid).is_some(), "the Seed walks: nothing read yet");
-        let asker = ContribKey::ProfileAnchor(pid);
+        let asker = ContribKey::Anchor(pid);
         assert!(attach.watch_ops.iter().any(|op| matches!(
             op,
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == w && *key == asker
@@ -880,7 +879,7 @@ mod tests {
     fn claim_watch_asks_by_its_key() {
         let (mut tree, r) = fresh();
         let mut out = StepOutput::default();
-        let key = ContribKey::ProfileAnchor(ProfileId::default());
+        let key = ContribKey::Anchor(ProfileId::default());
         claim_watch(&mut tree, r, key, ClassSet::CONTENT, &mut out);
         assert!(matches!(
             &out.watch_ops[..],
@@ -895,7 +894,7 @@ mod tests {
         let (mut tree, r) = fresh();
         let mut out = StepOutput::default();
         let pid = ProfileId::default();
-        let (anchor, parent) = (ContribKey::ProfileAnchor(pid), ContribKey::ProfileParent(pid));
+        let (anchor, parent) = (ContribKey::Anchor(pid), ContribKey::WatchRootParent(pid));
         claim_watch(&mut tree, r, anchor, ClassSet::CONTENT, &mut out);
         claim_watch(&mut tree, r, parent, ClassSet::METADATA, &mut out);
         out.watch_ops.clear();

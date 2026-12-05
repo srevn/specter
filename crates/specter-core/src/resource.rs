@@ -51,26 +51,26 @@ use std::sync::Arc;
 pub enum ContribKey {
     /// Profile is anchored at this Resource — `Profile.anchor_claim == AnchorClaim::Held` AND
     /// `Profile.resource == resource`. Mask is `Profile.events`.
-    ProfileAnchor(ProfileId),
+    Anchor(ProfileId),
     /// Profile's watch-root parent points at this Resource — `Profile.watch_root_parent ==
     /// Some(resource)`. Mask is `STRUCTURE` (parent-edge watch is for anchor-reappearance detection
     /// only).
-    ProfileParent(ProfileId),
+    WatchRootParent(ProfileId),
     /// Profile is in `Pending` descent with `current_prefix == resource`. Mask is `STRUCTURE`
     /// (descent prefix watch is for next-segment materialisation only).
-    ProfileDescent(ProfileId),
+    DescentPrefix(ProfileId),
     /// Profile's view lists the entry at this Resource, below its anchor, and the commit that showed
     /// it asked for its watch. Mask is `Profile.events`, or no class for a mount point, which is
     /// watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot but each
     /// (Resource, Profile) pair contributes at most one entry.
-    ProfileDescendant(ProfileId),
+    Descendant(ProfileId),
 }
 
 impl ContribKey {
     /// Whether this claim's entry is read before its watch is asked for: a descendant's is, by the
     /// walk whose commit claims it. An anchor's, a parent's and a descent's reads follow their watch.
     pub(crate) const fn reads_first(self) -> bool {
-        matches!(self, Self::ProfileDescendant(_))
+        matches!(self, Self::Descendant(_))
     }
 }
 
@@ -424,7 +424,7 @@ mod tests {
         // The claim disjunct: a contribution (e.g. a descent prefix's) marks the slot observed even
         // while its kind is still Unknown — the load-bearing FS-root-as-prefix case.
         r.contributions
-            .insert(ContribKey::ProfileDescent(ProfileId::default()), ClassSet::STRUCTURE);
+            .insert(ContribKey::DescentPrefix(ProfileId::default()), ClassSet::STRUCTURE);
         assert!(r.is_disk_observed(), "a live claim ⇒ disk-observed even at Unknown kind");
 
         // The kind disjunct, in isolation: a classified slot with no claim is observed.
@@ -462,12 +462,11 @@ mod tests {
     #[test]
     fn contributions_map_yields_count_and_union() {
         let mut r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        r.contributions.insert(ContribKey::ProfileAnchor(ProfileId::default()), ClassSet::CONTENT);
-        // A second `ProfileAnchor` from a different Profile would normally collide on the slotmap
-        // key; use a distinct [`ContribKey`] variant to keep the test free of slotmap setup
-        // boilerplate.
+        r.contributions.insert(ContribKey::Anchor(ProfileId::default()), ClassSet::CONTENT);
+        // A second `Anchor` from a different Profile would normally collide on the slotmap key; use
+        // a distinct [`ContribKey`] variant to keep the test free of slotmap setup boilerplate.
         r.contributions
-            .insert(ContribKey::ProfileParent(ProfileId::default()), ClassSet::STRUCTURE);
+            .insert(ContribKey::WatchRootParent(ProfileId::default()), ClassSet::STRUCTURE);
         assert_eq!(r.watch_demand(), 2);
         assert_eq!(r.events_union(), ClassSet::CONTENT | ClassSet::STRUCTURE);
         assert!(r.is_claimed());

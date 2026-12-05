@@ -424,11 +424,7 @@ fn descendant_metadata_drops_on_content_only_sub() {
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::File);
-    let _ = e.tree_mut().claim(
-        child,
-        specter_core::ContribKey::ProfileDescendant(pid),
-        ClassSet::CONTENT,
-    );
+    let _ = e.tree_mut().claim(child, specter_core::ContribKey::Descendant(pid), ClassSet::CONTENT);
 
     // chmod on the descendant file → a metadata change.
     let out = e.step(
@@ -480,11 +476,7 @@ fn descendant_content_changed_drives_burst_on_content_sub() {
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::File);
-    let _ = e.tree_mut().claim(
-        child,
-        specter_core::ContribKey::ProfileDescendant(pid),
-        ClassSet::CONTENT,
-    );
+    let _ = e.tree_mut().claim(child, specter_core::ContribKey::Descendant(pid), ClassSet::CONTENT);
 
     let _ = e.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
@@ -1132,9 +1124,9 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 // `Engine::release_descendant_claim` closes the symmetry. Wired into `reap_profile` and the seven
 // `dispatch_*_vanished/failed` + `finalize_anchor_lost` sites in `transitions.rs`. The helper takes
 // `Profile.current` atomically, then applies a wholesale-deletion `Diff::all_deleted` over it via
-// `release_deleted`, releasing each covered slot's [`ContribKey::ProfileDescendant`] contribution
-// by explicit key. Removal by explicit key is unambiguous regardless of `Profile.current`'s
-// visibility to a concurrent graft.
+// `release_deleted`, releasing each covered slot's [`ContribKey::Descendant`] contribution by
+// explicit key. Removal by explicit key is unambiguous regardless of `Profile.current`'s visibility
+// to a concurrent graft.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -1426,7 +1418,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 fn delete_child_during_graft_recompute_skips_releasing_profile() {
     // During graft's releases the releasing Profile's `Profile.current` is still `Some` (graft hasn't
     // run the take yet), so the post-decrement union must not pick up the Profile's own descendant
-    // contribution. Removal by explicit [`ContribKey::ProfileDescendant(profile_id)`] key keeps it
+    // contribution. Removal by explicit [`ContribKey::Descendant(profile_id)`] key keeps it
     // independent of `Profile.current`'s visibility during the apply. This test pins the
     // post-decrement union to the remaining contributors' mask.
     //
@@ -1485,7 +1477,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
 
     // Probe response: subdir is GONE (P sees a tree where it's been deleted). `Engine::commit` →
     // graft → `release_deleted` fires `release_watch` for subdir keyed by
-    // `ContribKey::ProfileDescendant(pid_p)`.
+    // `ContribKey::Descendant(pid_p)`.
     let response = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
         0,
@@ -1494,7 +1486,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     let _out = answer_probe(&mut e, pid_p, proven(response), t2);
 
     // After the graft delete pass:
-    // - subdir.watch_demand() goes 2 → 1 (P's ProfileDescendant entry removed).
+    // - subdir.watch_demand() goes 2 → 1 (P's Descendant entry removed).
     // - Remaining contributor Q's mask defines events_union = METADATA.
     // - Without the contribution-map move (lazy-derivation era): the recompute could have over-masked
     //   at CONTENT|METADATA.

@@ -4,14 +4,14 @@
 //! in the per-Resource contributions map (`specter-core/resource.rs`):
 //!
 //! 1. **Anchor.** `Profile.anchor_claim == AnchorClaim::Held` ⇒ the Profile contributes
-//!    [`ContribKey::ProfileAnchor`] at `Profile.resource` with mask `Profile.events`.
+//!    [`ContribKey::Anchor`] at `Profile.resource` with mask `Profile.events`.
 //! 2. **Watch-root parent.** `Profile.watch_root_parent = Some(parent)` ⇒ the Profile contributes
-//!    [`ContribKey::ProfileParent`] at `parent` with mask `STRUCTURE`.
+//!    [`ContribKey::WatchRootParent`] at `parent` with mask `STRUCTURE`.
 //! 3. **Descent prefix.** `Profile.state = Pending(d)` ⇒ the Profile contributes
-//!    [`ContribKey::ProfileDescent`] at `d.current_prefix` with mask `STRUCTURE`.
+//!    [`ContribKey::DescentPrefix`] at `d.current_prefix` with mask `STRUCTURE`.
 //! 4. **Covered descendants.** Claimed per slot as a graft's entries join the view, and released by
 //!    [`crate::graft::release_deleted`] as they leave it or at teardown (`release_descendant_claim`);
-//!    each contribution is keyed by [`ContribKey::ProfileDescendant`].
+//!    each contribution is keyed by [`ContribKey::Descendant`].
 //!
 //! A claim's flag and its contribution are written together, by one edge per direction. The anchor
 //! and watch-root parent claims install here, beside their releases, when the anchor goes live. The
@@ -41,11 +41,10 @@ use specter_core::{
 };
 
 impl Engine {
-    /// Install the Profile's anchor claim: [`AnchorClaim::Held`] and its
-    /// [`ContribKey::ProfileAnchor`] contribution at `Profile.resource`, at the Profile's `events`
-    /// mask — one edge, the mirror of [`Self::release_anchor_claim`]. Idempotent (flag already `Held`
-    /// ⇒ no-op): this edge is the only writer of `Held`, so a held flag means its contribution
-    /// stands.
+    /// Install the Profile's anchor claim: [`AnchorClaim::Held`] and its [`ContribKey::Anchor`]
+    /// contribution at `Profile.resource`, at the Profile's `events` mask — one edge, the mirror of
+    /// [`Self::release_anchor_claim`]. Idempotent (flag already `Held` ⇒ no-op): this edge is the
+    /// only writer of `Held`, so a held flag means its contribution stands.
     pub(crate) fn install_anchor_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get_mut(pid) else {
             return;
@@ -55,7 +54,7 @@ impl Engine {
         };
         p.install_anchor_claim_held();
         let (resource, events) = (p.resource(), p.events());
-        claim_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), events, out);
+        claim_watch(&mut self.tree, resource, ContribKey::Anchor(pid), events, out);
     }
 
     /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op).
@@ -68,10 +67,10 @@ impl Engine {
         };
         p.release_anchor_claim_now();
         let resource = p.resource();
-        release_watch(&mut self.tree, resource, ContribKey::ProfileAnchor(pid), out);
+        release_watch(&mut self.tree, resource, ContribKey::Anchor(pid), out);
     }
 
-    /// Install the Profile's watch-root parent claim: a [`ContribKey::ProfileParent`] contribution
+    /// Install the Profile's watch-root parent claim: a [`ContribKey::WatchRootParent`] contribution
     /// at the anchor's parent slot, cached on `Profile.watch_root_parent` so the release needs no
     /// re-derivation. The claim is engine infrastructure — the parent's watch is what sees the anchor
     /// itself deleted or renamed — so it subscribes `STRUCTURE` whatever the Sub's mask. Installed
@@ -109,7 +108,7 @@ impl Engine {
         claim_watch(
             &mut self.tree,
             parent,
-            ContribKey::ProfileParent(pid),
+            ContribKey::WatchRootParent(pid),
             ClassSet::STRUCTURE,
             out,
         );
@@ -124,7 +123,7 @@ impl Engine {
             return;
         };
 
-        release_watch(&mut self.tree, parent, ContribKey::ProfileParent(pid), out);
+        release_watch(&mut self.tree, parent, ContribKey::WatchRootParent(pid), out);
     }
 
     /// Release the Profile's descent prefix `watch_demand` contribution if `Pending`. Parks the
@@ -153,7 +152,7 @@ impl Engine {
         // `Pending(DescentState)`; an armed descent slot trips `ProbeSlot`'s Drop tripwire.
         self.park_profile(pid, narration, out);
 
-        release_watch(&mut self.tree, prefix, ContribKey::ProfileDescent(pid), out);
+        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(pid), out);
     }
 
     /// Release every per-descendant contribution this Profile holds — the fourth member of the claim
@@ -161,9 +160,8 @@ impl Engine {
     ///
     /// **Take-and-apply.** Atomically takes `Profile.current` (sets to `None`), synthesises a
     /// wholesale-deletion [`Diff`] over the taken snapshot via [`Diff::all_deleted`], and feeds it
-    /// to [`crate::graft::release_deleted`] (which releases each slot's
-    /// [`ContribKey::ProfileDescendant`] contribution by explicit key, then reaps any slot left with
-    /// no remaining anchors).
+    /// to [`crate::graft::release_deleted`] (which releases each slot's [`ContribKey::Descendant`]
+    /// contribution by explicit key, then reaps any slot left with no remaining anchors).
     ///
     /// **Idempotent.** `current.is_none()` ⇒ no-op. A second invocation in the same step finds `None`
     /// after the first call's `take`. Pending Profiles (no `current` by invariant) and File-anchored
@@ -365,7 +363,7 @@ mod tests {
             "recovery channel preserved across anchor loss",
         );
         // Parent's watch_demand still carries this Profile's STRUCTURE contribution —
-        // discard_anchor_state never releases the `ProfileParent` key.
+        // discard_anchor_state never releases the `WatchRootParent` key.
         assert!(
             e.tree().get(parent).is_some_and(|r| r.watch_demand() >= 1),
             "parent watch_demand preserved",

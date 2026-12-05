@@ -137,8 +137,8 @@ fn watched_as(profile: &Profile, listing: &DirSnapshot, entry: &ChildEntry) -> O
     }
 }
 
-/// Give back the [`ContribKey::ProfileDescendant`] contribution `profile_id` holds at each entry
-/// `diff` deleted or renamed away, rel-paths under `base`, and reap each slot nothing holds any more.
+/// Give back the [`ContribKey::Descendant`] contribution `profile_id` holds at each entry `diff`
+/// deleted or renamed away, rel-paths under `base`, and reap each slot nothing holds any more.
 ///
 /// A release reads the slot's contributions, never [`watched_as`]: what the Profile holds there is
 /// given back, so no change in what an install would decide — a kind re-stamped by a co-covering
@@ -147,7 +147,7 @@ fn watched_as(profile: &Profile, listing: &DirSnapshot, entry: &ChildEntry) -> O
 pub(crate) fn release_deleted(
     diff: &Diff, profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
-    let key = ContribKey::ProfileDescendant(profile_id);
+    let key = ContribKey::Descendant(profile_id);
     // Reversed, the chain yields every `renamed.from` and then every `deleted`, each list
     // reverse-lex, so a child goes before its parent. That spares [`Tree::try_reap`] its cascade,
     // nothing more: the cascade reaps a parent its last child let go in any order.
@@ -168,7 +168,7 @@ fn claim_created(
     diff: &Diff, profile: &Profile, profile_id: ProfileId, base: ResourceId, answer: &DirSnapshot,
     tree: &mut Tree, out: &mut StepOutput,
 ) {
-    let key = ContribKey::ProfileDescendant(profile_id);
+    let key = ContribKey::Descendant(profile_id);
     // `diff.created` is depth-first pre-order, a parent before its descendants; `renamed.to` follows
     // the prior's order, which need not be. [`ensure_descendant`] ensures every component on its
     // way, so an entry out of order only makes its parents' slots first.
@@ -196,7 +196,7 @@ fn claim_created(
 pub(crate) fn claim_departed(
     profile_id: ProfileId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
-    let keys = [ContribKey::ProfileAnchor(profile_id), ContribKey::ProfileDescendant(profile_id)];
+    let keys = [ContribKey::Anchor(profile_id), ContribKey::Descendant(profile_id)];
     let departed: SmallVec<[(ResourceId, ContribKey, ClassSet); 4]> = tree
         .departed()
         .filter(|&r| r == base || tree.ancestors(r).any(|above| above == base))
@@ -387,7 +387,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             sub_id,
-            specter_core::ContribKey::ProfileDescendant(pid),
+            specter_core::ContribKey::Descendant(pid),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
         );
@@ -417,7 +417,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             leaf_id,
-            specter_core::ContribKey::ProfileDescendant(pid),
+            specter_core::ContribKey::Descendant(pid),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -465,7 +465,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             leaf_id,
-            specter_core::ContribKey::ProfileDescendant(pid),
+            specter_core::ContribKey::Descendant(pid),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -507,7 +507,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             foo_id,
-            specter_core::ContribKey::ProfileDescendant(pid),
+            specter_core::ContribKey::Descendant(pid),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
         );
@@ -551,7 +551,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             f,
-            specter_core::ContribKey::ProfileAnchor(specter_core::ProfileId::default()),
+            specter_core::ContribKey::Anchor(specter_core::ProfileId::default()),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -760,7 +760,7 @@ mod tests {
         let [target, below, refused, theirs, elsewhere] =
             ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
                 .map(slot);
-        let another = ContribKey::ProfileDescendant(ProfileId::default());
+        let another = ContribKey::Descendant(ProfileId::default());
         crate::watch::claim_watch(&mut tree, theirs, another, ClassSet::CONTENT, &mut seeded);
         for departed in [target, below, theirs, elsewhere] {
             tree.depart(departed);
@@ -778,7 +778,7 @@ mod tests {
                 WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
             })
             .collect();
-        let claim = Some(ContribKey::ProfileDescendant(pid));
+        let claim = Some(ContribKey::Descendant(pid));
         assert_eq!(
             watched,
             [(target, ClassSet::STRUCTURE, claim), (below, ClassSet::STRUCTURE, claim)]
@@ -855,8 +855,8 @@ mod tests {
         // 3. Expected post-graft state:
         //    - The old File slot is reaped (generation incremented).
         //    - A fresh-generation Tree slot at `(root, "foo")` exists with kind = Dir.
-        //    - The new slot's contributions include `ContribKey::ProfileDescendant(pid)` for the
-        //      per-file Profile's events.
+        //    - The new slot's contributions include `ContribKey::Descendant(pid)` for the per-file
+        //      Profile's events.
         //    - `out.watch_ops` contains a Watch op at the new slot.
         //
         // Keying entity identity on `(inode, device)` alone would, under inode reuse across a kind
@@ -874,7 +874,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             prior_foo_id,
-            specter_core::ContribKey::ProfileDescendant(pid),
+            specter_core::ContribKey::Descendant(pid),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );

@@ -657,7 +657,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
         let pid = ProfileId::default();
-        let (anchor, parent) = (ContribKey::ProfileAnchor(pid), ContribKey::ProfileParent(pid));
+        let (anchor, parent) = (ContribKey::Anchor(pid), ContribKey::WatchRootParent(pid));
         let none = ClassSet::EMPTY;
         assert_eq!(tree.claim(r, anchor, none), Some(none), "a slot no claim held");
         assert_eq!(tree.claim(r, parent, none), None, "a bound watch, its union standing");
@@ -674,7 +674,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
         let pid = ProfileId::default();
-        let (anchor, parent) = (ContribKey::ProfileAnchor(pid), ContribKey::ProfileParent(pid));
+        let (anchor, parent) = (ContribKey::Anchor(pid), ContribKey::WatchRootParent(pid));
         let _ = tree.claim(r, anchor, ClassSet::CONTENT);
         assert_eq!(
             tree.claim(r, parent, ClassSet::STRUCTURE),
@@ -690,8 +690,8 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
         let pid = ProfileId::default();
-        let _ = tree.claim(r, ContribKey::ProfileAnchor(pid), ClassSet::CONTENT);
-        let descendant = ContribKey::ProfileDescendant(pid);
+        let _ = tree.claim(r, ContribKey::Anchor(pid), ClassSet::CONTENT);
+        let descendant = ContribKey::Descendant(pid);
         assert_eq!(tree.claim(r, descendant, ClassSet::CONTENT), Some(ClassSet::CONTENT));
         assert_eq!(tree.claim(r, descendant, ClassSet::CONTENT), None);
     }
@@ -704,9 +704,9 @@ mod tests {
         let r = tree.ensure_root("r", ResourceRole::User);
         let pid = ProfileId::default();
         let (anchor, parent, descent) = (
-            ContribKey::ProfileAnchor(pid),
-            ContribKey::ProfileParent(pid),
-            ContribKey::ProfileDescent(pid),
+            ContribKey::Anchor(pid),
+            ContribKey::WatchRootParent(pid),
+            ContribKey::DescentPrefix(pid),
         );
         let _ = tree.claim(r, anchor, ClassSet::CONTENT);
         let _ = tree.claim(r, parent, ClassSet::STRUCTURE);
@@ -725,7 +725,7 @@ mod tests {
     fn the_last_release_lets_the_watch_go_whatever_the_mark() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
-        let key = ContribKey::ProfileAnchor(ProfileId::default());
+        let key = ContribKey::Anchor(ProfileId::default());
         let _ = tree.claim(r, key, ClassSet::CONTENT);
         assert_eq!(tree.release(r, key), Release::Emptied, "a bound slot");
         let _ = tree.claim(r, key, ClassSet::CONTENT);
@@ -739,7 +739,7 @@ mod tests {
     fn a_slot_is_departed_until_an_ask_or_its_last_release() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
-        let key = ContribKey::ProfileDescendant(ProfileId::default());
+        let key = ContribKey::Descendant(ProfileId::default());
         let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
         tree.depart(r);
         assert_eq!(departed(&tree), [], "a slot no claim holds");
@@ -759,7 +759,7 @@ mod tests {
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
-        let key = ContribKey::ProfileDescendant(ProfileId::default());
+        let key = ContribKey::Descendant(ProfileId::default());
         let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
         assert_eq!(bound(&tree), [], "a slot no claim holds");
         let _ = tree.claim(r, key, ClassSet::CONTENT);
@@ -780,8 +780,8 @@ mod tests {
         let mut tree = Tree::new();
         let [anchored, viewed] = ["a", "v"].map(|name| tree.ensure_root(name, ResourceRole::User));
         let pid = ProfileId::default();
-        let view = ContribKey::ProfileDescendant(pid);
-        let _ = tree.claim(anchored, ContribKey::ProfileAnchor(pid), ClassSet::CONTENT);
+        let view = ContribKey::Descendant(pid);
+        let _ = tree.claim(anchored, ContribKey::Anchor(pid), ClassSet::CONTENT);
         let _ = tree.claim(anchored, view, ClassSet::STRUCTURE);
         let _ = tree.claim(viewed, view, ClassSet::CONTENT);
         assert_eq!(tree.reask(anchored), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
@@ -802,8 +802,7 @@ mod tests {
     fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
-        let _ =
-            tree.claim(r, ContribKey::ProfileDescendant(ProfileId::default()), ClassSet::CONTENT);
+        let _ = tree.claim(r, ContribKey::Descendant(ProfileId::default()), ClassSet::CONTENT);
         tree.depart(r);
         assert_eq!(tree.departed().count(), 1);
         tree.refuse(r);
@@ -817,7 +816,7 @@ mod tests {
         let mut tree = Tree::new();
         let r = tree.ensure_root("r", ResourceRole::User);
         assert!(tree.try_reap(r));
-        let key = ContribKey::ProfileAnchor(ProfileId::default());
+        let key = ContribKey::Anchor(ProfileId::default());
         tree.depart(r);
         tree.refuse(r);
         assert_eq!(tree.reask(r), None);
@@ -928,7 +927,7 @@ mod tests {
             let parent = tree.ensure_root("anchor-root", ResourceRole::User);
             let _ = tree.claim(
                 parent,
-                ContribKey::ProfileAnchor(ProfileId::default()),
+                ContribKey::Anchor(ProfileId::default()),
                 ClassSet::STRUCTURE,
             );
             let base_len = tree.len(); // parent only
@@ -1022,8 +1021,7 @@ mod tests {
     fn try_reap_refused_with_live_contribution() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("root", ResourceRole::User);
-        let _ =
-            tree.claim(id, ContribKey::ProfileAnchor(ProfileId::default()), ClassSet::STRUCTURE);
+        let _ = tree.claim(id, ContribKey::Anchor(ProfileId::default()), ClassSet::STRUCTURE);
         assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
         assert!(tree.get(id).is_some());
     }

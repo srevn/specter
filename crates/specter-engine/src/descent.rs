@@ -316,7 +316,7 @@ impl crate::Engine {
         claim_watch(
             &mut self.tree,
             prefix,
-            ContribKey::ProfileDescent(profile_id),
+            ContribKey::DescentPrefix(profile_id),
             ClassSet::STRUCTURE,
             out,
         );
@@ -507,7 +507,7 @@ impl crate::Engine {
             None => self
                 .tree
                 .ensure_child(prefix, &next_segment, ResourceRole::DescentScaffold)
-                .expect("descent prefix held alive by the ProfileDescent contribution"),
+                .expect("descent prefix held alive by the DescentPrefix contribution"),
         };
         self.tree.set_kind(new_resource, kind);
 
@@ -553,7 +553,7 @@ impl crate::Engine {
         d.remaining_components_mut().advance();
         d.arm_probe(correlation);
 
-        let key = ContribKey::ProfileDescent(owner);
+        let key = ContribKey::DescentPrefix(owner);
         release_watch(&mut self.tree, old_prefix, key, out);
         claim_watch(&mut self.tree, new_prefix, key, ClassSet::STRUCTURE, out);
 
@@ -622,7 +622,7 @@ impl crate::Engine {
 
         self.seed_at_anchor(profile_id, SeedWitness::from(witness), now, out);
 
-        release_watch(&mut self.tree, prefix, ContribKey::ProfileDescent(profile_id), out);
+        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(profile_id), out);
     }
 
     /// **Rewind chain depth.** A `Vanished` response on a rewound prefix triggers a further rewind
@@ -704,7 +704,7 @@ impl crate::Engine {
                 }
                 d.arm_probe(correlation);
 
-                let key = ContribKey::ProfileDescent(owner);
+                let key = ContribKey::DescentPrefix(owner);
                 release_watch(&mut self.tree, prefix, key, out);
 
                 claim_watch(&mut self.tree, parent_id, key, ClassSet::STRUCTURE, out);
@@ -1038,7 +1038,7 @@ mod tests {
                 .keys()
                 .copied()
                 .collect::<Vec<_>>(),
-            vec![ContribKey::ProfileParent(pid)],
+            vec![ContribKey::WatchRootParent(pid)],
             "the parent claim alone holds the slot",
         );
         let _ = e.cancel_all_in_flight_probes();

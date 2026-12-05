@@ -632,7 +632,7 @@ impl Engine {
     ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
     ///    counter-aware. None reads or mutates state another might also touch:
     ///    - `release_descendant_claim` `take()`s `Profile.current`; the other three never read it.
-    ///    - `release_anchor_claim` removes `ProfileAnchor(pid)` from the anchor's contributions;
+    ///    - `release_anchor_claim` removes `ContribKey::Anchor(pid)` from the anchor's contributions;
     ///      the other three never read the anchor's contribution map.
     ///    - `release_watch_root_parent_claim` gives the parent's claim back and reaps nothing; the
     ///      anchor's `try_reap` in (4) cascades upward and reaps the parent then.

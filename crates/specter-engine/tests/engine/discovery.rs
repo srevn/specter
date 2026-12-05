@@ -1517,11 +1517,7 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
     // contribution at `a` (the chain dir the reconciler watched on its behalf) while its anchor
     // (`/srv`) sits above `a`.
     assert!(
-        e.tree()
-            .get(a)
-            .unwrap()
-            .contributions()
-            .contains_key(&ContribKey::ProfileDescendant(disc_pid)),
+        e.tree().get(a).unwrap().contributions().contains_key(&ContribKey::Descendant(disc_pid)),
         "premise: discovery Profile holds a chain-dir contribution inside the overflow scope",
     );
 

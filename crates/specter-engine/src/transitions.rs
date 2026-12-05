@@ -2671,11 +2671,7 @@ mod tests {
         let child =
             e.tree.ensure_child(root, "child.txt", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(child, ResourceKind::File);
-        let _ = e.tree.claim(
-            child,
-            specter_core::ContribKey::ProfileDescendant(pid),
-            ClassSet::CONTENT,
-        );
+        let _ = e.tree.claim(child, specter_core::ContribKey::Descendant(pid), ClassSet::CONTENT);
 
         let out = e.step(
             Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
@@ -2723,11 +2719,7 @@ mod tests {
 
         let child = e.tree.ensure_child(r, "f.txt", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(child, ResourceKind::File);
-        let _ = e.tree.claim(
-            child,
-            specter_core::ContribKey::ProfileDescendant(pid),
-            ClassSet::STRUCTURE,
-        );
+        let _ = e.tree.claim(child, specter_core::ContribKey::Descendant(pid), ClassSet::STRUCTURE);
 
         let out = e.step(
             Input::FsEvent { resource: child, event: FsEvent::Gone(Departure::Removed) },
@@ -2779,7 +2771,7 @@ mod tests {
         e.tree.set_kind(r, ResourceKind::Dir);
         let _ = e.tree.claim(
             r,
-            specter_core::ContribKey::ProfileAnchor(specter_core::ProfileId::default()),
+            specter_core::ContribKey::Anchor(specter_core::ProfileId::default()),
             ClassSet::STRUCTURE,
         );
 
@@ -3837,7 +3829,7 @@ mod tests {
         assert_eq!(asked(&overflow), at_once);
 
         let reseed = crate::testkit::verify(&mut e, pid, &listing, at);
-        let view = Some(specter_core::ContribKey::ProfileDescendant(pid));
+        let view = Some(specter_core::ContribKey::Descendant(pid));
         let mut at_its_commit = vec![(viewed, view), (departed, view)];
         at_its_commit.sort();
         assert_eq!(asked(&reseed.out), at_its_commit);
@@ -5262,7 +5254,7 @@ mod tests {
             fs_id: FsIdentity::synthetic(1, 0),
             stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
         };
-        let own = Some(specter_core::ContribKey::ProfileDescendant(pid));
+        let own = Some(specter_core::ContribKey::Descendant(pid));
         let _ = e.step(
             watch_response(a, own, specter_core::WatchOutcome::Kept(moved)),
             now + SETTLE * 2,
