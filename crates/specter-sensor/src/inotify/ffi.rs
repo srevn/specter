@@ -22,7 +22,7 @@
 use crate::uninterrupted;
 use libc::{self, IN_CLOEXEC, IN_NONBLOCK, c_int, c_void};
 use std::ffi::{CStr, CString};
-use std::io::{self, Error};
+use std::io::{self, Error, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -102,54 +102,21 @@ pub(super) fn inotify_add_watch_fd(
     })
 }
 
-/// `/proc/self/fd/<c_int>\0` stack buffer size. `/proc/self/fd/` is 14 bytes; a non-negative `c_int`
-/// (i32 on every Linux target) is at most 10 decimal digits (`i32::MAX = 2_147_483_647`); plus NUL =
-/// 25 bytes. 32 is comfortable round-power-of-two storage.
-const PROC_FD_PATH_BUF: usize = 32;
+/// The longest procfs path of a descriptor and its NUL: a descriptor is a non-negative `c_int`, `i32`
+/// on every Linux target, so its digits are at most `i32::MAX`'s ten.
+const PROC_FD_PATH_BUF: usize = "/proc/self/fd/".len() + "2147483647".len() + 1;
 
 /// Format `/proc/self/fd/<fd>` into the start of `buf` and return a borrowed [`CStr`] view of the
 /// populated prefix.
 ///
 /// Panics on a negative fd — [`OwnedFd::as_raw_fd`] is non-negative by API contract, so a panic here
-/// is a structural break (the watcher would otherwise format the two's-complement value as the procfs
-/// path, silently watching whatever inode that aliased fd refers to).
+/// is a structural break: the path of none would answer `ENOENT`, which says `/proc` is not mounted
+/// ([`inotify_add_watch_fd`]).
 fn format_proc_fd_path(buf: &mut [u8; PROC_FD_PATH_BUF], fd: RawFd) -> &CStr {
-    const PREFIX: &[u8] = b"/proc/self/fd/";
-    let fd_unsigned =
-        u32::try_from(fd).expect("OwnedFd::as_raw_fd is non-negative by API contract");
-    buf[..PREFIX.len()].copy_from_slice(PREFIX);
-    let digits_written = write_decimal_u32(&mut buf[PREFIX.len()..], fd_unsigned);
-    let nul_pos = PREFIX.len() + digits_written;
-    buf[nul_pos] = 0;
-    // SAFETY: `buf[..=nul_pos]` ends in NUL and contains no interior NULs: PREFIX is constant ASCII;
-    // `write_decimal_u32` writes only ASCII digits (`b'0'..=b'9'`); position `nul_pos` is the first
-    // NUL byte placed above.
-    unsafe { CStr::from_bytes_with_nul_unchecked(&buf[..=nul_pos]) }
-}
-
-/// Write `value` as decimal ASCII digits into the start of `buf`, returning the count of bytes
-/// written. `buf` must have at least 10 bytes of capacity (`u32::MAX = 4_294_967_295` is 10 digits).
-fn write_decimal_u32(buf: &mut [u8], mut value: u32) -> usize {
-    if value == 0 {
-        buf[0] = b'0';
-        return 1;
-    }
-    // Digits accumulate least-significant-first into a scratch buffer, then reverse-copy into `buf`.
-    // Avoids the two-pass "compute length first" overhead at the cost of 10 stack bytes.
-    let mut tmp = [0u8; 10];
-    let mut len = 0;
-    while value > 0 {
-        // `value % 10` is in `0..=9`; the cast to `u8` is exact.
-        #[allow(clippy::cast_possible_truncation)]
-        let digit = (value % 10) as u8;
-        tmp[len] = b'0' + digit;
-        value /= 10;
-        len += 1;
-    }
-    for i in 0..len {
-        buf[i] = tmp[len - 1 - i];
-    }
-    len
+    let fd = u32::try_from(fd).expect("OwnedFd::as_raw_fd is non-negative by API contract");
+    let mut rest = &mut buf[..];
+    write!(rest, "/proc/self/fd/{fd}\0").expect("the longest path fits the buffer");
+    CStr::from_bytes_until_nul(buf).expect("the path ends in the NUL written after it")
 }
 
 /// Remove the watch identified by `wd`.
@@ -219,26 +186,9 @@ pub(super) fn open_o_path(path: &Path) -> io::Result<OwnedFd> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PROC_FD_PATH_BUF, format_proc_fd_path, inotify_init, read_inotify, write_decimal_u32,
-    };
+    use super::{PROC_FD_PATH_BUF, format_proc_fd_path, inotify_init, read_inotify};
     use std::os::fd::AsFd;
     use std::time::{Duration, Instant};
-
-    /// `u32::MAX = 4_294_967_295` is 10 digits — the boundary the scratch buffer in
-    /// `write_decimal_u32` is sized for, and the boundary that determines [`PROC_FD_PATH_BUF`]. A
-    /// regression in the scratch sizing surfaces as an index-out-of-bounds panic here; the zero
-    /// branch is covered alongside to pin the distinct early-return code path.
-    #[test]
-    fn write_decimal_u32_covers_zero_and_max() {
-        let mut buf = [0u8; 10];
-        let n = write_decimal_u32(&mut buf, 0);
-        assert_eq!(&buf[..n], b"0");
-
-        let mut buf = [0u8; 10];
-        let n = write_decimal_u32(&mut buf, u32::MAX);
-        assert_eq!(&buf[..n], b"4294967295");
-    }
 
     /// `i32::MAX` (= `2_147_483_647`, 10 digits) is the worst-case fd value
     /// [`std::os::fd::OwnedFd::as_raw_fd`] could legitimately return. The buffer must accommodate
