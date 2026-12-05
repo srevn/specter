@@ -254,6 +254,7 @@ fn open_log(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::Timestamp;
     use std::fs;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -283,6 +284,80 @@ mod tests {
         text.lines()
             .map(|line| line.split_once(": ").map_or(line, |(_, message)| message))
             .collect()
+    }
+
+    /// The target of every line the tests say: the module they say their events in.
+    const TARGET: &str = "specter_bin::observability::tests";
+
+    /// An event at each level, its message alone.
+    fn levels() {
+        tracing::error!("an error's message");
+        tracing::warn!("a warning's message");
+        tracing::info!("an info's message");
+        tracing::debug!("a debug's message");
+        tracing::trace!("a trace's message");
+    }
+
+    /// An event of each kind the daemon's events record, once each: the [`levels`]; a message shaped
+    /// as a diagnostic's; a path holding an ESC, as a `%` field and as a `?` field; two integers
+    /// and a bool, a `&str` and arguments, each bare; an `Option` of a display that holds one and
+    /// one that holds none; a message holding each character the log escapes, a newline, a tab and
+    /// two multi-byte characters; and an event with no message.
+    fn corpus() {
+        levels();
+        tracing::info!("sub_fired  watch=w  count=1");
+        let path = Path::new("/srv/a b/\x1b[31mred");
+        tracing::info!(path = %path.display(), "a display field");
+        tracing::info!(?path, "a debug field");
+        tracing::info!(
+            count = u64::MAX,
+            signed = -42_i64,
+            present = true,
+            "bare integers and a bool"
+        );
+        tracing::info!(source = "cli", "a bare str");
+        tracing::info!(mask = format_args!("{:#x}", 0x100), "bare arguments");
+        for file in [Some("a.rs"), None] {
+            tracing::info!(file = file.map(tracing::field::display), step = 3, "an option");
+        }
+        tracing::info!(
+            "esc \x1b[31m bel \x07 bs \x08 ff \x0c del \x7f c1 \u{85}\u{9b} \
+             nl \n tab \t é 日本"
+        );
+        tracing::info!(only = 1);
+    }
+
+    /// The lines `say`'s events wrote on a thread named `thread`, to a log of every level painted
+    /// by `sty`: each the one order its event queued, its time taken out by [`untimed`].
+    fn lines(thread: &str, sty: Styler, say: fn()) -> Vec<String> {
+        let (said, heard) = channel::unbounded();
+        let (log, _) =
+            subscriber(LogLevel::Trace, LogQueue { writer: said, dropped: Arc::default() }, sty);
+        thread::Builder::new()
+            .name(thread.to_owned())
+            // A scoped default is its thread's alone: the thread that says the events sets it.
+            .spawn(move || tracing::dispatcher::with_default(&log, say))
+            .expect("the thread starts")
+            .join()
+            .expect("the thread says its events");
+        heard
+            .try_iter()
+            .map(|order| {
+                let Order::Line(line) = order else { panic!("the log queues lines alone") };
+                untimed(&String::from_utf8(line.into_vec()).expect("a line is UTF-8"))
+            })
+            .collect()
+    }
+
+    /// `line` with its time taken out, once the time is checked for its shape: RFC 3339 to the
+    /// microsecond, the 27 characters `{:.6}` writes a `Timestamp` as, ending in the line's first
+    /// `Z`.
+    fn untimed(line: &str) -> String {
+        let end = line.find('Z').expect("a line holds its time") + 1;
+        let (before, time) = line[..end].split_at(end - 27);
+        let at: Timestamp = time.parse().expect("the time is RFC 3339");
+        assert_eq!(format!("{at:.6}"), time, "the time to the microsecond: {line:?}");
+        [before, &line[end..]].concat()
     }
 
     #[test]
@@ -417,5 +492,73 @@ mod tests {
                 assert_eq!(takes(), taken, "{level:?}");
             }
         });
+    }
+
+    /// Each line the [`corpus`] says on a thread named `main` is its time, RFC 3339 to the
+    /// microsecond, then its level, its thread, its target and its fields, its message first: each
+    /// part after one space, the level right-aligned five wide, and a character of the message a
+    /// terminal acts on written as its escape.
+    #[test]
+    fn a_line_is_its_time_level_thread_target_and_fields() {
+        let said = lines("main", Styler::Plain, corpus);
+        let expected: Vec<String> = [
+            (" ERROR", " an error's message"),
+            ("  WARN", " a warning's message"),
+            ("  INFO", " an info's message"),
+            (" DEBUG", " a debug's message"),
+            (" TRACE", " a trace's message"),
+            ("  INFO", " sub_fired  watch=w  count=1"),
+            ("  INFO", " a display field path=/srv/a b/\x1b[31mred"),
+            ("  INFO", " a debug field path=\"/srv/a b/\\u{1b}[31mred\""),
+            (
+                "  INFO",
+                " bare integers and a bool count=18446744073709551615 signed=-42 present=true",
+            ),
+            ("  INFO", " a bare str source=\"cli\""),
+            ("  INFO", " bare arguments mask=0x100"),
+            ("  INFO", " an option file=a.rs step=3"),
+            ("  INFO", " an option step=3"),
+            (
+                "  INFO",
+                " esc \\x1b[31m bel \\x07 bs \\x08 ff \\x0c del \\x7f c1 \\u{85}\\u{9b} \
+                 nl \n tab \t é 日本",
+            ),
+            ("  INFO", " only=1"),
+        ]
+        .map(|(level, fields)| format!("{level} main {TARGET}:{fields}\n"))
+        .into();
+        assert_eq!(said, expected);
+    }
+
+    /// Painted, a line's time, its target and the target's `:` are dim, its level word wears the
+    /// level's hue with the pad inside the paint, and a field's key is italic and its `=` dim.
+    #[test]
+    fn a_painted_line_hues_its_level_and_dims_its_time_and_target() {
+        let said = lines("main", Styler::Active, || {
+            levels();
+            tracing::info!(count = 1, "a field");
+        });
+        let expected: Vec<String> = [
+            ("\x1b[31mERROR\x1b[0m", " an error's message"),
+            ("\x1b[33m WARN\x1b[0m", " a warning's message"),
+            ("\x1b[32m INFO\x1b[0m", " an info's message"),
+            ("\x1b[34mDEBUG\x1b[0m", " a debug's message"),
+            ("\x1b[35mTRACE\x1b[0m", " a trace's message"),
+            ("\x1b[32m INFO\x1b[0m", " a field \x1b[3mcount\x1b[0m\x1b[2m=\x1b[0m1"),
+        ]
+        .map(|(level, fields)| {
+            format!("\x1b[2m\x1b[0m {level} main \x1b[2m{TARGET}\x1b[0m\x1b[2m:\x1b[0m{fields}\n")
+        })
+        .into();
+        assert_eq!(said, expected);
+    }
+
+    /// A `main` line once a thread with a longer name, `act-pool`, has logged: its thread column is
+    /// padded to the longest name logged.
+    #[test]
+    fn a_main_line_once_act_pool_has_logged() {
+        lines("act-pool", Styler::Plain, || tracing::info!("the pool's line"));
+        let said = lines("main", Styler::Plain, || tracing::info!("an info's message"));
+        assert_eq!(said, [format!("  INFO     main {TARGET}: an info's message\n")]);
     }
 }
