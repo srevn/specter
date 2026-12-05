@@ -17,10 +17,6 @@
 //! is a trait ([`EffectCompleteSender`]), so the actuator never names the engine's `Input`
 //! vocabulary; the bin's `WakingEffectCompleteSender` implements it.
 
-// Actuator needs `unsafe` for process control on Unix; `warn` is the looser-than-workspace setting,
-// with per-call-site allows at FFI sites.
-#![warn(unsafe_code)]
-
 // The actuator's production surface (fork+exec, pipe(2), waitpid, signal delivery) is unix-only;
 // every internal module would otherwise carry `#[cfg(unix)]`. A single crate-root gate is the honest
 // expression of the target constraint and removes drift: a new module added later cannot silently
