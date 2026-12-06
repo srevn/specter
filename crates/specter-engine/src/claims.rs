@@ -45,8 +45,8 @@ impl Engine {
     /// contribution at `Profile.resource`, at the Profile's `events` mask — one edge, the mirror of
     /// [`Self::release_anchor_claim`]. Idempotent (flag already `Held` ⇒ no-op): this edge is the
     /// only writer of `Held`, so a held flag means its contribution stands.
-    pub(crate) fn install_anchor_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get_mut(pid) else {
+    pub(crate) fn install_anchor_claim(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        let Some(p) = self.profiles.get_mut(profile) else {
             return;
         };
         let AnchorClaim::None = p.anchor_claim() else {
@@ -54,12 +54,12 @@ impl Engine {
         };
         p.install_anchor_claim_held();
         let (resource, events) = (p.resource(), p.events());
-        claim_watch(&mut self.tree, resource, ContribKey::Anchor(pid), events, out);
+        claim_watch(&mut self.tree, resource, ContribKey::Anchor(profile), events, out);
     }
 
     /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op).
-    pub(crate) fn release_anchor_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get_mut(pid) else {
+    pub(crate) fn release_anchor_claim(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        let Some(p) = self.profiles.get_mut(profile) else {
             return;
         };
         let AnchorClaim::Held = p.anchor_claim() else {
@@ -67,7 +67,7 @@ impl Engine {
         };
         p.release_anchor_claim_now();
         let resource = p.resource();
-        release_watch(&mut self.tree, resource, ContribKey::Anchor(pid), out);
+        release_watch(&mut self.tree, resource, ContribKey::Anchor(profile), out);
     }
 
     /// Install the Profile's watch-root parent claim: a [`ContribKey::WatchRootParent`] contribution
@@ -93,8 +93,10 @@ impl Engine {
     ///
     /// This parent-edge channel is what makes `rm -rf anchor` survivable: the anchor re-materialises
     /// via descent, and its return is measured against the baseline the loss left.
-    pub(crate) fn install_watch_root_parent_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get_mut(pid) else {
+    pub(crate) fn install_watch_root_parent_claim(
+        &mut self, profile: ProfileId, out: &mut StepOutput,
+    ) {
+        let Some(p) = self.profiles.get_mut(profile) else {
             return;
         };
         let Some(parent) = self.tree.parent(p.resource()) else {
@@ -108,22 +110,24 @@ impl Engine {
         claim_watch(
             &mut self.tree,
             parent,
-            ContribKey::WatchRootParent(pid),
+            ContribKey::WatchRootParent(profile),
             ClassSet::STRUCTURE,
             out,
         );
     }
 
     /// Release the Profile's watch-root parent contribution if held. Idempotent.
-    pub(crate) fn release_watch_root_parent_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn release_watch_root_parent_claim(
+        &mut self, profile: ProfileId, out: &mut StepOutput,
+    ) {
         // `take_watch_root_parent` reads and clears the cached id in one move, under one `get_mut`.
         let Some(parent) =
-            self.profiles.get_mut(pid).and_then(specter_core::Profile::take_watch_root_parent)
+            self.profiles.get_mut(profile).and_then(specter_core::Profile::take_watch_root_parent)
         else {
             return;
         };
 
-        release_watch(&mut self.tree, parent, ContribKey::WatchRootParent(pid), out);
+        release_watch(&mut self.tree, parent, ContribKey::WatchRootParent(profile), out);
     }
 
     /// Release the Profile's descent prefix `watch_demand` contribution if `Pending`. Parks the
@@ -142,17 +146,17 @@ impl Engine {
     /// build — its orphaned correlation would otherwise stale-detect its own response. The discard
     /// *is* the enforcement site; no local witness is needed.
     pub(crate) fn release_descent_prefix_claim(
-        &mut self, pid: ProfileId, narration: ParkNarration, out: &mut StepOutput,
+        &mut self, profile: ProfileId, narration: ParkNarration, out: &mut StepOutput,
     ) {
-        let Some(prefix) = self.descent_state(pid).map(DescentState::current_prefix) else {
+        let Some(prefix) = self.descent_state(profile).map(DescentState::current_prefix) else {
             return;
         };
 
         // The cancel-first contract is enforced here: the park's transition drops the prior
         // `Pending(DescentState)`; an armed descent slot trips `ProbeSlot`'s Drop tripwire.
-        self.park_profile(pid, narration, out);
+        self.park_profile(profile, narration, out);
 
-        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(pid), out);
+        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(profile), out);
     }
 
     /// Release every per-descendant contribution this Profile holds — the fourth member of the claim
@@ -171,10 +175,10 @@ impl Engine {
     /// through the `lose_anchor` coordinator in `transitions.rs`). Completes the four-claim release
     /// symmetry: the three 1-to-1 claims (anchor / watch-root parent / descent prefix) plus the
     /// 1-to-N descendant claims encoded in `Profile::view`.
-    pub(crate) fn release_descendant_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn release_descendant_claim(&mut self, profile: ProfileId, out: &mut StepOutput) {
         // Take the snapshot atomically. Idempotent: subsequent calls find `None` and short-circuit
         // without further work.
-        let taken = self.profiles.get_mut(pid).and_then(specter_core::Profile::take_view);
+        let taken = self.profiles.get_mut(profile).and_then(specter_core::Profile::take_view);
         let Some(snapshot) = taken else {
             return;
         };
@@ -185,10 +189,10 @@ impl Engine {
             return;
         };
 
-        let Some(anchor) = self.profiles.get(pid).map(specter_core::Profile::resource) else {
+        let Some(anchor) = self.profiles.get(profile).map(specter_core::Profile::resource) else {
             return;
         };
-        release_deleted(&Diff::all_deleted(&arc), pid, anchor, &mut self.tree, out);
+        release_deleted(&Diff::all_deleted(&arc), profile, anchor, &mut self.tree, out);
     }
 
     /// Discard every anchor-derived state when the anchor is lost or kernel-rejected: no claim, no
@@ -251,7 +255,7 @@ impl Engine {
     /// ∨ Parked`); this coordinator writes no `state`, so the anchor clears below cannot move the
     /// count — the caller's eventual park / descent entry records its own edge through the
     /// `ProfileMap` chokepoints.
-    pub(crate) fn discard_anchor_state(&mut self, pid: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn discard_anchor_state(&mut self, profile: ProfileId, out: &mut StepOutput) {
         // Order:
         //   1. release_descendant_claim runs first: it `take()`s the view, whose snapshot names every
         //      descendant contribution to release — step 2's collapse drops the view, so the reverse
@@ -259,19 +263,19 @@ impl Engine {
         //   2. clear_anchor_classification collapses File/Dir → Unclassified; the baseline stands.
         //   3. release_anchor_claim's place is free — its contribution is released by key — and it
         //      runs last.
-        self.release_descendant_claim(pid, out);
+        self.release_descendant_claim(profile, out);
 
-        if let Some(p) = self.profiles.get_mut(pid) {
+        if let Some(p) = self.profiles.get_mut(profile) {
             p.clear_anchor_classification();
         }
 
-        self.release_anchor_claim(pid, out);
+        self.release_anchor_claim(profile, out);
 
         // Coordinator-exit coherence tripwire, symmetric with `Profile::materialize_anchor`'s. The
         // classification collapse above is structural, but a future regression that reordered these
         // steps or left the Profile classified / still holding the anchor claim while `Pending` would
         // trip here at the write site rather than latently at the next dispatch or reap.
-        if let Some(p) = self.profiles.get(pid) {
+        if let Some(p) = self.profiles.get(profile) {
             p.debug_assert_anchor_coherent();
         }
     }

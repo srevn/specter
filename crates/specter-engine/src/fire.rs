@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
-    /// `profile_id`'s burst concluded `Stable(reason)` over the view its closing read was committed
+    /// `profile`'s burst concluded `Stable(reason)` over the view its closing read was committed
     /// to, and its baseline decides what it does:
     ///
     /// - a chain Profile reconciles its match set ([`Self::reconcile_matches`]), and pins;
@@ -38,46 +38,46 @@ impl Engine {
     /// or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and the burst ends
     /// ([`Self::restart_or_finish`]), restarting on it.
     pub(crate) fn conclude(
-        &mut self, profile_id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(p) = self.profiles.get_mut(profile_id) else {
+        let Some(p) = self.profiles.get_mut(profile) else {
             return;
         };
         let run = if p.config().match_chain().is_some() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
-            self.reconcile_matches(profile_id, now, out);
+            self.reconcile_matches(profile, now, out);
             None
         } else if !p.differs() {
             p.note_suppressed();
             None
         } else if p.state().is_fold_latched() {
-            out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: profile_id });
+            out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile });
             p.note_absorb_fold();
             None
-        } else if !self.is_deadline_reached(profile_id)
+        } else if !self.is_deadline_reached(profile)
             && crate::coverage::has_holding_descendant(
                 &self.tree,
                 &self.profiles,
-                profile_id,
+                profile,
                 &mut self.coverage_scratch,
             )
         {
-            self.transition_to_draining(profile_id, out);
+            self.transition_to_draining(profile, out);
             return;
         } else {
-            self.emit(profile_id, reason, now, out)
+            self.emit(profile, reason, now, out)
         };
-        self.discharge(profile_id, reason);
+        self.discharge(profile, reason);
         match run {
-            Some(run) => self.transition_to_awaiting(profile_id, run, out),
+            Some(run) => self.transition_to_awaiting(profile, run, out),
             None => {
-                self.rebase_baseline(profile_id);
-                self.restart_or_finish(profile_id, now, out);
+                self.rebase_baseline(profile);
+                self.restart_or_finish(profile, now, out);
             }
         }
     }
 
-    /// Hand each Sub of `profile_id` the view's difference from its baseline
+    /// Hand each Sub of `profile` the view's difference from its baseline
     /// ([`specter_core::Profile::net_diff`]), by its scope: a subtree Sub one Effect at the anchor,
     /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
     /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
@@ -92,9 +92,9 @@ impl Engine {
     /// [`Self::end_sub_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
-        &mut self, profile_id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
-        let p = self.profiles.get(profile_id)?;
+        let p = self.profiles.get(profile)?;
         if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
             return None;
         }
@@ -107,34 +107,34 @@ impl Engine {
                 Some(Forced { by, path })
             }
         };
-        let resource = p.resource();
+        let anchor = p.resource();
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
         let anchor_kind = p.kind().unwrap_or(ResourceKind::Dir);
         // The exclude list's build-time canonical form, which `Profile::new` copies out verbatim.
         let exclude_strings = Arc::clone(p.exclude_strings());
-        let anchor_path: Arc<Path> = self.tree.path_of(resource).unwrap_or_else(empty_path);
+        let anchor_path: Arc<Path> = self.tree.path_of(anchor).unwrap_or_else(empty_path);
         let diff = LazyCell::new(|| Arc::new(p.net_diff()));
         // A copy of the registry's own list, inline-2 as its storage: the loop borrows `self.subs`
         // again, `&mut` to count each run.
-        let sub_ids: SmallVec<[SubId; 2]> = self.subs.at(profile_id).into();
+        let ids: SmallVec<[SubId; 2]> = self.subs.at(profile).into();
         let mut sub_runs: SmallVec<[SubRun; 2]> = SmallVec::new();
-        for sub_id in sub_ids {
+        for id in ids {
             let Some((name, spec, minted_by)) =
-                self.subs.get(sub_id).and_then(|sub| match sub.reaction() {
+                self.subs.get(id).and_then(|sub| match sub.reaction() {
                     Reaction::Spawn { params: SubParams { spawn, .. }, minted_by, .. } => {
                         Some((&sub.name, spawn, *minted_by))
                     }
                     Reaction::Mint { .. } => None,
                 })
             else {
-                // Neither a stale id nor a template reaches here: `sub_ids` is the registry's own
-                // list, which nothing in this loop shrinks, and a template's Profile reconciles
-                // before any emit. A breach degrades to a skip — a template must never fire — loud
-                // in dev, never daemon-fatal in release.
+                // Neither a stale id nor a template reaches here: `ids` is the registry's own list,
+                // which nothing in this loop shrinks, and a template's Profile reconciles before
+                // any emit. A breach degrades to a skip — a template must never fire — loud in dev,
+                // never daemon-fatal in release.
                 debug_assert!(
                     false,
-                    "emit reached no firing Sub (sub = {sub_id:?}, profile = {profile_id:?})",
+                    "emit reached no firing Sub (sub = {id:?}, profile = {profile:?})",
                 );
                 continue;
             };
@@ -142,9 +142,9 @@ impl Engine {
             // follow from here.
             let first = self.effect_correlations.upcoming();
             let effect_common = |correlation| EffectCommon {
-                sub: sub_id,
-                profile: profile_id,
-                anchor: resource,
+                sub: id,
+                profile,
+                anchor,
                 correlation,
                 forced: forced.is_some(),
                 sub_name: name.clone(),
@@ -164,7 +164,7 @@ impl Engine {
                 }
                 EffectScope::PerStableFile => {
                     let mut files: u32 = 0;
-                    for (target, segment) in stable_file_targets(&mut self.tree, resource, &diff) {
+                    for (target, segment) in stable_file_targets(&mut self.tree, anchor, &diff) {
                         out.push_effect(Effect::per_file(
                             effect_common(self.effect_correlations.next()),
                             target,
@@ -184,51 +184,47 @@ impl Engine {
             let Some(len) = NonZeroU32::new(pushed) else {
                 continue;
             };
-            let sub = SubRef { id: sub_id, name: name.clone(), minted_by };
+            let sub = SubRef { id, name: name.clone(), minted_by };
             out.diagnostics.push(Diagnostic::SubFired {
                 sub: sub.clone(),
-                profile: profile_id,
+                profile,
                 count: len,
                 forced: forced.clone(),
             });
-            self.subs.record_fired(sub_id, len, now);
+            self.subs.record_fired(id, len, now);
             sub_runs.push(SubRun::new(sub, first, len));
         }
         Run::new(sub_runs)
     }
 
-    /// `sub`'s share of `profile_id`'s run ended as `end`, at `now`: the Sub keeps it
+    /// `sub`'s share of `profile`'s run ended as `end`, at `now`: the Sub keeps it
     /// ([`specter_core::SubRegistry::record_ended`]), and a share in which a command failed is a
     /// line, [`Diagnostic::RunFailed`], naming the watch as the fire captured it — the registry may
     /// no longer hold a watch removed while its commands ran.
     pub(crate) fn end_sub_run(
-        &mut self, profile_id: ProfileId, sub: SubRef, end: RunEnd, now: Instant,
-        out: &mut StepOutput,
+        &mut self, profile: ProfileId, sub: SubRef, end: RunEnd, now: Instant, out: &mut StepOutput,
     ) {
         self.subs.record_ended(sub.id, end, now);
         if let Some(failures) = end.failures {
             out.diagnostics.push(Diagnostic::RunFailed {
                 sub,
-                profile: profile_id,
+                profile,
                 commands: end.commands,
                 failures,
             });
         }
     }
 
-    /// Move `profile_id`'s baseline to its view, but for what its live burst keeps
+    /// Move `profile`'s baseline to its view, but for what its live burst keeps
     /// ([`specter_core::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
     /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
     /// left as it is rather than moved over it.
-    pub(crate) fn rebase_baseline(&mut self, profile_id: ProfileId) {
-        let Some(p) = self.profiles.get_mut(profile_id) else {
+    pub(crate) fn rebase_baseline(&mut self, profile: ProfileId) {
+        let Some(p) = self.profiles.get_mut(profile) else {
             return;
         };
         let Some(base) = self.tree.path_of(p.resource()) else {
-            debug_assert!(
-                false,
-                "a live Profile's anchor resolves a path (profile = {profile_id:?})"
-            );
+            debug_assert!(false, "a live Profile's anchor resolves a path (profile = {profile:?})");
             return;
         };
         p.rebase_baseline(&base);

@@ -165,13 +165,13 @@ impl crate::Engine {
         let mut pre_existed: Vec<bool> = Vec::with_capacity(components.len());
         let mut parent: Option<ResourceId> = None;
         for (i, comp) in components.iter().enumerate() {
-            let id = self.tree.find(parent, comp);
+            let resource = self.tree.find(parent, comp);
             let observed = i == 0
-                || id
-                    .and_then(|rid| self.tree.get(rid))
+                || resource
+                    .and_then(|resource| self.tree.get(resource))
                     .is_some_and(specter_core::Resource::is_disk_observed);
             pre_existed.push(observed);
-            parent = id;
+            parent = resource;
         }
         debug_assert!(pre_existed[0], "materialize_path: FS-root is observed by axiom (index 0)");
 
@@ -266,25 +266,25 @@ impl crate::Engine {
     /// is idempotent on the recovery path (it short-circuits when the cache already names the
     /// parent).
     pub(crate) fn enter_descent(
-        &mut self, profile_id: ProfileId, prefix: ResourceId, remaining: DescentRemaining,
+        &mut self, profile: ProfileId, prefix: ResourceId, remaining: DescentRemaining,
         entry: DescentEntry, out: &mut StepOutput,
     ) {
         debug_assert!(
-            self.profiles.get(profile_id).is_some_and(|p| matches!(
+            self.profiles.get(profile).is_some_and(|p| matches!(
                 (entry, p.state()),
                 (DescentEntry::Park, ProfileState::Parked)
                     | (DescentEntry::Attach | DescentEntry::Loss, ProfileState::Idle)
             )),
             "enter_descent: a park's descent begins Parked, any other Idle \
-             (entry = {entry:?}, profile = {profile_id:?})",
+             (entry = {entry:?}, profile = {profile:?})",
         );
         debug_assert!(
             self.profiles
-                .get(profile_id)
+                .get(profile)
                 .is_some_and(|p| matches!(p.anchor_claim(), specter_core::AnchorClaim::None)),
             "enter_descent: a claim-Held Profile must never enter \
              descent — Pending ∧ Held breaches the reap trichotomy and the \
-             terminus' materialize_anchor precondition (profile = {profile_id:?})",
+             terminus' materialize_anchor precondition (profile = {profile:?})",
         );
 
         // Step 1: mint the correlation. Runs first so the Pending state below is constructed with
@@ -299,7 +299,7 @@ impl crate::Engine {
         // `Pending`, whose armed `ProbeSlot` trips its `Drop` guard loudly in every build, naming
         // the orphaned correlation. The discard *is* the enforcement.
         self.profiles.transition_state(
-            profile_id,
+            profile,
             ProfileState::Pending(DescentState::new(
                 prefix,
                 remaining,
@@ -312,14 +312,14 @@ impl crate::Engine {
         claim_watch(
             &mut self.tree,
             prefix,
-            ContribKey::DescentPrefix(profile_id),
+            ContribKey::DescentPrefix(profile),
             ClassSet::STRUCTURE,
             out,
         );
 
         // Step 4: the choke reads the correlation back off the Pending descent slot and resolves
         // the prefix target off state.
-        self.emit_owner_probe(profile_id, out);
+        self.emit_owner_probe(profile, out);
     }
 
     /// Fan a typed descent response out to its terminal helper — symmetric with
@@ -555,7 +555,7 @@ impl crate::Engine {
 
     /// The descent's terminus: the awaited anchor is on disk, so the Profile leaves `Pending` and
     /// seeds at it. Sole call site is [`Self::dispatch_descent_ok`]'s terminal arm — the descent
-    /// has just resolved its last remaining segment as `new_resource`.
+    /// has just resolved its last remaining segment as `anchor`.
     ///
     /// Sequence:
     /// 1. Read the descent's entry and its witness latch — before step 2's `Pending → Idle` flip
@@ -577,17 +577,17 @@ impl crate::Engine {
     ///    The release reads no Profile state (a contribution is attributed by its explicit
     ///    [`ContribKey`]), so its place after the Seed has started is free.
     fn materialize_profile_anchor(
-        &mut self, profile_id: ProfileId, prefix: ResourceId, new_resource: ResourceId,
-        kind: ResourceKind, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, prefix: ResourceId, anchor: ResourceId, kind: ResourceKind,
+        now: Instant, out: &mut StepOutput,
     ) {
         // Loud read: `dispatch_descent_ok`'s found-segment latch just proved the owner in descent
         // and only Tree writes intervened, so a `None` is a state-machine breach — a silent
         // unwitnessed degrade here would turn an owed first fire into a quiet pin, the worst failure
         // shape this terminus can produce. Same discipline as the dispatch family's entry
         // resolutions.
-        let Some(descent) = self.descent_state(profile_id) else {
+        let Some(descent) = self.descent_state(profile) else {
             unreachable!(
-                "materialize_profile_anchor: owner {profile_id:?} not in descent \
+                "materialize_profile_anchor: owner {profile:?} not in descent \
                  at the terminus — dispatch_descent_ok proved it"
             );
         };
@@ -595,25 +595,25 @@ impl crate::Engine {
 
         // Through the ProfileMap chokepoint: the bundled `Pending → (Idle, classified)` write is a
         // carrier-count edge (`Pending` counted, `Idle` not) the wrapper reconciles.
-        self.profiles.materialize_anchor(profile_id, kind);
+        self.profiles.materialize_anchor(profile, kind);
 
         // Profile.resource was assigned to the anchor's slot at attach time; the materialised slot's
         // id should match by construction.
         debug_assert!(
-            self.profiles.get(profile_id).is_some_and(|p| p.resource() == new_resource),
+            self.profiles.get(profile).is_some_and(|p| p.resource() == anchor),
             "descent anchor materialization: Profile.resource diverges from descent anchor",
         );
 
         out.diagnostics.push(Diagnostic::PendingPathMaterialized {
-            profile: profile_id,
-            anchor: new_resource,
+            profile,
+            anchor,
             entry,
             witness,
         });
 
-        self.seed_at_anchor(profile_id, SeedWitness::from(witness), now, out);
+        self.seed_at_anchor(profile, SeedWitness::from(witness), now, out);
 
-        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(profile_id), out);
+        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(profile), out);
     }
 
     /// **Rewind chain depth.** A `Vanished` response on a rewound prefix triggers a further rewind

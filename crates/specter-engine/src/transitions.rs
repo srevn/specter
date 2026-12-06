@@ -103,25 +103,21 @@ impl Engine {
 
         // Class-aware routing: per-Profile dispatch reads `classes` against the Profile's `events`
         // (every Sub on a Profile shares the same mask, so the union is each Sub's mask).
-        for (profile_id, class) in covering {
+        for (profile, class) in covering {
             let Some((is_anchor, profile_events)) =
-                self.profiles.get(profile_id).map(|p| (p.resource() == resource, p.events()))
+                self.profiles.get(profile).map(|p| (p.resource() == resource, p.events()))
             else {
                 continue;
             };
 
             let driven = if is_anchor && matches!(event, FsEvent::Gone(_)) {
                 // An anchor's departure, which no mask opts out of.
-                self.depart_anchor(profile_id, out)
+                self.depart_anchor(profile, out)
             } else if !profile_events.intersects(classes) {
                 // An event whose classes the Profile's `events` hold none of drops here, before
                 // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
                 // a slot two claims share reports the classes either registered.
-                out.diagnostics.push(Diagnostic::EventClassDropped {
-                    resource,
-                    event,
-                    profile: profile_id,
-                });
+                out.diagnostics.push(Diagnostic::EventClassDropped { resource, event, profile });
                 continue;
             } else if matches!(event, FsEvent::Changed(_))
                 && matches!(class, CoverageClass::Boundary)
@@ -136,21 +132,17 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
                     resource,
                     event,
-                    profile: profile_id,
+                    profile,
                 });
                 continue;
             } else {
                 // A change that passes the filter, or a covered descendant's departure, drives the
                 // burst; the next probe response reconciles a departed slot through the
                 // diff-against-prior pass.
-                self.drive_burst(profile_id, &noted, Said::Event, now, out)
+                self.drive_burst(profile, &noted, Said::Event, now, out)
             };
             if driven == Driven::Absorbed {
-                out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
-                    profile: profile_id,
-                    resource,
-                    event,
-                });
+                out.diagnostics.push(Diagnostic::EventAbsorbedByRun { profile, resource, event });
             }
         }
     }
@@ -192,14 +184,14 @@ impl Engine {
     /// anchor loss). The helper bumps another `+1` for the descent contribution; the refcount sums
     /// to `+2`. The descent contribution drops at re-materialization while the `watch_root_parent`
     /// contribution persists — see the rustdoc on `enter_descent` for the full lifecycle.
-    pub(crate) fn retry_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get(profile_id) else {
+    pub(crate) fn retry_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        let Some(p) = self.profiles.get(profile) else {
             return;
         };
         let Some(parent) = p.watch_root_parent().or_else(|| self.tree.parent(p.resource())) else {
             return;
         };
-        self.enter_recovery_descent(profile_id, parent, DescentEntry::Park, out);
+        self.enter_recovery_descent(profile, parent, DescentEntry::Park, out);
     }
 
     /// Shared single-segment descent entry for anchor recovery: the anchor's segment becomes the
@@ -211,10 +203,10 @@ impl Engine {
     /// The early returns are structural no-recovery cases, not races: a reaped Profile has nothing
     /// to recover, and an anchor with no segment name (the FS root) has no parent to descend from.
     fn enter_recovery_descent(
-        &mut self, profile_id: ProfileId, parent: ResourceId, entry: DescentEntry,
+        &mut self, profile: ProfileId, parent: ResourceId, entry: DescentEntry,
         out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
+        let Some(anchor) = self.profiles.get(profile).map(Profile::resource) else {
             return;
         };
         let Some(anchor_name) = self.tree.name(anchor).map(CompactString::from) else {
@@ -224,7 +216,7 @@ impl Engine {
         // structurally `Some`. `expect` documents the contract.
         let remaining = DescentRemaining::from_vec(vec![anchor_name])
             .expect("anchor recovery descent: single-segment remaining is non-empty");
-        self.enter_descent(profile_id, parent, remaining, entry, out);
+        self.enter_descent(profile, parent, remaining, entry, out);
     }
 
     /// Dispatch a [`ProbeResponse`]. Every probe — `Pending` descent, `Active(PreFire(Verifying))`,
@@ -259,28 +251,28 @@ impl Engine {
     pub(crate) fn on_probe_response(
         &mut self, response: ProbeResponse, now: Instant, out: &mut StepOutput,
     ) {
-        let profile_id = response.owner;
+        let profile = response.owner;
         let received = response.correlation;
 
         // One resolution yields the gated correlation *and* the routing class. The route is captured
         // with the gate — before the disarm — so it stays valid through dispatch (disarm empties
         // the slot but leaves the carrier variant intact). An absent gate or a `received` mismatch
         // is every stale path.
-        let Some((_, route)) = self.profile_probe_gate(profile_id).filter(|&(c, _)| c == received)
+        let Some((_, route)) = self.profile_probe_gate(profile).filter(|&(c, _)| c == received)
         else {
             out.diagnostics
-                .push(Diagnostic::StaleProbeResponse { owner: profile_id, correlation: received });
+                .push(Diagnostic::StaleProbeResponse { owner: profile, correlation: received });
             return;
         };
-        let consumed = self.take_owner_probe(profile_id);
+        let consumed = self.take_owner_probe(profile);
         debug_assert_eq!(
             consumed,
             Some(received),
             "consume-once: state-slot disarm must yield the gated correlation \
-             (profile = {profile_id:?})",
+             (profile = {profile:?})",
         );
         #[cfg(debug_assertions)]
-        self.dispatch_ledger.record(profile_id, received);
+        self.dispatch_ledger.record(profile, received);
 
         // Parse the wire `ProbeOutcome` into the typed engine-side outcome the route's consumers
         // accept; an illegal pairing (the `Err` arm) is a walker-contract violation routed to the
@@ -289,25 +281,25 @@ impl Engine {
             ProfileProbeRoute::Verifying { reach, target, sent } => {
                 match ProofOutcome::try_from(response.outcome) {
                     Ok(proof) => {
-                        self.dispatch_pre_fire(profile_id, reach, target, sent, proof, now, out);
+                        self.dispatch_pre_fire(profile, reach, target, sent, proof, now, out);
                     }
                     Err(WalkerContractViolation) => {
-                        self.dispatch_burst_violation(profile_id, now, out);
+                        self.dispatch_burst_violation(profile, now, out);
                     }
                 }
             }
             ProfileProbeRoute::Rebasing { target } => {
                 match ProofOutcome::try_from(response.outcome) {
-                    Ok(proof) => self.dispatch_rebase(profile_id, target, proof, now, out),
+                    Ok(proof) => self.dispatch_rebase(profile, target, proof, now, out),
                     Err(WalkerContractViolation) => {
-                        self.dispatch_burst_violation(profile_id, now, out);
+                        self.dispatch_burst_violation(profile, now, out);
                     }
                 }
             }
             ProfileProbeRoute::Descent => match DescentOutcome::try_from(response.outcome) {
-                Ok(descent) => self.dispatch_descent(profile_id, descent, now, out),
+                Ok(descent) => self.dispatch_descent(profile, descent, now, out),
                 Err(WalkerContractViolation) => {
-                    self.dispatch_descent_violation(profile_id, out);
+                    self.dispatch_descent_violation(profile, out);
                 }
             },
         }
@@ -323,17 +315,15 @@ impl Engine {
     /// does ([`Engine::abandon_burst`]). **Not** [`Self::lose_anchor`]: a walker defect is not an
     /// anchor-identity change, so the anchor watch, the view and the baseline stay. The probe slot
     /// was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
-    fn dispatch_burst_violation(
-        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
-    ) {
+    fn dispatch_burst_violation(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
             false,
             "walker contract violated: a Verifying/Rebasing (proof) probe received \
              a non-proof outcome (SegmentObserved) — a structural answer is not a \
-             quiescence observation (owner = {profile_id:?})",
+             quiescence observation (owner = {profile:?})",
         );
-        out.diagnostics.push(Diagnostic::WalkerContractViolated { owner: profile_id });
-        self.abandon_burst(profile_id, now, out);
+        out.diagnostics.push(Diagnostic::WalkerContractViolated { owner: profile });
+        self.abandon_burst(profile, now, out);
     }
 
     /// Certify a Verifying / Rebasing probe response — the part both routes share, before they part
@@ -356,7 +346,7 @@ impl Engine {
     ///   the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
-        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
+        &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
         now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
         let (snap, authority) = match proof {
@@ -371,11 +361,11 @@ impl Engine {
         };
 
         let Some((denial, prior_kind)) =
-            self.profiles.get(profile_id).map(|p| (p.config().denial(), p.kind()))
+            self.profiles.get(profile).map(|p| (p.config().denial(), p.kind()))
         else {
             debug_assert!(
                 false,
-                "certify_probe_response: absent Profile {profile_id:?} — \
+                "certify_probe_response: absent Profile {profile:?} — \
                  profile_probe_gate dispatches only on Active(Verifying | Rebasing)",
             );
             return CertifiedResponse::Degraded;
@@ -394,14 +384,14 @@ impl Engine {
             debug_assert!(
                 false,
                 "walker contract violated: response {response_kind:?} \
-                 for kind {prior_kind:?} (profile = {profile_id:?})",
+                 for kind {prior_kind:?} (profile = {profile:?})",
             );
             out.diagnostics.push(Diagnostic::AnchorKindMismatch {
-                profile: profile_id,
+                profile,
                 prior_kind,
                 response_kind,
             });
-            self.lose_anchor_to_descent(profile_id, out);
+            self.lose_anchor_to_descent(profile, out);
             return CertifiedResponse::Degraded;
         }
 
@@ -409,7 +399,7 @@ impl Engine {
         // before the pass that follows.
         let authority = match (authority, denial) {
             (ProofAuthority::Undischarged { denied }, Denial::Bound) if last => {
-                self.narrate_denied(profile_id, &denied, out);
+                self.narrate_denied(profile, &denied, out);
                 ProofAuthority::Authoritative
             }
             (authority, _) => authority,
@@ -421,30 +411,28 @@ impl Engine {
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
-        match self.commit(profile_id, target, snap, out) {
-            Some(committed) => {
-                CertifiedResponse::Read(self.reopened(profile_id, target, &committed))
-            }
+        match self.commit(profile, target, snap, out) {
+            Some(committed) => CertifiedResponse::Read(self.reopened(profile, target, &committed)),
             None => {
                 debug_assert!(
                     false,
                     "certify_probe_response: the view could not take an answer at its walk's root \
-                     (profile = {profile_id:?}, target = {target:?})",
+                     (profile = {profile:?}, target = {target:?})",
                 );
-                self.abandon_burst(profile_id, now, out);
+                self.abandon_burst(profile, now, out);
                 CertifiedResponse::Degraded
             }
         }
     }
 
-    /// What `committed`, the answer of `profile_id`'s walk rooted at `target`, reopens the burst's
+    /// What `committed`, the answer of `profile`'s walk rooted at `target`, reopens the burst's
     /// window for ([`reopens`]), against what the walk covered, what was noted while it ran and what
     /// the burst owes. Nothing where the commit was the Profile's first read, which is its baseline,
     /// and nothing past its fire: a rebase's cut proves nothing.
     fn reopened(
-        &self, profile_id: ProfileId, target: ResourceId, committed: &Committed,
+        &self, profile: ProfileId, target: ResourceId, committed: &Committed,
     ) -> Option<Reopened> {
-        let p = self.profiles.get(profile_id)?;
+        let p = self.profiles.get(profile)?;
         let pre = p.pre_fire_burst()?;
         let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
             return None;
@@ -483,22 +471,22 @@ impl Engine {
     /// anchor itself ([`Self::dispatch_rebase`] maps the same variants to its own). `Degraded` ⇒
     /// nothing: the certifier already resolved the terminal.
     fn dispatch_pre_fire(
-        &mut self, profile_id: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
+        &mut self, profile: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
         proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
-        let last = reach == Reach::Close && self.is_deadline_reached(profile_id);
-        match self.certify_probe_response(profile_id, target, proof, last, now, out) {
+        let last = reach == Reach::Close && self.is_deadline_reached(profile);
+        match self.certify_probe_response(profile, target, proof, last, now, out) {
             CertifiedResponse::Read(reopened) => {
-                self.dispatch_pre_fire_read(profile_id, reopened, reach, sent, now, out);
+                self.dispatch_pre_fire_read(profile, reopened, reach, sent, now, out);
             }
             CertifiedResponse::Unread(denied) => {
-                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, now, out);
+                self.dispatch_pre_fire_unread(profile, denied, reach, sent, now, out);
             }
             CertifiedResponse::Vanished => {
-                self.dispatch_pre_fire_vanished(profile_id, target, now, out);
+                self.dispatch_pre_fire_vanished(profile, target, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_pre_fire_failed(profile_id, target, reach, sent, failure, now, out);
+                self.dispatch_pre_fire_failed(profile, target, reach, sent, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
@@ -512,25 +500,25 @@ impl Engine {
     /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
     /// resolved the terminal.
     fn dispatch_rebase(
-        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, now: Instant,
+        &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, now: Instant,
         out: &mut StepOutput,
     ) {
-        match self.certify_probe_response(profile_id, target, proof, true, now, out) {
-            CertifiedResponse::Read(_) => self.dispatch_rebase_read(profile_id, now, out),
+        match self.certify_probe_response(profile, target, proof, true, now, out) {
+            CertifiedResponse::Read(_) => self.dispatch_rebase_read(profile, now, out),
             CertifiedResponse::Unread(denied) => {
-                self.dispatch_rebase_unread(profile_id, denied.iter(), now, out);
+                self.dispatch_rebase_unread(profile, denied.iter(), now, out);
             }
             CertifiedResponse::Vanished => {
-                self.dispatch_rebase_vanished(profile_id, target, now, out);
+                self.dispatch_rebase_vanished(profile, target, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_rebase_failed(profile_id, target, failure, now, out);
+                self.dispatch_rebase_failed(profile, target, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
     }
 
-    /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `profile_id`'s
+    /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `profile`'s
     /// view: a directory's through [`graft`], which brings the claims under `target` to it; a file
     /// anchor's leaf in place ([`specter_core::Profile::install_view_file`]), its diff of the two
     /// leaves, or of the leaf alone where the view held none, and its watch asked for again where
@@ -540,20 +528,20 @@ impl Engine {
     /// The answer's kind is the Profile's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
     pub(crate) fn commit(
-        &mut self, profile_id: ProfileId, target: ResourceId, answer: TreeSnapshot,
+        &mut self, profile: ProfileId, target: ResourceId, answer: TreeSnapshot,
         out: &mut StepOutput,
     ) -> Option<Committed> {
         match answer {
             TreeSnapshot::Dir(listing) => {
-                graft(profile_id, target, &listing, &mut self.tree, &mut self.profiles, out)
+                graft(profile, target, &listing, &mut self.tree, &mut self.profiles, out)
             }
             TreeSnapshot::File(leaf) => {
-                let p = self.profiles.get_mut(profile_id)?;
+                let p = self.profiles.get_mut(profile)?;
                 let prior = p.view_file().cloned();
                 let diff = diff_leaf(prior.as_ref(), &leaf);
                 let over = Over::new(prior.map(TreeSnapshot::File), p.baseline());
                 p.install_view_file(leaf.clone());
-                claim_departed(profile_id, target, &mut self.tree, out);
+                claim_departed(profile, target, &mut self.tree, out);
                 Some(Committed { diff, over, answer: TreeSnapshot::File(leaf) })
             }
         }
@@ -590,11 +578,11 @@ impl Engine {
     /// defensive early returns below cover direct `step(Input::TimerExpired)` calls that bypass
     /// `pop_expired`.
     pub(crate) fn on_settle_expired(
-        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
         let (Some(pre), Some(settle)) = (
-            self.profiles.get(profile_id).and_then(Profile::pre_fire_burst),
-            self.settle_floor(profile_id),
+            self.profiles.get(profile).and_then(Profile::pre_fire_burst),
+            self.settle_floor(profile),
         ) else {
             return;
         };
@@ -602,8 +590,8 @@ impl Engine {
             return;
         }
         match pre.rest(settle) {
-            (_, at) if now < at => self.transition_to_batching(profile_id, out),
-            (reach, _) => self.transition_to_verifying(profile_id, reach, now, out),
+            (_, at) if now < at => self.transition_to_batching(profile, out),
+            (reach, _) => self.transition_to_verifying(profile, reach, now, out),
         }
     }
 
@@ -639,7 +627,7 @@ impl Engine {
         // reap-pending case) is gone from the registry by the time its Effects' completions arrive,
         // but the Profile is still alive and waiting for its run to drain — the run would never end
         // were the completion dropped here.
-        let profile_id = key.profile();
+        let profile = key.profile();
         let failure = match (outcome, key) {
             (EffectOutcome::Ok, _) => None,
             (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => Some((ended, Owed::Whole)),
@@ -652,34 +640,34 @@ impl Engine {
                     .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
             )),
         };
-        let Some(profile) = self.profiles.get_mut(profile_id) else {
+        let Some(p) = self.profiles.get_mut(profile) else {
             self.narrate_unawaited(completion, out);
             return;
         };
-        match profile.note_effect_completion(correlation, failure) {
+        match p.note_effect_completion(correlation, failure) {
             AwaitVerdict::Decremented => {}
             AwaitVerdict::SubRunEnded(sub, end) => {
-                self.end_sub_run(profile_id, sub, end, now, out);
+                self.end_sub_run(profile, sub, end, now, out);
             }
             // No Subs left to rebase for; finish_burst_to_idle runs the burst-end Draining-sweep
             // reconfirm then the deferred reap (a direct reap_profile would skip the sweep).
             AwaitVerdict::LastReached(sub, end)
-                if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
+                if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
             {
-                self.end_sub_run(profile_id, sub, end, now, out);
-                self.finish_burst_to_idle(profile_id, out);
+                self.end_sub_run(profile, sub, end, now, out);
+                self.finish_burst_to_idle(profile, out);
             }
             // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
             // and the baseline moves to it here, once: a run that left nothing to read ends on this
             // move, the residual's paths holding their fire-time state there.
             AwaitVerdict::LastReached(sub, end) => {
-                self.end_sub_run(profile_id, sub, end, now, out);
-                self.rebase_baseline(profile_id);
-                match self.rebase_walk(profile_id) {
+                self.end_sub_run(profile, sub, end, now, out);
+                self.rebase_baseline(profile);
+                match self.rebase_walk(profile) {
                     Some((target, obligation)) => {
-                        self.transition_to_rebasing(profile_id, target, obligation, now, out);
+                        self.transition_to_rebasing(profile, target, obligation, now, out);
                     }
-                    None => self.restart_or_finish(profile_id, now, out),
+                    None => self.restart_or_finish(profile, now, out),
                 }
             }
             // An Effect no run awaits: an earlier run's, its burst parked mid-run, the Profile
@@ -751,13 +739,13 @@ impl Engine {
         // removed → modified_params → modified_identity → added
         for name in subs.removed {
             match self.subs.find_by_name(&name) {
-                Some(sid) => self.detach_sub(sid, DetachReason::ConfigDiffRemoved, out),
+                Some(sub) => self.detach_sub(sub, DetachReason::ConfigDiffRemoved, out),
                 None => out.diagnostics.push(Diagnostic::ConfigDiffUnknownSub { name }),
             }
         }
         for req in subs.modified_params {
             match self.subs.find_by_name(&req.name) {
-                Some(sid) => self.rebind_sub(sid, req.params, out),
+                Some(sub) => self.rebind_sub(sub, req.params, out),
                 None => {
                     // Prior attach failed; the Sub never entered the registry. Params alone cannot
                     // apply to a non-existent Sub — degrade to a fresh attach, narrating the *reason*
@@ -819,7 +807,7 @@ impl Engine {
     /// # Scope
     ///
     /// [`OverflowScope::Global`] (the inotify backend's only emit) covers every slot and every
-    /// Profile. [`OverflowScope::Resource`] covers the slots at or under `r` and the Profiles
+    /// Profile. [`OverflowScope::Resource`] covers the slots at or under its root and the Profiles
     /// anchored there — the `FSEvents` per-stream signal.
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
@@ -827,10 +815,10 @@ impl Engine {
     pub(crate) fn on_sensor_overflow(
         &mut self, scope: OverflowScope, now: Instant, out: &mut StepOutput,
     ) {
-        let in_scope = |r: ResourceId| match scope {
+        let in_scope = |resource: ResourceId| match scope {
             OverflowScope::Global => true,
             OverflowScope::Resource(root) => {
-                r == root || self.tree.ancestors(r).any(|above| above == root)
+                resource == root || self.tree.ancestors(resource).any(|above| above == root)
             }
         };
 
@@ -838,28 +826,29 @@ impl Engine {
         // recovery descent — asks for itself alone. A slot the Tree holds unbound is not asked: a
         // refused one waits for a claim to arrive, a departed one for the commit that still shows
         // its entry.
-        let bound: Vec<ResourceId> = self.tree.bound().filter(|&r| in_scope(r)).collect();
+        let bound: Vec<ResourceId> =
+            self.tree.bound().filter(|&resource| in_scope(resource)).collect();
         // Each arm below moves its own Profile alone, so the Profiles are taken once, up front.
         let profiles: SmallVec<[ProfileId; 8]> = self
             .profiles
             .iter()
             .filter(|(_, p)| in_scope(p.resource()))
-            .map(|(pid, _)| pid)
+            .map(|(profile, _)| profile)
             .collect();
 
-        for r in bound {
-            reask_watch(&mut self.tree, r, out);
+        for resource in bound {
+            reask_watch(&mut self.tree, resource, out);
         }
-        for pid in profiles {
-            let Some(p) = self.profiles.get(pid) else {
+        for profile in profiles {
+            let Some(p) = self.profiles.get(profile) else {
                 continue;
             };
             match p.state() {
                 ProfileState::Active(..) if p.state().has_concluded() => {
-                    self.owe_whole_subtree(pid);
+                    self.owe_whole_subtree(profile);
                 }
-                ProfileState::Active(..) => self.reseed_burst(pid, now, out),
-                ProfileState::Idle => self.start_seed_burst(pid, None, now, out),
+                ProfileState::Active(..) => self.reseed_burst(profile, now, out),
+                ProfileState::Idle => self.start_seed_burst(profile, None, now, out),
                 ProfileState::Pending(_) => {
                     // No baseline to drift-test — re-probe the descent prefix instead, so an
                     // IN_CREATE lost to the unreliable window can't wedge the descent (a disarmed
@@ -869,7 +858,7 @@ impl Engine {
                     // predate the overflow window, so the response dispatch repays it with a probe
                     // that reads the post-overflow tree. No per-Profile diagnostic — consistent with
                     // the Idle/Active arms; the step's SensorOverflow diagnostic covers it.
-                    self.on_descent_event(pid, out);
+                    self.on_descent_event(profile, out);
                 }
                 ProfileState::Parked => {
                     // One recovery-descent attempt per overflow — including channel-less parks: the
@@ -879,7 +868,7 @@ impl Engine {
                     // The entry derives the prefix from `watch_root_parent` or the Tree; a
                     // re-rejected watch re-purges to Parked — converges. A root anchor with no parent
                     // stays parked (degenerate).
-                    self.retry_anchor(pid, out);
+                    self.retry_anchor(profile, out);
                 }
             }
         }
@@ -887,28 +876,28 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
     }
 
-    /// Note what `noted` says, said by `said`, for `profile_id`'s next read, as what the Profile is
+    /// Note what `noted` says, said by `said`, for `profile`'s next read, as what the Profile is
     /// doing takes it: at rest a burst opens on it — over a view, a Standard burst resting for its
     /// first read; with none (a first read that could not read), a Seed reading whole at its birth;
     /// in a burst, it is told it ([`Self::note`]), before its fire however it was said, past it by
     /// who said it and when. Each caller narrates its own cause, by where the entry went.
     pub(crate) fn drive_burst(
-        &mut self, profile_id: ProfileId, noted: &Noted, said: Said, now: Instant,
+        &mut self, profile: ProfileId, noted: &Noted, said: Said, now: Instant,
         out: &mut StepOutput,
     ) -> Driven {
-        let Some(p) = self.profiles.get(profile_id) else {
+        let Some(p) = self.profiles.get(profile) else {
             return Driven::Dropped;
         };
         match p.state() {
             ProfileState::Idle => {
                 if p.has_view() {
-                    self.start_standard_burst(profile_id, noted.clone(), now, out);
+                    self.start_standard_burst(profile, noted.clone(), now, out);
                 } else {
-                    self.start_seed_burst(profile_id, Some(noted.clone()), now, out);
+                    self.start_seed_burst(profile, Some(noted.clone()), now, out);
                 }
                 Driven::Opened
             }
-            ProfileState::Active(_, _) => self.note(profile_id, noted, said, now, out),
+            ProfileState::Active(_, _) => self.note(profile, noted, said, now, out),
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
             // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
             // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
@@ -935,19 +924,19 @@ impl Engine {
     pub(crate) fn on_arm_absorb(
         &mut self, sub: SubId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
-        for profile_id in self.subs.firing_profiles(sub) {
-            let Some(settle) = self.settle_floor(profile_id) else {
+        for profile in self.subs.firing_profiles(sub) {
+            let Some(settle) = self.settle_floor(profile) else {
                 continue;
             };
             let (expiry, mode) = match duration {
                 Some(d) => (now + d, AbsorbMode::PersistUntil),
                 None => (now + settle, AbsorbMode::ConsumeOnFirst),
             };
-            let Some(p) = self.profiles.get_mut(profile_id) else {
+            let Some(p) = self.profiles.get_mut(profile) else {
                 continue;
             };
             p.arm_absorb(expiry, mode);
-            out.diagnostics.push(Diagnostic::AbsorbArmed { profile: profile_id, mode });
+            out.diagnostics.push(Diagnostic::AbsorbArmed { profile, mode });
         }
     }
 
@@ -992,8 +981,8 @@ impl Engine {
     /// loss signal against an already-parked Profile (e.g. a watch rejection racing a probe failure)
     /// must not re-discard or double-narrate.
     #[must_use]
-    fn lose_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> bool {
-        let Some(p) = self.profiles.get(profile_id) else {
+    fn lose_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) -> bool {
+        let Some(p) = self.profiles.get(profile) else {
             return false;
         };
         if matches!(p.state(), ProfileState::Pending(_) | ProfileState::Parked) {
@@ -1008,7 +997,7 @@ impl Engine {
         // Active+Batching / Draining no probe is in flight and the helper is a no-op — structural
         // equivalent of the prior `was_verifying` snapshot. Required by discard_anchor_state's
         // cancel-first contract.
-        self.cancel_owner_probe(profile_id, out);
+        self.cancel_owner_probe(profile, out);
 
         // Discard runs BEFORE finish_burst_to_idle. The release-helpers inside emit
         // `AnchorClaim::None` and clear `Profile.kind` before any deferred `reap_profile`
@@ -1016,33 +1005,33 @@ impl Engine {
         // `!(Pending && Held)` across the eventual `retry_anchor` transition, and lets the next Seed
         // burst route through the kind-agnostic Subtree probe rather than misroute against a
         // recreated anchor of a different shape.
-        self.discard_anchor_state(profile_id, out);
+        self.discard_anchor_state(profile, out);
 
         if was_active {
-            self.finish_burst_to_idle(profile_id, out);
+            self.finish_burst_to_idle(profile, out);
         }
         self.profiles
-            .get(profile_id)
+            .get(profile)
             .is_some_and(|p| matches!(p.state(), ProfileState::Idle) && !p.has_view())
     }
 
-    /// `profile_id`'s anchor left its name — an event said so, or a bind found another object there,
+    /// `profile`'s anchor left its name — an event said so, or a bind found another object there,
     /// or none — as what the Profile is doing takes it. While its run is awaited it is the run's:
     /// the command may have made it, so the run absorbs the whole subtree
     /// ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path, a
     /// replaced anchor as any change the run made, whose commit asks for its watch again, and a gone
     /// one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
     /// ([`Self::lose_anchor_to_descent`]).
-    pub(crate) fn depart_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> Driven {
-        match self.profiles.get(profile_id).map(Profile::state) {
+    pub(crate) fn depart_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) -> Driven {
+        match self.profiles.get(profile).map(Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
                 if matches!(post.phase, PostFirePhase::Awaiting(_)) =>
             {
-                self.owe_whole_subtree(profile_id);
+                self.owe_whole_subtree(profile);
                 Driven::Absorbed
             }
             _ => {
-                self.lose_anchor_to_descent(profile_id, out);
+                self.lose_anchor_to_descent(profile, out);
                 Driven::Dropped
             }
         }
@@ -1067,19 +1056,19 @@ impl Engine {
     /// anchor. A probe's failure and a refused anchor watch take the sibling wrapper
     /// [`Self::lose_anchor_to_park`] — descending there would loop tightly (probe → fail; materialize
     /// → watch → reject) against a condition the descent cannot fix.
-    pub(crate) fn lose_anchor_to_descent(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        if !self.lose_anchor(profile_id, out) {
+    pub(crate) fn lose_anchor_to_descent(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        if !self.lose_anchor(profile, out) {
             return;
         }
         // The recovery channel, NOT `tree.parent(anchor)`: `None` only after a parent-watch rejection
         // purge, where a descent would loop materialize → watch → reject. Park explicitly — the
         // honest state label; recovery comes from the channel-less park's own doors (a sensor
         // overflow re-deriving the parent from the Tree, an operator re-attach, detach).
-        match self.profiles.get(profile_id).and_then(Profile::watch_root_parent) {
+        match self.profiles.get(profile).and_then(Profile::watch_root_parent) {
             Some(parent) => {
-                self.enter_recovery_descent(profile_id, parent, DescentEntry::Loss, out);
+                self.enter_recovery_descent(profile, parent, DescentEntry::Loss, out);
             }
-            None => self.park_profile(profile_id, ParkNarration::Operational, out),
+            None => self.park_profile(profile, ParkNarration::Operational, out),
         }
     }
 
@@ -1093,9 +1082,9 @@ impl Engine {
     /// leaves every burst-routing surface (`covering_profiles` filters `Parked`) and gains the
     /// recovery doors — a `structure` change at `watch_root_parent` or at the co-claimed anchor slot,
     /// a sensor overflow, an operator re-attach — each re-entering descent, never a Seed.
-    pub(crate) fn lose_anchor_to_park(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        if self.lose_anchor(profile_id, out) {
-            self.park_profile(profile_id, ParkNarration::Operational, out);
+    pub(crate) fn lose_anchor_to_park(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        if self.lose_anchor(profile, out) {
+            self.park_profile(profile, ParkNarration::Operational, out);
         }
     }
 
@@ -1112,20 +1101,18 @@ impl Engine {
     /// own teardown in the same step ([`Engine::reap_profile`]'s descent release) is silent — a
     /// Profile detached in the same step must not log as parked.
     pub(crate) fn park_profile(
-        &mut self, profile_id: ProfileId, narration: ParkNarration, out: &mut StepOutput,
+        &mut self, profile: ProfileId, narration: ParkNarration, out: &mut StepOutput,
     ) {
-        if self.profiles.transition_state(profile_id, ProfileState::Parked).is_none() {
+        if self.profiles.transition_state(profile, ProfileState::Parked).is_none() {
             return;
         }
-        let Some(p) = self.profiles.get(profile_id) else {
+        let Some(p) = self.profiles.get(profile) else {
             return;
         };
         p.debug_assert_anchor_coherent();
         if matches!(narration, ParkNarration::Operational) {
-            out.diagnostics.push(Diagnostic::ProfileParked {
-                profile: profile_id,
-                recovery: p.watch_root_parent(),
-            });
+            out.diagnostics
+                .push(Diagnostic::ProfileParked { profile, recovery: p.watch_root_parent() });
         }
     }
 
@@ -1134,14 +1121,14 @@ impl Engine {
     /// read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
     /// ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
-        &mut self, profile_id: ProfileId, reopened: Option<Reopened>, reach: Reach, sent: Instant,
+        &mut self, profile: ProfileId, reopened: Option<Reopened>, reach: Reach, sent: Instant,
         now: Instant, out: &mut StepOutput,
     ) {
-        self.note_walk_read(profile_id, reopened, now);
+        self.note_walk_read(profile, reopened, now);
         match reach {
-            Reach::Look => self.rest_or_close(profile_id, now, out),
+            Reach::Look => self.rest_or_close(profile, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
-                profile_id,
+                profile,
                 &ProofAuthority::Authoritative,
                 sent,
                 now,
@@ -1154,14 +1141,14 @@ impl Engine {
     /// committed: the burst notes it ([`Engine::note_walk_unread`]); a closing read's verdict follows
     /// ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_unread(
-        &mut self, profile_id: ProfileId, denied: NonEmptyPathSet, reach: Reach, sent: Instant,
+        &mut self, profile: ProfileId, denied: NonEmptyPathSet, reach: Reach, sent: Instant,
         now: Instant, out: &mut StepOutput,
     ) {
-        self.note_walk_unread(profile_id, denied.iter(), now, out);
+        self.note_walk_unread(profile, denied.iter(), now, out);
         match reach {
-            Reach::Look => self.rest_or_close(profile_id, now, out),
+            Reach::Look => self.rest_or_close(profile, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
-                profile_id,
+                profile,
                 &ProofAuthority::Undischarged { denied },
                 sent,
                 now,
@@ -1174,11 +1161,11 @@ impl Engine {
     /// whose root left its name: the burst rests for the read it takes next
     /// ([`Engine::transition_to_batching`]), or, its deadline reached, takes its closing read at
     /// once, whose answer is.
-    fn rest_or_close(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
-        if self.is_deadline_reached(profile_id) {
-            self.transition_to_verifying(profile_id, Reach::Close, now, out);
+    fn rest_or_close(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
+        if self.is_deadline_reached(profile) {
+            self.transition_to_verifying(profile, Reach::Close, now, out);
         } else {
-            self.transition_to_batching(profile_id, out);
+            self.transition_to_batching(profile, out);
         }
     }
 
@@ -1193,24 +1180,22 @@ impl Engine {
     ///   directory, and the burst is abandoned ([`Engine::abandon_burst`]) rather than rest again
     ///   against a region that stays unreadable.
     fn dispatch_pre_fire_verdict(
-        &mut self, profile_id: ProfileId, authority: &ProofAuthority, sent: Instant, now: Instant,
+        &mut self, profile: ProfileId, authority: &ProofAuthority, sent: Instant, now: Instant,
         out: &mut StepOutput,
     ) {
         let (Some(pre), Some(settle)) = (
-            self.profiles.get(profile_id).and_then(Profile::pre_fire_burst),
-            self.settle_floor(profile_id),
+            self.profiles.get(profile).and_then(Profile::pre_fire_burst),
+            self.settle_floor(profile),
         ) else {
             return;
         };
         match quiescence_verdict(authority, &pre.deadline, pre.window(sent, settle)) {
-            QuiescenceVerdict::Stable(reason) => self.conclude(profile_id, reason, now, out),
-            QuiescenceVerdict::Retry => self.transition_to_batching(profile_id, out),
+            QuiescenceVerdict::Stable(reason) => self.conclude(profile, reason, now, out),
+            QuiescenceVerdict::Retry => self.transition_to_batching(profile, out),
             QuiescenceVerdict::Abandon { first_unread } => {
-                out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {
-                    profile: profile_id,
-                    first_unread,
-                });
-                self.abandon_burst(profile_id, now, out);
+                out.diagnostics
+                    .push(Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread });
+                self.abandon_burst(profile, now, out);
             }
         }
     }
@@ -1235,21 +1220,21 @@ impl Engine {
     /// Profile's claim on the root holds its slot, so its path resolves; where it does not, the walk
     /// degrades to the anchor's loss, whose descent ends.
     fn dispatch_pre_fire_vanished(
-        &mut self, profile_id: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
+        let Some(anchor) = self.profiles.get(profile).map(Profile::resource) else {
             return;
         };
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.note_walk_read(profile_id, None, now);
-                self.note(profile_id, &Noted::Gone(root), Said::Own, now, out);
-                self.rest_or_close(profile_id, now, out);
+                self.note_walk_read(profile, None, now);
+                self.note(profile, &Noted::Gone(root), Said::Own, now, out);
+                self.rest_or_close(profile, now, out);
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
-                self.lose_anchor_to_descent(profile_id, out);
+                out.diagnostics.push(Diagnostic::ProbeVanished { profile });
+                self.lose_anchor_to_descent(profile, out);
             }
         }
     }
@@ -1276,32 +1261,32 @@ impl Engine {
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
-        &mut self, profile_id: ProfileId, target: ResourceId, reach: Reach, sent: Instant,
+        &mut self, profile: ProfileId, target: ResourceId, reach: Reach, sent: Instant,
         failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
+        let Some(anchor) = self.profiles.get(profile).map(Profile::resource) else {
             return;
         };
         match (failure, self.tree.path_of(target)) {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
                 let denied = NonEmptyPathSet::new(BTreeSet::from([root]))
                     .expect("a set of one path is not empty");
-                self.dispatch_pre_fire_unread(profile_id, denied, reach, sent, now, out);
+                self.dispatch_pre_fire_unread(profile, denied, reach, sent, now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.lose_anchor_to_park(profile_id, out);
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
+                self.lose_anchor_to_park(profile, out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.note_walk_unread(profile_id, [], now, out);
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
+                self.note_walk_unread(profile, [], now, out);
                 match reach {
-                    Reach::Close if self.is_deadline_reached(profile_id) => {
-                        self.abandon_burst(profile_id, now, out);
+                    Reach::Close if self.is_deadline_reached(profile) => {
+                        self.abandon_burst(profile, now, out);
                     }
-                    Reach::Close => self.transition_to_batching(profile_id, out),
-                    Reach::Look => self.rest_or_close(profile_id, now, out),
+                    Reach::Close => self.transition_to_batching(profile, out),
+                    Reach::Look => self.rest_or_close(profile, now, out),
                 }
             }
         }
@@ -1311,9 +1296,9 @@ impl Engine {
     /// nothing, so it concludes, on every mask. The baseline moves to the post-command tree the
     /// answer was committed to, but for what the run failed and what the burst it restarts reads
     /// ([`Engine::rebase_baseline`]), and the burst ends ([`Engine::restart_or_finish`]).
-    fn dispatch_rebase_read(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
-        self.rebase_baseline(profile_id);
-        self.restart_or_finish(profile_id, now, out);
+    fn dispatch_rebase_read(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
+        self.rebase_baseline(profile);
+        self.restart_or_finish(profile, now, out);
     }
 
     /// (Rebase, unread) — the rebase could not read what it was sent for: `unread` holds each
@@ -1323,13 +1308,13 @@ impl Engine {
     /// the baseline where the run's end left it, never moved blind. The burst is abandoned
     /// ([`Engine::abandon_burst`]): what its run absorbed is what it parks.
     fn dispatch_rebase_unread<'a>(
-        &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
+        &mut self, profile: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
     ) {
         out.diagnostics.extend(unread.into_iter().map(|directory| {
-            Diagnostic::QuiescenceUnreadable { profile: profile_id, unread: Arc::clone(directory) }
+            Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(directory) }
         }));
-        self.abandon_burst(profile_id, now, out);
+        self.abandon_burst(profile, now, out);
     }
 
     /// (Rebase, Vanished) — the walk found nothing at `target`, its root, the post-fire mirror of
@@ -1346,20 +1331,20 @@ impl Engine {
     /// the listing that held the root. Nothing is parked — all the walk was sent for was at or under
     /// the root, and went with it.
     fn dispatch_rebase_vanished(
-        &mut self, profile_id: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
+        let Some(anchor) = self.profiles.get(profile).map(Profile::resource) else {
             return;
         };
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.note(profile_id, &Noted::Gone(root), Said::Own, now, out);
-                self.restart_or_finish(profile_id, now, out);
+                self.note(profile, &Noted::Gone(root), Said::Own, now, out);
+                self.restart_or_finish(profile, now, out);
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
-                self.lose_anchor_to_descent(profile_id, out);
+                out.diagnostics.push(Diagnostic::ProbeVanished { profile });
+                self.lose_anchor_to_descent(profile, out);
             }
         }
     }
@@ -1376,33 +1361,33 @@ impl Engine {
     ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
     ///   takes [`Engine::note_walk_unread`].
     fn dispatch_rebase_failed(
-        &mut self, profile_id: ProfileId, target: ResourceId, failure: ProbeFailure, now: Instant,
+        &mut self, profile: ProfileId, target: ResourceId, failure: ProbeFailure, now: Instant,
         out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.profiles.get(profile_id).map(Profile::resource) else {
+        let Some(anchor) = self.profiles.get(profile).map(Profile::resource) else {
             return;
         };
         match (failure, self.tree.path_of(target)) {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
-                self.dispatch_rebase_unread(profile_id, [&root], now, out);
+                self.dispatch_rebase_unread(profile, [&root], now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.lose_anchor_to_park(profile_id, out);
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
+                self.lose_anchor_to_park(profile, out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.dispatch_rebase_unread(profile_id, [], now, out);
+                out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
+                self.dispatch_rebase_unread(profile, [], now, out);
             }
         }
     }
 
     /// True iff the Profile's pre-fire burst has reached its deadline ([`Deadline::Reached`]): its
     /// next answer that read is its last, and the outer gate lets it fire past a running descendant.
-    pub(crate) fn is_deadline_reached(&self, profile_id: ProfileId) -> bool {
+    pub(crate) fn is_deadline_reached(&self, profile: ProfileId) -> bool {
         self.profiles
-            .get(profile_id)
+            .get(profile)
             .and_then(Profile::pre_fire_burst)
             .is_some_and(|pre| pre.deadline == Deadline::Reached)
     }
@@ -1417,15 +1402,15 @@ impl Engine {
     /// `BurstDeadline` in `Awaiting` / `Rebasing`, so only pre-fire phases arrive and the
     /// structurally-unreachable non-pre-fire re-read folds to "no read" — a silent no-op.
     fn on_burst_deadline_expired(
-        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        self.reach_deadline(profile_id);
+        self.reach_deadline(profile);
         let holds_no_walk =
-            self.profiles.get(profile_id).and_then(Profile::pre_fire_burst).is_some_and(|pre| {
+            self.profiles.get(profile).and_then(Profile::pre_fire_burst).is_some_and(|pre| {
                 matches!(pre.phase, PreFirePhase::Batching { .. } | PreFirePhase::Draining)
             });
         if holds_no_walk {
-            self.transition_to_verifying(profile_id, Reach::Close, now, out);
+            self.transition_to_verifying(profile, Reach::Close, now, out);
         }
     }
 }
@@ -6438,12 +6423,12 @@ mod tests {
         /// Apply `action` to a freshly-attached single-Profile engine; collect the `StepOutput` from
         /// each step, and note in `last` what it emitted for the next action to answer.
         fn run_action(
-            e: &mut Engine, sid: specter_core::SubId, r: ResourceId, action: Action,
+            e: &mut Engine, sid: specter_core::SubId, resource: ResourceId, action: Action,
             t: &mut Instant, last: &mut Last,
         ) -> StepOutput {
             let pid = e.subs.get(sid).unwrap().profile();
             let out = match action {
-                Action::FsEvent(event) => e.step(Input::FsEvent { resource: r, event }, *t),
+                Action::FsEvent(event) => e.step(Input::FsEvent { resource, event }, *t),
                 Action::AdvanceTime(ms) => {
                     *t += Duration::from_millis(u64::from(ms));
                     let mut combined = StepOutput::default();

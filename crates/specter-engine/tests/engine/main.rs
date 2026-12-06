@@ -28,20 +28,20 @@ use specter_engine::testkit::{
 };
 use std::time::Instant;
 
-/// Assert `pid` is in `Active(PreFire(Verifying))`, its read in flight.
+/// Assert `profile` is in `Active(PreFire(Verifying))`, its read in flight.
 ///
 /// A Seed reads at its birth: its probe is in flight from the step that started it, with no Batching
 /// settle to drain on the way in.
-fn assert_seed_verifying(e: &Engine, pid: ProfileId) {
-    match e.profiles().get(pid).unwrap().state() {
+fn assert_seed_verifying(e: &Engine, profile: ProfileId) {
+    match e.profiles().get(profile).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
             matches!(pre.phase, PreFirePhase::Verifying { .. }),
-            "expected {pid:?} in Active(PreFire(Verifying)), got phase {:?}",
+            "expected {profile:?} in Active(PreFire(Verifying)), got phase {:?}",
             pre.phase,
         ),
-        other => panic!("expected {pid:?} Active(PreFire(Verifying)), got {other:?}"),
+        other => panic!("expected {profile:?} Active(PreFire(Verifying)), got {other:?}"),
     }
-    assert!(e.pending_probe_for(pid).is_some(), "a Seed's read in flight from its birth");
+    assert!(e.pending_probe_for(profile).is_some(), "a Seed's read in flight from its birth");
 }
 
 /// Drive one full Standard fire cycle on a File anchor.
@@ -55,9 +55,9 @@ fn assert_seed_verifying(e: &Engine, pid: ProfileId) {
 /// reopens the window and the second, finding nothing new, fires.
 #[must_use]
 fn fire_standard_once(
-    e: &mut Engine, sid: SubId, anchor: ResourceId, inode: u64, now: Instant,
+    e: &mut Engine, sub: SubId, anchor: ResourceId, inode: u64, now: Instant,
 ) -> Instant {
-    let pid = pid_of(e, sid);
+    let pid = pid_of(e, sub);
     let _ = e
         .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let at = now + SETTLE * 2;

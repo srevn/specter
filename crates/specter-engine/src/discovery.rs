@@ -59,7 +59,7 @@ enum Branch {
 /// A match a watch can anchor: its slot, the kind its listing gives, how its branch stood.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Match {
-    slot: ResourceId,
+    resource: ResourceId,
     kind: ResourceKind,
     branch: Branch,
 }
@@ -79,7 +79,7 @@ struct MatchSet {
     /// The matches a watch can anchor, in path order: the order a pass mints in.
     matched: Vec<Match>,
     /// Their slots: the set a minted Sub is held against.
-    slots: BTreeSet<ResourceId>,
+    resources: BTreeSet<ResourceId>,
     /// The slots of the chain directories the snapshot holds denied, where the Tree holds one.
     denied: SmallVec<[ResourceId; 2]>,
     /// The first match no watch can anchor, in path order.
@@ -101,23 +101,23 @@ impl MatchSet {
         set
     }
 
-    /// One level of [`Self::resolve`]: `dir` is listed at `slot`, the baseline holds `before` for
-    /// it, its branch stood as `branch`, and its entries are matches at `depth` one.
+    /// One level of [`Self::resolve`]: `dir` is listed at `resource`, the baseline holds `before`
+    /// for it, its branch stood as `branch`, and its entries are matches at `depth` one.
     fn resolve_level(
-        &mut self, tree: &mut Tree, slot: ResourceId, dir: &DirSnapshot, before: PriorDir<'_>,
+        &mut self, tree: &mut Tree, resource: ResourceId, dir: &DirSnapshot, before: PriorDir<'_>,
         branch: Branch, depth: u32,
     ) {
         if depth == 1 {
             for (name, child) in dir.entries() {
                 match ResourceKind::try_from(child.kind()) {
                     Ok(kind) => {
-                        let slot = listed_slot(tree, slot, name);
-                        self.slots.insert(slot);
-                        self.matched.push(Match { slot, kind, branch });
+                        let resource = listed_slot(tree, resource, name);
+                        self.resources.insert(resource);
+                        self.matched.push(Match { resource, kind, branch });
                     }
                     Err(kind) => {
                         self.unsupported.get_or_insert_with(|| Unsupported {
-                            dir: tree.path_of(slot).expect("the walk stands on live slots"),
+                            dir: tree.path_of(resource).expect("the walk stands on live slots"),
                             name: name.clone(),
                             kind,
                         });
@@ -136,11 +136,11 @@ impl MatchSet {
                         PriorDir::Denied => Branch::Opened,
                         PriorDir::Listed(_) | PriorDir::Unseen => branch,
                     };
-                    let slot = listed_slot(tree, slot, name);
-                    self.resolve_level(tree, slot, sub, before, branch, depth - 1);
+                    let resource = listed_slot(tree, resource, name);
+                    self.resolve_level(tree, resource, sub, before, branch, depth - 1);
                 }
                 ChildEntry::Dir(DirChild::Denied(_)) => {
-                    self.denied.extend(tree.find(Some(slot), name));
+                    self.denied.extend(tree.find(Some(resource), name));
                 }
                 // The walker lists neither above a terminus.
                 ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {}
@@ -148,14 +148,14 @@ impl MatchSet {
         }
     }
 
-    /// True iff a listing answers for `slot` and does not hold it: its directory lists no such name,
-    /// or one no watch can anchor, or a directory above it is itself absent. Beneath a directory
-    /// the snapshot holds denied nothing is certified, present or absent; a slot there has that
-    /// directory's slot for an ancestor, since identity is `(parent, segment)`, and where the Tree
-    /// holds none for it, no minted Sub lies beneath it.
-    fn certifies_absent(&self, tree: &Tree, slot: ResourceId) -> bool {
-        !self.slots.contains(&slot)
-            && !tree.ancestors(slot).any(|above| self.denied.contains(&above))
+    /// True iff a listing answers for `resource` and does not hold it: its directory lists no such
+    /// name, or one no watch can anchor, or a directory above it is itself absent. Beneath a
+    /// directory the snapshot holds denied nothing is certified, present or absent; a slot there
+    /// has that directory's slot for an ancestor, since identity is `(parent, segment)`, and where
+    /// the Tree holds none for it, no minted Sub lies beneath it.
+    fn certifies_absent(&self, tree: &Tree, resource: ResourceId) -> bool {
+        !self.resources.contains(&resource)
+            && !tree.ancestors(resource).any(|above| self.denied.contains(&above))
     }
 }
 
@@ -263,7 +263,7 @@ impl Engine {
         // and a rebind is handed none — so every mint of it carries this hash.
         if self
             .profiles
-            .find(m.slot, spec.identity().config_hash())
+            .find(m.resource, spec.identity().config_hash())
             .and_then(|profile| self.subs.minted_at(template, profile))
             .is_some()
         {
@@ -273,7 +273,7 @@ impl Engine {
             Branch::Standing => state.miss(),
             Branch::Opened => MintEntry::Enumerated,
         };
-        self.mint_sub(template, m.slot, m.kind, entry, now, out);
+        self.mint_sub(template, m.resource, m.kind, entry, now, out);
     }
 
     /// Detach each Sub `template` minted that `matches` certifies absent, in slot order, each after
@@ -284,16 +284,16 @@ impl Engine {
             .subs
             .minted(template)
             .filter_map(|sub| {
-                let slot = self.profiles.get(self.subs.get(sub)?.profile())?.resource();
-                matches.certifies_absent(&self.tree, slot).then_some((slot, sub))
+                let anchor = self.profiles.get(self.subs.get(sub)?.profile())?.resource();
+                matches.certifies_absent(&self.tree, anchor).then_some((anchor, sub))
             })
             .collect();
         vanished.sort_unstable();
-        for (slot, sub) in vanished {
+        for (anchor, sub) in vanished {
             out.diagnostics.push(Diagnostic::DiscoverySubReaped {
                 template,
                 sub,
-                path: self.anchor_path(slot),
+                path: self.anchor_path(anchor),
             });
             self.detach_sub(sub, DetachReason::MatchVanished, out);
         }
@@ -391,8 +391,8 @@ mod tests {
         assert_eq!(
             set.matched,
             [
-                Match { slot: at("a"), kind: ResourceKind::Dir, branch: Branch::Standing },
-                Match { slot: at("b.log"), kind: ResourceKind::File, branch: Branch::Standing },
+                Match { resource: at("a"), kind: ResourceKind::Dir, branch: Branch::Standing },
+                Match { resource: at("b.log"), kind: ResourceKind::File, branch: Branch::Standing },
             ],
         );
         let skipped = set.unsupported.expect("a fifo and a symlink match");
@@ -455,7 +455,7 @@ mod tests {
 
         let at = |path: &[&str]| path.iter().try_fold(srv, |dir, name| tree.find(Some(dir), name));
         let slot = |path: &[&str]| at(path).expect("resolved");
-        let matched = |path: &[&str], kind, branch| Match { slot: slot(path), kind, branch };
+        let matched = |path: &[&str], kind, branch| Match { resource: slot(path), kind, branch };
         assert_eq!(
             set.matched,
             [

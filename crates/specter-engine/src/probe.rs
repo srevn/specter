@@ -250,9 +250,9 @@ impl Engine {
     /// [`Self::emit_owner_probe`]): the same one-`profiles`-resolution shape, resolving the owner's
     /// state into the outgoing `ProbeRequest` rather than this response-demux route.
     pub(crate) fn profile_probe_gate(
-        &self, profile_id: ProfileId,
+        &self, profile: ProfileId,
     ) -> Option<(ProbeCorrelation, ProfileProbeRoute)> {
-        let p = self.profiles.get(profile_id)?;
+        let p = self.profiles.get(profile)?;
         let correlation = p.state().probe_correlation()?;
         let route = match p.state() {
             ProfileState::Pending(_) => Some(ProfileProbeRoute::Descent),
@@ -366,7 +366,7 @@ impl Engine {
         let owners: Vec<ProfileId> = self
             .profiles
             .iter()
-            .filter_map(|(pid, p)| p.state().probe_correlation().map(|_| pid))
+            .filter_map(|(profile, p)| p.state().probe_correlation().map(|_| profile))
             .collect();
         for owner in owners {
             self.cancel_owner_probe(owner, &mut out);

@@ -57,19 +57,19 @@ pub fn drain_due(e: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Answer the probe `pid` has in flight with `outcome`, at `at`: a walk's, a descent's or a file
+/// Answer the probe `profile` has in flight with `outcome`, at `at`: a walk's, a descent's or a file
 /// anchor's, whatever the outcome says it read.
 pub fn answer_probe(
-    e: &mut Engine, pid: ProfileId, outcome: ProbeOutcome, at: Instant,
+    e: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
-    let correlation = e.pending_probe_for(pid).expect("a probe in flight");
-    e.step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at)
+    let correlation = e.pending_probe_for(profile).expect("a probe in flight");
+    e.step(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
 }
 
 /// `SubId` → its `ProfileId` via the public registry.
 #[must_use]
-pub fn pid_of(e: &Engine, sid: SubId) -> ProfileId {
-    e.subs().get(sid).expect("sub present").profile()
+pub fn pid_of(e: &Engine, sub: SubId) -> ProfileId {
+    e.subs().get(sub).expect("sub present").profile()
 }
 
 /// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.
@@ -80,10 +80,10 @@ pub fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item = &Prob
     })
 }
 
-/// Whether `out` sends a read for `pid`.
+/// Whether `out` sends a read for `profile`.
 #[must_use]
-pub fn probed(out: &StepOutput, pid: ProfileId) -> bool {
-    probe_requests(out).any(|request| request.owner() == pid)
+pub fn probed(out: &StepOutput, profile: ProfileId) -> bool {
+    probe_requests(out).any(|request| request.owner() == profile)
 }
 
 /// The correlation of the first read `out` sends ([`probe_requests`]).
@@ -98,28 +98,28 @@ pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
     probe_requests(out).next_back().map(|request| target_path(request).to_path_buf())
 }
 
-/// Read `pid`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
+/// Read `profile`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
 ///
 /// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-Profile
 /// setup's sibling Profiles untouched.
 #[must_use]
-pub fn batching_settle_id(e: &Engine, pid: ProfileId) -> TimerId {
-    let p = e.profiles().get(pid).unwrap();
+pub fn batching_settle_id(e: &Engine, profile: ProfileId) -> TimerId {
+    let p = e.profiles().get(profile).unwrap();
     match p.pre_fire_burst().map(|pre| &pre.phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
-        _ => panic!("expected {pid:?} in Active(PreFire(Batching)), got {:?}", p.state()),
+        _ => panic!("expected {profile:?} in Active(PreFire(Batching)), got {:?}", p.state()),
     }
 }
 
-/// Read `pid`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it fires
-/// the burst's bound deterministically.
+/// Read `profile`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it
+/// fires the burst's bound deterministically.
 #[must_use]
-pub fn burst_deadline_id(e: &Engine, pid: ProfileId) -> TimerId {
-    let p = e.profiles().get(pid).unwrap();
+pub fn burst_deadline_id(e: &Engine, profile: ProfileId) -> TimerId {
+    let p = e.profiles().get(profile).unwrap();
     match p.pre_fire_burst().map(|pre| pre.deadline) {
         Some(Deadline::Armed(timer)) => timer,
         _ => panic!(
-            "expected {pid:?} in Active(PreFire) with its deadline armed, got {:?}",
+            "expected {profile:?} in Active(PreFire) with its deadline armed, got {:?}",
             p.state()
         ),
     }
@@ -224,8 +224,8 @@ pub fn attach_structure_only(
     (sid, pid)
 }
 
-/// Drive a fresh cold Seed burst for `pid` through its quiescence verdict to pinned `Idle`, answering
-/// its read at its birth with `outcome`.
+/// Drive a fresh cold Seed burst for `profile` through its quiescence verdict to pinned `Idle`,
+/// answering its read at its birth with `outcome`.
 ///
 /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline, so
 /// its answer is not sorted, its window is closed, and the fold reaches
@@ -237,17 +237,17 @@ pub fn attach_structure_only(
 /// the step instant so the caller rebases later bursts past it. A fresh Seed emits no Effects.
 #[must_use]
 pub fn seed_to_idle_with(
-    e: &mut Engine, pid: ProfileId, outcome: ProbeOutcome, start: Instant,
+    e: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, start: Instant,
 ) -> Instant {
     let at = start + SETTLE;
-    let out = answer_probe(e, pid, outcome, at);
+    let out = answer_probe(e, profile, outcome, at);
     assert!(
         out.effects().is_empty(),
         "a fresh Seed never fires an Effect (single Authoritative pin)",
     );
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "one Authoritative Seed sample pins the baseline → Idle for {pid:?}",
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        "one Authoritative Seed sample pins the baseline → Idle for {profile:?}",
     );
     at
 }
@@ -255,13 +255,13 @@ pub fn seed_to_idle_with(
 /// [`seed_to_idle_with`] answering with `proven(snap)` — the Dir-anchor common case.
 #[must_use]
 pub fn seed_to_idle(
-    e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant,
+    e: &mut Engine, profile: ProfileId, snap: &Arc<DirSnapshot>, start: Instant,
 ) -> Instant {
-    seed_to_idle_with(e, pid, proven(Arc::clone(snap)), start)
+    seed_to_idle_with(e, profile, proven(Arc::clone(snap)), start)
 }
 
-/// The pre-fire verify dispatch outcome for `pid`: the response [`StepOutput`] and the [`Instant`]
-/// the response stepped at.
+/// The pre-fire verify dispatch outcome for `profile`: the response [`StepOutput`] and the
+/// [`Instant`] the response stepped at.
 ///
 /// One read's outcome: a read whose window stays closed fires or pins in it; one whose commit reopens
 /// the window rests, and a test chains a second [`verify`] after draining the window's close, or
@@ -272,13 +272,14 @@ pub struct Verify {
     pub at: Instant,
 }
 
-/// The pre-fire verify dispatch for `pid`, answering the single in-flight probe with `proven(snap)`.
+/// The pre-fire verify dispatch for `profile`, answering the single in-flight probe with
+/// `proven(snap)`.
 ///
-/// `pid` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer driving
-/// `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window past
-/// `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE` ceiling.
-/// A look answered so has cost a `settle`, and rests its burst twenty: answer a look where it was
-/// sent ([`answer_probe`]).
+/// `profile` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer
+/// driving `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window
+/// past `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE`
+/// ceiling. A look answered so has cost a `settle`, and rests its burst twenty: answer a look where
+/// it was sent ([`answer_probe`]).
 ///
 /// The response is folded by [`specter_core::quiescence_verdict`]. An answer whose commit reopens
 /// nothing — or a Profile's first read, which is its baseline — meets its window closed, and the
@@ -286,13 +287,15 @@ pub struct Verify {
 /// time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`], and the
 /// helper returns that step; the caller drains the window's close and calls [`verify`] again.
 #[must_use]
-pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: Instant) -> Verify {
+pub fn verify(
+    e: &mut Engine, profile: ProfileId, snap: &Arc<DirSnapshot>, start: Instant,
+) -> Verify {
     let at = start + SETTLE;
-    Verify { out: answer_probe(e, pid, proven(Arc::clone(snap)), at), at }
+    Verify { out: answer_probe(e, profile, proven(Arc::clone(snap)), at), at }
 }
 
-/// Answer `pid`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
-/// parks — and return the concluding read's outcome.
+/// Answer `profile`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers
+/// or parks — and return the concluding read's outcome.
 ///
 /// Each read — a look a listing's event or a departure owes, or the window's close — is drained
 /// `SETTLE * 2` after the last where no read is in flight and answered where it is sent; a look,
@@ -303,17 +306,17 @@ pub fn verify(e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, start: In
 /// reopening is a setup bug.
 #[must_use]
 pub fn conclude_with(
-    e: &mut Engine, pid: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
+    e: &mut Engine, profile: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
 ) -> Verify {
     let mut at = start;
     for _ in 0..4 {
-        if e.pending_probe_for(pid).is_none() {
+        if e.pending_probe_for(profile).is_none() {
             at += SETTLE * 2;
             drain_due(e, at);
         }
-        let out = answer_probe(e, pid, make_outcome(), at);
+        let out = answer_probe(e, profile, make_outcome(), at);
         let rested = matches!(
-            e.profiles().get(pid).map(specter_core::Profile::state),
+            e.profiles().get(profile).map(specter_core::Profile::state),
             Some(ProfileState::Active(ActiveBurst::PreFire(pre), _))
                 if matches!(pre.phase, PreFirePhase::Batching { .. })
         );
@@ -321,7 +324,7 @@ pub fn conclude_with(
             return Verify { out, at };
         }
     }
-    panic!("conclude_with: {pid:?}'s burst kept reopening");
+    panic!("conclude_with: {profile:?}'s burst kept reopening");
 }
 
 /// Drive the burst's single fired Effect, `effect`, into Rebasing, as a command that wrote its tree.

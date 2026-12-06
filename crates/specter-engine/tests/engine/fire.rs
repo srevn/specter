@@ -77,11 +77,11 @@ fn attach_and_complete_seed_with(
 /// Drive a fresh subtree-root attach through the cold Seed proof → Idle. Returns the `SubId`,
 /// `ProfileId`, and the instant the Seed completed.
 fn attach_and_complete_seed(
-    e: &mut Engine, r: ResourceId, snap: &std::sync::Arc<DirSnapshot>, now: Instant,
+    e: &mut Engine, resource: ResourceId, snap: &std::sync::Arc<DirSnapshot>, now: Instant,
 ) -> (SubId, ProfileId, Instant) {
     let req = SubAttachRequest {
         events: DEFAULT_EVENTS,
-        ..anchor_req("test", SubAttachAnchor::Resource(r))
+        ..anchor_req("test", SubAttachAnchor::Resource(resource))
     };
     attach_and_complete_seed_with(e, req, snap, now)
 }
@@ -95,9 +95,10 @@ fn attach_and_complete_seed(
 /// (with the same response) should match the just-grafted view and stabilise. This helper drives
 /// the loop until either an Effect fires or the burst self-terminates.
 fn drive_to_awaiting(
-    e: &mut Engine, pid: ProfileId, r: ResourceId, snap: &std::sync::Arc<DirSnapshot>, t: Instant,
+    e: &mut Engine, profile: ProfileId, resource: ResourceId, snap: &std::sync::Arc<DirSnapshot>,
+    t: Instant,
 ) -> StepOutput {
-    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
+    e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
     let mut t_drain = t;
     let mut last_out = StepOutput::default();
     for _ in 0..8 {
@@ -116,14 +117,14 @@ fn drive_to_awaiting(
         if let Some(c) = probe_corr {
             let out = e.step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation: c,
                     outcome: proven(std::sync::Arc::clone(snap)),
                 }),
                 t_drain,
             );
             // Done when an Effect fires OR the burst returned to Idle.
-            let is_idle = matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle);
+            let is_idle = matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle);
             if !out.effects().is_empty() || is_idle {
                 return out;
             }

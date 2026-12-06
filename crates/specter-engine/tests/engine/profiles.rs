@@ -23,13 +23,13 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Step `pid`'s resting timer at `at`, returning the step.
+/// Step `profile`'s resting timer at `at`, returning the step.
 ///
 /// A Draining burst a descendant's finish released rests on a timer already due, and its pop takes
 /// the reconfirm read. Stepped by its own id, so a sibling Profile's timers stay put.
-fn step_reconfirm(e: &mut Engine, pid: ProfileId, at: Instant) -> StepOutput {
-    let timer = batching_settle_id(e, pid);
-    e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: timer }, at)
+fn step_reconfirm(e: &mut Engine, profile: ProfileId, at: Instant) -> StepOutput {
+    let timer = batching_settle_id(e, profile);
+    e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: timer }, at)
 }
 
 #[test]

@@ -40,10 +40,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 /// reopens the pass, and the read a `DISCOVERY_SETTLE` on, finding nothing new, reconciles. Returns
 /// the concluding read's output and its instant.
 fn burst_and_respond(
-    e: &mut Engine, pid: ProfileId, resource: ResourceId, snap: &Arc<DirSnapshot>, now: Instant,
+    e: &mut Engine, profile: ProfileId, resource: ResourceId, snap: &Arc<DirSnapshot>, now: Instant,
 ) -> (StepOutput, Instant) {
     let _ = e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let Verify { out, at } = conclude_with(e, pid, || proven(Arc::clone(snap)), now);
+    let Verify { out, at } = conclude_with(e, profile, || proven(Arc::clone(snap)), now);
     (out, at)
 }
 
@@ -57,8 +57,10 @@ fn burst_and_respond(
 /// mint's Seed reads at its birth: an enumeration's, cold, pins on its single sample without a clock
 /// advance; an appearance's opens its window, so the loop drains the window's close, then fires and
 /// rebases. Returns the instant the Profile rests at Idle.
-fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: Instant) -> Instant {
-    let pid = pid_of(e, mid);
+fn settle_minted(
+    e: &mut Engine, minted: SubId, kind: Option<EntryKind>, mut at: Instant,
+) -> Instant {
+    let pid = pid_of(e, minted);
     // A descent whose prefix departed has rewound: every segment above the terminus is a directory.
     while let ProfileState::Pending(descent) =
         e.profiles().get(pid).expect("minted Profile live").state()
@@ -270,12 +272,12 @@ fn minted_entries(out: &StepOutput) -> Vec<(String, MintEntry)> {
         .collect()
 }
 
-/// The Sub `sid` minted at the slot `segments` names under `srv`.
-fn minted_under(e: &Engine, sid: SubId, srv: ResourceId, segments: &[&str]) -> SubId {
+/// The Sub `sub` minted at the slot `segments` names under `srv`.
+fn minted_under(e: &Engine, sub: SubId, srv: ResourceId, segments: &[&str]) -> SubId {
     let slot = segments.iter().fold(srv, |parent, segment| {
         e.tree().find(Some(parent), segment).expect("minted slot live")
     });
-    minted_subs_of(e, sid)[&slot]
+    minted_subs_of(e, sub)[&slot]
 }
 
 /// A branch that opens mints cold. The baseline holds `b` and `d` as directories the walk was denied;
@@ -376,19 +378,19 @@ fn minted_sub_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     assert!(e.subs().get(mid).is_none());
 }
 
-/// Answer `pid`'s walks with `snap` under a certificate naming the directories `denied`, a settle
+/// Answer `profile`'s walks with `snap` under a certificate naming the directories `denied`, a settle
 /// window apart, until the burst's ceiling ends it. Returns every diagnostic the walks and the timers
 /// between them emitted, and the instant the burst ended.
 fn walk_denied_to_ceiling(
-    e: &mut Engine, pid: ProfileId, snap: &Arc<DirSnapshot>, denied: &[&str], mut at: Instant,
+    e: &mut Engine, profile: ProfileId, snap: &Arc<DirSnapshot>, denied: &[&str], mut at: Instant,
 ) -> (Vec<Diagnostic>, Instant) {
     let deadline = at + MAX_SETTLE * 2;
     let mut diagnostics = Vec::new();
     while at < deadline {
-        if let Some(correlation) = e.pending_probe_for(pid) {
+        if let Some(correlation) = e.pending_probe_for(profile) {
             let out = e.step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation,
                     outcome: ProbeOutcome::SubtreeProven {
                         snapshot: Arc::clone(snap),
@@ -401,7 +403,7 @@ fn walk_denied_to_ceiling(
             );
             diagnostics.extend(out.diagnostics);
             if !matches!(
-                e.profiles().get(pid).expect("discovery Profile live").state(),
+                e.profiles().get(profile).expect("discovery Profile live").state(),
                 ProfileState::Active(..)
             ) {
                 return (diagnostics, at);

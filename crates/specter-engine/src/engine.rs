@@ -213,7 +213,7 @@ impl Engine {
             return;
         };
         let anchor = resolved.anchor();
-        let (profile_id, origin) = match target {
+        let (profile, origin) = match target {
             SubAttachTarget::At(_) => {
                 let (profile, origin) = find_or_create_profile(
                     &mut self.profiles,
@@ -239,16 +239,16 @@ impl Engine {
         match origin {
             ProfileOrigin::Fresh => match resolved {
                 MaterializeResult::Materialized(_) => {
-                    self.seed_at_anchor(profile_id, SeedWitness::Cold, now, out);
+                    self.seed_at_anchor(profile, SeedWitness::Cold, now, out);
                 }
                 MaterializeResult::Pending { prefix, remaining, .. } => {
                     // A terminus whose segments were all present on first observation pins silently
                     // (attach-over-existing must not fire), while an appearance after the attach is
                     // witnessed by the probes themselves — an absence, then a presence.
-                    self.enter_descent(profile_id, prefix, remaining, DescentEntry::Attach, out);
+                    self.enter_descent(profile, prefix, remaining, DescentEntry::Attach, out);
                 }
             },
-            ProfileOrigin::Existing(join) => self.join_profile(profile_id, join, now, out),
+            ProfileOrigin::Existing(join) => self.join_profile(profile, join, now, out),
         }
     }
 
@@ -289,22 +289,21 @@ impl Engine {
         // A Profile takes its anchor's kind from the slot when it is founded, and the pass meets
         // slots the graft never kinded: one a reap took and the pass made anew.
         self.tree.set_kind(terminus, kind);
-        let (profile_id, origin) =
+        let (profile, origin) =
             find_or_create_profile(&mut self.profiles, &mut self.tree, terminus, spec.identity());
-        let sub = Sub::minted(profile_id, name, template, spec);
+        let sub = Sub::minted(profile, name, template, spec);
         self.register_sub(sub, out);
         match origin {
-            ProfileOrigin::Fresh => self.seed_at_anchor(profile_id, entry.into(), now, out),
+            ProfileOrigin::Fresh => self.seed_at_anchor(profile, entry.into(), now, out),
             ProfileOrigin::Existing(join) => {
-                self.join_profile(profile_id, join, now, out);
+                self.join_profile(profile, join, now, out);
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
                     let noted = Noted::new(Arc::clone(&path), event);
-                    if self.drive_burst(profile_id, &noted, Said::Event, now, out)
-                        == Driven::Absorbed
+                    if self.drive_burst(profile, &noted, Said::Event, now, out) == Driven::Absorbed
                     {
                         out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
-                            profile: profile_id,
+                            profile,
                             resource: terminus,
                             event,
                         });
@@ -373,17 +372,15 @@ impl Engine {
     /// terminus seeds, an Active pass reads its templates off the live registry, and a zombie's
     /// revived burst runs its pass. The Idle test is this arm's own: `start_seed_burst`'s guard
     /// narrates a contract violation.
-    fn join_profile(
-        &mut self, profile_id: ProfileId, join: Join, now: Instant, out: &mut StepOutput,
-    ) {
+    fn join_profile(&mut self, profile: ProfileId, join: Join, now: Instant, out: &mut StepOutput) {
         match join {
-            Join::Zombie => self.revive_zombie(profile_id, out),
-            Join::Parked => self.retry_anchor(profile_id, out),
+            Join::Zombie => self.revive_zombie(profile, out),
+            Join::Parked => self.retry_anchor(profile, out),
             Join::Live => {
-                if self.profiles.get(profile_id).is_some_and(|p| {
+                if self.profiles.get(profile).is_some_and(|p| {
                     p.config().match_chain().is_some() && matches!(p.state(), ProfileState::Idle)
                 }) {
-                    self.start_seed_burst(profile_id, None, now, out);
+                    self.start_seed_burst(profile, None, now, out);
                 }
             }
         }
@@ -394,17 +391,15 @@ impl Engine {
     /// ([`ProfileState::clear_deferred_reap`] — `true` by construction of [`Join::Zombie`], which
     /// the `debug_assert!` pins against a routing breach), narrating
     /// [`Diagnostic::ReapPendingCancelled`]. A second join in the same step finds it live.
-    fn revive_zombie(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        let cleared = self
-            .profiles
-            .get_mut(profile_id)
-            .is_some_and(specter_core::Profile::clear_deferred_reap);
+    fn revive_zombie(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        let cleared =
+            self.profiles.get_mut(profile).is_some_and(specter_core::Profile::clear_deferred_reap);
         debug_assert!(
             cleared,
             "revive_zombie: Join::Zombie must clear an active Reap directive \
-             (profile = {profile_id:?})",
+             (profile = {profile:?})",
         );
-        out.diagnostics.push(Diagnostic::ReapPendingCancelled { profile: profile_id });
+        out.diagnostics.push(Diagnostic::ReapPendingCancelled { profile });
     }
 
     /// The anchor is live: install its claim and its parent's, then start the Seed — the one tail
@@ -428,26 +423,26 @@ impl Engine {
     /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
     /// — around this call.
     pub(crate) fn seed_at_anchor(
-        &mut self, profile_id: ProfileId, witness: SeedWitness, now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, witness: SeedWitness, now: Instant, out: &mut StepOutput,
     ) {
-        let Some((anchor, kind)) = self.profiles.get(profile_id).map(|p| (p.resource(), p.kind()))
+        let Some((anchor, kind)) = self.profiles.get(profile).map(|p| (p.resource(), p.kind()))
         else {
             return;
         };
         self.tree.promote_scaffold(anchor, specter_core::ResourceRole::User);
-        self.install_anchor_claim(profile_id, out);
-        self.install_watch_root_parent_claim(profile_id, out);
+        self.install_anchor_claim(profile, out);
+        self.install_watch_root_parent_claim(profile, out);
         let trigger = match witness {
             SeedWitness::Cold => None,
             SeedWitness::Appeared => {
-                self.close_enumerations(profile_id);
-                if let Some(p) = self.profiles.get_mut(profile_id) {
+                self.close_enumerations(profile);
+                if let Some(p) = self.profiles.get_mut(profile) {
                     p.note_appeared();
                 }
                 Some(Noted::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
             }
         };
-        self.start_seed_burst(profile_id, trigger, now, out);
+        self.start_seed_burst(profile, trigger, now, out);
     }
 
     /// The path of an anchor slot — a live Profile's, or the terminus a mint is about to anchor:
@@ -464,21 +459,21 @@ impl Engine {
         })
     }
 
-    /// The settle `profile_id`'s windows open for: the least of its Subs'
+    /// The settle `profile`'s windows open for: the least of its Subs'
     /// ([`SubRegistry::settle_floor`]), or, its last Sub gone mid-burst, that Sub's
     /// ([`BurstFinish::Reap`]). Read where a timer or a window is armed, so a Sub that joins, leaves
     /// or is rebound moves the next one and leaves an armed one as it is. `None` for a stale id; a
     /// live Profile with neither is a breach of the attach and detach edges, loud in debug.
     #[must_use]
-    pub fn settle_floor(&self, profile_id: ProfileId) -> Option<Duration> {
-        let p = self.profiles.get(profile_id)?;
+    pub fn settle_floor(&self, profile: ProfileId) -> Option<Duration> {
+        let p = self.profiles.get(profile)?;
         if let Some(BurstFinish::Reap { settle }) = p.state().burst_finish() {
             return Some(settle);
         }
-        let floor = self.subs.settle_floor(profile_id);
+        let floor = self.subs.settle_floor(profile);
         debug_assert!(
             floor.is_some(),
-            "a live Profile holds a Sub, or its burst outlives the last (profile = {profile_id:?})",
+            "a live Profile holds a Sub, or its burst outlives the last (profile = {profile:?})",
         );
         floor
     }
@@ -498,7 +493,7 @@ impl Engine {
             out.diagnostics.push(Diagnostic::DetachUnknownSub { sub });
             return;
         };
-        let profile_id = removed.sub.profile();
+        let profile = removed.sub.profile();
         // Narrated before the cascade and the reap below: `sort_for_emission` leaves diagnostics in
         // insertion order, so emitting in causal order is what makes a reaped Profile read as the
         // consequence of its Sub's detach.
@@ -508,7 +503,7 @@ impl Engine {
                 name: removed.sub.name.clone(),
                 minted_by: removed.sub.minted_by(),
             },
-            profile: profile_id,
+            profile,
             reason,
         });
 
@@ -520,30 +515,30 @@ impl Engine {
         self.reap_orphans(removed.orphans, out);
 
         // A live Sub's Profile is live by the attach invariant; the guard is defence in depth.
-        if self.profiles.get(profile_id).is_none() {
+        if self.profiles.get(profile).is_none() {
             return;
         }
         // The Subs that remain hold the Profile as it stands: they share its identity, mask included,
         // and a window reads its floor from them where it is armed.
-        if !self.subs.at(profile_id).is_empty() {
+        if !self.subs.at(profile).is_empty() {
             return;
         }
 
-        let lifecycle = self.profiles.get(profile_id).map(|p| p.state().detach_lifecycle());
+        let lifecycle = self.profiles.get(profile).map(|p| p.state().detach_lifecycle());
         match lifecycle {
             Some(DetachLifecycle::ReapNow) => {
-                self.reap_profile(profile_id, ReapTrigger::Immediate, out);
+                self.reap_profile(profile, ReapTrigger::Immediate, out);
             }
             Some(DetachLifecycle::DeferToBurstEnd) => {
                 // The burst runs on with no Sub to fold a floor from: it keeps the one this Sub set,
                 // the last of the Profile's.
                 let settle = removed.sub.settle();
                 let marked =
-                    self.profiles.get_mut(profile_id).is_some_and(|p| p.mark_deferred_reap(settle));
+                    self.profiles.get_mut(profile).is_some_and(|p| p.mark_deferred_reap(settle));
                 debug_assert!(
                     marked,
                     "detach_sub: DetachLifecycle::DeferToBurstEnd requires \
-                     ProfileState::Active(_, _) (profile = {profile_id:?})",
+                     ProfileState::Active(_, _) (profile = {profile:?})",
                 );
             }
             None => {}
@@ -620,8 +615,8 @@ impl Engine {
     ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
     ///    counter-aware. None reads or mutates state another might also touch:
     ///    - `release_descendant_claim` `take()`s `Profile::view`; the other three never read it.
-    ///    - `release_anchor_claim` removes `ContribKey::Anchor(pid)` from the anchor's contributions;
-    ///      the other three never read the anchor's contribution map.
+    ///    - `release_anchor_claim` removes `ContribKey::Anchor(profile)` from the anchor's
+    ///      contributions; the other three never read the anchor's contribution map.
     ///    - `release_watch_root_parent_claim` gives the parent's claim back and reaps nothing; the
     ///      anchor's `try_reap` in (4) cascades upward and reaps the parent then.
     ///    - `release_descent_prefix_claim` releases the descent-prefix contribution and parks the
@@ -667,9 +662,9 @@ impl Engine {
     /// and `finish_burst_to_idle` (deferred reap when [`BurstFinish::Reap`] was set mid-burst; `via =
     /// DeferredFromBurst`).
     pub(crate) fn reap_profile(
-        &mut self, profile_id: ProfileId, via: ReapTrigger, out: &mut StepOutput,
+        &mut self, profile: ProfileId, via: ReapTrigger, out: &mut StepOutput,
     ) {
-        let Some(p) = self.profiles.get(profile_id) else {
+        let Some(p) = self.profiles.get(profile) else {
             return;
         };
         let anchor = p.resource();
@@ -689,23 +684,23 @@ impl Engine {
         // is not silently tolerated: the armed slot would reach `release_descent_prefix_claim`'s
         // state discard (or `profiles.detach`) and trip `ProbeSlot`'s Drop tripwire in every build
         // — the discard *is* the enforcement.
-        self.cancel_owner_probe(profile_id, out);
+        self.cancel_owner_probe(profile, out);
 
         // Reap is the only "done with this owner forever" edge; drop its `DispatchLedger` high-water
         // so the debug-only `BTreeMap` doesn't grow with the cumulative count of ever-attached
         // Profiles. Correctness-preserving (the next attach at the same SlotMap slot bumps the
         // generation, producing a distinct `ProfileId`); release-only the call compiles out.
         #[cfg(debug_assertions)]
-        self.dispatch_ledger.forget(profile_id);
+        self.dispatch_ledger.forget(profile);
 
         // Release quartet — group (2) of the partial order (see rustdoc). Members are mutually
         // independent; the four helpers touch disjoint state. Code order chosen for readability
         // (1-to-1 prefixed claims first, then the 1-to-N descendant walk, then the remaining 1-to-1
         // claims); any permutation is equally correct.
-        self.release_descent_prefix_claim(profile_id, ParkNarration::Teardown, out);
-        self.release_descendant_claim(profile_id, out);
-        self.release_anchor_claim(profile_id, out);
-        self.release_watch_root_parent_claim(profile_id, out);
+        self.release_descent_prefix_claim(profile, ParkNarration::Teardown, out);
+        self.release_descendant_claim(profile, out);
+        self.release_anchor_claim(profile, out);
+        self.release_watch_root_parent_claim(profile, out);
 
         // Detach the Profile from the registry. No parent-edge cache to clean: the `Draining →
         // Verifying` reconfirm is a fresh query (`coverage::nearest_covering_ancestor`), so a
@@ -714,7 +709,7 @@ impl Engine {
         // returned `Option<Profile>` carries the detached payload for diagnostic use only at the
         // inline site; `_detached` names the discard so a reader doesn't have to chase whether a
         // field was needed.
-        let _detached = self.profiles.detach(&mut self.tree, profile_id);
+        let _detached = self.profiles.detach(&mut self.tree, profile);
 
         // Try to reap the anchor's slot. No-op if it still has children (a descendant Profile /
         // scaffold survives here), other Profiles attached at the same slot, or any co-resident
@@ -723,7 +718,7 @@ impl Engine {
         // anchor as its sole child is freed in the same step.
         self.tree.try_reap(anchor);
 
-        out.diagnostics.push(Diagnostic::ProfileReaped { profile: profile_id, via });
+        out.diagnostics.push(Diagnostic::ProfileReaped { profile, via });
     }
 
     /// Read-only view of the Engine's `Tree`.
@@ -757,20 +752,20 @@ impl Engine {
         &self.subs
     }
 
-    /// When `profile_id`'s burst reaches its deadline; `None` where none is armed: no burst before
-    /// its fire, or one whose deadline is reached.
+    /// When `profile`'s burst reaches its deadline; `None` where none is armed: no burst before its
+    /// fire, or one whose deadline is reached.
     #[must_use]
-    pub fn burst_deadline(&self, profile_id: ProfileId) -> Option<Instant> {
-        match self.profiles.get(profile_id)?.pre_fire_burst()?.deadline {
+    pub fn burst_deadline(&self, profile: ProfileId) -> Option<Instant> {
+        match self.profiles.get(profile)?.pre_fire_burst()?.deadline {
             Deadline::Armed(timer) => self.timers.due(timer),
             Deadline::Reached => None,
         }
     }
 
-    /// The Profiles that hold `profile_id`'s fire back: each covered descendant that holds its
-    /// covering ancestors ([`Profile::holds_ancestors`]), asked fresh at each call.
-    pub fn holders(&self, profile_id: ProfileId) -> impl Iterator<Item = ProfileId> {
-        crate::coverage::holding_descendants(&self.tree, &self.profiles, profile_id, PathBuf::new())
+    /// The Profiles that hold `profile`'s fire back: each covered descendant that holds its covering
+    /// ancestors ([`Profile::holds_ancestors`]), asked fresh at each call.
+    pub fn holders(&self, profile: ProfileId) -> impl Iterator<Item = ProfileId> {
+        crate::coverage::holding_descendants(&self.tree, &self.profiles, profile, PathBuf::new())
     }
 
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's
@@ -846,13 +841,13 @@ fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
 fn find_or_create_profile(
     profiles: &mut ProfileMap, tree: &mut Tree, anchor: ResourceId, identity: &ProfileIdentity,
 ) -> (ProfileId, ProfileOrigin) {
-    if let Some(pid) = profiles.find(anchor, identity.config_hash()) {
-        let join = match profiles.get(pid).map(Profile::state) {
+    if let Some(existing) = profiles.find(anchor, identity.config_hash()) {
+        let join = match profiles.get(existing).map(Profile::state) {
             Some(ProfileState::Active(_, BurstFinish::Reap { .. })) => Join::Zombie,
             Some(ProfileState::Parked) => Join::Parked,
             _ => Join::Live,
         };
-        return (pid, ProfileOrigin::Existing(join));
+        return (existing, ProfileOrigin::Existing(join));
     }
     let anchor_kind = tree.get(anchor).and_then(specter_core::Resource::kind);
     let profile = Profile::new(anchor, identity.clone(), anchor_kind);

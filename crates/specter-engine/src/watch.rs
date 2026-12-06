@@ -25,38 +25,40 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// `key` claims `r`'s watch with `mask`, in place of what it claimed there before, and the sensor
-/// is asked, by `key`, where [`Tree::claim`] owes it an ask.
+/// `key` claims `resource`'s watch with `mask`, in place of what it claimed there before, and the
+/// sensor is asked, by `key`, where [`Tree::claim`] owes it an ask.
 pub(crate) fn claim_watch(
-    tree: &mut Tree, r: ResourceId, key: ContribKey, mask: ClassSet, out: &mut StepOutput,
+    tree: &mut Tree, resource: ResourceId, key: ContribKey, mask: ClassSet, out: &mut StepOutput,
 ) {
-    if let Some(events) = tree.claim(r, key, mask) {
-        let path = tree.path_of(r).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: Some(key) });
+    if let Some(events) = tree.claim(resource, key, mask) {
+        let path = tree.path_of(resource).unwrap_or_else(empty_path);
+        out.watch_ops.push(WatchOp::Watch { resource, path, events, asker: Some(key) });
     }
 }
 
-/// `key` lets go of `r`'s watch, and the sensor is sent what [`Tree::release`] owes it: the watch
-/// let go where no claim is left, or asked for again, by no claim, with the narrowed union. The slot
-/// stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]), where a holder lets go of
-/// it.
-pub(crate) fn release_watch(tree: &mut Tree, r: ResourceId, key: ContribKey, out: &mut StepOutput) {
-    match tree.release(r, key) {
+/// `key` lets go of `resource`'s watch, and the sensor is sent what [`Tree::release`] owes it: the
+/// watch let go where no claim is left, or asked for again, by no claim, with the narrowed union.
+/// The slot stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]), where a holder
+/// lets go of it.
+pub(crate) fn release_watch(
+    tree: &mut Tree, resource: ResourceId, key: ContribKey, out: &mut StepOutput,
+) {
+    match tree.release(resource, key) {
         Release::Unchanged => {}
         Release::Narrowed(events) => {
-            let path = tree.path_of(r).unwrap_or_else(empty_path);
-            out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: None });
+            let path = tree.path_of(resource).unwrap_or_else(empty_path);
+            out.watch_ops.push(WatchOp::Watch { resource, path, events, asker: None });
         }
-        Release::Emptied => out.watch_ops.push(WatchOp::Unwatch { resource: r }),
+        Release::Emptied => out.watch_ops.push(WatchOp::Unwatch { resource }),
     }
 }
 
-/// An overflow lost what `r`'s watch said, and the sensor is asked for it again, by no claim, where
-/// [`Tree::reask`] owes it an ask.
-pub(crate) fn reask_watch(tree: &mut Tree, r: ResourceId, out: &mut StepOutput) {
-    if let Some(events) = tree.reask(r) {
-        let path = tree.path_of(r).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource: r, path, events, asker: None });
+/// An overflow lost what `resource`'s watch said, and the sensor is asked for it again, by no claim,
+/// where [`Tree::reask`] owes it an ask.
+pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, out: &mut StepOutput) {
+    if let Some(events) = tree.reask(resource) {
+        let path = tree.path_of(resource).unwrap_or_else(empty_path);
+        out.watch_ops.push(WatchOp::Watch { resource, path, events, asker: None });
     }
 }
 
@@ -109,7 +111,7 @@ enum Viewer {
 impl Viewer {
     const fn profile(self) -> ProfileId {
         match self {
-            Self::Anchor(pid) | Self::Entry(pid) => pid,
+            Self::Anchor(profile) | Self::Entry(profile) => profile,
         }
     }
 
@@ -117,8 +119,8 @@ impl Viewer {
     /// another — or no claim, as an overflow's ask and a narrowed union's are.
     fn told_by(self, asker: Option<ContribKey>) -> Said {
         let own = match self {
-            Self::Anchor(pid) => ContribKey::Anchor(pid),
-            Self::Entry(pid) => ContribKey::Descendant(pid),
+            Self::Anchor(profile) => ContribKey::Anchor(profile),
+            Self::Entry(profile) => ContribKey::Descendant(profile),
         };
         if asker == Some(own) { Said::Own } else { Said::Other }
     }
@@ -222,15 +224,15 @@ impl Engine {
             return EventCarriers::empty();
         }
         let mut out = EventCarriers::empty();
-        for (pid, p) in self.profiles.iter() {
+        for (profile, p) in self.profiles.iter() {
             match p.state() {
                 ProfileState::Pending(d) if d.current_prefix() == resource => {
-                    out.descents.push(pid);
+                    out.descents.push(profile);
                 }
                 ProfileState::Parked
                     if p.watch_root_parent() == Some(resource) || p.resource() == resource =>
                 {
-                    out.recoveries.push(pid);
+                    out.recoveries.push(profile);
                 }
                 ProfileState::Pending(_)
                 | ProfileState::Parked
@@ -256,8 +258,8 @@ impl Engine {
         for &owner in &carriers.descents {
             self.on_descent_departure(owner, now, out);
         }
-        for &pid in &carriers.recoveries {
-            self.retry_anchor(pid, out);
+        for &profile in &carriers.recoveries {
+            self.retry_anchor(profile, out);
         }
     }
 
@@ -267,8 +269,8 @@ impl Engine {
         for &owner in &carriers.descents {
             self.on_descent_event(owner, out);
         }
-        for &pid in &carriers.recoveries {
-            self.retry_anchor(pid, out);
+        for &profile in &carriers.recoveries {
+            self.retry_anchor(profile, out);
         }
     }
 
@@ -282,8 +284,8 @@ impl Engine {
             // The watch stood: only a claim that read its entry before it asked holds a read the
             // watch did not cover. One let go since its ask took its entry out of the view with it.
             WatchOutcome::Kept(bound) => {
-                if let Some(ContribKey::Descendant(pid)) = asker {
-                    self.check_view(Viewer::Entry(pid), Said::Own, resource, &bound, now, out);
+                if let Some(ContribKey::Descendant(profile)) = asker {
+                    self.check_view(Viewer::Entry(profile), Said::Own, resource, &bound, now, out);
                 }
             }
             // A new registration vouches for no read before it: what waits there for a watch looks
@@ -317,8 +319,8 @@ impl Engine {
         slot.contributions()
             .keys()
             .filter_map(|key| match *key {
-                ContribKey::Anchor(pid) => Some(Viewer::Anchor(pid)),
-                ContribKey::Descendant(pid) => Some(Viewer::Entry(pid)),
+                ContribKey::Anchor(profile) => Some(Viewer::Anchor(profile)),
+                ContribKey::Descendant(profile) => Some(Viewer::Entry(profile)),
                 ContribKey::WatchRootParent(_) | ContribKey::DescentPrefix(_) => None,
             })
             .collect()
@@ -372,18 +374,18 @@ impl Engine {
         }
     }
 
-    /// The entry at `resource`, which `pid`'s view does not hold as a bind found it, is noted for
-    /// its next read as `noted` says it of the entry's path, `said` saying whose bind it was. A
+    /// The entry at `resource`, which `profile`'s view does not hold as a bind found it, is noted
+    /// for its next read as `noted` says it of the entry's path, `said` saying whose bind it was. A
     /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
     /// the Profile's mask: the Profile asked for this watch, and a view that is not the disk with
     /// nothing stepped for it is the claim's own falsifier.
     fn note_finding(
-        &mut self, pid: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted, said: Said,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted,
+        said: Said, now: Instant, out: &mut StepOutput,
     ) {
-        out.diagnostics.push(Diagnostic::BoundNotAsRead { profile: pid, resource });
+        out.diagnostics.push(Diagnostic::BoundNotAsRead { profile, resource });
         if let Some(path) = self.tree.path_of(resource) {
-            self.drive_burst(pid, &noted(path), said, now, out);
+            self.drive_burst(profile, &noted(path), said, now, out);
         }
     }
 
@@ -395,10 +397,12 @@ impl Engine {
         out: &mut StepOutput,
     ) {
         match viewer {
-            Viewer::Anchor(pid) => {
-                self.depart_anchor(pid, out);
+            Viewer::Anchor(profile) => {
+                self.depart_anchor(profile, out);
             }
-            Viewer::Entry(pid) => self.note_finding(pid, resource, Noted::Gone, said, now, out),
+            Viewer::Entry(profile) => {
+                self.note_finding(profile, resource, Noted::Gone, said, now, out);
+            }
         }
     }
 
@@ -431,21 +435,21 @@ impl Engine {
                 // on disk, the kernel refused the watch, so a descent would loop materialize → Watch
                 // → reject. Recovery: a parent or anchor-slot event, an overflow's one descent
                 // attempt (re-trying the watch the kernel may now accept), or an operator re-attach.
-                ContribKey::Anchor(pid) => {
-                    self.lose_anchor_to_park(pid, out);
-                    (pid, ClaimKind::Anchor)
+                ContribKey::Anchor(profile) => {
+                    self.lose_anchor_to_park(profile, out);
+                    (profile, ClaimKind::Anchor)
                 }
                 // The Profile's anchor stays watched (another slot), but re-establishing the parent
                 // watch after a rename or recreation requires an operator restart.
-                ContribKey::WatchRootParent(pid) => {
-                    self.release_watch_root_parent_claim(pid, out);
-                    (pid, ClaimKind::WatchRootParent)
+                ContribKey::WatchRootParent(profile) => {
+                    self.release_watch_root_parent_claim(profile, out);
+                    (profile, ClaimKind::WatchRootParent)
                 }
                 // The descent parks; its probe in flight is cancelled first, the release's contract.
-                ContribKey::DescentPrefix(pid) => {
-                    self.cancel_owner_probe(pid, out);
-                    self.release_descent_prefix_claim(pid, ParkNarration::Operational, out);
-                    (pid, ClaimKind::DescentPrefix)
+                ContribKey::DescentPrefix(profile) => {
+                    self.cancel_owner_probe(profile, out);
+                    self.release_descent_prefix_claim(profile, ParkNarration::Operational, out);
+                    (profile, ClaimKind::DescentPrefix)
                 }
                 // A view's claim stays on the unbound slot, its entry in the view, and the next claim
                 // that arrives there asks again.
@@ -498,8 +502,8 @@ mod tests {
         ))
     }
 
-    fn label(e: &Engine, pid: ProfileId) -> StateLabel {
-        e.profiles().get(pid).expect("the watch's Profile").state().label()
+    fn label(e: &Engine, profile: ProfileId) -> StateLabel {
+        e.profiles().get(profile).expect("the watch's Profile").state().label()
     }
 
     fn not_as_read(out: &StepOutput) -> Vec<(ProfileId, ResourceId)> {

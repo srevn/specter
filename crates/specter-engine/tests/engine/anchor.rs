@@ -65,14 +65,14 @@ fn place_file_anchor(e: &mut Engine) -> (ResourceId, ResourceId) {
 /// materialises into a Seed told the appearance, its read sent at its birth. Returns (the recovery
 /// verdict's step, instant after).
 fn replace_cycle(
-    e: &mut Engine, pid: ProfileId, parent: ResourceId, inode: u64, now: Instant,
+    e: &mut Engine, profile: ProfileId, parent: ResourceId, inode: u64, now: Instant,
 ) -> (StepOutput, Instant) {
-    let anchor = e.profiles().get(pid).unwrap().resource();
+    let anchor = e.profiles().get(profile).unwrap().resource();
     let t1 = now + Duration::from_millis(10);
     let _ =
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
     {
-        let p = e.profiles().get(pid).expect("profile survives anchor loss");
+        let p = e.profiles().get(profile).expect("profile survives anchor loss");
         assert!(
             matches!(p.state(), ProfileState::Pending(_)),
             "observed loss re-enters descent in the loss step itself",
@@ -87,15 +87,18 @@ fn replace_cycle(
         t2,
     );
     // Descent finds the replacement file -> materialize -> a Seed told the appearance.
-    let out = answer_probe(e, pid, segment_observed(Some(EntryKind::File)), t2);
+    let out = answer_probe(e, profile, segment_observed(Some(EntryKind::File)), t2);
     assert!(out.effects().is_empty(), "descent itself never fires");
-    assert!(e.pending_probe_for(pid).is_some(), "the Seed's read leaves with the materialization");
+    assert!(
+        e.pending_probe_for(profile).is_some(),
+        "the Seed's read leaves with the materialization"
+    );
     // The Seed's first read is over no view, which reopens its window; the read a `settle` on folds
     // the recovery verdict.
     let Verify { out: verdict, at } =
-        conclude_with(e, pid, || anchor_ok(file_leaf(EntryKind::File, inode)), t2);
+        conclude_with(e, profile, || anchor_ok(file_leaf(EntryKind::File, inode)), t2);
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state(),
+        e.profiles().get(profile).unwrap().state(),
         ProfileState::Idle | ProfileState::Active(_, _)
     ));
     (verdict, at + SETTLE)

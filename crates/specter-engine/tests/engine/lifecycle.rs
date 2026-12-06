@@ -30,8 +30,8 @@ fn cfg_recursive() -> SubtreeScan {
     SubtreeScan::builder().build()
 }
 
-fn mark_dir(tree: &mut Tree, id: ResourceId) {
-    tree.set_kind(id, ResourceKind::Dir);
+fn mark_dir(tree: &mut Tree, resource: ResourceId) {
+    tree.set_kind(resource, ResourceKind::Dir);
 }
 
 #[test]

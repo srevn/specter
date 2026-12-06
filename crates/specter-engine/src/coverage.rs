@@ -229,9 +229,9 @@ pub(crate) fn nearest_covering_ancestor(
         segs.push(tree.name(cur)?);
         let nearest = profiles
             .at(parent)
-            .filter(|&pid| pid != child)
-            .filter(|&pid| {
-                profiles.get(pid).is_some_and(|p| {
+            .filter(|&profile| profile != child)
+            .filter(|&profile| {
+                profiles.get(profile).is_some_and(|p| {
                     !matches!(
                         classify_chain(p.config(), &segs, target_kind, scratch),
                         CoverageClass::Outside
@@ -279,9 +279,9 @@ pub(crate) fn covering_profiles(
     // repeat across the walk.
     let mut segs: SmallVec<[&str; 8]> = SmallVec::new();
     let mut cur = Some(resource);
-    while let Some(rid) = cur {
-        for pid in profiles.at(rid) {
-            let Some(p) = profiles.get(pid) else {
+    while let Some(anchor) = cur {
+        for profile in profiles.at(anchor) {
+            let Some(p) = profiles.get(profile) else {
                 continue;
             };
             if matches!(p.state(), ProfileState::Pending(_) | ProfileState::Parked) {
@@ -295,12 +295,12 @@ pub(crate) fn covering_profiles(
                 classify_chain(p.config(), &segs, target_kind, scratch)
             };
             if !matches!(class, CoverageClass::Outside) {
-                out.push((pid, class));
+                out.push((profile, class));
             }
         }
-        cur = tree.parent(rid);
+        cur = tree.parent(anchor);
         if cur.is_some() {
-            match tree.name(rid) {
+            match tree.name(anchor) {
                 Some(name) => segs.push(name),
                 // A live slot always carries its segment; a miss means nothing above could classify
                 // across the gap — stop ascending.
@@ -407,23 +407,23 @@ mod tests {
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
 
-    /// Mark `id`'s `ResourceKind` so the pattern check has a stable answer.
-    fn mark(tree: &mut Tree, id: ResourceId, kind: ResourceKind) {
-        tree.set_kind(id, kind);
+    /// Mark `resource`'s `ResourceKind` so the pattern check has a stable answer.
+    fn mark(tree: &mut Tree, resource: ResourceId, kind: ResourceKind) {
+        tree.set_kind(resource, kind);
     }
 
     /// The subtree `Profile` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`, `SETTLE`,
     /// unclassified kind; a chain's is [`anchor_chain`]'s. Coverage is a pure function of `(resource,
     /// config)`; the other identity axes are held constant so every test reads as a config-shape
     /// variation.
-    fn profile_with(r: ResourceId, scan: SubtreeScan, max_settle: Duration) -> Profile {
-        Profile::new(r, ProfileIdentity::new(scan, max_settle, NO_EVENTS), None)
+    fn profile_with(resource: ResourceId, scan: SubtreeScan, max_settle: Duration) -> Profile {
+        Profile::new(resource, ProfileIdentity::new(scan, max_settle, NO_EVENTS), None)
     }
 
     /// [`profile_with`] at the canonical `MAX_SETTLE` — the dominant shape. Tests that need two
     /// co-located Profiles fork identity through `profile_with`'s explicit `max_settle` instead.
-    fn profile_at(r: ResourceId, scan: SubtreeScan) -> Profile {
-        profile_with(r, scan, MAX_SETTLE)
+    fn profile_at(resource: ResourceId, scan: SubtreeScan) -> Profile {
+        profile_with(resource, scan, MAX_SETTLE)
     }
 
     /// Anchor a Profile with the supplied `SubtreeScan`. Caller still owns the `Tree` (and any
@@ -990,8 +990,8 @@ mod tests {
         SubtreeScan::builder().build()
     }
 
-    fn mark_dir(tree: &mut Tree, id: ResourceId) {
-        tree.set_kind(id, ResourceKind::Dir);
+    fn mark_dir(tree: &mut Tree, resource: ResourceId) {
+        tree.set_kind(resource, ResourceKind::Dir);
     }
 
     #[test]
@@ -1129,11 +1129,12 @@ mod tests {
         Unsettled,
     };
 
-    /// A Profile at `r` with `builder`'s config, left `Idle`.
+    /// A Profile at `resource` with `builder`'s config, left `Idle`.
     fn attach_idle(
-        tree: &mut Tree, profiles: &mut ProfileMap, r: ResourceId, builder: SubtreeScanBuilder,
+        tree: &mut Tree, profiles: &mut ProfileMap, resource: ResourceId,
+        builder: SubtreeScanBuilder,
     ) -> ProfileId {
-        profiles.attach(tree, profile_at(r, builder.build()))
+        profiles.attach(tree, profile_at(resource, builder.build()))
     }
 
     /// What an event asks of a burst: quiet, from now.
@@ -1141,15 +1142,15 @@ mod tests {
         Opened { at: Instant::now(), by: Unsettled::Event, path: None }
     }
 
-    /// A Profile at `r` driven into a pre-fire burst `opened` by what asked it for quiet, if anything
-    /// did. Phase is `Batching` — the lightest `Active` state (no `ProbeSlot`, so no correlation
-    /// plumbing and no armed-slot Drop tripwire at test teardown); the synthetic timer ids are never
-    /// inspected (these Profiles are never stepped).
+    /// A Profile at `resource` driven into a pre-fire burst `opened` by what asked it for quiet, if
+    /// anything did. Phase is `Batching` — the lightest `Active` state (no `ProbeSlot`, so no
+    /// correlation plumbing and no armed-slot Drop tripwire at test teardown); the synthetic timer
+    /// ids are never inspected (these Profiles are never stepped).
     fn attach_active(
-        tree: &mut Tree, profiles: &mut ProfileMap, r: ResourceId, builder: SubtreeScanBuilder,
-        opened: Option<Opened>,
+        tree: &mut Tree, profiles: &mut ProfileMap, resource: ResourceId,
+        builder: SubtreeScanBuilder, opened: Option<Opened>,
     ) -> ProfileId {
-        let mut p = profile_at(r, builder.build());
+        let mut p = profile_at(resource, builder.build());
         p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                 TimerId::from(1),
