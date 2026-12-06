@@ -299,36 +299,14 @@ impl Engine {
                     }
                 }
             }
-
             ProfileProbeRoute::Rebasing { target } => {
                 match ProofOutcome::try_from(response.outcome) {
-                    // Same certifier as the Verifying choke; a rebase is not read again, so its
-                    // answer is its burst's last. `Vanished` / `Failed` route to the rebase-specific
-                    // cleanup; `Degraded` was already resolved inside the certifier.
-                    Ok(proof) => {
-                        match self.certify_probe_response(profile_id, target, proof, true, now, out)
-                        {
-                            CertifiedResponse::Read(_) => {
-                                self.dispatch_rebase_read(profile_id, now, out);
-                            }
-                            CertifiedResponse::Unread(denied) => {
-                                self.dispatch_rebase_unread(profile_id, denied.iter(), now, out);
-                            }
-                            CertifiedResponse::Vanished => {
-                                self.dispatch_rebase_vanished(profile_id, target, now, out);
-                            }
-                            CertifiedResponse::Failed(failure) => {
-                                self.dispatch_rebase_failed(profile_id, target, failure, now, out);
-                            }
-                            CertifiedResponse::Degraded => {}
-                        }
-                    }
+                    Ok(proof) => self.dispatch_rebase(profile_id, target, proof, now, out),
                     Err(WalkerContractViolation) => {
                         self.walker_contract_violated_burst(profile_id, now, out);
                     }
                 }
             }
-
             ProfileProbeRoute::Descent => match DescentOutcome::try_from(response.outcome) {
                 Ok(descent) => self.dispatch_descent(profile_id, descent, now, out),
                 Err(WalkerContractViolation) => {
@@ -498,15 +476,15 @@ impl Engine {
 
     /// The single Verifying-phase choke: certify the response through
     /// [`Self::certify_probe_response`], then hand it to the pre-fire consequence of what it is.
-    /// The certifier owns the lower→kind-check→commit spine (shared with the Rebase arm); this
-    /// routine owns only the pre-fire consequence. `reach` is which read the walk is, `target` where
-    /// it was rooted and `sent` when, all read off its `Verifying` phase by the gate. Only a closing
-    /// read's answer is ever the burst's last, so only its answer is lowered at the bound.
+    /// The certifier owns the lower→kind-check→commit spine (shared with [`Self::dispatch_rebase`]);
+    /// this routine owns only the pre-fire consequence. `reach` is which read the walk is, `target`
+    /// where it was rooted and `sent` when, all read off its `Verifying` phase by the gate. Only a
+    /// closing read's answer is ever the burst's last, so only its answer is lowered at the bound.
     ///
     /// `Read` ⇒ [`Self::dispatch_pre_fire_read`], `Unread` ⇒ [`Self::dispatch_pre_fire_unread`].
     /// `Vanished` / `Failed` ⇒ their pre-fire cleanups, which part a root below the anchor from the
-    /// anchor itself (the Rebase arm maps the same variants to its own). `Degraded` ⇒ nothing: the
-    /// certifier already resolved the terminal.
+    /// anchor itself ([`Self::dispatch_rebase`] maps the same variants to its own). `Degraded` ⇒
+    /// nothing: the certifier already resolved the terminal.
     fn dispatch_burst_outcome(
         &mut self, profile_id: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
         proof: ProofOutcome, now: Instant, out: &mut StepOutput,
@@ -524,6 +502,32 @@ impl Engine {
             }
             CertifiedResponse::Failed(failure) => {
                 self.dispatch_pre_fire_failed(profile_id, target, reach, sent, failure, now, out);
+            }
+            CertifiedResponse::Degraded => {}
+        }
+    }
+
+    /// The Rebasing route's twin of [`Self::dispatch_burst_outcome`]: the same certifier, then the
+    /// post-fire consequence of what the response is. A rebase is not read again, so its answer is
+    /// its burst's last, and is lowered at the bound.
+    ///
+    /// `Read` ⇒ [`Self::dispatch_rebase_read`], `Unread` ⇒ [`Self::dispatch_rebase_unread`].
+    /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
+    /// resolved the terminal.
+    fn dispatch_rebase(
+        &mut self, profile_id: ProfileId, target: ResourceId, proof: ProofOutcome, now: Instant,
+        out: &mut StepOutput,
+    ) {
+        match self.certify_probe_response(profile_id, target, proof, true, now, out) {
+            CertifiedResponse::Read(_) => self.dispatch_rebase_read(profile_id, now, out),
+            CertifiedResponse::Unread(denied) => {
+                self.dispatch_rebase_unread(profile_id, denied.iter(), now, out);
+            }
+            CertifiedResponse::Vanished => {
+                self.dispatch_rebase_vanished(profile_id, target, now, out);
+            }
+            CertifiedResponse::Failed(failure) => {
+                self.dispatch_rebase_failed(profile_id, target, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
@@ -1483,10 +1487,9 @@ pub(crate) enum ParkNarration {
 ///
 /// The certifier accepts a typed `ProofOutcome` (a proof-route probe resolves to exactly `AnchorOk`
 /// / `SubtreeProven` / `Vanished` / `Failed`; the structural `SegmentObserved` shape is parsed out
-/// at the demux seam, so it is unrepresentable here), then performs the operation common to the
-/// Verifying choke and the post-fire Rebase arm — lower the outcome, guard kind agreement, and part
-/// an answer that read from one that could not, committing and sorting the first — and yields this
-/// result.
+/// at the demux seam, so it is unrepresentable here), then performs the operation common to the two
+/// proof routes' routers — lower the outcome, guard kind agreement, and part an answer that read
+/// from one that could not, committing and sorting the first — and yields this result.
 ///
 /// - `Read`: the walk read all it was sent for, its answer is committed, and what the commit reopened
 ///   the burst's window for ([`Engine::reopened`]).
