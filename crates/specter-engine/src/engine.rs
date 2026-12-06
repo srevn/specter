@@ -207,8 +207,7 @@ impl Engine {
     /// 2. **Sub registration** ([`Self::register_sub`]).
     /// 3. **Per-origin bookkeeping.** A Profile that already stood takes the join; a fresh one seeds
     ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
-    ///    ([`Self::enter_pending_descent`]), whose terminus runs the same tail when the anchor
-    ///    appears.
+    ///    ([`Self::enter_descent`]), whose terminus runs the same tail when the anchor appears.
     pub(crate) fn attach_sub_inner(
         &mut self, req: SubAttachRequest, now: Instant, out: &mut StepOutput,
     ) {
@@ -249,13 +248,7 @@ impl Engine {
                     // A terminus whose segments were all present on first observation pins silently
                     // (attach-over-existing must not fire), while an appearance after the attach is
                     // witnessed by the probes themselves — an absence, then a presence.
-                    self.enter_pending_descent(
-                        profile_id,
-                        prefix,
-                        remaining,
-                        DescentEntry::Attach,
-                        out,
-                    );
+                    self.enter_descent(profile_id, prefix, remaining, DescentEntry::Attach, out);
                 }
             },
             ProfileOrigin::Existing(join) => self.join_profile(profile_id, join, now, out),
@@ -388,7 +381,7 @@ impl Engine {
     ) {
         match join {
             Join::Zombie => self.revive_zombie(profile_id, out),
-            Join::Parked => self.start_pending_recovery(profile_id, out),
+            Join::Parked => self.retry_anchor(profile_id, out),
             Join::Live => {
                 if self.profiles.get(profile_id).is_some_and(|p| {
                     p.config().match_chain().is_some() && matches!(p.state(), ProfileState::Idle)
@@ -662,10 +655,10 @@ impl Engine {
     /// helpers differ in purpose:
     ///
     /// - `discard_anchor_state` exists for the "anchor lost, Profile lives" case — reached solely
-    ///   through the `finalize_anchor_lost` coordinator (the funnel for every observed-loss route,
-    ///   including the six probe vanished/failed dispatches). Its `kind = None` and `baseline = None`
-    ///   writes prepare the Profile for the next Seed burst's probe-shape dispatch, and it
-    ///   deliberately preserves `watch_root_parent` (the recovery channel).
+    ///   through the `lose_anchor` coordinator (the funnel for every observed-loss route, including
+    ///   the six probe vanished/failed dispatches). Its `kind = None` and `baseline = None` writes
+    ///   prepare the Profile for the next Seed burst's probe-shape dispatch, and it deliberately
+    ///   preserves `watch_root_parent` (the recovery channel).
     /// - `reap_profile` is "Profile dies entirely." There is no next Seed burst — the Profile
     ///   detaches in group (3) — so the `kind` and `baseline` writes that `discard_anchor_state`
     ///   would perform are wasted on a struct about to drop. Reap also releases `watch_root_parent`,
@@ -1415,7 +1408,7 @@ mod tests {
         );
 
         // Drive the in-flight Seed-Verifying burst to a terminal Vanished.
-        // `dispatch_pre_fire_vanished → finalize_anchor_lost → finish_burst_to_idle` would reap if
+        // `dispatch_pre_fire_vanished → lose_anchor → finish_burst_to_idle` would reap if
         // `reap_pending` were still set; the revival cleared it, so the Profile transitions to Idle
         // (anchor lost) and stays.
         let out = e.step(

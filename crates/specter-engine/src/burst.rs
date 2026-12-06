@@ -739,11 +739,11 @@ impl Engine {
         //  - The Awaiting-phase caller (on_effect_complete, at a zombie's last completion and,
         //    through restart_or_finish, at one of a run that left nothing to read) is guarded to
         //    Active(PostFire(Awaiting)) — Awaiting holds no slot.
-        //  - The anchor's loss (finalize_anchor_lost) disarms first, by cancel_owner_probe. Named
-        //    at this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
-        //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
-        //    The tripwire stays the release fail-stop; this makes the omission fail in unit tests
-        //    on the dev (kqueue) platform too. Deliberately the strong form: pending_probe_for also
+        //  - The anchor's loss (lose_anchor) disarms first, by cancel_owner_probe. Named at this
+        //    boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires frames
+        //    downstream and is structurally bypassed by every test that pre-consumes the slot. The
+        //    tripwire stays the release fail-stop; this makes the omission fail in unit tests on
+        //    the dev (kqueue) platform too. Deliberately the strong form: pending_probe_for also
         //    covers a Pending Profile's descent slot, so this additionally forbids reaching here
         //    mid-descent armed — vacuous (no caller does) but free extra defense at the same
         //    boundary; narrowing to Active-only would add a phase branch for an unreachable case.

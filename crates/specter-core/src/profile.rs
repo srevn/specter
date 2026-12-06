@@ -1262,9 +1262,9 @@ impl Profile {
     /// attached over is never run on.
     ///
     /// A `File`-kinded Profile receiving a Dir view is a dispatcher routing breach: the certifier's
-    /// kind guard routes it through `finalize_anchor_lost` (which clears to `Unclassified`) before
-    /// any commit, so the case is dead; `debug_assert!` flags a future bypass, and release builds
-    /// re-classify rather than construct an illegal pair.
+    /// kind guard routes it through `lose_anchor` (which clears to `Unclassified`) before any commit,
+    /// so the case is dead; `debug_assert!` flags a future bypass, and release builds re-classify
+    /// rather than construct an illegal pair.
     pub fn install_dir_current(&mut self, snapshot: Arc<crate::snapshot::DirSnapshot>) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::File { .. }),

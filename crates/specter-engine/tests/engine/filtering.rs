@@ -722,9 +722,9 @@ fn second_profile_widens_mask_emits_fresh_watch() {
 // Seed-Vanished releases the anchor claim before descent re-entry
 //
 // `dispatch_pre_fire_vanished` releases the anchor's contribution (a Seed's walk or a Standard one's)
-// inside `finalize_anchor_lost_and_descend`, *before* the same step re-enters `Pending` — a
-// still-Held claim would violate `reap_profile`'s `!(Pending && Held)` trichotomy invariant at the
-// descent flip. The watch is re-acquired via descent's anchor materialization on recovery.
+// inside `lose_anchor_to_descent`, *before* the same step re-enters `Pending` — a still-Held claim
+// would violate `reap_profile`'s `!(Pending && Held)` trichotomy invariant at the descent flip. The
+// watch is re-acquired via descent's anchor materialization on recovery.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -1086,7 +1086,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     drain_due(&mut e, t2);
 
     // A `Removed` departure at root: covering_profiles returns [P, Q], each routes through
-    // finalize_anchor_lost.
+    // lose_anchor.
     let out =
         e.step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, t2);
 
@@ -1122,7 +1122,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 // on a 10k-file tree would leak ~10k FDs per hot-reload churn cycle.
 //
 // `Engine::release_descendant_claim` closes the symmetry. Wired into `reap_profile` and the seven
-// `dispatch_*_vanished/failed` + `finalize_anchor_lost` sites in `transitions.rs`. The helper takes
+// `dispatch_*_vanished/failed` + `lose_anchor` sites in `transitions.rs`. The helper takes
 // `Profile.current` atomically, then applies a wholesale-deletion `Diff::all_deleted` over it via
 // `release_deleted`, releasing each covered slot's [`ContribKey::Descendant`] contribution by
 // explicit key. Removal by explicit key is unambiguous regardless of `Profile.current`'s visibility
@@ -1236,9 +1236,9 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
 
 #[test]
 fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
-    // finalize_anchor_lost path: anchor-terminal events (Removed / Renamed / Revoked) at the anchor
-    // must release the per-descendant contributions. Same shape as the dispatch_*_vanished path but
-    // driven through `depart_anchor`.
+    // lose_anchor path: anchor-terminal events (Removed / Renamed / Revoked) at the anchor must
+    // release the per-descendant contributions. Same shape as the dispatch_*_vanished path but driven
+    // through `depart_anchor`.
     let mut e = Engine::new();
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 

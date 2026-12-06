@@ -329,7 +329,7 @@ impl Engine {
     /// Consume the owner's in-flight probe and emit [`ProbeOp::Cancel`] iff one was in flight. The
     /// disarm *is* the consume, atomic with the Cancel emission within this one `&mut self` window.
     ///
-    /// Sole "consume + emit Cancel" choke point used at every cancel site — `finalize_anchor_lost`,
+    /// Sole "consume + emit Cancel" choke point used at every cancel site — `lose_anchor`,
     /// `refused`'s descent purge, and `reap_profile`. Idempotent when no probe is in flight. Inlining
     /// at each site loses the named contract that "you must Cancel if-and-only-if a probe was
     /// outstanding".

@@ -174,10 +174,9 @@ impl Engine {
     ///
     /// **Fallback, not the primary recovery route.** Every *observed* loss (anchor-terminal event,
     /// probe `Vanished`, kind mismatch) re-enters descent inside the loss step itself via
-    /// [`Self::finalize_anchor_lost_and_descend`], so this arm never sees those Profiles — they are
-    /// `Pending` before any later trigger can arrive. What parks and needs this arm: the
-    /// probe-`Failed { Denied }` terminals, the watch-rejection purges, and an observed loss with
-    /// no recovery parent.
+    /// [`Self::lose_anchor_to_descent`], so this arm never sees those Profiles — they are `Pending`
+    /// before any later trigger can arrive. What parks and needs this arm: the probe-`Failed { Denied
+    /// }` terminals, the watch-rejection purges, and an observed loss with no recovery parent.
     ///
     /// **Unwitnessed entry — the trigger does not latch the descent's appearance witness.** The
     /// selecting event can be sibling churn entirely out of the Sub's scope (and an overflow / a
@@ -192,26 +191,26 @@ impl Engine {
     /// `Profile.watch_root_parent` (set at the original anchor materialization, never cleared on
     /// anchor loss). The helper bumps another `+1` for the descent contribution; the refcount sums
     /// to `+2`. The descent contribution drops at re-materialization while the `watch_root_parent`
-    /// contribution persists — see the rustdoc on `enter_pending_descent` for the full lifecycle.
-    pub(crate) fn start_pending_recovery(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    /// contribution persists — see the rustdoc on `enter_descent` for the full lifecycle.
+    pub(crate) fn retry_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         let Some(p) = self.profiles.get(profile_id) else {
             return;
         };
         let Some(parent) = p.watch_root_parent().or_else(|| self.tree.parent(p.resource())) else {
             return;
         };
-        self.enter_anchor_recovery_descent(profile_id, parent, DescentEntry::Park, out);
+        self.enter_recovery_descent(profile_id, parent, DescentEntry::Park, out);
     }
 
     /// Shared single-segment descent entry for anchor recovery: the anchor's segment becomes the
     /// sole remaining component and `parent` the descent prefix. Both recovery producers funnel here
-    /// — the park exit ([`Self::start_pending_recovery`]: parent / anchor-slot event, overflow,
-    /// re-attach — unwitnessed) and the observed-loss wrapper
-    /// ([`Self::finalize_anchor_lost_and_descend`], witnessed) — differing only in their entry.
+    /// — the park exit ([`Self::retry_anchor`]: parent / anchor-slot event, overflow, re-attach —
+    /// unwitnessed) and the observed-loss wrapper ([`Self::lose_anchor_to_descent`], witnessed) —
+    /// differing only in their entry.
     ///
     /// The early returns are structural no-recovery cases, not races: a reaped Profile has nothing
     /// to recover, and an anchor with no segment name (the FS root) has no parent to descend from.
-    fn enter_anchor_recovery_descent(
+    fn enter_recovery_descent(
         &mut self, profile_id: ProfileId, parent: ResourceId, entry: DescentEntry,
         out: &mut StepOutput,
     ) {
@@ -225,7 +224,7 @@ impl Engine {
         // structurally `Some`. `expect` documents the contract.
         let remaining = DescentRemaining::from_vec(vec![anchor_name])
             .expect("anchor recovery descent: single-segment remaining is non-empty");
-        self.enter_pending_descent(profile_id, parent, remaining, entry, out);
+        self.enter_descent(profile_id, parent, remaining, entry, out);
     }
 
     /// Dispatch a [`ProbeResponse`]. Every probe — `Pending` descent, `Active(PreFire(Verifying))`,
@@ -323,9 +322,9 @@ impl Engine {
     ///
     /// `debug_assert!` in dev/CI (a production walker never emits this shape), then in release emits
     /// [`Diagnostic::WalkerContractViolated`] and ends the burst as every walk that read nothing
-    /// does ([`Engine::abandon_burst`]). **Not** [`Self::finalize_anchor_lost`]: a walker defect is
-    /// not an anchor-identity change, so the anchor watch, the view and the baseline stay. The probe
-    /// slot was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
+    /// does ([`Engine::abandon_burst`]). **Not** [`Self::lose_anchor`]: a walker defect is not an
+    /// anchor-identity change, so the anchor watch, the view and the baseline stay. The probe slot
+    /// was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
     fn walker_contract_violated_burst(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
@@ -404,7 +403,7 @@ impl Engine {
                 prior_kind,
                 response_kind,
             });
-            self.finalize_anchor_lost_and_descend(profile_id, out);
+            self.lose_anchor_to_descent(profile_id, out);
             return CertifiedResponse::Degraded;
         }
 
@@ -814,10 +813,10 @@ impl Engine {
     ///   a probe is already in flight, [`Engine::on_descent_event`] latches a re-probe-owed debt
     ///   instead of dropping the overflow — the in-flight walk may predate the overflow window, so
     ///   the response dispatch repays it with a probe that reads the post-overflow tree.
-    /// - **`Parked`** — one recovery-descent attempt via [`Engine::start_pending_recovery`]
-    ///   (channel-less parks included: the prefix re-derives from the Tree). Never a re-Seed — a
-    ///   park has no anchor to probe; the cold Seed the Idle arm runs would fabricate a baseline
-    ///   for a tree the Profile no longer observes, closing the recovery channel forever.
+    /// - **`Parked`** — one recovery-descent attempt via [`Engine::retry_anchor`] (channel-less parks
+    ///   included: the prefix re-derives from the Tree). Never a re-Seed — a park has no anchor to
+    ///   probe; the cold Seed the Idle arm runs would fabricate a baseline for a tree the Profile
+    ///   no longer observes, closing the recovery channel forever.
     ///
     /// # Scope
     ///
@@ -882,7 +881,7 @@ impl Engine {
                     // The entry derives the prefix from `watch_root_parent` or the Tree; a
                     // re-rejected watch re-purges to Parked — converges. A root anchor with no parent
                     // stays parked (degenerate).
-                    self.start_pending_recovery(pid, out);
+                    self.retry_anchor(pid, out);
                 }
             }
         }
@@ -962,19 +961,19 @@ impl Engine {
     /// ([`BurstFinish::Reap`]), which took the Profile.
     ///
     /// **The single anchor-loss coordinator, reachable only through the two loss wrappers.** Every
-    /// loss route funnels here: an observed loss through [`Self::finalize_anchor_lost_and_descend`]
-    /// (which re-enters descent after this returns), a probe's failure and a refused anchor watch
-    /// through [`Self::finalize_anchor_lost_and_park`] (no descent — their failure modes would loop
-    /// it; the park is the honest terminal). The probe-dispatch callers reach this with their slot
-    /// already disarmed (`take_owner_probe` ran before dispatch), so the `cancel_owner_probe` below
-    /// is a no-op there — no wire Cancel; for the event/rejection routes it cancels a genuinely
-    /// in-flight Verifying/Rebasing probe.
+    /// loss route funnels here: an observed loss through [`Self::lose_anchor_to_descent`] (which
+    /// re-enters descent after this returns), a probe's failure and a refused anchor watch through
+    /// [`Self::lose_anchor_to_park`] (no descent — their failure modes would loop it; the park is
+    /// the honest terminal). The probe-dispatch callers reach this with their slot already disarmed
+    /// (`take_owner_probe` ran before dispatch), so the `cancel_owner_probe` below is a no-op there
+    /// — no wire Cancel; for the event/rejection routes it cancels a genuinely in-flight
+    /// Verifying/Rebasing probe.
     ///
     /// **`watch_root_parent` is intentionally preserved.** It is both the descent prefix the
     /// observed-loss wrapper re-enters against immediately, and — for the parked terminals — the
     /// channel through which a later `structure` change at the parent re-enters descent
-    /// (`start_pending_recovery`); releasing it here would close recovery in both shapes. The
-    /// contribution is released only when the Profile itself reaps (`reap_profile` →
+    /// (`retry_anchor`); releasing it here would close recovery in both shapes. The contribution is
+    /// released only when the Profile itself reaps (`reap_profile` →
     /// `release_watch_root_parent_claim`). Sibling helpers — anchor, descendants, descent prefix —
     /// *are* released here; the asymmetry is by design.
     ///
@@ -995,7 +994,7 @@ impl Engine {
     /// loss signal against an already-parked Profile (e.g. a watch rejection racing a probe failure)
     /// must not re-discard or double-narrate.
     #[must_use]
-    fn finalize_anchor_lost(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> bool {
+    fn lose_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> bool {
         let Some(p) = self.profiles.get(profile_id) else {
             return false;
         };
@@ -1016,9 +1015,9 @@ impl Engine {
         // Discard runs BEFORE finish_burst_to_idle. The release-helpers inside emit
         // `AnchorClaim::None` and clear `Profile.kind` before any deferred `reap_profile`
         // (`reap_pending`) fires from `finish_burst_to_idle` — preserves the trichotomy invariant
-        // `!(Pending && Held)` across the eventual `start_pending_recovery` transition, and lets
-        // the next Seed burst route through the kind-agnostic Subtree probe rather than misroute
-        // against a recreated anchor of a different shape.
+        // `!(Pending && Held)` across the eventual `retry_anchor` transition, and lets the next Seed
+        // burst route through the kind-agnostic Subtree probe rather than misroute against a
+        // recreated anchor of a different shape.
         self.discard_anchor_state(profile_id, out);
 
         if was_active {
@@ -1035,7 +1034,7 @@ impl Engine {
     /// ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path, a
     /// replaced anchor as any change the run made, whose commit asks for its watch again, and a gone
     /// one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
-    /// ([`Self::finalize_anchor_lost_and_descend`]).
+    /// ([`Self::lose_anchor_to_descent`]).
     pub(crate) fn depart_anchor(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> Driven {
         match self.profiles.get(profile_id).map(Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
@@ -1045,16 +1044,16 @@ impl Engine {
                 Driven::Absorbed
             }
             _ => {
-                self.finalize_anchor_lost_and_descend(profile_id, out);
+                self.lose_anchor_to_descent(profile_id, out);
                 Driven::Dropped
             }
         }
     }
 
-    /// Observed-loss terminal: [`Self::finalize_anchor_lost`], then re-enter pending descent at the
-    /// anchor's recovery parent *inside the loss step itself* — witnessed, so what the anchor returns
-    /// with is measured against the baseline the loss left, or, where it was never read, against
-    /// absence ([`specter_core::Profile::appeared`]).
+    /// Observed-loss terminal: [`Self::lose_anchor`], then re-enter pending descent at the anchor's
+    /// recovery parent *inside the loss step itself* — witnessed, so what the anchor returns with
+    /// is measured against the baseline the loss left, or, where it was never read, against absence
+    /// ([`specter_core::Profile::appeared`]).
     ///
     /// "Anchor lost" and "anchor doesn't yet exist" are the same state: Resource identity is
     /// `(parent, segment)` and survives delete-and-recreate, so an observed loss re-enters the same
@@ -1068,12 +1067,10 @@ impl Engine {
     /// An observed loss takes this wrapper: an anchor's departure no run takes
     /// ([`Self::depart_anchor`]), a walk's answer of another kind, a walk that found nothing at the
     /// anchor. A probe's failure and a refused anchor watch take the sibling wrapper
-    /// [`Self::finalize_anchor_lost_and_park`] — descending there would loop tightly (probe → fail;
-    /// materialize → watch → reject) against a condition the descent cannot fix.
-    pub(crate) fn finalize_anchor_lost_and_descend(
-        &mut self, profile_id: ProfileId, out: &mut StepOutput,
-    ) {
-        if !self.finalize_anchor_lost(profile_id, out) {
+    /// [`Self::lose_anchor_to_park`] — descending there would loop tightly (probe → fail; materialize
+    /// → watch → reject) against a condition the descent cannot fix.
+    pub(crate) fn lose_anchor_to_descent(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+        if !self.lose_anchor(profile_id, out) {
             return;
         }
         // The recovery channel, NOT `tree.parent(anchor)`: `None` only after a parent-watch rejection
@@ -1082,26 +1079,24 @@ impl Engine {
         // overflow re-deriving the parent from the Tree, an operator re-attach, detach).
         match self.profiles.get(profile_id).and_then(Profile::watch_root_parent) {
             Some(parent) => {
-                self.enter_anchor_recovery_descent(profile_id, parent, DescentEntry::Loss, out);
+                self.enter_recovery_descent(profile_id, parent, DescentEntry::Loss, out);
             }
             None => self.park_profile(profile_id, ParkNarration::Operational, out),
         }
     }
 
-    /// Unhealable-loss terminal: [`Self::finalize_anchor_lost`], then park. The wrapper for the loss
-    /// routes where an immediate descent would tight-loop against a condition descent cannot fix —
-    /// the three probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`ELOOP`/`EIO`: the anchor
-    /// typically never left disk, so probe → fail repeats) and `refused`'s anchor purge (the kernel
-    /// refused the watch, so materialize → Watch → reject repeats).
+    /// Unhealable-loss terminal: [`Self::lose_anchor`], then park. The wrapper for the loss routes
+    /// where an immediate descent would tight-loop against a condition descent cannot fix — the three
+    /// probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`ELOOP`/`EIO`: the anchor typically
+    /// never left disk, so probe → fail repeats) and `refused`'s anchor purge (the kernel refused
+    /// the watch, so materialize → Watch → reject repeats).
     ///
     /// The park is the typed home of "anchorless, awaiting recovery or operator action": the Profile
     /// leaves every burst-routing surface (`covering_profiles` filters `Parked`) and gains the
     /// recovery doors — a `structure` change at `watch_root_parent` or at the co-claimed anchor slot,
     /// a sensor overflow, an operator re-attach — each re-entering descent, never a Seed.
-    pub(crate) fn finalize_anchor_lost_and_park(
-        &mut self, profile_id: ProfileId, out: &mut StepOutput,
-    ) {
-        if self.finalize_anchor_lost(profile_id, out) {
+    pub(crate) fn lose_anchor_to_park(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+        if self.lose_anchor(profile_id, out) {
             self.park_profile(profile_id, ParkNarration::Operational, out);
         }
     }
@@ -1224,8 +1219,8 @@ impl Engine {
     /// (pre-fire, Vanished) — the walk found nothing at `target`, its root.
     ///
     /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there — the anchor
-    /// is gone: [`Diagnostic::ProbeVanished`], then [`Self::finalize_anchor_lost_and_descend`], whose
-    /// discard releases the anchor's `watch_demand` contribution so the trichotomy invariant in
+    /// is gone: [`Diagnostic::ProbeVanished`], then [`Self::lose_anchor_to_descent`], whose discard
+    /// releases the anchor's `watch_demand` contribution so the trichotomy invariant in
     /// `reap_profile` — `!(Pending && AnchorClaim::Held)` — holds when the wrapper re-enters descent
     /// within this same step. Recovery does not depend on the anchor's FD: the kqueue registration
     /// auto-detached on the inode disappearing, and the wrapper's witnessed descent re-acquires it
@@ -1255,7 +1250,7 @@ impl Engine {
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
-                self.finalize_anchor_lost_and_descend(profile_id, out);
+                self.lose_anchor_to_descent(profile_id, out);
             }
         }
     }
@@ -1265,10 +1260,10 @@ impl Engine {
     ///
     /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
     ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
-    ///   question: [`Diagnostic::ProbeFailed`], then [`Self::finalize_anchor_lost_and_park`], not
-    ///   the descend wrapper, since an anchor that still exists would probe and fail in a tight loop.
-    ///   The park's recovery ([`Self::start_pending_recovery`]) is the parent's (or a co-claimed
-    ///   anchor slot's) next event, an overflow, or a re-attach.
+    ///   question: [`Diagnostic::ProbeFailed`], then [`Self::lose_anchor_to_park`], not the descend
+    ///   wrapper, since an anchor that still exists would probe and fail in a tight loop. The park's
+    ///   recovery ([`Self::retry_anchor`]) is the parent's (or a co-claimed anchor slot's) next
+    ///   event, an overflow, or a re-attach.
     /// - [`ProbeFailure::Denied`] at a root below the anchor — a directory the walk had cause to
     ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
     ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_unread`]). It says
@@ -1297,7 +1292,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.finalize_anchor_lost_and_park(profile_id, out);
+                self.lose_anchor_to_park(profile_id, out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
@@ -1342,8 +1337,8 @@ impl Engine {
     /// [`Self::dispatch_pre_fire_vanished`].
     ///
     /// At the anchor — its departure while the command ran was the run's ([`Self::depart_anchor`])
-    /// — the anchor is lost now, through [`Self::finalize_anchor_lost_and_descend`], and its return
-    /// is measured against the baseline the run's end left.
+    /// — the anchor is lost now, through [`Self::lose_anchor_to_descent`], and its return is measured
+    /// against the baseline the run's end left.
     ///
     /// Below it, the root left its name after the walk was sent: a removal while the command ran
     /// names the listing that held it, which the walk would have been rooted at or above. That is a
@@ -1365,7 +1360,7 @@ impl Engine {
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeVanished { profile: profile_id });
-                self.finalize_anchor_lost_and_descend(profile_id, out);
+                self.lose_anchor_to_descent(profile_id, out);
             }
         }
     }
@@ -1373,7 +1368,7 @@ impl Engine {
     /// (Rebase, Failed) — the post-fire mirror of [`Self::dispatch_pre_fire_failed`]:
     ///
     /// - [`ProbeFailure::Denied`] at the anchor: [`Diagnostic::ProbeFailed`], then
-    ///   [`Self::finalize_anchor_lost_and_park`] (no descent — the tight-loop rationale on
+    ///   [`Self::lose_anchor_to_park`] (no descent — the tight-loop rationale on
     ///   `dispatch_pre_fire_failed`).
     /// - [`ProbeFailure::Denied`] at a root below the anchor, whose own `lstat` a directory above
     ///   it refused: the answer an unread walk rooted there gives, taken as that answer is
@@ -1395,7 +1390,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.finalize_anchor_lost_and_park(profile_id, out);
+                self.lose_anchor_to_park(profile_id, out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
@@ -1498,10 +1493,9 @@ pub(crate) enum ParkNarration {
 ///   to its own per-route cleanup.
 /// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Three
 ///   producers, each a contract-violation degrade: a kind mismatch (the certifier emitted
-///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through
-///   [`Engine::finalize_anchor_lost`]); a commit that could not reach the walk's root (the burst
-///   parked what it owed a read and ended); or an absent Profile at the floor (a gate breach —
-///   nothing to tear down).
+///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through [`Engine::lose_anchor`]); a
+///   commit that could not reach the walk's root (the burst parked what it owed a read and ended);
+///   or an absent Profile at the floor (a gate breach — nothing to tear down).
 ///
 /// **Reachability.** Every `Degraded` producer is a contract-violation degrade, and all are
 /// unreachable on a correct sensor: the payload-shape violation (a proof route receiving
@@ -1878,13 +1872,12 @@ mod tests {
     /// Dir-shaped response is a structurally unreachable kind divergence (the typed `ProbeRequest`
     /// chain emits `AnchorFile` for File-kinded Profiles, and the walker collapses any Dir↔File swap
     /// to `Vanished` by construction). The guard catches the case at the verdict floor and routes
-    /// through [`Engine::finalize_anchor_lost`] rather than misroute the Dir snapshot onto a
-    /// File-kinded Profile (which would leak watch contributions and break the cross-field
-    /// invariant).
+    /// through [`Engine::lose_anchor`] rather than misroute the Dir snapshot onto a File-kinded
+    /// Profile (which would leak watch contributions and break the cross-field invariant).
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
-    fn kind_mismatched_response_routes_through_finalize_anchor_lost_debug() {
+    fn kind_mismatched_response_routes_through_lose_anchor_debug() {
         // Set up a File-kinded Profile in Active(Verifying) and inject a SubtreeProven (Dir)
         // response.
         let mut e = Engine::new();
@@ -2516,10 +2509,10 @@ mod tests {
         );
     }
 
-    /// Field-discipline pin for `finalize_anchor_lost`: an anchor terminal event during Verifying
-    /// cancels the in-flight probe and clears the channel.
+    /// Field-discipline pin for `lose_anchor`: an anchor terminal event during Verifying cancels
+    /// the in-flight probe and clears the channel.
     #[test]
-    fn finalize_anchor_lost_during_verifying_clears_pending_probe() {
+    fn lose_anchor_during_verifying_clears_pending_probe() {
         let (mut e, pid, _sid, root, _) = engine_with_attached_sub();
         // The Seed's read at its birth is the in-flight probe an anchor-terminal event cancels.
         assert_seed_verifying(&e);
@@ -4956,7 +4949,7 @@ mod tests {
     }
 
     #[test]
-    fn finalize_anchor_lost_clears_profile_kind() {
+    fn lose_anchor_clears_profile_kind() {
         // Anchor terminal event during a materialised burst.
         let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
         complete_seed_burst(&mut e, pid);
@@ -4975,12 +4968,12 @@ mod tests {
         );
     }
 
-    /// Pin `finalize_anchor_lost`'s ordering invariant: `was_active` is captured BEFORE
-    /// `discard_anchor_state` runs. Exercises the Active-burst path and asserts the burst is finished
-    /// to Idle (i.e. the `was_active = true` branch ran). A future helper change that flips `state`
-    /// mid-helper would otherwise silently break the burst-end pathway.
+    /// Pin `lose_anchor`'s ordering invariant: `was_active` is captured BEFORE `discard_anchor_state`
+    /// runs. Exercises the Active-burst path and asserts the burst is finished to Idle (i.e. the
+    /// `was_active = true` branch ran). A future helper change that flips `state` mid-helper would
+    /// otherwise silently break the burst-end pathway.
     #[test]
-    fn finalize_anchor_lost_was_active_pre_helper_ordering() {
+    fn lose_anchor_was_active_pre_helper_ordering() {
         let (mut e, pid, _sid, root, _now) = engine_with_attached_sub();
         complete_seed_burst(&mut e, pid);
         // Re-enter Active by injecting an FsEvent → Standard Batching.
@@ -4994,7 +4987,7 @@ mod tests {
         );
 
         let mut out = StepOutput::default();
-        assert!(e.finalize_anchor_lost(pid, &mut out), "the loss is taken");
+        assert!(e.lose_anchor(pid, &mut out), "the loss is taken");
 
         let p = e.profiles.get(pid).expect("Profile lives");
         assert!(

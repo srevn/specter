@@ -66,10 +66,10 @@ pub(crate) fn reask_watch(tree: &mut Tree, r: ResourceId, out: &mut StepOutput) 
 ///
 /// `descents` (via `current_prefix`) and `recoveries` (`Parked`, via `watch_root_parent` or the
 /// co-claimed anchor slot) are honest parallel fields: the entry helpers genuinely differ
-/// ([`Engine::on_descent_event`] re-probes a live descent; `start_pending_recovery` re-enters descent
-/// from the park), so a merged list would only force a match-dispatch back into the two distinct
-/// helpers. After an observed loss the same Profile moves from the recoveries class to the descents
-/// class within the loss step itself — only probe-`Failed` / watch-rejection Profiles linger in the
+/// ([`Engine::on_descent_event`] re-probes a live descent; `retry_anchor` re-enters descent from
+/// the park), so a merged list would only force a match-dispatch back into the two distinct helpers.
+/// After an observed loss the same Profile moves from the recoveries class to the descents class
+/// within the loss step itself — only probe-`Failed` / watch-rejection Profiles linger in the
 /// recoveries class.
 pub(crate) struct EventCarriers {
     descents: SmallVec<[ProfileId; 2]>,
@@ -184,12 +184,12 @@ impl Engine {
     /// - **Recovery** ([`ProfileId`]): `Parked` Profiles whose `watch_root_parent == Some(resource)`
     ///   **or** whose own anchor slot is `resource` (alive only via a co-claimer's FD — another
     ///   Profile's parent claim, a co-anchored Profile, a descent prefix; a free, legitimate recovery
-    ///   signal). [`Engine::start_pending_recovery`] re-enters recovery descent. With `Parked`
-    ///   filtered out of `covering_profiles`, this arm is the *only* consumer of events at a parked
-    ///   anchor's slot, so the park's fate no longer depends on which event type arrives first. This
-    ///   is the probe-`Failed` / watch-rejection fallback only: an *observed* loss re-enters descent
-    ///   inside the loss step itself (`finalize_anchor_lost_and_descend`) and is `Pending` — the
-    ///   descents arm — before any later parent event can select it here.
+    ///   signal). [`Engine::retry_anchor`] re-enters recovery descent. With `Parked` filtered out
+    ///   of `covering_profiles`, this arm is the *only* consumer of events at a parked anchor's slot,
+    ///   so the park's fate no longer depends on which event type arrives first. This is the
+    ///   probe-`Failed` / watch-rejection fallback only: an *observed* loss re-enters descent inside
+    ///   the loss step itself (`lose_anchor_to_descent`) and is `Pending` — the descents arm — before
+    ///   any later parent event can select it here.
     ///
     /// **O(1) carrier gate.** The scan body is O(profiles), but under a sustained storm every Profile
     /// is in a steady `Active` burst, so it iterates the full registry only to return empty. The
@@ -257,7 +257,7 @@ impl Engine {
             self.on_descent_departure(owner, now, out);
         }
         for &pid in &carriers.recoveries {
-            self.start_pending_recovery(pid, out);
+            self.retry_anchor(pid, out);
         }
     }
 
@@ -268,7 +268,7 @@ impl Engine {
             self.on_descent_event(owner, out);
         }
         for &pid in &carriers.recoveries {
-            self.start_pending_recovery(pid, out);
+            self.retry_anchor(pid, out);
         }
     }
 
@@ -432,7 +432,7 @@ impl Engine {
                 // → reject. Recovery: a parent or anchor-slot event, an overflow's one descent
                 // attempt (re-trying the watch the kernel may now accept), or an operator re-attach.
                 ContribKey::Anchor(pid) => {
-                    self.finalize_anchor_lost_and_park(pid, out);
+                    self.lose_anchor_to_park(pid, out);
                     (pid, ClaimKind::Anchor)
                 }
                 // The Profile's anchor stays watched (another slot), but re-establishing the parent

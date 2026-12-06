@@ -23,15 +23,15 @@
 //! - **Attach time** (`materialize_path_or_pending` → Pending): the requested path has scaffold
 //!   segments — the anchor doesn't exist yet. Unwitnessed: no kernel signal stands behind the entry,
 //!   so an anchor the entry probe finds pins silently (restart-safe doctrine).
-//! - **Observed anchor loss** (`Engine::finalize_anchor_lost_and_descend`): the anchor-terminal
-//!   event, a probe-`Vanished` dispatch, or a kind-mismatched response re-enters descent at
+//! - **Observed anchor loss** (`Engine::lose_anchor_to_descent`): the anchor-terminal event, a
+//!   probe-`Vanished` dispatch, or a kind-mismatched response re-enters descent at
 //!   `watch_root_parent` *inside the loss step itself* — "anchor lost" and "anchor doesn't yet exist"
 //!   are the same state. Witnessed: the loss signal is the absence half of the appearance witness,
 //!   so the terminus Seed owes a fire.
-//! - **Park recovery** (`Engine::start_pending_recovery`): a `Parked` Profile — a probe-`Failed`
-//!   terminal or a watch-rejection purge — re-enters on a parent / anchor-slot event, a sensor
-//!   overflow, or an operator re-attach. Unwitnessed: the trigger can be sibling churn out of the
-//!   Sub's scope (or carries no observation at all).
+//! - **Park recovery** (`Engine::retry_anchor`): a `Parked` Profile — a probe-`Failed` terminal or
+//!   a watch-rejection purge — re-enters on a parent / anchor-slot event, a sensor overflow, or an
+//!   operator re-attach. Unwitnessed: the trigger can be sibling churn out of the Sub's scope (or
+//!   carries no observation at all).
 //!
 //! **Lifecycle.**
 //! 1. One of the three entries above flips the Profile to `Pending`. The deepest existing ancestor
@@ -262,14 +262,14 @@ impl crate::Engine {
     /// asserted: neither `Idle` nor `Parked` carries a `DescentState`, so the Profile structurally
     /// has no probe slot.)
     ///
-    /// **Recovery-overlap invariant.** When called from `start_pending_recovery`, the Profile already
-    /// holds a `+1 STRUCTURE` contribution on the parent via `Profile.watch_root_parent` (set at
-    /// the original anchor materialization, never cleared on anchor loss). This helper bumps `+1
-    /// STRUCTURE` again on the same resource, giving `+2`. At re-materialization the descent
-    /// contribution is subbed and the `watch_root_parent` contribution persists —
-    /// [`Self::install_watch_root_parent_claim`] is idempotent on the recovery path (it
-    /// short-circuits when the cache already names the parent).
-    pub(crate) fn enter_pending_descent(
+    /// **Recovery-overlap invariant.** When called from `retry_anchor`, the Profile already holds a
+    /// `+1 STRUCTURE` contribution on the parent via `Profile.watch_root_parent` (set at the original
+    /// anchor materialization, never cleared on anchor loss). This helper bumps `+1 STRUCTURE` again
+    /// on the same resource, giving `+2`. At re-materialization the descent contribution is subbed
+    /// and the `watch_root_parent` contribution persists — [`Self::install_watch_root_parent_claim`]
+    /// is idempotent on the recovery path (it short-circuits when the cache already names the
+    /// parent).
+    pub(crate) fn enter_descent(
         &mut self, profile_id: ProfileId, prefix: ResourceId, remaining: DescentRemaining,
         entry: DescentEntry, out: &mut StepOutput,
     ) {
@@ -279,14 +279,14 @@ impl crate::Engine {
                 (DescentEntry::Park, ProfileState::Parked)
                     | (DescentEntry::Attach | DescentEntry::Loss, ProfileState::Idle)
             )),
-            "enter_pending_descent: a park's descent begins Parked, any other Idle \
+            "enter_descent: a park's descent begins Parked, any other Idle \
              (entry = {entry:?}, profile = {profile_id:?})",
         );
         debug_assert!(
             self.profiles
                 .get(profile_id)
                 .is_some_and(|p| matches!(p.anchor_claim(), specter_core::AnchorClaim::None)),
-            "enter_pending_descent: a claim-Held Profile must never enter \
+            "enter_descent: a claim-Held Profile must never enter \
              descent — Pending ∧ Held breaches the reap trichotomy and the \
              terminus' materialize_anchor precondition (profile = {profile_id:?})",
         );
@@ -1780,8 +1780,8 @@ mod tests {
     }
 
     /// A fresh `Profile::new` defaults to `ProfileState::Idle`, not Pending. Pending is reachable
-    /// only through the descent registry paths (`attach_sub_inner` Pending branch,
-    /// `start_pending_recovery`, `dispatch_descent_vanished` rewind).
+    /// only through the descent registry paths (`attach_sub_inner` Pending branch, `retry_anchor`,
+    /// `dispatch_descent_vanished` rewind).
     #[test]
     fn profile_state_default_is_idle() {
         use specter_core::{Profile, ProfileState, SubtreeScan};
@@ -2058,13 +2058,13 @@ mod tests {
         );
     }
 
-    /// `enter_pending_descent` recovery-overlap invariant: when re-entered at the recovery parent,
-    /// the parent already carries `+1 STRUCTURE` from `Profile.watch_root_parent`. The helper bumps
-    /// `+1` again for the descent contribution; refcount sums to `+2`. Exercised through the
-    /// production observed-loss path — a Seed-Vanished routes through
-    /// `finalize_anchor_lost_and_descend`, which re-enters descent in the same step.
+    /// `enter_descent` recovery-overlap invariant: when re-entered at the recovery parent, the parent
+    /// already carries `+1 STRUCTURE` from `Profile.watch_root_parent`. The helper bumps `+1` again
+    /// for the descent contribution; refcount sums to `+2`. Exercised through the production
+    /// observed-loss path — a Seed-Vanished routes through `lose_anchor_to_descent`, which re-enters
+    /// descent in the same step.
     #[test]
-    fn enter_pending_descent_recovery_overlap_invariant() {
+    fn enter_descent_recovery_overlap_invariant() {
         use specter_core::{ClassSet, ProfileState};
         // Build the recovery scenario:
         //   1. Attach a Sub at /foo/bar (Pending — bar doesn't exist yet).
@@ -2095,9 +2095,9 @@ mod tests {
         // The materialized Seed's read, in flight from its birth, closes with Vanished (no Effect —
         // fresh Seed).
         let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t_mat + SETTLE);
-        // dispatch_pre_fire_vanished routes through finalize_anchor_lost_and_descend: anchor
-        // contribution released, baseline/current cleared, and the same step re-enters pending
-        // descent at foo — the recovery overlap is established by the production loss path itself.
+        // dispatch_pre_fire_vanished routes through lose_anchor_to_descent: anchor contribution
+        // released, baseline/current cleared, and the same step re-enters pending descent at foo —
+        // the recovery overlap is established by the production loss path itself.
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
         assert!(e.pending_probe_for(pid).is_some(), "descent probe re-armed by the loss step");
 

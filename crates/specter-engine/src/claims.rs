@@ -168,9 +168,9 @@ impl Engine {
     /// Profiles (`TreeSnapshot::File`, no descendants) short-circuit on the dispatch.
     ///
     /// **Sole call sites.** [`Engine::reap_profile`] and [`Engine::discard_anchor_state`] (reached
-    /// through the `finalize_anchor_lost` coordinator in `transitions.rs`). Completes the four-claim
-    /// release symmetry: the three 1-to-1 claims (anchor / watch-root parent / descent prefix) plus
-    /// the 1-to-N descendant claims encoded in `Profile.current`.
+    /// through the `lose_anchor` coordinator in `transitions.rs`). Completes the four-claim release
+    /// symmetry: the three 1-to-1 claims (anchor / watch-root parent / descent prefix) plus the
+    /// 1-to-N descendant claims encoded in `Profile.current`.
     pub(crate) fn release_descendant_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         // Take the snapshot atomically. Idempotent: subsequent calls find `None` and short-circuit
         // without further work.
@@ -195,10 +195,9 @@ impl Engine {
     /// snapshot, no cached kind. Recovery is a descent at
     /// [`specter_core::Profile::watch_root_parent`] ending in `Engine::dispatch_descent_ok`'s anchor
     /// branch (which re-classifies `kind` from the parent's directory listing) — entered immediately
-    /// by the observed-loss coordinator's descend wrapper
-    /// (`Engine::finalize_anchor_lost_and_descend`), or, for the probe-`Failed` / watch-rejection
-    /// terminals that park (`Engine::finalize_anchor_lost_and_park`), by a later recovery trigger →
-    /// `Engine::start_pending_recovery`.
+    /// by the observed-loss coordinator's descend wrapper (`Engine::lose_anchor_to_descent`), or,
+    /// for the probe-`Failed` / watch-rejection terminals that park (`Engine::lose_anchor_to_park`),
+    /// by a later recovery trigger → `Engine::retry_anchor`.
     ///
     /// **Cleared.**
     /// - The anchor classification (the kind ⊕ the view) collapses to `Unclassified` via
@@ -224,9 +223,9 @@ impl Engine {
     ///   preservation (the helper does not write `state`).
     ///
     /// **Pre-condition.** The owner's probe slot must already be disarmed. The sole caller,
-    /// `finalize_anchor_lost`, invokes [`Engine::cancel_owner_probe`] first (a no-op on the
-    /// response-dispatch routes, whose slot `on_probe_response` already disarmed). The helper does
-    /// not call `cancel_owner_probe` itself — matches the `release_*_claim` cancel-first contract.
+    /// `lose_anchor`, invokes [`Engine::cancel_owner_probe`] first (a no-op on the response-dispatch
+    /// routes, whose slot `on_probe_response` already disarmed). The helper does not call
+    /// `cancel_owner_probe` itself — matches the `release_*_claim` cancel-first contract.
     ///
     /// **Idempotence.** Each step short-circuits on already-cleared state: `release_descendant_claim`
     /// finds `current.is_none()` and returns; `clear_anchor_classification` on an
@@ -240,10 +239,10 @@ impl Engine {
     /// to `Unclassified` in one move; it runs synchronously inside one `Engine::step` under `&mut
     /// self`, so no reader observes an intermediate.
     ///
-    /// **Sole call site.** `finalize_anchor_lost` in `transitions.rs` — the anchor-loss coordinator
-    /// every observed-loss route (anchor-terminal event, the six probe vanished/failed dispatches,
-    /// the kind-mismatch certifier arm, the watch-rejection purge) funnels through. **Not** called
-    /// by [`Engine::reap_profile`] — the reap path performs the same two release calls inline rather
+    /// **Sole call site.** `lose_anchor` in `transitions.rs` — the anchor-loss coordinator every
+    /// observed-loss route (anchor-terminal event, the six probe vanished/failed dispatches, the
+    /// kind-mismatch certifier arm, the watch-rejection purge) funnels through. **Not** called by
+    /// [`Engine::reap_profile`] — the reap path performs the same two release calls inline rather
     /// than via this helper. "Profile dies" has no next Seed burst, so resetting the classification
     /// would be wasted on a struct about to drop; see `reap_profile`'s rustdoc for the asymmetry
     /// rationale.
@@ -496,10 +495,10 @@ mod tests {
     ///    `b.watch_demand == 1`.
     /// 2. `FsEvent` at `/a` ⇒ `start_standard_burst` ⇒ `Active(PreFire(Batching))`.
     /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `note` names `b`'s path in the burst.
-    /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `finalize_anchor_lost(P)` ⇒
-    ///    `discard_anchor_state(P)` ⇒ `release_descendant_claim(P)` walks the snapshot ⇒
-    ///    `release_watch(b)`: the last contribution drains (emits `WatchOp::Unwatch { resource: b
-    ///    }`), then `try_reap` removes the slot.
+    /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `lose_anchor(P)` ⇒ `discard_anchor_state(P)`
+    ///    ⇒ `release_descendant_claim(P)` walks the snapshot ⇒ `release_watch(b)`: the last
+    ///    contribution drains (emits `WatchOp::Unwatch { resource: b }`), then `try_reap` removes
+    ///    the slot.
     #[test]
     fn release_descendant_claim_clean_reaps_dirty_descendant() {
         // Materialise P at /a with Dir descendant /a/b. STRUCTURE-only ⇒ `has_per_file_fds = false`,
@@ -560,7 +559,7 @@ mod tests {
             );
         }
 
-        // WatchOpRejected on the anchor: the abnormal-end path through finalize_anchor_lost →
+        // WatchOpRejected on the anchor: the abnormal-end path through lose_anchor →
         // discard_anchor_state → release_descendant_claim → release_watch(b); the test reaching its
         // asserts is itself the no-panic witness.
         let purge_out = e.step(refused(anchor, PRESSURE), Instant::now());

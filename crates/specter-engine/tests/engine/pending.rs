@@ -616,8 +616,8 @@ fn detach_pending_profile_with_inflight_descent_emits_cancel() {
 // an empty Tree puts the FS-root bootstrap between prefix and anchor: prefix is the synthetic `/`,
 // anchor is the scaffolded `/foo`. The two are distinct slots, and the anchor's `watch_demand` is
 // zero (descent hasn't materialized it yet), so a `Removed` at the anchor lands in
-// `EventOnUnwatchedResource` rather than coercing the Pending Profile through `finalize_anchor_lost`
-// / `finish_burst_to_idle`.
+// `EventOnUnwatchedResource` rather than coercing the Pending Profile through `lose_anchor` /
+// `finish_burst_to_idle`.
 #[test]
 fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
     let mut e = Engine::new();

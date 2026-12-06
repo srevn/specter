@@ -63,9 +63,9 @@ fn anchor_claim_purged_then_detach_no_panic() {
 #[test]
 fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
     // Two Profiles share an anchor classified as Dir. WatchOpRejected on the anchor purges the kernel
-    // watch and runs `finalize_anchor_lost` for each anchor claimer; the helper's
-    // `discard_anchor_state` must clear `Profile.kind` on each so any subsequent recovery uses the
-    // safe Subtree fallback rather than misrouting against a recreated anchor of a different shape.
+    // watch and runs `lose_anchor` for each anchor claimer; the helper's `discard_anchor_state` must
+    // clear `Profile.kind` on each so any subsequent recovery uses the safe Subtree fallback rather
+    // than misrouting against a recreated anchor of a different shape.
     let mut e = Engine::new();
     let root = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(root, ResourceKind::Dir);
@@ -172,10 +172,10 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
         Instant::now(),
     );
     // No panic. Profile P (Idle, anchor_claim=None) is left alone by covering_profiles' filter
-    // (P.state is Idle, not Pending, so it would normally route through finalize_anchor_lost). But
-    // wait — covering_profiles still includes Idle Profiles. The route is finalize_anchor_lost(P)
-    // which is a no-op because anchor_claim is already None (post-purge) and was_active is false
-    // (state is Idle, not Active). So it's a clean no-op.
+    // (P.state is Idle, not Pending, so it would normally route through lose_anchor). But wait —
+    // covering_profiles still includes Idle Profiles. The route is lose_anchor(P) which is a no-op
+    // because anchor_claim is already None (post-purge) and was_active is false (state is Idle, not
+    // Active). So it's a clean no-op.
     let _ = p_seed_vanished;
 
     // Detach P; assert clean reap.
