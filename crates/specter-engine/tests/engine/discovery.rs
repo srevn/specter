@@ -512,10 +512,10 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
         !diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceCeilingUnreadable { .. })),
         "a pattern does not refuse at its ceiling",
     );
-    let current = e.profiles().get(pid).unwrap().current_dir().unwrap();
+    let view = e.profiles().get(pid).unwrap().view_dir().unwrap();
     for name in ["x", "y"] {
         assert!(
-            matches!(current.entries().get(name), Some(ChildEntry::Dir(DirChild::Denied(_)))),
+            matches!(view.entries().get(name), Some(ChildEntry::Dir(DirChild::Denied(_)))),
             "{name} is committed as a directory the walk was denied",
         );
     }

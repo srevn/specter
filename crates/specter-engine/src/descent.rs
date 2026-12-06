@@ -2094,8 +2094,8 @@ mod tests {
         // fresh Seed).
         let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t_mat + SETTLE);
         // dispatch_pre_fire_vanished routes through lose_anchor_to_descent: anchor contribution
-        // released, baseline/current cleared, and the same step re-enters pending descent at foo —
-        // the recovery overlap is established by the production loss path itself.
+        // released, baseline/view cleared, and the same step re-enters pending descent at foo — the
+        // recovery overlap is established by the production loss path itself.
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
         assert!(e.pending_probe_for(pid).is_some(), "descent probe re-armed by the loss step");
 

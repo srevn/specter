@@ -698,7 +698,7 @@ impl TreeSnapshot {
     /// - Any segment fails to resolve via `tree.name` (slot reaped).
     ///
     /// `anchor` is the engine-side `ResourceId` the caller knows the snapshot is rooted at — for
-    /// [`crate::Profile::current`], this is `profile.resource`. Navigation uses `&Tree` exclusively;
+    /// [`crate::Profile::view`], this is `profile.resource`. Navigation uses `&Tree` exclusively;
     /// `DirSnapshot` carries no engine identity of its own.
     #[must_use]
     pub fn subtree_at(
@@ -816,7 +816,7 @@ fn hash_dir(
 /// non-consuming.
 ///
 /// `anchor` is supplied by the caller — typically `profile.resource` for navigation off
-/// [`crate::Profile::current`]. The snapshot itself carries no engine identity; navigation is
+/// [`crate::Profile::view`]. The snapshot itself carries no engine identity; navigation is
 /// `&Tree`-driven from `anchor` down to `target`.
 ///
 /// `None` arms:
@@ -877,8 +877,8 @@ fn ancestor_chain(
 
 /// Outcome of [`splice`].
 ///
-/// On `Spliced` the caller adopts the carried view as the new current; on `CrossedUncovered` it keeps
-/// the view it has.
+/// On `Spliced` the caller adopts the carried view as its own; on `CrossedUncovered` it keeps the
+/// view it has.
 #[derive(Debug)]
 pub enum SpliceResult {
     /// Splice succeeded. The new view integrates `replacement` at `target` (or is the trivial
@@ -952,7 +952,7 @@ fn splice_dir_prior(
 
     let Some(chain) = ancestor_chain(target, anchor, tree) else {
         // Target outside anchor's tree subtree. Wholesale-replacing with `replacement` would leave
-        // `Profile.current` rooted at `target` (not anchor) and violate the snapshot navigation
+        // `Profile::view` rooted at `target` (not anchor) and violate the snapshot navigation
         // invariants.
         return SpliceResult::CrossedUncovered(SpliceFailureCause::TargetOutsideAnchorSubtree);
     };
@@ -1458,7 +1458,7 @@ impl Diff {
     /// emits).
     ///
     /// Equivalent to `diff_tree(empty_dirsnapshot, snap)` without the empty `DirSnapshot` allocation.
-    /// Sole intended caller is `specter_engine::graft::graft`'s first-graft path (`Profile.current ==
+    /// Sole intended caller is `specter_engine::graft::graft`'s first-graft path (`Profile::view ==
     /// None` ⇒ every entry of the response is new from the engine's perspective).
     ///
     /// `modified` / `renamed` are empty by construction — there is no prior snapshot to pair entries

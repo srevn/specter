@@ -325,7 +325,7 @@ fn descent_prefix_contributes_structure_only() {
 // observed and recovery would never start.
 //
 // With the anchor-bypass, the event routes to `depart_anchor` regardless of mask: `anchor_claim`
-// clears to None, `current` drops while the baseline stays, and the Profile re-enters descent at
+// clears to None, the view drops while the baseline stays, and the Profile re-enters descent at
 // watch_root_parent in the same step.
 // ───────────────────────────────────────────────────────────────────────
 
@@ -379,7 +379,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
         "baseline kept across the loss",
     );
-    assert!(p.current().is_none());
+    assert!(p.view().is_none());
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 0, "anchor's watch_demand released");
     // watch_root_parent is intact, and the loss step re-entered descent against it.
     assert_eq!(p.watch_root_parent(), Some(parent));
@@ -1114,24 +1114,24 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 //
 // The four claim types differ in cardinality: anchor / watch-root parent / descent prefix are 1-to-1
 // (one Profile contributes to one Resource); covered descendants are 1-to-N (one Profile contributes
-// to N Tree slots). The 1-to-N descendant set needs its own release helper: clearing
-// `Profile.current` on a teardown path without releasing the per-descendant `watch_demand`
-// contributions encoded in it would leave the descendant slots alive in the Tree with non-zero
-// `watch_demand`, the kernel keeping their FDs registered — a default `subtree-root × CONTENT` Sub
-// on a 10k-file tree would leak ~10k FDs per hot-reload churn cycle.
+// to N Tree slots). The 1-to-N descendant set needs its own release helper: clearing `Profile::view`
+// on a teardown path without releasing the per-descendant `watch_demand` contributions encoded in
+// it would leave the descendant slots alive in the Tree with non-zero `watch_demand`, the kernel
+// keeping their FDs registered — a default `subtree-root × CONTENT` Sub on a 10k-file tree would
+// leak ~10k FDs per hot-reload churn cycle.
 //
 // `Engine::release_descendant_claim` closes the symmetry. Wired into `reap_profile` and the seven
 // `dispatch_*_vanished/failed` + `lose_anchor` sites in `transitions.rs`. The helper takes
-// `Profile.current` atomically, then applies a wholesale-deletion `Diff::all_deleted` over it via
+// `Profile::view` atomically, then applies a wholesale-deletion `Diff::all_deleted` over it via
 // `release_deleted`, releasing each covered slot's [`ContribKey::Descendant`] contribution by
-// explicit key. Removal by explicit key is unambiguous regardless of `Profile.current`'s visibility
+// explicit key. Removal by explicit key is unambiguous regardless of `Profile::view`'s visibility
 // to a concurrent graft.
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
 fn release_descendant_claim_idle_detach_reaps_covered_dir() {
     // Idle Profile with one Sub + one covered Dir descendant. Detach the Sub: `detach_sub` runs
-    // `reap_profile` immediately (Idle ⇒ ReapNow). `release_descendant_claim` walks `Profile.current`
+    // `reap_profile` immediately (Idle ⇒ ReapNow). `release_descendant_claim` walks `Profile::view`
     // and releases `subdir`'s `watch_demand` contribution; the slot reaps, so the descendant does
     // not leak.
     let mut e = Engine::new();
@@ -1247,12 +1247,12 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     );
 
     // After Removed at the root anchor: no recovery parent, so the loss wrapper's fallback parks
-    // the Profile; anchor_claim cleared to None, current taken by release_descendant_claim, child
+    // the Profile; anchor_claim cleared to None, view taken by release_descendant_claim, child
     // reaped.
     let p = e.profiles().get(pid).expect("Profile survives anchor loss");
     assert!(matches!(p.state(), ProfileState::Parked));
     assert_eq!(p.anchor_claim(), AnchorClaim::None);
-    assert!(p.current().is_none(), "current taken by release_descendant_claim");
+    assert!(p.view().is_none(), "view taken by release_descendant_claim");
     assert!(
         e.tree().get(child).is_none(),
         "subdir reaped via release_descendant_claim on anchor terminal",
@@ -1267,7 +1267,7 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
 
 #[test]
 fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
-    // dispatch_rebase_vanished: post-fire rebase probe returns Vanished. `Profile.current` was
+    // dispatch_rebase_vanished: post-fire rebase probe returns Vanished. `Profile::view` was
     // populated by the commit of the pre-fire answer that fired, and contains the covered
     // descendants. The rebase-failure path must release them too.
     //
@@ -1276,7 +1276,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // Effect for the SubtreeRoot Sub → Active(Awaiting) → EffectComplete::Ok → Active(Rebasing)
     // directly (probe-first; the rebase probe, rooted at the anchor whose listing the run's change
     // named, is minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
-    // release_descendant_claim wire-up walks Profile.current and reaps subdir.
+    // release_descendant_claim wire-up walks Profile::view and reaps subdir.
     let mut e = Engine::new();
     let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
 
@@ -1335,8 +1335,8 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
 #[test]
 fn release_descendant_claim_multi_profile_preserves_others() {
     // Two Profiles co-anchor at root with the same recursive scan, both observing the same descendant
-    // `subdir`. Profile P loses its anchor (Vanished); Profile Q stays Idle. P's release walks
-    // current and decrements subdir 2 → 1 — no leak — while Q's contribution survives at 1.
+    // `subdir`. Profile P loses its anchor (Vanished); Profile Q stays Idle. P's release walks its
+    // view and decrements subdir 2 → 1 — no leak — while Q's contribution survives at 1.
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "src");
 
@@ -1384,7 +1384,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     );
 
     // Drive P's Standard burst to Verifying, detach P (reap_pending), inject Vanished — P's anchor
-    // is gone, but Q's stays. P's release_descendant_claim walks P's current and decrements subdir's
+    // is gone, but Q's stays. P's release_descendant_claim walks P's view and decrements subdir's
     // contribution; Q's contribution is preserved.
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
@@ -1415,11 +1415,11 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 
 #[test]
 fn delete_child_during_graft_recompute_skips_releasing_profile() {
-    // During graft's releases the releasing Profile's `Profile.current` is still `Some` (graft hasn't
+    // During graft's releases the releasing Profile's `Profile::view` is still `Some` (graft hasn't
     // run the take yet), so the post-decrement union must not pick up the Profile's own descendant
     // contribution. Removal by explicit [`ContribKey::Descendant(profile_id)`] key keeps it
-    // independent of `Profile.current`'s visibility during the apply. This test pins the
-    // post-decrement union to the remaining contributors' mask.
+    // independent of `Profile::view`'s visibility during the apply. This test pins the post-decrement
+    // union to the remaining contributors' mask.
     //
     // Setup: two Profiles share the anchor with DIFFERENT events masks. P=CONTENT, Q=METADATA. Both
     // seed with `subdir` as a covered Dir. subdir.watch_demand = 2; subdir.events_union = CONTENT |

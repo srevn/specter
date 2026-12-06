@@ -143,8 +143,8 @@ fn golden_path_full_lifecycle() {
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     assert!(attach_out.effects().is_empty());
 
-    // Seed quiescence proof → baseline = current = empty snapshot; → Idle. Never emits Effects (a
-    // first read is the baseline).
+    // Seed quiescence proof → baseline = view = empty snapshot; → Idle. Never emits Effects (a first
+    // read is the baseline).
     let snap_seed = dir_snap(&[]);
     let _ = seed_to_idle(&mut e, pid, &snap_seed, t0);
 
@@ -156,7 +156,7 @@ fn golden_path_full_lifecycle() {
     assert!(fs_out.effects().is_empty());
 
     // Drive the Standard burst to a stable verdict (its reads show `a.rs`, which the empty baseline
-    // lacks; the burst stabilizes when current matches the response). The walker advances time and
+    // lacks; the burst stabilizes when the view matches the response). The walker advances time and
     // injects probe responses.
     let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let stable_out = drive_standard_burst_to_stable(&mut e, pid, &changed, t1);
@@ -167,8 +167,7 @@ fn golden_path_full_lifecycle() {
     // — the rebase probe is emitted in this very step to read what the run left of the tree.
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
 
-    // Post-fire rebase (idempotent — same snapshot) → Idle; baseline := current (the post-command
-    // tree).
+    // Post-fire rebase (idempotent — same snapshot) → Idle; baseline := view (the post-command tree).
     let _ = answer_probe(&mut e, pid, proven(changed), t1 + SETTLE * 16 + Duration::from_millis(1));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),

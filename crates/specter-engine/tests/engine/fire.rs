@@ -92,7 +92,7 @@ fn attach_and_complete_seed(
 ///
 /// A Standard burst's first probe diffs against the seed baseline; if the response carries a
 /// different snapshot, the verdict is unstable and the burst re-arms `Batching`. The second probe
-/// (with the same response) should match the just-grafted `current` and stabilise. This helper drives
+/// (with the same response) should match the just-grafted view and stabilise. This helper drives
 /// the loop until either an Effect fires or the burst self-terminates.
 fn drive_to_awaiting(
     e: &mut Engine, pid: ProfileId, r: ResourceId, snap: &std::sync::Arc<DirSnapshot>, t: Instant,
@@ -139,8 +139,8 @@ fn drive_to_awaiting(
 fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     // Subtree-root Sub on /src; baseline = empty. FsEvent → Standard burst → stable verdict over
     // `a.rs`, which the baseline lacks → Awaiting (one Effect). The command writes nothing the watch
-    // hears, so its completion ends the burst with no read → Idle, baseline == current. A fresh
-    // FsEvent over the same tree must NOT re-fire: its view equals the baseline the run's end moved.
+    // hears, so its completion ends the burst with no read → Idle, baseline == view. A fresh FsEvent
+    // over the same tree must NOT re-fire: its view equals the baseline the run's end moved.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -948,9 +948,9 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
 #[test]
 fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_command() {
     // A non-idempotent command rewrites the watched tree mid-burst. The post-fire rebase sets
-    // baseline := current := the post-Effect tree. The next Standard burst probes that same
-    // post-Effect tree, a view equal to its baseline, so the phantom concludes without a run — no
-    // second Effect for the same intent.
+    // baseline := view := the post-Effect tree. The next Standard burst probes that same post-Effect
+    // tree, a view equal to its baseline, so the phantom concludes without a run — no second Effect
+    // for the same intent.
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -993,7 +993,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
         "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
     );
 
-    // Post-rebase: baseline := current (= post_effect).
+    // Post-rebase: baseline := view (= post_effect).
     let p = e.profiles().get(pid).unwrap();
     assert!(matches!(p.state(), ProfileState::Idle));
     let Baseline::Snapshot(baseline) = p.baseline() else {
@@ -1150,10 +1150,10 @@ fn fire_cycle_perfile_refires_on_real_change() {
     let effect1 = perfile1[0];
 
     // EffectComplete::Ok goes probe-first to Rebasing. Idempotent command: rebase response leaves
-    // foo.rs unchanged (inode 42, size 0). baseline := current carries foo.rs.
+    // foo.rs unchanged (inode 42, size 0). baseline := view carries foo.rs.
     let _ = complete_effect_to_rebasing(&mut e, effect1, seed_done + Duration::from_millis(20));
-    // The rebase read leaves foo.rs unchanged (inode 42, size 0) → Stable, baseline := current
-    // carries foo.rs.
+    // The rebase read leaves foo.rs unchanged (inode 42, size 0) → Stable, baseline := view carries
+    // foo.rs.
     let _ = answer_probe(&mut e, pid, proven(v1), seed_done + Duration::from_millis(30));
     assert!(
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),

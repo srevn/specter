@@ -100,7 +100,7 @@ impl EventCarriers {
 /// A claim on a slot that holds a view of its entry — what a walk read of it.
 #[derive(Copy, Clone)]
 enum Viewer {
-    /// The Profile's anchor: the root of its `current`, once its Seed has read.
+    /// The Profile's anchor: the root of its view, once its Seed has read.
     Anchor(ProfileId),
     /// An entry the Profile's listing holds below its anchor.
     Entry(ProfileId),
@@ -350,13 +350,13 @@ impl Engine {
     fn against(&self, viewer: Viewer, resource: ResourceId, bound: &EntryStat) -> Option<Against> {
         let profile = self.profiles.get(viewer.profile())?;
         match viewer {
-            Viewer::Anchor(_) => Some(match profile.current()? {
+            Viewer::Anchor(_) => Some(match profile.view()? {
                 TreeSnapshot::File(leaf) => Against::leaf(&leaf, bound),
                 TreeSnapshot::Dir(root) => Against::dir(root.root_meta(), bound),
             }),
             Viewer::Entry(_) => {
                 let listing = subtree_at_dir(
-                    profile.current_dir()?,
+                    profile.view_dir()?,
                     profile.resource(),
                     self.tree.parent(resource)?,
                     &self.tree,

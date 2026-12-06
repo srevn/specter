@@ -77,7 +77,7 @@ fn replace_cycle(
             matches!(p.state(), ProfileState::Pending(_)),
             "observed loss re-enters descent in the loss step itself",
         );
-        assert!(p.current().is_none());
+        assert!(p.view().is_none());
     }
     // Parent STRUCTURE event (the rename's dir notification): the live descent absorbs it — the latch
     // is already set and the in-flight gate drops the re-probe.
@@ -106,7 +106,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // Multi-Profile sharing a File-classified anchor. Profile P loses its anchor via probe Vanished;
     // `discard_anchor_state` clears `kind`. With Q's anchor claim keeping the watch alive, a
     // subsequent FsEvent at the anchor routes through `drive_burst` into `start_seed_burst` for P
-    // (Idle, current=None). Post-fix: kind=None, start_seed_burst routes through the kind-agnostic
+    // (Idle, view=None). Post-fix: kind=None, start_seed_burst routes through the kind-agnostic
     // Subtree arm — recovery in one round-trip via descent regardless of the recreated anchor's
     // shape. Pre-fix the cached `Some(File)` misrouted as a `ProbeRequest::AnchorFile` and wasted a
     // round-trip.
@@ -137,13 +137,13 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // `seed_at_anchor`, before the Seed).
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 2);
 
-    // Answer P's first read Vanished. discard_anchor_state clears P.kind, P.current, P.baseline,
+    // Answer P's first read Vanished. discard_anchor_state clears P.kind, P.view, P.baseline,
     // P.anchor_claim. Vanished terminates the Seed on its first response.
     assert_seed_verifying(&e, pid_p);
     answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t_p);
     let p = e.profiles().get(pid_p).expect("P alive");
     assert!(p.kind().is_none(), "P.kind cleared by discard_anchor_state");
-    assert!(p.current().is_none());
+    assert!(p.view().is_none());
     assert!(!matches!(p.baseline(), Baseline::Snapshot(_)));
     assert_eq!(p.anchor_claim(), AnchorClaim::None);
     assert!(

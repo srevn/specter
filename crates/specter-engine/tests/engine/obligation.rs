@@ -93,7 +93,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
         !e.profiles()
             .get(pid)
             .unwrap()
-            .current_dir()
+            .view_dir()
             .expect("seeded")
             .entries()
             .contains_key("locked"),

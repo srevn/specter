@@ -572,7 +572,7 @@ impl World {
             .engine
             .profiles()
             .get(lead.profile)
-            .and_then(Profile::current)
+            .and_then(Profile::view)
             .map(|current| answer::tree(&current))
             .filter(|view| *view != held);
         let forced = run.iter().any(|effect| effect.forced);
@@ -684,7 +684,7 @@ impl World {
 
     fn end(&self, tracked: &Tracked, walking: bool) -> End {
         let profile = self.engine.profiles().get(tracked.profile).expect("a tracked Profile lives");
-        let view = profile.current();
+        let view = profile.view();
         let reference = match profile.baseline() {
             Baseline::Snapshot(tree) => Some(tree),
             Baseline::Absent | Baseline::Unset => None,

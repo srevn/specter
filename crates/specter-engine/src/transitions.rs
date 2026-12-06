@@ -532,8 +532,8 @@ impl Engine {
 
     /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `profile_id`'s
     /// view: a directory's through [`graft`], which brings the claims under `target` to it; a file
-    /// anchor's leaf in place ([`specter_core::Profile::install_file_current`]), its diff of the
-    /// two leaves, or of the leaf alone where the view held none, and its watch asked for again where
+    /// anchor's leaf in place ([`specter_core::Profile::install_view_file`]), its diff of the two
+    /// leaves, or of the leaf alone where the view held none, and its watch asked for again where
     /// it departed ([`claim_departed`]). Returns what it committed; `None` where the splice could
     /// not reach `target`, which changes nothing.
     ///
@@ -549,10 +549,10 @@ impl Engine {
             }
             TreeSnapshot::File(leaf) => {
                 let p = self.profiles.get_mut(profile_id)?;
-                let prior = p.current_file().cloned();
+                let prior = p.view_file().cloned();
                 let diff = diff_leaf(prior.as_ref(), &leaf);
                 let over = Over::new(prior.map(TreeSnapshot::File), p.baseline());
-                p.install_file_current(leaf.clone());
+                p.install_view_file(leaf.clone());
                 claim_departed(profile_id, target, &mut self.tree, out);
                 Some(Committed { diff, over, answer: TreeSnapshot::File(leaf) })
             }
@@ -901,7 +901,7 @@ impl Engine {
         };
         match p.state() {
             ProfileState::Idle => {
-                if p.current_is_some() {
+                if p.has_view() {
                     self.start_standard_burst(profile_id, noted.clone(), now, out);
                 } else {
                     self.start_seed_burst(profile_id, Some(noted.clone()), now, out);
@@ -1023,7 +1023,7 @@ impl Engine {
         }
         self.profiles
             .get(profile_id)
-            .is_some_and(|p| matches!(p.state(), ProfileState::Idle) && !p.current_is_some())
+            .is_some_and(|p| matches!(p.state(), ProfileState::Idle) && !p.has_view())
     }
 
     /// `profile_id`'s anchor left its name — an event said so, or a bind found another object there,
@@ -1578,14 +1578,14 @@ mod tests {
     }
 
     /// `LeafEntry` for File-anchored Profiles. Consumed directly by `ProbeOutcome::AnchorOk`; the
-    /// wrapping `TreeSnapshot::File` lives on the engine-internal `Profile.current`, not the wire
+    /// wrapping `TreeSnapshot::File` lives on the engine-internal `Profile::view`, not the wire
     /// response.
     fn file_tree_snap(kind: EntryKind, size: u64, mtime: SystemTime, inode: u64) -> LeafEntry {
         LeafEntry::synthetic(kind, size, mtime, FsIdentity::synthetic(inode, 0))
     }
 
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
-    /// verdict to pinned `Idle`, pinning against `snap`. After this, `Profile.current` and
+    /// verdict to pinned `Idle`, pinning against `snap`. After this, `Profile::view` and
     /// `Profile.baseline` are set to `snap`.
     ///
     /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline,
@@ -1952,7 +1952,7 @@ mod tests {
         let out = complete_seed_burst(&mut e, pid);
         let p = e.profiles.get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Idle));
-        assert!(p.current().is_some(), "Seed-Ok sets current");
+        assert!(p.view().is_some(), "Seed-Ok sets the view");
         assert!(out.effects().is_empty(), "Seed bursts never fire Effects");
     }
 
@@ -1964,7 +1964,7 @@ mod tests {
         let p = e.profiles.get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Idle));
         assert!(matches!(p.baseline(), Baseline::Snapshot(_)));
-        assert!(p.current().is_some());
+        assert!(p.view().is_some());
         assert!(out.effects().is_empty(), "Seed bursts never fire Effects");
     }
 
@@ -1978,7 +1978,7 @@ mod tests {
         // Root anchor — no recovery parent, so the observed-loss wrapper's fallback parks.
         assert!(matches!(p.state(), ProfileState::Parked));
         assert_eq!(p.baseline(), &Baseline::Unset, "no read set one");
-        assert!(p.current().is_none());
+        assert!(p.view().is_none());
         let has_diag =
             out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. }));
         assert!(has_diag);
@@ -2138,9 +2138,9 @@ mod tests {
     fn emit_subtree_root_uses_parent_dir_for_file_profile() {
         // Contract: SubtreeRoot Sub anchored at a File-kind Profile derives the Effect's `cwd` from
         // the file's parent dir (not the file itself — `Command::current_dir` requires a directory).
-        // The surrounding burst flow (probe target, current-shape preservation, graft path) is
-        // exercised by `standard_burst_on_file_anchor_targets_anchor_not_parent_dir`; this test
-        // asserts only the cwd / env-var contract.
+        // The surrounding burst flow (probe target, view-shape preservation, graft path) is exercised
+        // by `standard_burst_on_file_anchor_targets_anchor_not_parent_dir`; this test asserts only
+        // the cwd / env-var contract.
         let mut e = Engine::new();
         let parent = e.tree.ensure_root("parentdir", ResourceRole::User);
         e.tree.set_kind(parent, ResourceKind::Dir);
@@ -2201,9 +2201,9 @@ mod tests {
     fn standard_burst_on_file_anchor_targets_anchor_not_parent_dir() {
         // Realistic Standard-burst-on-File-anchor flow. A real Sensor probing a File anchor returns
         // `TreeSnapshot::File(leaf)`; the engine must (1) probe the anchor itself rather than the
-        // parent dir and (2) preserve `Profile.current` as `TreeSnapshot::File(_)` post-dispatch —
-        // the snapshot navigation invariant `current` is anchor-shaped breaks if a Standard burst
-        // graft wholesale-replaces with a Dir snapshot rooted at the parent.
+        // parent dir and (2) preserve `Profile::view` as `TreeSnapshot::File(_)` post-dispatch —
+        // the snapshot navigation invariant, an anchor-shaped view, breaks if a Standard burst graft
+        // wholesale-replaces with a Dir snapshot rooted at the parent.
         let mut e = Engine::new();
         let parent = e.tree.ensure_root("parentdir", ResourceRole::User);
         e.tree.set_kind(parent, ResourceKind::Dir);
@@ -2264,7 +2264,7 @@ mod tests {
         // (2) Inject a realistic File response (kqueue per-file FD path): the file grown in place,
         // a move its event announced. The verify response folds through `quiescence_verdict` to
         // `Stable(StableReason::Natural)` on the first sample — single dispatch, grafts the leaf
-        // into `current` and fires the Effect.
+        // into the view and fires the Effect.
         let out = answer_probe(
             &mut e,
             pid,
@@ -2273,13 +2273,13 @@ mod tests {
         );
 
         let p = e.profiles.get(pid).expect("Profile alive");
-        match p.current() {
+        match p.view() {
             Some(TreeSnapshot::File(_)) => {} // navigation invariant preserved
             Some(TreeSnapshot::Dir(arc)) => panic!(
-                "Profile.current corrupted to Dir(root_meta={:?}); expected File(leaf)",
+                "Profile::view corrupted to Dir(root_meta={:?}); expected File(leaf)",
                 arc.root_meta(),
             ),
-            None => panic!("Profile.current must be Some(File(leaf)) post-Standard"),
+            None => panic!("Profile::view must be Some(File(leaf)) post-Standard"),
         }
 
         // (3) Stable verdict ⇒ exactly one Effect fires.
@@ -2378,7 +2378,7 @@ mod tests {
         let t1 = t0 + SETTLE * 2;
         let out = respond(&mut e, t1, Arc::clone(&read), ProofAuthority::Authoritative);
         assert!(out.effects().is_empty(), "a first sample concludes nothing");
-        assert_eq!(current_hash(&e, pid), Some(read.dir_hash()), "the answer is the view");
+        assert_eq!(view_hash(&e, pid), Some(read.dir_hash()), "the answer is the view");
         let d = e.tree.find(Some(anchor), "d").expect("the commit makes the directory's slot");
         assert!(
             out.watch_ops
@@ -2401,11 +2401,7 @@ mod tests {
             "an unread answer asks for no watch: {:?}",
             out.watch_ops
         );
-        assert_eq!(
-            current_hash(&e, pid),
-            Some(read.dir_hash()),
-            "an unread answer is not the view"
-        );
+        assert_eq!(view_hash(&e, pid), Some(read.dir_hash()), "an unread answer is not the view");
     }
 
     /// What `out` names unreadable ([`Diagnostic::QuiescenceUnreadable`]), in order.
@@ -2613,7 +2609,7 @@ mod tests {
             "the anchor's departure passes the filter",
         );
         assert!(
-            e.profiles.get(pid).unwrap().current().is_none(),
+            e.profiles.get(pid).unwrap().view().is_none(),
             "the departure is the anchor's loss, whatever the mask",
         );
     }
@@ -2770,7 +2766,7 @@ mod tests {
             &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
             "baseline kept across the loss",
         );
-        assert!(p.current().is_none());
+        assert!(p.view().is_none());
         // watch_demand on anchor → 0; one Unwatch op emitted.
         assert_eq!(e.tree.get(root).unwrap().watch_demand(), 0);
         let unwatches =
@@ -2790,7 +2786,7 @@ mod tests {
         complete_seed_burst(&mut e, pid);
         assert_eq!(e.tree.get(root).unwrap().watch_demand(), 1);
         assert_eq!(e.profiles.get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
-        assert!(e.profiles.get(pid).unwrap().current().is_some());
+        assert!(e.profiles.get(pid).unwrap().view().is_some());
 
         let _ = e.step(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
@@ -2808,7 +2804,7 @@ mod tests {
             &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
             "baseline kept across the loss",
         );
-        assert!(p.current().is_none());
+        assert!(p.view().is_none());
     }
 
     #[test]
@@ -2829,7 +2825,7 @@ mod tests {
         // Healthy anchored Idle ⇒ carrier-free steady state.
         {
             let p = e.profiles().get(pid).unwrap();
-            assert!(p.current().is_some() && matches!(p.state(), ProfileState::Idle));
+            assert!(p.view().is_some() && matches!(p.state(), ProfileState::Idle));
         }
         assert_eq!(
             e.profiles().nonsteady(),
@@ -2851,7 +2847,7 @@ mod tests {
 
         {
             let p = e.profiles().get(pid).unwrap();
-            assert!(matches!(p.state(), ProfileState::Parked) && p.current().is_none());
+            assert!(matches!(p.state(), ProfileState::Parked) && p.view().is_none());
         }
         assert_eq!(
             e.profiles().nonsteady(),
@@ -3124,7 +3120,7 @@ mod tests {
         complete_seed_burst(&mut e, pid);
 
         // Standard burst, first round: FsEvent → settle → probe → snapshot with a new entry. The
-        // first response is *not stable* (current was empty), so the Engine reschedules another
+        // first response is *not stable* (the view was empty), so the Engine reschedules another
         // settle cycle.
         e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
         let snap_with_entry = dir_snap(&[("new.rs", EntryKind::File, 5)]);
@@ -4192,7 +4188,7 @@ mod tests {
         let snap = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let crate::testkit::Verify { out, .. } =
             crate::testkit::conclude_with(&mut e, pid, || proven(Arc::clone(&snap)), t2);
-        // Stable; baseline is empty, current has 2 files → diff.created has 2.
+        // Stable; baseline is empty, the view has 2 files → diff.created has 2.
         let per_file_effects: Vec<&specter_core::Effect> = out
             .effects()
             .iter()
@@ -4394,7 +4390,7 @@ mod tests {
         let now = Instant::now();
         let out = drive_to_first_effect(&mut e, pid, root, now);
         let fired_on =
-            e.profiles.get(pid).and_then(specter_core::Profile::current).expect("the fire's view");
+            e.profiles.get(pid).and_then(specter_core::Profile::view).expect("the fire's view");
         assert_ne!(
             e.profiles.get(pid).map(specter_core::Profile::baseline),
             Some(&Baseline::Snapshot(fired_on.clone()))
@@ -5289,8 +5285,8 @@ mod tests {
         }
     }
 
-    fn current_hash(e: &Engine, pid: specter_core::ProfileId) -> Option<u128> {
-        e.profiles.get(pid).unwrap().current().map(|s| s.hash())
+    fn view_hash(e: &Engine, pid: specter_core::ProfileId) -> Option<u128> {
+        e.profiles.get(pid).unwrap().view().map(|s| s.hash())
     }
 
     /// An answer the rebase's walk could not read: `anchor/opaque` denied it.
@@ -5353,7 +5349,7 @@ mod tests {
             watch_response(a, None, specter_core::WatchOutcome::Placed(moved)),
             now + SETTLE * 3,
         );
-        let (baseline_before, current_before) = (baseline_hash(&e, pid), current_hash(&e, pid));
+        let (baseline_before, current_before) = (baseline_hash(&e, pid), view_hash(&e, pid));
 
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
@@ -5367,7 +5363,7 @@ mod tests {
             matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
             "not read again: the watch rests",
         );
-        assert_eq!(current_hash(&e, pid), current_before, "an unread answer is not committed");
+        assert_eq!(view_hash(&e, pid), current_before, "an unread answer is not committed");
         assert_eq!(
             baseline_hash(&e, pid),
             baseline_before,
@@ -5925,11 +5921,11 @@ mod tests {
         crate::testkit::conclude_with(e, pid, || proven(Arc::clone(snap)), fs_event_at).out
     }
 
-    /// `baseline().hash() == current().hash()` for a Dir-anchored Profile — the post-fold evidence
-    /// that the fold's pin moved the baseline onto the folded sample.
-    fn baseline_equals_current(e: &Engine, pid: specter_core::ProfileId) -> bool {
+    /// `baseline().hash() == view().hash()` for a Dir-anchored Profile — the post-fold evidence that
+    /// the fold's pin moved the baseline onto the folded sample.
+    fn baseline_equals_view(e: &Engine, pid: specter_core::ProfileId) -> bool {
         let p = e.profiles.get(pid).unwrap();
-        match (p.baseline(), p.current()) {
+        match (p.baseline(), p.view()) {
             (Baseline::Snapshot(b), Some(c)) => b.hash() == c.hash(),
             _ => false,
         }
@@ -5970,7 +5966,7 @@ mod tests {
             "fold pins and finishes the burst to Idle",
         );
         assert!(
-            baseline_equals_current(&e, pid),
+            baseline_equals_view(&e, pid),
             "fold advances the baseline onto the folded drift (rebase family)",
         );
         let post_baseline = match e.profiles.get(pid).unwrap().baseline() {

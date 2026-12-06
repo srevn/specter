@@ -88,7 +88,7 @@ pub enum ReapTrigger {
 ///
 /// Four lifecycle states, mutually exclusive by construction:
 /// - `Idle`: healthy rest — anchor claim held (possibly pre-first-pin), no probe in flight, no burst,
-///   no descent. Reads/writes baseline and current as-is.
+///   no descent. Reads/writes baseline and view as-is.
 /// - `Parked`: anchorless rest — the anchor was lost in a way the engine could not immediately heal
 ///   (a path-fatal probe failure, a kernel watch rejection, a descent-prefix purge, an observed loss
 ///   with no recovery parent). No claim, no snapshots, no probe slot. Exits *only* through a recovery
@@ -946,7 +946,7 @@ pub enum AnchorClaim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Baseline {
     /// Never read: the watch attached over a tree that was there. Its first view is the baseline
-    /// ([`Profile::install_dir_current`]), so a view implies a baseline.
+    /// ([`Profile::install_view_dir`]), so a view implies a baseline.
     Unset,
     /// The anchor was seen to appear ([`Profile::note_appeared`]): all its view holds is new.
     Absent,
@@ -996,8 +996,8 @@ impl Baseline {
 /// chain is the *only* place kind agreement is decided, and a clear / install sequence cannot leave
 /// the pair half-written.
 ///
-/// **`Dir.current` is dual-purpose.** Besides the drift-comparison snapshot, its entries *are* the
-/// covered-descendant watch-claim membership set: [`Profile::take_current`] hands the live `Dir`
+/// **`Dir.view` is dual-purpose.** Besides the drift-comparison snapshot, its entries *are* the
+/// covered-descendant watch-claim membership set: [`Profile::take_view`] hands the live `Dir`
 /// snapshot to the wholesale-deletion walk that releases every per-descendant contribution. A
 /// parallel descendant-id collection would duplicate exactly what the snapshot already encodes (and
 /// re-introduce the drift surface this sum removes); the live `Dir` snapshot is the single source
@@ -1007,10 +1007,10 @@ enum AnchorClassification {
     /// Kind not yet known, or cleared at anchor loss.
     Unclassified,
     File {
-        current: Option<crate::snapshot::LeafEntry>,
+        view: Option<crate::snapshot::LeafEntry>,
     },
     Dir {
-        current: Option<Arc<crate::snapshot::DirSnapshot>>,
+        view: Option<Arc<crate::snapshot::DirSnapshot>>,
     },
 }
 
@@ -1059,9 +1059,9 @@ impl ProfileConfig {
 /// of which is a side-effect of a primary concern that owns it:
 /// - the **descent-prefix** claim *is* `ProfileState::Pending`'s `DescentState::current_prefix`;
 ///   release routes through the state machine.
-/// - the **1-to-N covered-descendant** claims *are* `AnchorClassification::Dir.current`'s entries
-///   (the live snapshot is the membership set; [`Profile::take_current`] hands it to the
-///   wholesale-deletion walk).
+/// - the **1-to-N covered-descendant** claims *are* `AnchorClassification::Dir.view`'s entries (the
+///   live snapshot is the membership set; [`Profile::take_view`] hands it to the wholesale-deletion
+///   walk).
 ///
 /// Co-locating either here would duplicate that state and re-create the exact drift surface this
 /// decomposition removes.
@@ -1218,20 +1218,20 @@ impl Profile {
     /// `kind` is the anchor's classified shape at construction, projected into the
     /// `AnchorClassification` sum: `None` ⇒ `Unclassified` (a `DescentScaffold` or freshly-`ensure`d
     /// slot; descent materialisation classifies it via [`Self::materialize_anchor`], the first
-    /// Seed-Ok via [`Self::install_dir_current`] / [`Self::install_file_current`]); `Some(Dir)` /
+    /// Seed-Ok via [`Self::install_view_dir`] / [`Self::install_view_file`]); `Some(Dir)` /
     /// `Some(File)` ⇒ a classified anchor with no snapshot or baseline yet (the first probe response
-    /// grafts the current snapshot). `Some(Unknown)` is defensively dead: `Resource::kind()` maps
-    /// `Unknown → None`, so the sole production caller never threads `Some(Unknown)`; the arm is
-    /// debug-asserted and degrades to `Unclassified` (the same shape as `None`) in release rather
-    /// than panicking or constructing an illegal state.
+    /// grafts the view). `Some(Unknown)` is defensively dead: `Resource::kind()` maps `Unknown →
+    /// None`, so the sole production caller never threads `Some(Unknown)`; the arm is debug-asserted
+    /// and degrades to `Unclassified` (the same shape as `None`) in release rather than panicking
+    /// or constructing an illegal state.
     #[must_use]
     pub fn new(
         resource: ResourceId, identity: ProfileIdentity, kind: Option<ResourceKind>,
     ) -> Self {
         let anchor = match kind {
             None => AnchorClassification::Unclassified,
-            Some(ResourceKind::Dir) => AnchorClassification::Dir { current: None },
-            Some(ResourceKind::File) => AnchorClassification::File { current: None },
+            Some(ResourceKind::Dir) => AnchorClassification::Dir { view: None },
+            Some(ResourceKind::File) => AnchorClassification::File { view: None },
             Some(ResourceKind::Unknown) => {
                 debug_assert!(
                     false,
@@ -1258,37 +1258,37 @@ impl Profile {
     }
 
     /// Install `snapshot` as the Dir view, classifying an unclassified anchor — the sole writer of
-    /// a Dir `current`. A first view, over a baseline never set, is the baseline too: what the watch
+    /// a Dir view. A first view, over a baseline never set, is the baseline too: what the watch
     /// attached over is never run on.
     ///
     /// A `File`-kinded Profile receiving a Dir view is a dispatcher routing breach: the certifier's
     /// kind guard routes it through `lose_anchor` (which clears to `Unclassified`) before any commit,
     /// so the case is dead; `debug_assert!` flags a future bypass, and release builds re-classify
     /// rather than construct an illegal pair.
-    pub fn install_dir_current(&mut self, snapshot: Arc<crate::snapshot::DirSnapshot>) {
+    pub fn install_view_dir(&mut self, snapshot: Arc<crate::snapshot::DirSnapshot>) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::File { .. }),
-            "install_dir_current: kind mismatch (File-kinded Profile received a Dir view — \
+            "install_view_dir: kind mismatch (File-kinded Profile received a Dir view — \
              dispatcher boundary bypassed)",
         );
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&snapshot)));
         }
-        self.anchor = AnchorClassification::Dir { current: Some(snapshot) };
+        self.anchor = AnchorClassification::Dir { view: Some(snapshot) };
     }
 
-    /// Install `leaf` as the File view — the file twin of [`Self::install_dir_current`], a first
-    /// view pinning as the baseline, a `Dir`-kinded Profile the dead dispatcher breach.
-    pub fn install_file_current(&mut self, leaf: crate::snapshot::LeafEntry) {
+    /// Install `leaf` as the File view — the file twin of [`Self::install_view_dir`], a first view
+    /// pinning as the baseline, a `Dir`-kinded Profile the dead dispatcher breach.
+    pub fn install_view_file(&mut self, leaf: crate::snapshot::LeafEntry) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::Dir { .. }),
-            "install_file_current: kind mismatch (Dir-kinded Profile received a File view — \
+            "install_view_file: kind mismatch (Dir-kinded Profile received a File view — \
              dispatcher boundary bypassed)",
         );
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Snapshot(TreeSnapshot::File(leaf.clone()));
         }
-        self.anchor = AnchorClassification::File { current: Some(leaf) };
+        self.anchor = AnchorClassification::File { view: Some(leaf) };
     }
 
     /// Move the baseline to the view, but for what the live burst keeps of it: a post-fire burst
@@ -1307,7 +1307,7 @@ impl Profile {
             | ProfileState::Parked
             | ProfileState::Pending(_) => Cow::Owned(Owed::default()),
         };
-        let Some(view) = self.current() else {
+        let Some(view) = self.view() else {
             debug_assert!(false, "rebase_baseline: no view to move the baseline to");
             return;
         };
@@ -1355,8 +1355,8 @@ impl Profile {
         );
         self.state = ProfileState::Idle;
         self.anchor = match kind {
-            ResourceKind::Dir => AnchorClassification::Dir { current: None },
-            ResourceKind::File => AnchorClassification::File { current: None },
+            ResourceKind::Dir => AnchorClassification::Dir { view: None },
+            ResourceKind::File => AnchorClassification::File { view: None },
             ResourceKind::Unknown => {
                 debug_assert!(
                     false,
@@ -1371,7 +1371,7 @@ impl Profile {
     /// Debug-time coherence tripwire for the multi-field classification coordinators (this
     /// `materialize_anchor` and the engine's `discard_anchor_state`).
     ///
-    /// The snapshot-shape invariant (`kind ⇔ current` variant) is *structural* — no representable
+    /// The snapshot-shape invariant (`kind ⇔ view` variant) is *structural* — no representable
     /// `AnchorClassification` violates it, so there is nothing to check there. What remains is the
     /// cross-axis invariants the type system does not cover, asserted here so a future coordinator
     /// that leaves a `Pending` / `Parked` Profile classified (or holding the anchor claim) trips at
@@ -1644,7 +1644,7 @@ impl Profile {
     }
 
     /// Borrow the baseline's listing where it is a directory's — discovery's prior, symmetric with
-    /// [`Self::current_dir`].
+    /// [`Self::view_dir`].
     #[must_use]
     pub const fn baseline_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
         match &self.baseline {
@@ -1658,8 +1658,8 @@ impl Profile {
     #[must_use]
     pub fn differs(&self) -> bool {
         match &self.baseline {
-            Baseline::Absent => self.current_is_some(),
-            Baseline::Snapshot(tree) => self.current_hash().is_some_and(|view| view != tree.hash()),
+            Baseline::Absent => self.has_view(),
+            Baseline::Snapshot(tree) => self.view_hash().is_some_and(|view| view != tree.hash()),
             Baseline::Unset => false,
         }
     }
@@ -1668,7 +1668,7 @@ impl Profile {
     /// every entry the view holds, created. A Profile with no view has nothing to diff.
     #[must_use]
     pub fn net_diff(&self) -> Diff {
-        let Some(view) = self.current() else {
+        let Some(view) = self.view() else {
             return Diff::default();
         };
         match (&self.baseline, &view) {
@@ -1684,14 +1684,14 @@ impl Profile {
 
     /// The live view as an owned [`TreeSnapshot`]. Minted on demand (Arc bump for Dir, copy for File)
     /// — the sum cannot lend a `&TreeSnapshot` it does not store in that shape. Hot Dir readers that
-    /// only need the inner `Arc` should prefer [`Self::current_dir`] (no re-wrap); presence-only
-    /// readers [`Self::current_is_some`]; hash-only readers [`Self::current_hash`].
+    /// only need the inner `Arc` should prefer [`Self::view_dir`] (no re-wrap); presence-only readers
+    /// [`Self::has_view`]; hash-only readers [`Self::view_hash`].
     #[must_use]
-    pub fn current(&self) -> Option<TreeSnapshot> {
+    pub fn view(&self) -> Option<TreeSnapshot> {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
-            AnchorClassification::File { current } => current.clone().map(TreeSnapshot::File),
-            AnchorClassification::Dir { current } => current.clone().map(TreeSnapshot::Dir),
+            AnchorClassification::File { view } => view.clone().map(TreeSnapshot::File),
+            AnchorClassification::Dir { view } => view.clone().map(TreeSnapshot::Dir),
         }
     }
 
@@ -1699,33 +1699,33 @@ impl Profile {
     /// `Arc::clone`, not an owned `TreeSnapshot` re-wrap. `None` for File-kinded, Unclassified, or
     /// view-less anchors.
     #[must_use]
-    pub const fn current_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
+    pub const fn view_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
         match &self.anchor {
-            AnchorClassification::Dir { current: Some(arc) } => Some(arc),
+            AnchorClassification::Dir { view: Some(arc) } => Some(arc),
             _ => None,
         }
     }
 
-    /// Borrow the live File view — the [`Self::current_dir`] of a file anchor. `None` for Dir-kinded,
+    /// Borrow the live File view — the [`Self::view_dir`] of a file anchor. `None` for Dir-kinded,
     /// Unclassified, or view-less anchors.
     #[must_use]
-    pub const fn current_file(&self) -> Option<&crate::snapshot::LeafEntry> {
+    pub const fn view_file(&self) -> Option<&crate::snapshot::LeafEntry> {
         match &self.anchor {
-            AnchorClassification::File { current: Some(leaf) } => Some(leaf),
+            AnchorClassification::File { view: Some(leaf) } => Some(leaf),
             _ => None,
         }
     }
 
-    /// The live view's anchor-rooted hash — the hash-only complement of [`Self::current`] (no
+    /// The live view's anchor-rooted hash — the hash-only complement of [`Self::view`] (no
     /// `TreeSnapshot` re-wrap). `Unclassified` and a view-less anchor both yield `None`.
     #[must_use]
-    pub fn current_hash(&self) -> Option<u128> {
+    pub fn view_hash(&self) -> Option<u128> {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
-            AnchorClassification::File { current } => {
-                current.as_ref().map(crate::snapshot::LeafEntry::leaf_hash)
+            AnchorClassification::File { view } => {
+                view.as_ref().map(crate::snapshot::LeafEntry::leaf_hash)
             }
-            AnchorClassification::Dir { current } => current.as_ref().map(|dir| dir.dir_hash()),
+            AnchorClassification::Dir { view } => view.as_ref().map(|dir| dir.dir_hash()),
         }
     }
 
@@ -1733,11 +1733,11 @@ impl Profile {
     /// check for readers that branch on "has the anchor been read yet?" rather than consuming the
     /// snapshot.
     #[must_use]
-    pub const fn current_is_some(&self) -> bool {
+    pub const fn has_view(&self) -> bool {
         matches!(
             &self.anchor,
-            AnchorClassification::File { current: Some(_) }
-                | AnchorClassification::Dir { current: Some(_) }
+            AnchorClassification::File { view: Some(_) }
+                | AnchorClassification::Dir { view: Some(_) }
         )
     }
 
@@ -1918,17 +1918,17 @@ impl Profile {
         self.suppressed_count
     }
 
-    /// Take the live `current` snapshot, leaving the arm's `current` `None` and the baseline
-    /// untouched — the covered-descendant claim-release primitive. The returned `Dir` snapshot's
-    /// entries *are* the descendant membership set the caller (`Engine::release_descendant_claim`)
-    /// walks via wholesale deletion. Idempotent (a second call finds `None`); `File` has no
-    /// descendants and `Unclassified` has no snapshot, both short-circuit to `None`. Not subsumed
-    /// by [`Self::clear_anchor_classification`]: it runs first and is also called standalone from
-    /// the `dispatch_*_vanished/failed` + `reap_profile` sites.
-    pub fn take_current(&mut self) -> Option<TreeSnapshot> {
+    /// Take the live view, leaving the arm's `view` `None` and the baseline untouched — the
+    /// covered-descendant claim-release primitive. The returned `Dir` snapshot's entries *are* the
+    /// descendant membership set the caller (`Engine::release_descendant_claim`) walks via wholesale
+    /// deletion. Idempotent (a second call finds `None`); `File` has no descendants and
+    /// `Unclassified` has no snapshot, both short-circuit to `None`. Not subsumed by
+    /// [`Self::clear_anchor_classification`]: it runs first and is also called standalone from the
+    /// `dispatch_*_vanished/failed` + `reap_profile` sites.
+    pub fn take_view(&mut self) -> Option<TreeSnapshot> {
         match &mut self.anchor {
-            AnchorClassification::Dir { current } => current.take().map(TreeSnapshot::Dir),
-            AnchorClassification::File { current } => current.take().map(TreeSnapshot::File),
+            AnchorClassification::Dir { view } => view.take().map(TreeSnapshot::Dir),
+            AnchorClassification::File { view } => view.take().map(TreeSnapshot::File),
             AnchorClassification::Unclassified => None,
         }
     }
@@ -2200,7 +2200,7 @@ mod tests {
         let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(p.state(), ProfileState::Idle));
         assert_eq!(p.baseline(), &Baseline::Unset);
-        assert!(!p.current_is_some());
+        assert!(!p.has_view());
         assert_eq!(p.max_settle(), MAX_SETTLE);
         // Absorb state initialises empty: no window armed, zero folds.
         assert!(p.absorb_window().is_none(), "fresh Profile has no absorb window");
@@ -2485,12 +2485,12 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let first = listing([("a", file(1, 10))]);
-        p.install_dir_current(Arc::clone(&first));
+        p.install_view_dir(Arc::clone(&first));
         assert_eq!(p.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&first))));
         assert!(!p.differs());
 
         let second = listing([("a", file(2, 10))]);
-        p.install_dir_current(Arc::clone(&second));
+        p.install_view_dir(Arc::clone(&second));
         assert_eq!(p.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(first)), "a view stands");
         assert!(p.differs());
 
@@ -2532,8 +2532,8 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let base = Path::new("/anchor");
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.install_dir_current(listing(leaf(1, 10), leaf(1, 11)));
-        p.install_dir_current(listing(leaf(2, 10), leaf(2, 11)));
+        p.install_view_dir(listing(leaf(1, 10), leaf(1, 11)));
+        p.install_view_dir(listing(leaf(2, 10), leaf(2, 11)));
 
         run_failed(&mut p, Owed::Whole);
         p.rebase_baseline(base);
@@ -2562,8 +2562,8 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let base = Path::new("/anchor");
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
-        p.install_file_current(leaf(1));
-        p.install_file_current(leaf(2));
+        p.install_view_file(leaf(1));
+        p.install_view_file(leaf(2));
 
         run_failed(&mut p, Owed::Paths(path_set(&["/anchor"])));
         p.rebase_baseline(base);
@@ -2587,7 +2587,7 @@ mod tests {
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.note_appeared();
         assert_eq!(p.baseline(), &Baseline::Absent);
-        p.install_dir_current(listing([("a", file(1, 10)), ("b", file(1, 11))]));
+        p.install_view_dir(listing([("a", file(1, 10)), ("b", file(1, 11))]));
         assert_eq!(p.baseline(), &Baseline::Absent, "a view over absence is no first read");
         assert!(p.differs());
         let created: Vec<_> = p.net_diff().created.iter().map(|e| e.segment.clone()).collect();
@@ -2605,39 +2605,39 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // install_dir_current / install_file_current — classifying graft
+    // install_view_dir / install_view_file — classifying graft
     // -----------------------------------------------------------------------
 
     #[test]
-    fn install_dir_current_classifies_and_sets_current() {
+    fn install_view_dir_classifies_and_sets_view() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.kind(), None, "fresh Profile is unclassified");
-        assert!(!p.current_is_some());
+        assert!(!p.has_view());
 
-        p.install_dir_current(empty_dir_snapshot());
+        p.install_view_dir(empty_dir_snapshot());
 
         assert_eq!(
             p.kind(),
             Some(crate::resource::ResourceKind::Dir),
             "kind is the sum discriminant after the graft",
         );
-        assert!(p.current_dir().is_some(), "Dir current borrowable");
-        assert!(matches!(p.current(), Some(TreeSnapshot::Dir(_))));
+        assert!(p.view_dir().is_some(), "Dir view borrowable");
+        assert!(matches!(p.view(), Some(TreeSnapshot::Dir(_))));
     }
 
     #[test]
-    fn install_file_current_classifies_and_sets_current() {
+    fn install_view_file_classifies_and_sets_view() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("file", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
-        p.install_file_current(empty_leaf_entry());
+        p.install_view_file(empty_leaf_entry());
 
         assert_eq!(p.kind(), Some(crate::resource::ResourceKind::File));
-        assert!(matches!(p.current(), Some(TreeSnapshot::File(_))));
-        assert!(p.current_dir().is_none(), "File has no Dir borrow");
+        assert!(matches!(p.view(), Some(TreeSnapshot::File(_))));
+        assert!(p.view_dir().is_none(), "File has no Dir borrow");
     }
 
     /// Cross-arm misuse: grafting a `Dir` onto a `File`-classified Profile panics in debug builds.
@@ -2645,26 +2645,26 @@ mod tests {
     /// routing breach at the verdict floor first.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "install_dir_current: kind mismatch")]
-    fn install_dir_current_panics_on_file_kinded_profile_in_debug() {
+    #[should_panic(expected = "install_view_dir: kind mismatch")]
+    fn install_view_dir_panics_on_file_kinded_profile_in_debug() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.install_file_current(empty_leaf_entry());
+        p.install_view_file(empty_leaf_entry());
         // Boundary-bypass: a future caller skips the certifier's inline kind guard; the graft's
         // debug_assert fires.
-        p.install_dir_current(empty_dir_snapshot());
+        p.install_view_dir(empty_dir_snapshot());
     }
 
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "install_file_current: kind mismatch")]
-    fn install_file_current_panics_on_dir_kinded_profile_in_debug() {
+    #[should_panic(expected = "install_view_file: kind mismatch")]
+    fn install_view_file_panics_on_dir_kinded_profile_in_debug() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.install_dir_current(empty_dir_snapshot());
-        p.install_file_current(empty_leaf_entry());
+        p.install_view_dir(empty_dir_snapshot());
+        p.install_view_file(empty_leaf_entry());
     }
 
     // -----------------------------------------------------------------------
@@ -2996,7 +2996,7 @@ mod tests {
     // -----------------------------------------------------------------------
     // State-machine setter / accessor API (clear_anchor_classification, materialize_anchor,
     // transition_state, anchor_claim setters, burst projections, read accessors, delegators,
-    // take_current)
+    // take_view)
     // -----------------------------------------------------------------------
 
     use super::AnchorClaim;
@@ -3353,21 +3353,21 @@ mod tests {
         assert_eq!(p.anchor_claim(), AnchorClaim::None);
         assert_eq!(p.kind(), None);
         assert_eq!(p.baseline(), &Baseline::Unset);
-        assert!(p.current().is_none());
-        assert!(!p.current_is_some());
-        assert!(p.current_dir().is_none());
+        assert!(p.view().is_none());
+        assert!(!p.has_view());
+        assert!(p.view_dir().is_none());
         assert!(p.baseline_dir().is_none());
 
         // A first view: Dir, the baseline pinned to it.
-        p.install_dir_current(empty_dir_snapshot());
+        p.install_view_dir(empty_dir_snapshot());
         p.install_anchor_claim_held();
 
         assert_eq!(p.anchor_claim(), AnchorClaim::Held);
         assert_eq!(p.kind(), Some(ResourceKind::Dir));
         assert!(matches!(p.baseline(), Baseline::Snapshot(TreeSnapshot::Dir(_))));
-        assert!(matches!(p.current(), Some(TreeSnapshot::Dir(_))));
-        assert!(p.current_is_some());
-        assert!(p.current_dir().is_some(), "Dir current borrowable");
+        assert!(matches!(p.view(), Some(TreeSnapshot::Dir(_))));
+        assert!(p.has_view());
+        assert!(p.view_dir().is_some(), "Dir view borrowable");
         assert!(p.baseline_dir().is_some(), "Dir baseline borrowable");
     }
 
@@ -3440,17 +3440,17 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let held = listing([("a", file(1, 10))]);
-        p.install_dir_current(Arc::clone(&held));
+        p.install_view_dir(Arc::clone(&held));
         let kept = Baseline::Snapshot(TreeSnapshot::Dir(held));
 
         p.clear_anchor_classification();
         p.clear_anchor_classification();
-        assert_eq!((p.kind(), p.current_is_some()), (None, false));
+        assert_eq!((p.kind(), p.has_view()), (None, false));
         assert_eq!(p.baseline(), &kept, "the loss leaves the baseline");
 
         p.transition_state(pending(r));
         p.materialize_anchor(ResourceKind::File);
-        p.install_file_current(empty_leaf_entry());
+        p.install_view_file(empty_leaf_entry());
         assert_eq!(p.baseline(), &kept, "the return is no first read");
         assert!(p.differs());
         let diff = p.net_diff();
@@ -3479,7 +3479,7 @@ mod tests {
             "the claim is the engine's to install, with its Tree contribution",
         );
         assert_eq!(p.kind(), Some(ResourceKind::Dir));
-        assert!(!p.current_is_some(), "materialised, not yet grafted");
+        assert!(!p.has_view(), "materialised, not yet grafted");
         assert_eq!(p.baseline(), &Baseline::Unset);
     }
 
@@ -3514,7 +3514,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
-        p.anchor = AnchorClassification::Dir { current: None };
+        p.anchor = AnchorClassification::Dir { view: None };
         p.materialize_anchor(ResourceKind::Dir);
     }
 
@@ -3629,22 +3629,22 @@ mod tests {
     }
 
     #[test]
-    fn take_current_takes_leaves_the_baseline_and_is_idempotent() {
+    fn take_view_takes_leaves_the_baseline_and_is_idempotent() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.install_dir_current(empty_dir_snapshot());
+        p.install_view_dir(empty_dir_snapshot());
         let baseline = p.baseline().clone();
 
-        let taken = p.take_current();
+        let taken = p.take_view();
         assert!(matches!(taken, Some(TreeSnapshot::Dir(_))));
-        assert!(!p.current_is_some(), "take leaves current None");
-        assert_eq!(p.baseline(), &baseline, "take_current does not disturb the baseline");
-        assert!(p.take_current().is_none(), "second take is idempotent");
+        assert!(!p.has_view(), "take leaves the view None");
+        assert_eq!(p.baseline(), &baseline, "take_view does not disturb the baseline");
+        assert!(p.take_view().is_none(), "second take is idempotent");
 
         // Unclassified short-circuits to None.
         let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        assert!(q.take_current().is_none(), "Unclassified has no current");
+        assert!(q.take_view().is_none(), "Unclassified has no view");
     }
 
     /// Guarded random walk over the public anchor mutators, asserting after every op that the
@@ -3678,23 +3678,19 @@ mod tests {
 
         // Every public projection must agree with the underlying sum, and a view implies a baseline.
         fn assert_invariants(p: &Profile, op: &str) {
-            let current = p.current();
-            if let (Some(k), Some(c)) = (p.kind(), &current) {
+            let view = p.view();
+            if let (Some(k), Some(c)) = (p.kind(), &view) {
                 assert_eq!(
                     matches!(k, ResourceKind::Dir),
                     is_dir(c),
-                    "kind/current variant after {op}",
+                    "kind/view variant after {op}",
                 );
             }
+            assert_eq!(p.has_view(), view.is_some(), "has_view disagrees with view() after {op}");
             assert_eq!(
-                p.current_is_some(),
-                current.is_some(),
-                "current_is_some disagrees with current() after {op}",
-            );
-            assert_eq!(
-                p.current_dir().is_some(),
-                matches!(&current, Some(TreeSnapshot::Dir(_))),
-                "current_dir disagrees with current() after {op}",
+                p.view_dir().is_some(),
+                matches!(&view, Some(TreeSnapshot::Dir(_))),
+                "view_dir disagrees with view() after {op}",
             );
             assert_eq!(
                 p.baseline_dir().is_some(),
@@ -3702,12 +3698,12 @@ mod tests {
                 "baseline_dir disagrees with baseline() after {op}",
             );
             assert!(
-                !(p.current_is_some() && matches!(p.baseline(), Baseline::Unset)),
+                !(p.has_view() && matches!(p.baseline(), Baseline::Unset)),
                 "a view with no baseline after {op}",
             );
             if matches!(p.anchor, AnchorClassification::Unclassified) {
                 assert_eq!(p.kind(), None, "Unclassified ⇒ kind None after {op}");
-                assert!(current.is_none(), "Unclassified ⇒ no view after {op}");
+                assert!(view.is_none(), "Unclassified ⇒ no view after {op}");
             }
         }
 
@@ -3722,7 +3718,7 @@ mod tests {
 
             for _ in 0..512 {
                 // Ops 0..=5 are the six anchor-classification mutators (install_dir / install_file
-                // / clear / materialize / rebase / take_current); ops 6..=9 drive the orthogonal
+                // / clear / materialize / rebase / take_view); ops 6..=9 drive the orthogonal
                 // ProfileState axis so the materialize precondition (`Pending`) is reachable
                 // mid-walk.
                 match rng.below(10) {
@@ -3730,14 +3726,14 @@ mod tests {
                         // Precondition: not File-classified (cross-arm graft is a dispatcher-boundary
                         // breach).
                         if !matches!(p.kind(), Some(ResourceKind::File)) {
-                            p.install_dir_current(empty_dir_snapshot());
-                            assert_invariants(&p, "install_dir_current");
+                            p.install_view_dir(empty_dir_snapshot());
+                            assert_invariants(&p, "install_view_dir");
                         }
                     }
                     1 => {
                         if !matches!(p.kind(), Some(ResourceKind::Dir)) {
-                            p.install_file_current(empty_leaf_entry());
-                            assert_invariants(&p, "install_file_current");
+                            p.install_view_file(empty_leaf_entry());
+                            assert_invariants(&p, "install_view_file");
                         }
                     }
                     2 => {
@@ -3758,17 +3754,17 @@ mod tests {
                         }
                     }
                     4 => {
-                        // Precondition: a live current to settle.
-                        if p.current_is_some() {
+                        // Precondition: a live view to settle.
+                        if p.has_view() {
                             p.rebase_baseline(Path::new("/anchor"));
                             assert_invariants(&p, "rebase_baseline");
                         }
                     }
                     5 => {
                         // Total across the sum, no precondition: Unclassified ⇒ no-op `None`;
-                        // File/Dir ⇒ takes `current`, leaving the baseline untouched.
-                        p.take_current();
-                        assert_invariants(&p, "take_current");
+                        // File/Dir ⇒ takes the view, leaving the baseline untouched.
+                        p.take_view();
+                        assert_invariants(&p, "take_view");
                     }
                     6 => {
                         p.transition_state(ProfileState::Idle);
@@ -3803,12 +3799,12 @@ mod tests {
         assert_eq!(a.kind(), None);
 
         let c_dir = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
-        assert!(matches!(c_dir.anchor, AnchorClassification::Dir { current: None }));
+        assert!(matches!(c_dir.anchor, AnchorClassification::Dir { view: None }));
         assert_eq!(c_dir.kind(), Some(ResourceKind::Dir));
-        assert!(!c_dir.current_is_some());
+        assert!(!c_dir.has_view());
 
         let c_file = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
-        assert!(matches!(c_file.anchor, AnchorClassification::File { current: None }));
+        assert!(matches!(c_file.anchor, AnchorClassification::File { view: None }));
         assert_eq!(c_file.kind(), Some(ResourceKind::File));
     }
 
@@ -3841,7 +3837,7 @@ mod tests {
         p.transition_state(ProfileState::Parked);
         p.debug_assert_anchor_coherent(); // Parked + Unclassified ✓
         p.transition_state(ProfileState::Idle);
-        p.install_dir_current(empty_dir_snapshot());
+        p.install_view_dir(empty_dir_snapshot());
         p.debug_assert_anchor_coherent(); // Idle + classified ✓
     }
 
@@ -3853,7 +3849,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(pending(r));
-        p.anchor = AnchorClassification::Dir { current: None };
+        p.anchor = AnchorClassification::Dir { view: None };
         p.debug_assert_anchor_coherent();
     }
 }

@@ -491,7 +491,7 @@ impl Engine {
                     let scan_config = Arc::clone(p.config_shared());
                     let captured_with = p.config_hash();
                     let prior = p
-                        .current_dir()
+                        .view_dir()
                         .and_then(|root| subtree_at_dir(root, anchor, target, &self.tree));
                     // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
                     // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path`

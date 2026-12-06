@@ -555,7 +555,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
         matches!(p.state(), ProfileState::Pending(_)),
         "observed loss re-enters descent in the loss step itself",
     );
-    assert!(p.current().is_none());
+    assert!(p.view().is_none());
     assert!(probed(&out, pid), "loss step emits the descent probe at watch_root_parent");
     let _ = e.cancel_all_in_flight_probes();
 }
@@ -730,7 +730,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
 
     // Profile B: anchor at /root/bar; drive Seed → Idle, then Removed at /root/bar → Idle with
-    // current=None and watch_root_parent=/root.
+    // view=None and watch_root_parent=/root.
     let (_, pid_b, out_b) = attach_returning(
         &mut e,
         "watch-b",
@@ -769,7 +769,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
     let p_b = e.profiles().get(pid_b).unwrap();
     assert!(matches!(p_b.state(), ProfileState::Parked));
-    assert!(p_b.current().is_none(), "B's anchor is gone");
+    assert!(p_b.view().is_none(), "B's anchor is gone");
     assert_eq!(p_b.watch_root_parent(), Some(root_dir));
 
     // Profile C: anchor at /elsewhere; Seed → Idle. Unrelated to /root. C attaches after B's loss;

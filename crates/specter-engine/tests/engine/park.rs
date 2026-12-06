@@ -74,7 +74,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         let p = e.profiles().get(pid_p).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert_eq!(p.anchor_claim(), AnchorClaim::None, "parked: claim gone");
-        assert!(!p.current_is_some(), "parked: anchorless");
+        assert!(!p.has_view(), "parked: anchorless");
     }
     let log_demand = e.tree().get(log).unwrap().watch_demand();
     assert!(log_demand >= 1, "co-claimer keeps /var/log watched");
@@ -144,7 +144,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert_eq!(p.anchor_claim(), AnchorClaim::None, "parked: claim gone");
-        assert!(!p.current_is_some(), "parked: anchorless");
+        assert!(!p.has_view(), "parked: anchorless");
         assert!(p.watch_root_parent().is_some(), "recovery channel cached");
     }
 
@@ -386,8 +386,8 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
 }
 
 /// A claim-Held Idle Profile is never kidnapped into recovery descent. A pressure-forced Seed
-/// finishes to Idle with `claim Held` + `current None` — anchored but never-grafted, **not** a park
-/// — and the recovery arm selects on the `Parked` variant, so parent churn cannot route it into a
+/// finishes to Idle with `claim Held` + `view None` — anchored but never-grafted, **not** a park —
+/// and the recovery arm selects on the `Parked` variant, so parent churn cannot route it into a
 /// `Pending ∧ Held` breach of the reap trichotomy; its recovery is the anchor's own next event
 /// (`drive_burst`'s triggered-Seed fork).
 #[test]
@@ -434,7 +434,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
         let p = e.profiles().get(pid).unwrap();
         assert!(matches!(p.state(), ProfileState::Idle), "forced finish");
         assert_eq!(p.anchor_claim(), AnchorClaim::Held, "pressure retains the anchor claim");
-        assert!(!p.current_is_some(), "no graft ever landed");
+        assert!(!p.has_view(), "no graft ever landed");
         assert!(p.watch_root_parent().is_some());
     }
 

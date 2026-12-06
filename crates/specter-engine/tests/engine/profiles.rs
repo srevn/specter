@@ -251,15 +251,15 @@ fn parent_stays_gated_across_child_run_restart() {
     );
 
     // Drive the restarted burst to its single finish. The restarted Standard burst's first
-    // Authoritative response concludes on its baseline — baseline.hash() == current.hash(), the
-    // rebase just synced them — so it runs nothing and finishes to Idle. One walk, one response,
-    // then finish. The Draining sweep at that finish releases the parent onto a timer already due.
+    // Authoritative response concludes on its baseline — baseline.hash() == view.hash(), the rebase
+    // just synced them — so it runs nothing and finishes to Idle. One walk, one response, then
+    // finish. The Draining sweep at that finish releases the parent onto a timer already due.
     let t_rdrain = t_restart + SETTLE;
     drain_due(&mut e, t_rdrain);
     let finish_out = answer_probe(&mut e, pid_child, proven(child_changed.clone()), t_rdrain);
     assert!(
         finish_out.effects().is_empty(),
-        "restarted-burst Authoritative concludes on its baseline (baseline == current)",
+        "restarted-burst Authoritative concludes on its baseline (baseline == view)",
     );
     assert!(
         matches!(e.profiles().get(pid_child).unwrap().state(), ProfileState::Idle),
@@ -868,7 +868,7 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
         "the ancestor's reconfirm reads the whole subtree; got {parent_read:?}",
     );
     assert!(
-        e.profiles().get(pid_parent).unwrap().current().is_some(),
+        e.profiles().get(pid_parent).unwrap().view().is_some(),
         "the ancestor's view is kept across the overflow",
     );
 

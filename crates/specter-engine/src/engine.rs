@@ -590,9 +590,9 @@ impl Engine {
     ///     `STRUCTURE` for anchor-reappearance detection.
     ///   - **Descent prefix** (1-to-1): the deepest existing prefix on a Pending Profile's path
     ///     carries `+1` `STRUCTURE`.
-    ///   - **Per-descendant** (1-to-N): every covered Tree slot in `Profile.current` carries `+1`
-    ///     (Dir always; Leaf under `has_per_file_fds`). The 1-to-N source-of-truth is the snapshot
-    ///     itself, not a per-Profile flag.
+    ///   - **Per-descendant** (1-to-N): every covered Tree slot in `Profile::view` carries `+1` (Dir
+    ///     always; Leaf under `has_per_file_fds`). The 1-to-N source-of-truth is the snapshot itself,
+    ///     not a per-Profile flag.
     ///
     /// **Trichotomy invariant** (preserved from prior shape, now within the quartet). Anchor and
     /// descent-prefix are mutually exclusive at any moment: either the Profile is `Pending` (descent
@@ -619,7 +619,7 @@ impl Engine {
     /// 2. **Release quartet** — `release_descent_prefix_claim`, `release_descendant_claim`,
     ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
     ///    counter-aware. None reads or mutates state another might also touch:
-    ///    - `release_descendant_claim` `take()`s `Profile.current`; the other three never read it.
+    ///    - `release_descendant_claim` `take()`s `Profile::view`; the other three never read it.
     ///    - `release_anchor_claim` removes `ContribKey::Anchor(pid)` from the anchor's contributions;
     ///      the other three never read the anchor's contribution map.
     ///    - `release_watch_root_parent_claim` gives the parent's claim back and reaps nothing; the
@@ -1450,7 +1450,7 @@ mod tests {
     ///
     /// The fixture uses `attach_sub` to bootstrap so every per-Resource contribution lands through
     /// the canonical `claim_watch` path rather than a hand-rolled mutation that would not exercise
-    /// refcount discipline. The Dir snapshot installed onto `Profile.current` after attach gives
+    /// refcount discipline. The Dir snapshot installed onto `Profile::view` after attach gives
     /// `release_descendant_claim` something to release.
     fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {
         use compact_str::CompactString;
@@ -1482,7 +1482,7 @@ mod tests {
         let now = Instant::now();
         let (_, pid, out) = crate::testkit::attach_request(&mut e, req, now);
 
-        // Install a Dir snapshot on Profile.current so the descendant release has a snapshot to take,
+        // Install a Dir snapshot on Profile::view so the descendant release has a snapshot to take,
         // as a walk's commit would. One child leaf gives `release_descendant_claim` a non-trivial
         // diff to apply.
         let child_id =
@@ -1503,7 +1503,7 @@ mod tests {
             0,
             entries,
         );
-        e.profiles.get_mut(pid).expect("Profile alive").install_dir_current(Arc::new(dir));
+        e.profiles.get_mut(pid).expect("Profile alive").install_view_dir(Arc::new(dir));
 
         // Drop the auto-emitted Watch operations from attach — the permutation test only cares about
         // deltas across release calls.
@@ -1537,7 +1537,7 @@ mod tests {
                 .profiles
                 .get(pid)
                 .and_then(specter_core::Profile::watch_root_parent),
-            current_is_none: e.profiles.get(pid).is_none_or(|p| p.current().is_none()),
+            current_is_none: e.profiles.get(pid).is_none_or(|p| p.view().is_none()),
             anchor_watch_demand: e.tree.get(anchor).map_or(0, specter_core::Resource::watch_demand),
             parent_watch_demand: e.tree.get(parent).map_or(0, specter_core::Resource::watch_demand),
         };

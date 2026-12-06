@@ -214,7 +214,7 @@ pub(crate) fn claim_departed(
 /// hash ([`splice`]); bring the claims under `target` to the view — the entries it dropped release
 /// theirs ([`release_deleted`]), those it added claim theirs as it lists them ([`claim_created`]),
 /// and those it still shows that the Tree holds departed ask again ([`claim_departed`]); and install
-/// the view ([`specter_core::Profile::install_dir_current`]).
+/// the view ([`specter_core::Profile::install_view_dir`]).
 ///
 /// Returns what it committed; `None` where the splice could not reach `target`, which changes
 /// nothing.
@@ -224,7 +224,7 @@ pub(crate) fn graft(
     profiles: &mut ProfileMap, out: &mut StepOutput,
 ) -> Option<Committed> {
     let profile = profiles.get(profile_id)?;
-    let (anchor, prior) = (profile.resource(), profile.current_dir());
+    let (anchor, prior) = (profile.resource(), profile.view_dir());
     let baseline = profile.baseline();
 
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
@@ -253,7 +253,7 @@ pub(crate) fn graft(
     claim_created(&diff, profile, profile_id, target, answer, tree, out);
     claim_departed(profile_id, target, tree, out);
     let over = Over::new(at_target.map(TreeSnapshot::Dir), baseline);
-    profiles.get_mut(profile_id)?.install_dir_current(view);
+    profiles.get_mut(profile_id)?.install_view_dir(view);
     Some(Committed { diff, over, answer: TreeSnapshot::Dir(Arc::clone(answer)) })
 }
 
@@ -600,21 +600,21 @@ mod tests {
                 vec![("sub", dir_covered(Arc::new(DirSnapshot::new(stamp, 0, [].into()))))],
             )
         };
-        profiles.get_mut(pid).unwrap().install_dir_current(view(0));
+        profiles.get_mut(pid).unwrap().install_view_dir(view(0));
         let response = view(1);
-        let prior = profiles.get(pid).and_then(Profile::current_dir).map(|view| view.dir_hash());
+        let prior = profiles.get(pid).and_then(Profile::view_dir).map(|view| view.dir_hash());
         assert_eq!(prior, Some(response.dir_hash()));
 
         let mut out = StepOutput::default();
         graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
         assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
-        let current = profiles.get(pid).and_then(Profile::current_dir).expect("the view");
-        assert!(Arc::ptr_eq(current, &response), "the answer is the view, its stamps with it");
+        let view = profiles.get(pid).and_then(Profile::view_dir).expect("the view");
+        assert!(Arc::ptr_eq(view, &response), "the answer is the view, its stamps with it");
     }
 
     #[test]
-    fn graft_writes_current_at_target() {
+    fn graft_writes_view_at_target() {
         // No prior subtree at target ⇒ graft splices wholesale, and every entry it applied is new.
         let (mut tree, mut profiles, root, pid) = anchor(false);
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
@@ -625,9 +625,9 @@ mod tests {
         assert_eq!(committed.diff, Diff::all_created(&response));
         assert_eq!(committed.over, Over::Nothing, "the view held nothing at the root");
         let p = profiles.get(pid).unwrap();
-        assert!(p.current().is_some());
-        let current = p.current().unwrap();
-        let TreeSnapshot::Dir(arc) = current else {
+        assert!(p.view().is_some());
+        let view = p.view().unwrap();
+        let TreeSnapshot::Dir(arc) = view else {
             panic!("expected Dir snapshot");
         };
         assert_eq!(arc.dir_hash(), response.dir_hash());
@@ -791,14 +791,13 @@ mod tests {
 
     #[test]
     fn graft_emits_diagnostic_when_path_crosses_uncovered_intermediate() {
-        // Setup: Tree has root → a → b (all live slots). The Profile's `current` snapshot is anchored
-        // at root with entry "a" stored as `DirChild::Uncovered(_)` (engine never observed below
-        // "a"). A probe response arrives for target `b`. Splice navigates the tree chain anchor→a→b
-        // successfully but cannot navigate the *snapshot*'s coverage path —
-        // `prior.find_covered_dir("a")` returns `None` because "a" is `Uncovered`, not `Covered` —
-        // so splice returns CrossedUncovered. Graft must emit Diagnostic::SpliceCrossedUncovered,
-        // apply no diff, AND keep the prior `current` unchanged so the anchor-rooted invariant on
-        // `Profile.current` is preserved.
+        // Setup: Tree has root → a → b (all live slots). The Profile's view is anchored at root with
+        // entry "a" stored as `DirChild::Uncovered(_)` (engine never observed below "a"). A probe
+        // response arrives for target `b`. Splice navigates the tree chain anchor→a→b successfully
+        // but cannot navigate the *snapshot*'s coverage path — `prior.find_covered_dir("a")` returns
+        // `None` because "a" is `Uncovered`, not `Covered` — so splice returns CrossedUncovered.
+        // Graft must emit Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view
+        // unchanged so the anchor-rooted invariant on `Profile::view` is preserved.
         let (mut tree, mut profiles, root, pid) = anchor(false);
         let a_id = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         tree.set_kind(a_id, ResourceKind::Dir);
@@ -806,7 +805,7 @@ mod tests {
         tree.set_kind(b_id, ResourceKind::Dir);
 
         let prior_current = dir_snap(100, vec![("a", dir_uncovered(2))]);
-        profiles.get_mut(pid).unwrap().install_dir_current(Arc::clone(&prior_current));
+        profiles.get_mut(pid).unwrap().install_view_dir(Arc::clone(&prior_current));
 
         let response = dir_snap(200, vec![]);
 
@@ -834,10 +833,10 @@ mod tests {
         );
 
         let p = profiles.get(pid).unwrap();
-        let current_arc = p.current_dir().expect("expected Dir snapshot");
+        let current_arc = p.view_dir().expect("expected Dir snapshot");
         assert!(
             Arc::ptr_eq(current_arc, &prior_current),
-            "graft leaves Profile.current's Arc handle untouched on CrossedUncovered",
+            "graft leaves Profile::view's Arc handle untouched on CrossedUncovered",
         );
     }
 
@@ -881,7 +880,7 @@ mod tests {
 
         // Prior snapshot: root with covered Leaf `foo` (inode 42).
         let prior_current = dir_snap(100, vec![("foo", leaf(EntryKind::File, 42))]);
-        profiles.get_mut(pid).unwrap().install_dir_current(Arc::clone(&prior_current));
+        profiles.get_mut(pid).unwrap().install_view_dir(Arc::clone(&prior_current));
 
         // Build response: root has covered Dir `foo` at the SAME inode (42), with one descendant
         // File `nested.rs` under it. The covered subtree's `root_meta.fs_id` IS the `foo` directory's

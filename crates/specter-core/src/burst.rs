@@ -416,7 +416,7 @@ pub enum PreFirePhase {
         obligation: ProofObligation,
         sent: Instant,
     },
-    /// Self-stable; descendants pending. The stable snapshot lives on `Profile.current`, where the
+    /// Self-stable; descendants pending. The stable snapshot lives on `Profile::view`, where the
     /// concluding answer was committed when it arrived, so the tree-reconcile / Watch side keeps a
     /// faithful baseline. The reconfirm read, taken once no covered descendant holds it, folds its
     /// own answer, so the verdict does not depend on the splice-mutated snapshot. Holding a duplicate
@@ -476,8 +476,8 @@ pub struct PostFireBurst {
 ///
 /// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
 /// what it was sent for and when — so a rebase in flight without its correlation or its root is
-/// unconstructable. An answer that read all it was sent for moves the baseline to `current`, but
-/// for what the run failed and what the residual holds; one that could not commits nothing and parks
+/// unconstructable. An answer that read all it was sent for moves the baseline to the view, but for
+/// what the run failed and what the residual holds; one that could not commits nothing and parks
 /// what the run absorbed. Either ends the burst.
 #[derive(Debug)]
 pub enum PostFirePhase {

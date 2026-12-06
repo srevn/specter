@@ -158,23 +158,23 @@ impl Engine {
     /// Release every per-descendant contribution this Profile holds — the fourth member of the claim
     /// quartet, completing the symmetry with the three single-resource helpers above.
     ///
-    /// **Take-and-apply.** Atomically takes `Profile.current` (sets to `None`), synthesises a
+    /// **Take-and-apply.** Atomically takes `Profile::view` (sets to `None`), synthesises a
     /// wholesale-deletion [`Diff`] over the taken snapshot via [`Diff::all_deleted`], and feeds it
     /// to [`crate::graft::release_deleted`] (which releases each slot's [`ContribKey::Descendant`]
     /// contribution by explicit key, then reaps any slot left with no remaining anchors).
     ///
-    /// **Idempotent.** `current.is_none()` ⇒ no-op. A second invocation in the same step finds `None`
-    /// after the first call's `take`. Pending Profiles (no `current` by invariant) and File-anchored
+    /// **Idempotent.** `view().is_none()` ⇒ no-op. A second invocation in the same step finds `None`
+    /// after the first call's `take`. Pending Profiles (no view by invariant) and File-anchored
     /// Profiles (`TreeSnapshot::File`, no descendants) short-circuit on the dispatch.
     ///
     /// **Sole call sites.** [`Engine::reap_profile`] and [`Engine::discard_anchor_state`] (reached
     /// through the `lose_anchor` coordinator in `transitions.rs`). Completes the four-claim release
     /// symmetry: the three 1-to-1 claims (anchor / watch-root parent / descent prefix) plus the
-    /// 1-to-N descendant claims encoded in `Profile.current`.
+    /// 1-to-N descendant claims encoded in `Profile::view`.
     pub(crate) fn release_descendant_claim(&mut self, pid: ProfileId, out: &mut StepOutput) {
         // Take the snapshot atomically. Idempotent: subsequent calls find `None` and short-circuit
         // without further work.
-        let taken = self.profiles.get_mut(pid).and_then(specter_core::Profile::take_current);
+        let taken = self.profiles.get_mut(pid).and_then(specter_core::Profile::take_view);
         let Some(snapshot) = taken else {
             return;
         };
@@ -202,8 +202,8 @@ impl Engine {
     /// **Cleared.**
     /// - The anchor classification (the kind ⊕ the view) collapses to `Unclassified` via
     ///   [`specter_core::Profile::clear_anchor_classification`]. [`Engine::release_descendant_claim`]
-    ///   has already `take()`d the live `current` before this helper runs, so the collapse only has
-    ///   the kind discriminant left to reset. The kind must reset because the anchor's on-disk shape
+    ///   has already `take()`d the live view before this helper runs, so the collapse only has the
+    ///   kind discriminant left to reset. The kind must reset because the anchor's on-disk shape
     ///   may have changed across the lost→recovered cycle and a stale discriminant would misroute
     ///   the next Seed burst's probe-shape dispatch: `Unclassified` makes `start_seed_burst` fall
     ///   through to its `Subtree` arm, and a kind-mismatched `Vanished` then routes through the
@@ -228,13 +228,13 @@ impl Engine {
     /// `cancel_owner_probe` itself — matches the `release_*_claim` cancel-first contract.
     ///
     /// **Idempotence.** Each step short-circuits on already-cleared state: `release_descendant_claim`
-    /// finds `current.is_none()` and returns; `clear_anchor_classification` on an
+    /// finds `view().is_none()` and returns; `clear_anchor_classification` on an
     /// already-`Unclassified` anchor rewrites it; `release_anchor_claim` sees `AnchorClaim::None`
     /// and short-circuits.
     ///
     /// **Snapshot-shape coherence is structural.** The anchor sum's discriminant *is* the kind, so
-    /// `current = Some(K) ⇒ kind == Some(K)` cannot be violated by any representable value — there
-    /// is no separate kind/current pair to keep in agreement.
+    /// `view = Some(K) ⇒ kind == Some(K)` cannot be violated by any representable value — there is
+    /// no separate kind/view pair to keep in agreement.
     /// [`specter_core::Profile::clear_anchor_classification`] (step 2) collapses the classification
     /// to `Unclassified` in one move; it runs synchronously inside one `Engine::step` under `&mut
     /// self`, so no reader observes an intermediate.
@@ -253,9 +253,9 @@ impl Engine {
     /// `ProfileMap` chokepoints.
     pub(crate) fn discard_anchor_state(&mut self, pid: ProfileId, out: &mut StepOutput) {
         // Order:
-        //   1. release_descendant_claim runs first: it `take()`s `current`, whose snapshot names
-        //      every descendant contribution to release — step 2's collapse drops `current`, so the
-        //      reverse order would leak them.
+        //   1. release_descendant_claim runs first: it `take()`s the view, whose snapshot names every
+        //      descendant contribution to release — step 2's collapse drops the view, so the reverse
+        //      order would leak them.
         //   2. clear_anchor_classification collapses File/Dir → Unclassified; the baseline stands.
         //   3. release_anchor_claim's place is free — its contribution is released by key — and it
         //      runs last.
@@ -316,7 +316,7 @@ mod tests {
             t0,
         );
 
-        // Drive the cold Seed through its quiescence proof so `current` and `baseline` pin to the
+        // Drive the cold Seed through its quiescence proof so the view and the baseline pin to the
         // empty-dir observation.
         let _ = seed_to_idle(&mut e, pid, &dir_snap_nested(&[]), t0);
 
@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_anchor_state_clears_kind_current_anchor_claim() {
+    fn discard_anchor_state_clears_kind_view_anchor_claim() {
         let (mut e, _sid, pid, _anchor, _parent) =
             engine_with_materialised_profile(ClassSet::EMPTY);
 
@@ -333,7 +333,7 @@ mod tests {
             let p = e.profiles().get(pid).expect("Profile lives");
             assert_eq!(p.kind(), Some(ResourceKind::Dir));
             assert!(matches!(p.baseline(), Baseline::Snapshot(_)));
-            assert!(p.current().is_some());
+            assert!(p.view().is_some());
             assert_eq!(p.anchor_claim(), AnchorClaim::Held);
             p.baseline().clone()
         };
@@ -344,7 +344,7 @@ mod tests {
         let p = e.profiles().get(pid).expect("Profile lives");
         assert!(p.kind().is_none(), "kind cleared");
         assert_eq!(p.baseline(), &baseline, "baseline kept across the loss");
-        assert!(p.current().is_none(), "current taken by descendant release");
+        assert!(p.view().is_none(), "view taken by descendant release");
         assert_eq!(p.anchor_claim(), AnchorClaim::None, "anchor claim released");
     }
 
@@ -381,7 +381,7 @@ mod tests {
             (
                 p.kind(),
                 matches!(p.baseline(), Baseline::Snapshot(_)),
-                p.current().is_some(),
+                p.view().is_some(),
                 p.anchor_claim(),
             )
         };
@@ -394,7 +394,7 @@ mod tests {
             (
                 p.kind(),
                 matches!(p.baseline(), Baseline::Snapshot(_)),
-                p.current().is_some(),
+                p.view().is_some(),
                 p.anchor_claim(),
             )
         };
@@ -591,7 +591,7 @@ mod tests {
             &Baseline::Snapshot(TreeSnapshot::Dir(seeded)),
             "baseline kept across the loss",
         );
-        assert!(p.current().is_none());
+        assert!(p.view().is_none());
 
         // The purge's loss wrapper finished the burst and parked the anchorless Profile.
         assert!(matches!(p.state(), specter_core::ProfileState::Parked));

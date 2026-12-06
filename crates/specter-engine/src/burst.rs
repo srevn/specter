@@ -587,7 +587,7 @@ impl Engine {
     /// `has_holding_descendant` query has gone false (no covered descendant holds it), and its timer,
     /// already due, takes the reconfirm read.
     ///
-    /// `Draining` is a unit variant: the stable snapshot lives on `Profile.current`, where the
+    /// `Draining` is a unit variant: the stable snapshot lives on `Profile::view`, where the
     /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
     /// the phase variant.
     ///
@@ -722,7 +722,7 @@ impl Engine {
     /// chain; a hold that drops earlier waits for its burst's finish ([`Profile::holds_ancestors`]).
     /// The exit is then bounded-latency (it waits for the gating descendant's own guaranteed,
     /// deadline-bounded finish), never a permanent strand. The reconfirm read's answer is folded on
-    /// its own, so the verdict does not depend on the splice-mutated `Profile.current`.
+    /// its own, so the verdict does not depend on the splice-mutated `Profile::view`.
     ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
     /// (the last Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after
@@ -973,8 +973,8 @@ fn listed_ancestor(
 ///   walk sent over no view — a Seed's, before its first fully read answer — has nothing to root at
 ///   or to skip against, so it reads the whole subtree, and says so.
 /// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
-///   the Profile's `current` lists as read ([`listed_ancestor`]). Graftability is read where it is
-///   defined: the response splices into `current` at the root, which takes a read listing at every
+///   the Profile's view lists as read ([`listed_ancestor`]). Graftability is read where it is
+///   defined: the response splices into the view at the root, which takes a read listing at every
 ///   hop, and the emission ships the root's own listing as the walk's prior. The LCA is of *paths*,
 ///   so a slot reaped mid-burst cannot collapse the scope below where something was named; the
 ///   descent moves the root only up from it, so no chain is clipped.
@@ -984,7 +984,7 @@ pub(crate) fn walk(p: &Profile, read: Owed, tree: &Tree) -> Option<(ResourceId, 
         return Some((anchor, ProofObligation::WholeSubtree));
     };
     let chains = NonEmptyPathSet::new(paths.into())?;
-    Some(match p.current_dir() {
+    Some(match p.view_dir() {
         Some(listing) => {
             (listed_ancestor(anchor, listing, chains.lca(), tree), ProofObligation::Chains(chains))
         }
@@ -1046,11 +1046,11 @@ mod tests {
         (e, pid)
     }
 
-    /// Install `listing` as the Profile's `current` — the read snapshot a Standard target descends.
-    /// A Standard burst opens only over a settled baseline, so a pin that computes a Standard target
+    /// Install `listing` as the Profile's view — the read snapshot a Standard target descends. A
+    /// Standard burst opens only over a settled baseline, so a pin that computes a Standard target
     /// gives its Profile the listing production would hold.
     fn list(e: &mut Engine, pid: specter_core::ProfileId, listing: Arc<DirSnapshot>) {
-        e.profiles.get_mut(pid).expect("live Profile").install_dir_current(listing);
+        e.profiles.get_mut(pid).expect("live Profile").install_view_dir(listing);
     }
 
     /// The live resource's materialised path — the chain a change at it is noted by, and what
@@ -1630,7 +1630,7 @@ mod tests {
     // walk — where a walk roots over what it is sent to read, and what it reads afresh there.
     //
     // Paths root at the deepest directory on the way to their component-LCA — of the paths, not of
-    // surviving slot ids — that the Profile's `current` lists, descended from the always-live anchor
+    // surviving slot ids — that the Profile's view lists, descended from the always-live anchor
     // together with the Tree, and are read as chains; a file anchor, or the whole subtree owed, roots
     // at the anchor and reads it whole; nothing to read is no walk.
     // ---------------------------------------------------------------------------
@@ -1935,7 +1935,7 @@ mod tests {
             walk(e.profiles.get(pid).unwrap(), Owed::Whole, &e.tree),
             Some((r, ProofObligation::WholeSubtree)) if r == root,
         ));
-        let _ = e.profiles.get_mut(pid).unwrap().take_current();
+        let _ = e.profiles.get_mut(pid).unwrap().take_view();
         let paths = Owed::Paths(path_set(&["/root/a"]));
         assert!(
             matches!(
@@ -1979,8 +1979,8 @@ mod tests {
         // File-anchored Profile: a Standard burst's walk roots at the anchor itself, not the parent
         // dir. The walk rule reads a File-kind anchor whole before any path-LCA resolution. This
         // test pins that through the emission path — rooting past the anchor would route the probe
-        // outside the Profile's coverage and (downstream) wholesale-replace `Profile.current` with
-        // a Dir snapshot at the parent.
+        // outside the Profile's coverage and (downstream) wholesale-replace `Profile::view` with a
+        // Dir snapshot at the parent.
         let (mut e, pid, _parent, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let (fp, now) = (rpath(&e, file_anchor), Instant::now());

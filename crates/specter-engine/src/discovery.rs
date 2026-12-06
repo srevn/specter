@@ -8,8 +8,8 @@
 //! [`Engine::reap_orphans`] when it leaves, and its enumeration is closed where its prefix was seen
 //! absent ([`Engine::close_enumerations`]).
 //!
-//! A pass reads the post-graft `current` once, beside the Tree and the baseline, into a [`MatchSet`]
-//! — the matches `T`, each at its slot — and holds it against each template's minted set `M`
+//! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
+//! the matches `T`, each at its slot — and holds it against each template's minted set `M`
 //! ([`specter_core::SubRegistry::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
 //! for it, and closes. It reads the whole set, not the graft's diff, which names only what the tree
 //! did — a template that joins over an unchanged tree owes mints no diff carries — so a cold Seed's
@@ -194,8 +194,8 @@ impl Engine {
         }
     }
 
-    /// Reconcile the match set of the discovery Profile `discovery` against its post-graft `current`
-    /// — what a chain Profile's conclusion does ([`Engine::conclude`]): one read of the snapshot
+    /// Reconcile the match set of the discovery Profile `discovery` against its post-graft view —
+    /// what a chain Profile's conclusion does ([`Engine::conclude`]): one read of the snapshot
     /// ([`MatchSet::resolve`]), then each template's [`Self::mint_missing`], [`Self::reap_vanished`]
     /// and [`Self::close_pass`].
     ///
@@ -206,9 +206,9 @@ impl Engine {
     /// — nothing a mint runs closes an enumeration: the Profile a mint seeds holds no template for
     /// [`Self::close_enumerations`] to close.
     ///
-    /// A pass with no Dir `current` (a file, or absent) or no template (a zombie burst, whose
-    /// templates' detach already took what they minted) reads nothing, makes no slot and closes no
-    /// enumeration, so a template's first real walk still enumerates.
+    /// A pass with no Dir view (a file, or absent) or no template (a zombie burst, whose templates'
+    /// detach already took what they minted) reads nothing, makes no slot and closes no enumeration,
+    /// so a template's first real walk still enumerates.
     pub(crate) fn reconcile_matches(
         &mut self, discovery: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
@@ -223,7 +223,7 @@ impl Engine {
             );
             return;
         };
-        let Some(root) = profile.current_dir() else {
+        let Some(root) = profile.view_dir() else {
             return;
         };
         let templates = self.templates_at(discovery);
@@ -349,7 +349,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     //! Unit pins for the pass's walk ([`MatchSet::resolve`]) and the pass over a Profile with no
-    //! Dir `current`. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
+    //! Dir view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
     use crate::Engine;
@@ -480,13 +480,13 @@ mod tests {
         assert!(set.certifies_absent(&tree, gone), "a listing answers for a name it lacks");
     }
 
-    /// The reconcile's non-Dir-anchor totality arm: with no Dir `current` (the cold probe hasn't
-    /// answered yet — the same shape as an anchor replaced by a file), reconcile walks no termini
-    /// and mints nothing; the recovery machinery owns whatever replaced the anchor. An early-returned
-    /// pass is **not** an enumeration — the template's enumeration stays open, so its first real
-    /// walk still mints enumerations, not a storm of appearances.
+    /// The reconcile's non-Dir-anchor totality arm: with no Dir view (the cold probe hasn't answered
+    /// yet — the same shape as an anchor replaced by a file), reconcile walks no termini and mints
+    /// nothing; the recovery machinery owns whatever replaced the anchor. An early-returned pass is
+    /// **not** an enumeration — the template's enumeration stays open, so its first real walk still
+    /// mints enumerations, not a storm of appearances.
     #[test]
-    fn reconcile_without_dir_current_mints_nothing() {
+    fn reconcile_without_dir_view_mints_nothing() {
         let mut e = Engine::new();
         pre_place_dir(&mut e, &["srv"]);
         let now = Instant::now();
