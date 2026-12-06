@@ -1521,7 +1521,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
-        attach_request, attach_returning, first_probe_correlation, probe_requests, probed,
+        attach_request, attach_returning, first_probe_correlation, probe_requests, probes,
     };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
@@ -2899,8 +2899,8 @@ mod tests {
             p.state(),
             ProfileState::Active(_, _) // Verifying
         ));
-        let probes = probe_requests(&out).count();
-        assert_eq!(probes, 1);
+        let probe_count = probe_requests(&out).count();
+        assert_eq!(probe_count, 1);
         let _ = e.cancel_all_probes();
     }
 
@@ -2994,8 +2994,8 @@ mod tests {
             tb,
         );
         assert!(e.pop_expired(tb).is_none(), "exactly one settle timer pending after the re-arm");
-        let probes = probe_requests(&out_d).count();
-        assert_eq!(probes, 1, "rescheduled settle transitions to one verify");
+        let probe_count = probe_requests(&out_d).count();
+        assert_eq!(probe_count, 1, "rescheduled settle transitions to one verify");
         assert!(out_d.effects().is_empty(), "no fire before the verify responds");
 
         // The verify shows `a.rs` for the first time, which reopens the window; the read a `settle`
@@ -3449,7 +3449,7 @@ mod tests {
             "it reads the whole subtree at once; got {:?}",
             pre.phase,
         );
-        assert!(probed(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
+        assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
         let _ = e.cancel_all_probes();
     }
 
@@ -3482,7 +3482,7 @@ mod tests {
         let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
         // (b) The reseed's read at its birth is the owner's one op.
-        assert!(probed(&out, profile), "the reseed emits its read at its birth");
+        assert!(probes(&out, profile), "the reseed emits its read at its birth");
 
         // (c) Profile back in Active(PreFire(Verifying)), reading the whole subtree — a fresh
         // quiescence sequence. Reaching here without tripping ProbeSlot's Drop tripwire is the
@@ -3580,7 +3580,7 @@ mod tests {
 
         let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-        assert!(probed(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
+        assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
         assert!(
             e.pending_probe_for(profile).is_some_and(|read| read != walk),
             "the walk is replaced"
@@ -3667,7 +3667,7 @@ mod tests {
             repay_corr, in_flight_corr,
             "the repay probe carries a fresh correlation that postdates the overflow",
         );
-        assert!(probed(&out, profile), "the repay probe is emitted in the response-dispatch step");
+        assert!(probes(&out, profile), "the repay probe is emitted in the response-dispatch step");
         let _ = e.cancel_all_probes();
     }
 
@@ -5221,7 +5221,7 @@ mod tests {
             Input::TimerExpired {
                 profile,
                 kind: TimerKind::BurstDeadline,
-                id: crate::testkit::burst_deadline_id(&e, profile),
+                id: crate::testkit::deadline_timer(&e, profile),
             },
             reached,
         );
@@ -5449,7 +5449,7 @@ mod tests {
             Input::TimerExpired {
                 profile,
                 kind: TimerKind::Settle,
-                id: crate::testkit::batching_settle_id(&e, profile),
+                id: crate::testkit::settle_timer(&e, profile),
             },
             said_at + SETTLE,
         );
@@ -5785,7 +5785,7 @@ mod tests {
         // `on_burst_deadline_expired` takes the read at once (Batching phase: no probe in flight).
         let bd_id = match e.profiles.get(profile).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
-                crate::testkit::burst_deadline_id(&e, profile)
+                crate::testkit::deadline_timer(&e, profile)
             }
             other => panic!("expected Active(PreFire) after read 1; got {other:?}"),
         };
@@ -6072,7 +6072,7 @@ mod tests {
             !e.profiles.get(profile).unwrap().state().is_fold_latched(),
             "burst is unlatched before the arm (born without a window)",
         );
-        let settle_timer = crate::testkit::batching_settle_id(&e, profile);
+        let settle_timer = crate::testkit::settle_timer(&e, profile);
 
         // Arm the window while the burst is in Batching — the retro-latch.
         e.step(Input::ArmAbsorb { sub, duration: None }, now);

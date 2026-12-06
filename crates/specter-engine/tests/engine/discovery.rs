@@ -25,9 +25,9 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_discovery,
-    attach_discovery_returning, attach_request, burst_deadline_id, complete_effect_to_rebasing,
-    conclude_with, discovery_req, drain_due, last_probe_path, minted_subs_of, pre_place_dir,
-    probed, profile_of, seed_to_idle, seed_to_idle_with,
+    attach_discovery_returning, attach_request, complete_effect_to_rebasing, conclude_with,
+    deadline_timer, discovery_req, drain_due, last_probe_path, minted_subs_of, pre_place_dir,
+    probes, profile_of, seed_to_idle, seed_to_idle_with,
 };
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -199,7 +199,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     for &minted_sub in minted.values() {
         let minted_profile = profile_of(&e, minted_sub);
         assert!(
-            probed(&out, minted_profile),
+            probes(&out, minted_profile),
             "minted Profile {minted_profile:?} cold-Seed probe rides the reconcile step"
         );
         let s = e.subs().get(minted_sub).unwrap();
@@ -437,7 +437,7 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
     let _ =
         e.step(Input::FsEvent { resource: srv, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
     drain_due(&mut e, now);
-    let deadline = burst_deadline_id(&e, profile);
+    let deadline = deadline_timer(&e, profile);
     let _ =
         e.step(Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline }, now);
     let denied_x = || ProbeOutcome::SubtreeProven {
@@ -1361,7 +1361,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
     let (sub2, profile2, join) = attach_discovery_returning(&mut e, "disc2", "/data/*", t1);
     assert_eq!(profile2, profile, "same pattern ⇒ one discovery Profile");
     assert!(
-        probed(&join, profile),
+        probes(&join, profile),
         "the join itself reseeds — the Seed's read rides the attach step"
     );
 
@@ -1555,7 +1555,7 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
         matches!(e.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
         "anchors-only membership: the contribution-holding Profile is not reseeded",
     );
-    assert!(!probed(&out, disc_profile), "no probe for the skipped Profile");
+    assert!(!probes(&out, disc_profile), "no probe for the skipped Profile");
     // The minted Profile (anchor at `a/log`, inside the scope) reseeds through the same rule — the
     // scope itself was honoured, just anchor-scoped.
     let minted_profile = profile_of(&e, *minted_subs_of(&e, sub).values().next().expect("minted"));
@@ -1971,7 +1971,7 @@ fn pending_prefix_descends_then_first_reconcile_mints() {
         matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "absent literal prefix ⇒ Pending descent",
     );
-    assert!(probed(&attach_out, profile), "descent probe emitted at attach");
+    assert!(probes(&attach_out, profile), "descent probe emitted at attach");
     let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), now);
     let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), now);
     let out = answer_probe(&mut e, profile, proven(dir_snap(&[("m", EntryKind::Dir, 3)])), now);

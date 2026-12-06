@@ -13,7 +13,7 @@ use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_req, answer_probe, attach,
     attach_request, conclude_with, discovery_req, drain_due, minted_subs_of, pre_place_dir,
-    probe_requests, probed, profile_of, seed_to_idle, verify,
+    probe_requests, probes, profile_of, seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -435,7 +435,7 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
     let out = e.step(Input::ConfigDiff(diff), now);
     let sub = specter_core::testkit::first_attached_sub(&out).expect("diff added the template");
     let profile = profile_of(&e, sub);
-    assert!(probed(&out, profile), "cold Seed probe rides the ConfigDiff step");
+    assert!(probes(&out, profile), "cold Seed probe rides the ConfigDiff step");
 
     let minted = answer_probe(&mut e, profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     assert!(
@@ -466,7 +466,7 @@ fn config_diff_add_dynamic_with_missing_prefix_goes_pending() {
         matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "absent literal prefix ⇒ Pending descent",
     );
-    assert!(probed(&out, profile), "descent probe rides the ConfigDiff step");
+    assert!(probes(&out, profile), "descent probe rides the ConfigDiff step");
     let _ = e.cancel_all_probes();
 }
 

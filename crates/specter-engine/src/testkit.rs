@@ -82,7 +82,7 @@ pub fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item = &Prob
 
 /// Whether `out` sends a read for `profile`.
 #[must_use]
-pub fn probed(out: &StepOutput, profile: ProfileId) -> bool {
+pub fn probes(out: &StepOutput, profile: ProfileId) -> bool {
     probe_requests(out).any(|request| request.owner() == profile)
 }
 
@@ -103,7 +103,7 @@ pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
 /// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-Profile
 /// setup's sibling Profiles untouched.
 #[must_use]
-pub fn batching_settle_id(e: &Engine, profile: ProfileId) -> TimerId {
+pub fn settle_timer(e: &Engine, profile: ProfileId) -> TimerId {
     let p = e.profiles().get(profile).unwrap();
     match p.pre_fire_burst().map(|pre| &pre.phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
@@ -114,7 +114,7 @@ pub fn batching_settle_id(e: &Engine, profile: ProfileId) -> TimerId {
 /// Read `profile`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it
 /// fires the burst's bound deterministically.
 #[must_use]
-pub fn burst_deadline_id(e: &Engine, profile: ProfileId) -> TimerId {
+pub fn deadline_timer(e: &Engine, profile: ProfileId) -> TimerId {
     let p = e.profiles().get(profile).unwrap();
     match p.pre_fire_burst().map(|pre| pre.deadline) {
         Some(Deadline::Armed(timer)) => timer,

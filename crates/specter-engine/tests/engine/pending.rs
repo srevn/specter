@@ -16,8 +16,8 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_probe, attach, attach_returning,
-    burst_deadline_id, complete_effect_to_rebasing, conclude_with, drain_due,
-    first_probe_correlation, pre_place_dir, probe_requests, probed, seed_to_idle,
+    complete_effect_to_rebasing, conclude_with, deadline_timer, drain_due, first_probe_correlation,
+    pre_place_dir, probe_requests, probes, seed_to_idle,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -207,7 +207,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         e.pending_probe_for(profile).expect("the Seed's read leaves with the appearance");
 
     let at = now + MAX_SETTLE;
-    let deadline = burst_deadline_id(&e, profile);
+    let deadline = deadline_timer(&e, profile);
     let _ =
         e.step(Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline }, at);
     assert_eq!(e.pending_probe_for(profile), Some(first_read), "the read in flight is kept");
@@ -508,7 +508,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
         Input::FsEvent { resource: var, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         Instant::now(),
     );
-    assert!(probed(&out, profile), "FsEvent at prefix triggers fresh descent probe");
+    assert!(probes(&out, profile), "FsEvent at prefix triggers fresh descent probe");
     let _ = e.cancel_all_probes();
 }
 
@@ -558,7 +558,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
         "observed loss re-enters descent in the loss step itself",
     );
     assert!(p.view().is_none());
-    assert!(probed(&out, profile), "loss step emits the descent probe at watch_root_parent");
+    assert!(probes(&out, profile), "loss step emits the descent probe at watch_root_parent");
     let _ = e.cancel_all_probes();
 }
 
@@ -804,21 +804,21 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
 
     // A: a fresh descent probe minted (slot was empty after drain).
-    assert!(probed(&out, profile_a), "A's descent advance emits one probe");
+    assert!(probes(&out, profile_a), "A's descent advance emits one probe");
     assert!(
         matches!(e.profiles().get(profile_a).unwrap().state(), ProfileState::Pending(_)),
         "A remains Pending",
     );
 
     // B: re-entered Pending (recovery descent) and emitted a probe.
-    assert!(probed(&out, profile_b), "B's recovery emits one descent probe");
+    assert!(probes(&out, profile_b), "B's recovery emits one descent probe");
     assert!(
         matches!(e.profiles().get(profile_b).unwrap().state(), ProfileState::Pending(_)),
         "B transitioned Parked → Pending",
     );
 
     // C: untouched. No probe; state still Idle.
-    assert!(!probed(&out, profile_c), "C is unrelated to /root; no probe");
+    assert!(!probes(&out, profile_c), "C is unrelated to /root; no probe");
     assert!(matches!(e.profiles().get(profile_c).unwrap().state(), ProfileState::Idle));
     let _ = e.cancel_all_probes();
 }

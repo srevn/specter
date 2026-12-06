@@ -55,14 +55,26 @@ impl fmt::Display for Answer {
 /// One line of the pin before the end states, with its instant.
 #[derive(Debug)]
 pub(super) enum Event {
-    Run { sub: CompactString, k: u32, forced: bool, held: String, view: Option<String>, did: Did },
-    Rest { who: CompactString, label: StateLabel },
-    Gone { who: CompactString },
+    Run {
+        sub: CompactString,
+        k: u32,
+        forced: bool,
+        held: String,
+        view: Option<String>,
+        target: RunTarget,
+    },
+    Rest {
+        who: CompactString,
+        label: StateLabel,
+    },
+    Gone {
+        who: CompactString,
+    },
 }
 
 /// What a run was handed: the subtree's diff, or the files a per-file Sub runs on.
 #[derive(Debug)]
-pub(super) enum Did {
+pub(super) enum RunTarget {
     Subtree(String),
     PerFile(Vec<CompactString>),
 }
@@ -109,14 +121,14 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
     let mut lines: Vec<String> = events
         .iter()
         .map(|(t, event)| match event {
-            Event::Run { sub, k, forced, held, view, did } => {
+            Event::Run { sub, k, forced, held, view, target } => {
                 let forced = if *forced { " forced" } else { "" };
                 let view = view.as_ref().map_or_default(|view| format!(" view {view}"));
-                let did = match did {
-                    Did::Subtree(diff) => format!(" diff {diff}"),
-                    Did::PerFile(files) => format!(" per-file[{}]", files.join(",")),
+                let target = match target {
+                    RunTarget::Subtree(diff) => format!(" diff {diff}"),
+                    RunTarget::PerFile(files) => format!(" per-file[{}]", files.join(",")),
                 };
-                format!("{t}{} #{k}{forced} held {held}{view}{did}", who(sub))
+                format!("{t}{} #{k}{forced} held {held}{view}{target}", who(sub))
             }
             Event::Rest { who: w, label } => format!("{t}{} {}", who(w), state(*label)),
             Event::Gone { who: w } => format!("{t}{} gone", who(w)),

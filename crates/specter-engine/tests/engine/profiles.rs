@@ -16,8 +16,8 @@ use specter_core::{
 use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
-    attach_returning, batching_settle_id, complete_effect_to_rebasing, conclude_with, drain_due,
-    probe_requests, probed, seed_to_idle, verify,
+    attach_returning, complete_effect_to_rebasing, conclude_with, drain_due, probe_requests,
+    probes, seed_to_idle, settle_timer, verify,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 /// A Draining burst a descendant's finish released rests on a timer already due, and its pop takes
 /// the reconfirm read. Stepped by its own id, so a sibling Profile's timers stay put.
 fn step_reconfirm(e: &mut Engine, profile: ProfileId, at: Instant) -> StepOutput {
-    let timer = batching_settle_id(e, profile);
+    let timer = settle_timer(e, profile);
     e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: timer }, at)
 }
 
@@ -154,7 +154,7 @@ fn parent_stays_gated_across_child_run_restart() {
         conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_p.at;
     assert!(
-        !probed(&v_p.out, parent_profile),
+        !probes(&v_p.out, parent_profile),
         "Draining-divert emits no reconfirm probe (parent went Verifying → Draining)",
     );
     assert!(parent_is_draining(&e), "parent enters Draining (stable verdict gated by the child)");
@@ -176,7 +176,7 @@ fn parent_stays_gated_across_child_run_restart() {
     let child_effect =
         v_c.out.effects().first().cloned().expect("child fired one Effect at the stable verdict");
     assert!(
-        !probed(&v_c.out, parent_profile) && parent_is_draining(&e),
+        !probes(&v_c.out, parent_profile) && parent_is_draining(&e),
         "parent does not reconfirm at the child's stable verdict",
     );
 
@@ -196,7 +196,7 @@ fn parent_stays_gated_across_child_run_restart() {
         .pending_probe_for(child_profile)
         .expect("EffectComplete drove Awaiting → Rebasing with the rebase probe in flight");
     assert!(
-        !probed(&rebase_out, parent_profile) && parent_is_draining(&e),
+        !probes(&rebase_out, parent_profile) && parent_is_draining(&e),
         "parent does not reconfirm at EffectComplete → Rebasing (child stays \
          Active(PostFire), gate held)",
     );
@@ -216,7 +216,7 @@ fn parent_stays_gated_across_child_run_restart() {
         t_absorb,
     );
     assert!(
-        !probed(&absorb_out, parent_profile) && parent_is_draining(&e),
+        !probes(&absorb_out, parent_profile) && parent_is_draining(&e),
         "parent does not reconfirm while the residual is absorbed",
     );
 
@@ -248,7 +248,7 @@ fn parent_stays_gated_across_child_run_restart() {
         "the restarted burst still holds its ancestor",
     );
     assert!(
-        !probed(&restart_out, parent_profile) && parent_is_draining(&e),
+        !probes(&restart_out, parent_profile) && parent_is_draining(&e),
         "parent stays gated across the in-place restart — no flicker",
     );
 
@@ -268,12 +268,12 @@ fn parent_stays_gated_across_child_run_restart() {
         "restarted burst finished to Idle (zero effects ⇒ direct finish)",
     );
     assert!(
-        !probed(&finish_out, parent_profile),
+        !probes(&finish_out, parent_profile),
         "the restarted burst's single finish releases the parent onto a due timer",
     );
     let reconfirm = step_reconfirm(&mut e, parent_profile, t_rdrain);
     assert!(
-        probed(&reconfirm, parent_profile),
+        probes(&reconfirm, parent_profile),
         "the parent reconfirms exactly once — at that timer's pop",
     );
     assert!(
@@ -439,7 +439,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         MAX_SETTLE,
         parent_parked_at,
     );
-    assert!(!probed(&out_m, parent_profile), "the interpose itself must not reconfirm the parent");
+    assert!(!probes(&out_m, parent_profile), "the interpose itself must not reconfirm the parent");
     // Interposed Profile is in its own Seed burst — not Standard, so it does not itself gate the
     // parent.
     assert!(!e.profiles().get(mid_profile).unwrap().holds_ancestors());
@@ -468,7 +468,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         .cloned()
         .expect("child fired one Effect at the stable verdict");
     assert!(
-        !probed(&stable_out, parent_profile),
+        !probes(&stable_out, parent_profile),
         "parent does not reconfirm until the child's burst finishes",
     );
 
@@ -486,7 +486,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     );
     let reconfirm = step_reconfirm(&mut e, parent_profile, child_parked_at);
     assert!(
-        probed(&reconfirm, parent_profile),
+        probes(&reconfirm, parent_profile),
         "the child's finish releases the parent despite the interposed Profile: it reconfirms",
     );
     assert!(
@@ -605,7 +605,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let detach_out = e.step(Input::DetachSub(sub_b), a_parked_at);
     assert!(e.profiles().get(profile_b).is_none(), "B reaped immediately (it was Idle)");
     assert!(
-        !probed(&detach_out, profile_a)
+        !probes(&detach_out, profile_a)
             && e.profiles().get(profile_a).unwrap().state().is_draining(),
         "reaping B does not itself reconfirm A — A is still gated by the \
          still-bursting P, just no longer through a chain that reaches it",
@@ -632,7 +632,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // its burst was, so P's last completion sends its rebase.
     let p_rebase_out = complete_effect_to_rebasing(&mut e, &p_effect, p_parked_at);
     assert!(
-        !probed(&p_stable, profile_a) && !probed(&p_rebase_out, profile_a),
+        !probes(&p_stable, profile_a) && !probes(&p_rebase_out, profile_a),
         "A does not reconfirm until P's burst actually finishes",
     );
     // P's post-fire rebase: this answers the in-flight rebase probe directly — response → commit →
@@ -645,7 +645,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // Profile.
     let reconfirm = step_reconfirm(&mut e, profile_a, p_parked_at);
     assert!(
-        probed(&reconfirm, profile_a),
+        probes(&reconfirm, profile_a),
         "the sweep releases A even though P's chain no longer reaches it: it reconfirms",
     );
     assert!(

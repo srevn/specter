@@ -1197,7 +1197,7 @@ mod tests {
         e.note(profile, &EntryNote::Gone(Arc::from(bp.join("x"))), NoteOrigin::Event, t0, &mut out);
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
-        let look = crate::testkit::batching_settle_id(&e, profile);
+        let look = crate::testkit::settle_timer(&e, profile);
         let out = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         match probe_requests(&out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
@@ -1250,7 +1250,7 @@ mod tests {
             t0,
             &mut out,
         );
-        let look = crate::testkit::batching_settle_id(&e, profile);
+        let look = crate::testkit::settle_timer(&e, profile);
         let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t0);
 
@@ -1268,10 +1268,10 @@ mod tests {
         let (mut e, profile, _root, a, _b) = engine_with_two_children();
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         e.start_standard_burst(profile, EntryNote::Listing(rpath(&e, a)), t0, &mut out);
-        let look = crate::testkit::batching_settle_id(&e, profile);
+        let look = crate::testkit::settle_timer(&e, profile);
         let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         let reached = t0 + MAX_SETTLE;
-        let deadline = crate::testkit::burst_deadline_id(&e, profile);
+        let deadline = crate::testkit::deadline_timer(&e, profile);
         let _ = e.step(
             Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
             reached,
@@ -1305,9 +1305,9 @@ mod tests {
             let (mut e, profile, _root, a, _b) = engine_with_two_children();
             let (t0, mut out) = (Instant::now(), StepOutput::default());
             e.start_standard_burst(profile, EntryNote::Listing(rpath(&e, a)), t0, &mut out);
-            let look = crate::testkit::batching_settle_id(&e, profile);
+            let look = crate::testkit::settle_timer(&e, profile);
             let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
-            let deadline = crate::testkit::burst_deadline_id(&e, profile);
+            let deadline = crate::testkit::deadline_timer(&e, profile);
             let reached = t0 + MAX_SETTLE;
             let _ = e.step(
                 Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
@@ -1463,7 +1463,7 @@ mod tests {
             }),
             "the window opened at the most recent note",
         );
-        let initial_settle_timer = crate::testkit::batching_settle_id(&e, profile);
+        let initial_settle_timer = crate::testkit::settle_timer(&e, profile);
 
         // ── Invariant 2: the storm inserted no timer. The heap holds what `start_standard_burst`
         // armed, one settle timer and the deadline, taken off it here so that what the reschedule
@@ -1482,7 +1482,7 @@ mod tests {
             expiry_now,
         );
 
-        let rescheduled_timer = crate::testkit::batching_settle_id(&e, profile);
+        let rescheduled_timer = crate::testkit::settle_timer(&e, profile);
         assert_ne!(
             rescheduled_timer, initial_settle_timer,
             "the re-arm mints a fresh TimerId; the initial id is no longer referenced",

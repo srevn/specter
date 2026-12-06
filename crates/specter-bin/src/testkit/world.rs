@@ -49,7 +49,7 @@ pub use answer::Answer;
 pub use scenario::{At, Command, Op, Scenario, Watch};
 
 use crate::driver::forward::answer_watch_ops;
-use answer::{Did, End, Event, Side};
+use answer::{End, Event, RunTarget, Side};
 use compact_str::CompactString;
 use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{single_exec_program, target_path};
@@ -202,7 +202,7 @@ struct Tracked {
 }
 
 /// What the scenario has still to make, attach or detach, and the overflows still to come.
-struct Ahead {
+struct Schedule {
     changes: Vec<Change>,
     attaches: Vec<Watch>,
     /// Each watch to detach, by name, and when.
@@ -232,7 +232,7 @@ impl World {
         for watch in &now {
             world.attach(watch);
         }
-        let mut ahead = Ahead { changes, attaches, detaches, overflows };
+        let mut ahead = Schedule { changes, attaches, detaches, overflows };
         while let Some(t) = world.next(&ahead, until) {
             world.instant(t, &mut ahead);
         }
@@ -272,7 +272,7 @@ impl World {
     }
 
     /// The next instant something is due at, while it is within the scenario.
-    fn next(&mut self, ahead: &Ahead, until: u64) -> Option<u64> {
+    fn next(&mut self, ahead: &Schedule, until: u64) -> Option<u64> {
         let after = self.clock.now + 1;
         let deadline = self.engine.next_deadline();
         let placed = ahead
@@ -303,7 +303,7 @@ impl World {
     /// its inputs: the watcher's notes; the walks' answers; the timers; a reload's detach and attach;
     /// the completions. A change is made before the drain or after it, and the walker reads between
     /// the drain and the answers.
-    fn instant(&mut self, t: u64, ahead: &mut Ahead) {
+    fn instant(&mut self, t: u64, ahead: &mut Schedule) {
         self.clock.now = t;
         self.make_due(ahead, Placed::BeforeDrain);
         self.drain(ahead);
@@ -345,7 +345,7 @@ impl World {
         self.watcher.drain_ready(&mut self.queued).expect("the watcher drains");
     }
 
-    fn make_due(&mut self, ahead: &mut Ahead, placed: Placed) {
+    fn make_due(&mut self, ahead: &mut Schedule, placed: Placed) {
         let t = self.clock.now;
         let due: Vec<Change> = ahead
             .changes
@@ -364,7 +364,7 @@ impl World {
     /// The watcher's notes, in the order of the driver's sensor drain
     /// (`EngineDriver::drain_sensor_inputs`): the events as they came, then the overflows. At an
     /// overflow the scenario places, every event is lost and the overflow stands for them.
-    fn drain(&mut self, ahead: &mut Ahead) {
+    fn drain(&mut self, ahead: &mut Schedule) {
         let t = self.clock.now;
         let overflowed =
             ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(t)).count() > 0;
@@ -395,7 +395,7 @@ impl World {
         }
     }
 
-    fn read_walks(&mut self, ahead: &Ahead) {
+    fn read_walks(&mut self, ahead: &Schedule) {
         let t = self.clock.now;
         let due: Vec<Walk> = self.unread.extract_if(.., |walk| walk.emitted + 1 == t).collect();
         for Walk { n, owner, emitted, request } in due {
@@ -409,7 +409,9 @@ impl World {
     }
 
     /// Mark the first read of each path a change waits on that `owner`'s walk of `target` lists.
-    fn mark_reads(&mut self, ahead: &Ahead, owner: ProfileId, target: &Path, read: &DirSnapshot) {
+    fn mark_reads(
+        &mut self, ahead: &Schedule, owner: ProfileId, target: &Path, read: &DirSnapshot,
+    ) {
         for change in &ahead.changes {
             let At::Read { sub, path, .. } = &change.at else { continue };
             let key = (sub.clone(), path.clone());
@@ -576,17 +578,17 @@ impl World {
             .map(|current| answer::tree(&current))
             .filter(|view| *view != held);
         let forced = run.iter().any(|effect| effect.forced);
-        let did = match &lead.target {
-            EffectTarget::Subtree { diff } => Did::Subtree(answer::diff(diff.as_deref())),
+        let target = match &lead.target {
+            EffectTarget::Subtree { diff } => RunTarget::Subtree(answer::diff(diff.as_deref())),
             EffectTarget::PerFile { .. } => {
-                Did::PerFile(run.iter().filter_map(|effect| effect.file().cloned()).collect())
+                RunTarget::PerFile(run.iter().filter_map(|effect| effect.file().cloned()).collect())
             }
         };
         let command = self.commands.get(&(sub.clone(), k)).copied().unwrap_or_default();
         notes.push(format!("{sub} #{k} fires, {command}"));
         self.marks.fires.insert((sub.clone(), k), self.clock.now);
         let t = self.clock.since_origin().expect("a run comes after the origin");
-        self.events.push((t, Event::Run { sub: sub.clone(), k, forced, held, view, did }));
+        self.events.push((t, Event::Run { sub: sub.clone(), k, forced, held, view, target }));
         assert!(
             !self.completions.iter().any(|completion| completion.effect.sub == lead.sub),
             "{sub} fires while its last command runs, as only a park mid-run lets it",

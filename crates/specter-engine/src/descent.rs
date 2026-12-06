@@ -913,7 +913,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
-        attach_returning, attach_seeded, pre_place_dir, probe_requests, probed,
+        attach_returning, attach_seeded, pre_place_dir, probe_requests, probes,
     };
     use compact_str::CompactString;
     use specter_core::testkit::{PRESSURE, dir_snap, refused, segment_observed};
@@ -1282,7 +1282,7 @@ mod tests {
         );
 
         // Fresh descent probe emitted.
-        assert!(probed(&out, profile), "descent probe emitted on prefix event");
+        assert!(probes(&out, profile), "descent probe emitted on prefix event");
         assert!(e.pending_probe_for(profile).is_some());
         let _ = e.cancel_all_probes();
     }
@@ -1335,7 +1335,7 @@ mod tests {
         );
 
         // No new probe: the descent's is still in flight.
-        assert!(!probed(&out, profile));
+        assert!(!probes(&out, profile));
         let _ = e.cancel_all_probes();
     }
 
@@ -1376,7 +1376,7 @@ mod tests {
         let corr2 =
             e.pending_probe_for(profile).expect("Failed + latched debt repays with a fresh probe");
         assert_ne!(corr1, corr2, "the repay probe is freshly correlated");
-        assert!(probed(&out, profile), "the repay probe is sent — not a burst");
+        assert!(probes(&out, profile), "the repay probe is sent — not a burst");
 
         // The repay probe also fails, with no signal latched during it. No debt is owed, so the
         // descent parks disarmed — no tight loop against a persistently-failing prefix.
@@ -1509,7 +1509,7 @@ mod tests {
         );
         let corr2 = e.pending_probe_for(profile).expect("advance re-armed a probe at /foo/bar");
         assert_ne!(corr1, corr2);
-        assert!(probed(&out, profile), "the advance probe is sent");
+        assert!(probes(&out, profile), "the advance probe is sent");
 
         // Drive the advance probe to a park (`baz` absent). The debt was already cleared by the
         // advance step, so this park owes no re-probe: the descent converges parked, not spinning.
