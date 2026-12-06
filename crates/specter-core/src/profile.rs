@@ -353,7 +353,7 @@ impl ProfileState {
     /// (`Engine::conclude`) only ever resolves this on `Active(PreFire(Verifying))`, a probe response
     /// having just arrived. Wildcard-free: a future variant is a compile error, not a silent `false`.
     #[must_use]
-    pub const fn burst_fold_latched(&self) -> bool {
+    pub const fn is_fold_latched(&self) -> bool {
         match self {
             Self::Active(ActiveBurst::PreFire(pre), _) => pre.fold_latched.is_latched(),
             Self::Idle
@@ -1105,7 +1105,7 @@ pub enum AbsorbMode {
 /// **Plain data.** The lazy-expiry invariant — "a window past its `expiry` is absent" — is enforced
 /// by [`Profile`] keeping its `Profile::absorb` field private and live-gating every projection
 /// through [`Profile::absorb_window_if_live`] (the lone owner of the `now < expiry` rule, behind
-/// both the boolean [`Profile::absorb_window_live`] consult and the `show` surface). There is
+/// both the boolean [`Profile::is_absorb_window_live`] consult and the `show` surface). There is
 /// deliberately no `&mut` clear on the inert read: it would break the shared immutable borrow the
 /// birth consult takes, and an inert window is harmless (`*_live` is `false`, `show` hides it). No
 /// [`crate::TimerId`] backs it — an un-consumed window needs no wake-up to go inert.
@@ -1170,11 +1170,11 @@ pub struct Profile {
     contributions: TreeContributions,
     /// Operator `absorb` window, or `None` when no fold is armed. The per-Profile *intent* that
     /// drives each burst's per-burst fold latch: a burst consults it once at birth
-    /// ([`Self::absorb_window_live`]) to freeze [`PreFireBurst::fold_latched`]. Private — the
+    /// ([`Self::is_absorb_window_live`]) to freeze [`PreFireBurst::fold_latched`]. Private — the
     /// lazy-expiry invariant lives here, not on the plain-data [`AbsorbWindow`]. Written only by
     /// [`Self::arm_absorb`] (set + retro-latch the in-flight burst) and [`Self::note_absorb_fold`]
     /// (consume-on-first); read live-gated via [`Self::absorb_window_if_live`] (and its boolean
-    /// [`Self::absorb_window_live`]), raw via [`Self::absorb_window`].
+    /// [`Self::is_absorb_window_live`]), raw via [`Self::absorb_window`].
     absorb: Option<AbsorbWindow>,
     /// Count of folds this Profile has absorbed — the per-Profile mirror of per-Sub fire history
     /// (`Sub::fire_count`). A fold is per-Profile *by construction* (every Sub on a Profile folds
@@ -1528,7 +1528,7 @@ impl Profile {
     /// so the hold carries into it. Before its fire it does where something asked it for quiet
     /// ([`PreFireBurst::opened`]), unless nothing it concludes can run one: a pattern's burst
     /// reconciles its matches, a zombie's ([`BurstFinish::Reap`]) has no Sub, and one born under
-    /// `absorb` ([`ProfileState::burst_fold_latched`]) folds.
+    /// `absorb` ([`ProfileState::is_fold_latched`]) folds.
     ///
     /// A hold that drops before its burst ends — its last Sub detached, or `absorb` armed while it
     /// settles — is swept by nothing: an ancestor already draining for it is released at that burst's
@@ -1868,8 +1868,8 @@ impl Profile {
     }
 
     /// Borrow the armed window **iff it is live** at `now` (`now < expiry`) — the lone owner of the
-    /// liveness predicate. Both the burst-birth consult ([`Self::absorb_window_live`]) and the `show`
-    /// projection derive from this, so `now < expiry` is written in exactly one place, not
+    /// liveness predicate. Both the burst-birth consult ([`Self::is_absorb_window_live`]) and the
+    /// `show` projection derive from this, so `now < expiry` is written in exactly one place, not
     /// re-implemented at the projection site across the crate boundary. An expired window reads
     /// `None` without being cleared — lazy expiry, no `&mut`, so the read composes inside the shared
     /// immutable birth borrow.
@@ -1882,7 +1882,7 @@ impl Profile {
     /// [`Self::absorb_window_if_live`]. The single read that freezes `PreFireBurst::fold_latched`
     /// at construction.
     #[must_use]
-    pub fn absorb_window_live(&self, now: Instant) -> bool {
+    pub fn is_absorb_window_live(&self, now: Instant) -> bool {
         self.absorb_window_if_live(now).is_some()
     }
 
@@ -3155,10 +3155,10 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// `latch_fold` is a set-only monotone latch that reaches its target only through
-    /// `Active(PreFire)`; `burst_fold_latched` reads it back. The cascade is asymmetric by
-    /// construction: `PostFire` has no latch (no-op), and `Idle` / `Pending` have no in-flight burst
-    /// to override (no-op). An unlatched `Active(PreFire)` reads `false` — the latch is the only
-    /// thing that flips it.
+    /// `Active(PreFire)`; `is_fold_latched` reads it back. The cascade is asymmetric by construction:
+    /// `PostFire` has no latch (no-op), and `Idle` / `Pending` have no in-flight burst to override
+    /// (no-op). An unlatched `Active(PreFire)` reads `false` — the latch is the only thing that flips
+    /// it.
     #[test]
     fn latch_fold_cascade_reaches_only_active_prefire() {
         let mut tree = Tree::new();
@@ -3169,9 +3169,9 @@ mod tests {
             ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
             BurstFinish::ReturnToIdle,
         );
-        assert!(!prefire.burst_fold_latched(), "fresh PreFire reads unlatched");
+        assert!(!prefire.is_fold_latched(), "fresh PreFire reads unlatched");
         prefire.latch_fold();
-        assert!(prefire.burst_fold_latched(), "latch flips the PreFire read");
+        assert!(prefire.is_fold_latched(), "latch flips the PreFire read");
 
         // Active(PostFire): no latch field — latch is a no-op.
         let mut postfire = ProfileState::Active(
@@ -3179,13 +3179,13 @@ mod tests {
             BurstFinish::ReturnToIdle,
         );
         postfire.latch_fold();
-        assert!(!postfire.burst_fold_latched(), "PostFire has no latch — the cascade no-ops");
+        assert!(!postfire.is_fold_latched(), "PostFire has no latch — the cascade no-ops");
 
         // Idle / Pending: no in-flight burst — latch is a no-op.
         for mut state in [ProfileState::Idle, pending(r)] {
             state.latch_fold();
             assert!(
-                !state.burst_fold_latched(),
+                !state.is_fold_latched(),
                 "no in-flight pre-fire burst ⇒ latch no-ops, read stays false",
             );
         }
@@ -3205,20 +3205,20 @@ mod tests {
         // (i) Active(PreFire): window set AND in-flight burst retro-latched.
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(active_prefire());
-        assert!(!p.state().burst_fold_latched(), "unlatched before arm");
+        assert!(!p.state().is_fold_latched(), "unlatched before arm");
         p.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         assert_eq!(
             p.absorb_window(),
             Some(&AbsorbWindow { expiry: base + SETTLE, mode: AbsorbMode::ConsumeOnFirst }),
         );
-        assert!(p.state().burst_fold_latched(), "arm retro-latches the in-flight PreFire burst");
+        assert!(p.state().is_fold_latched(), "arm retro-latches the in-flight PreFire burst");
 
         // (ii) Idle: window stands for the next birth, nothing latches.
         let mut idle = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
         idle.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         assert!(idle.absorb_window().is_some(), "window armed on Idle");
         assert!(
-            !idle.state().burst_fold_latched(),
+            !idle.state().is_fold_latched(),
             "Idle has no in-flight burst — nothing retro-latches",
         );
 
@@ -3288,27 +3288,30 @@ mod tests {
         assert_eq!(p.suppressed_count(), 1, "an event asked");
     }
 
-    /// `absorb_window_live` live-gates on `now < expiry`: `None` is never live; an armed window is
-    /// live strictly before its expiry and inert at-or-after it (lazy expiry — the read never clears
-    /// the window).
+    /// `is_absorb_window_live` live-gates on `now < expiry`: `None` is never live; an armed window
+    /// is live strictly before its expiry and inert at-or-after it (lazy expiry — the read never
+    /// clears the window).
     #[test]
-    fn absorb_window_live_gates_on_expiry() {
+    fn is_absorb_window_live_gates_on_expiry() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let base = std::time::Instant::now();
 
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        assert!(!p.absorb_window_live(base), "no window armed ⇒ never live");
+        assert!(!p.is_absorb_window_live(base), "no window armed ⇒ never live");
 
         p.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
-        assert!(p.absorb_window_live(base), "before expiry ⇒ live");
-        assert!(!p.absorb_window_live(base + SETTLE), "at expiry ⇒ inert (now < expiry is strict)");
-        assert!(!p.absorb_window_live(base + SETTLE + SETTLE), "beyond expiry ⇒ inert");
+        assert!(p.is_absorb_window_live(base), "before expiry ⇒ live");
+        assert!(
+            !p.is_absorb_window_live(base + SETTLE),
+            "at expiry ⇒ inert (now < expiry is strict)"
+        );
+        assert!(!p.is_absorb_window_live(base + SETTLE + SETTLE), "beyond expiry ⇒ inert");
     }
 
     /// `absorb_window` borrows the armed window **without** live-gating — the contrast with
-    /// `absorb_window_live`. Arming with an already-past expiry leaves the window observably `Some`
-    /// for the projection surface, while the live gate reads `false`.
+    /// `is_absorb_window_live`. Arming with an already-past expiry leaves the window observably
+    /// `Some` for the projection surface, while the live gate reads `false`.
     #[test]
     fn absorb_window_does_not_live_gate() {
         let mut tree = Tree::new();
@@ -3324,7 +3327,7 @@ mod tests {
             "absorb_window borrows the armed window regardless of expiry",
         );
         assert!(
-            !p.absorb_window_live(now),
+            !p.is_absorb_window_live(now),
             "the same window is not live — the gate, not the borrow, applies expiry",
         );
     }

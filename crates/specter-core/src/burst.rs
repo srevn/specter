@@ -279,7 +279,7 @@ impl Owed {
 /// Sealed monotone fold latch — the frozen "this burst folds instead of fires" decision, owned by
 /// [`PreFireBurst`] only. Born from the operator's birth consult, set (never cleared) by the
 /// reverse-race retro-latch [`PreFireBurst::latch_fold`], and read at verdict time via
-/// [`crate::ProfileState::burst_fold_latched`].
+/// [`crate::ProfileState::is_fold_latched`].
 ///
 /// The newtype *is* the seal: the inner `bool` is private and the constructor / mutator / reader
 /// are all `pub(crate)`, so the engine's blanket cat-a `&mut` cannot flip the latch outside the
@@ -289,8 +289,9 @@ pub(crate) struct FoldLatch(bool);
 
 impl FoldLatch {
     /// The birth value — the operator's `absorb` window state consulted at the burst's birth instant
-    /// ([`crate::Profile::absorb_window_live`]). `true` iff a window was already live, so the burst
-    /// is born folding; the reverse race (operator arms *after* birth) is handled by [`Self::latch`].
+    /// ([`crate::Profile::is_absorb_window_live`]). `true` iff a window was already live, so the
+    /// burst is born folding; the reverse race (operator arms *after* birth) is handled by
+    /// [`Self::latch`].
     #[must_use]
     pub(crate) const fn born(consulted_live: bool) -> Self {
         Self(consulted_live)
@@ -1081,8 +1082,9 @@ impl PreFireBurst {
     /// no-bypass discipline applied to construction, mirroring [`PostFireBurst::new`].
     ///
     /// `fold_latched` *is* a parameter — the operator's birth consult
-    /// ([`crate::Profile::absorb_window_live`] at the burst's birth instant), a computed construction
-    /// value; its only in-life writer is the reverse-race retro-latch [`Self::latch_fold`].
+    /// ([`crate::Profile::is_absorb_window_live`] at the burst's birth instant), a computed
+    /// construction value; its only in-life writer is the reverse-race retro-latch
+    /// [`Self::latch_fold`].
     #[must_use]
     pub fn new(
         deadline: TimerId, named: Named, owed: Owed, opened: Option<Opened>, born: Instant,

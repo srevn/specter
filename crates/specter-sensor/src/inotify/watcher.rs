@@ -125,7 +125,7 @@ impl InotifyWatcher {
             }
             // That watch stood before this name was resolved: it reports every move of the inode
             // since, so the takeover needs no look at the name once more.
-            Some(other) if self.watches.get(other).is_some_and(left) => bind::stat(&file)?,
+            Some(other) if self.watches.get(other).is_some_and(is_departed) => bind::stat(&file)?,
             Some(other) => {
                 self.give_mask_back(other, wd, file.as_fd());
                 return Err(SECOND_LINK);
@@ -335,7 +335,7 @@ impl InotifyEntry {
 
 /// Whether the inode `entry` watches has left the slot's name: a look there finds nothing, or another
 /// object. A look that fails says neither.
-fn left(entry: &InotifyEntry) -> bool {
+fn is_departed(entry: &InotifyEntry) -> bool {
     matches!(entry.held.named(), Ok(None))
 }
 

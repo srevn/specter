@@ -60,7 +60,7 @@ impl PressureWarning {
 /// nothing at the name where the read found none — the name empty, or its object gone — else what
 /// the read met. The slot keeps whatever it held either way.
 pub(crate) fn unbound(e: &io::Error) -> WatchOutcome {
-    if absent(e) { WatchOutcome::Vanished } else { failed(e) }
+    if means_absent(e) { WatchOutcome::Vanished } else { failed(e) }
 }
 
 /// What a bind answers where its registration failed with `e`: what the call met. A registration is
@@ -71,7 +71,7 @@ pub(crate) fn failed(e: &io::Error) -> WatchOutcome {
 }
 
 /// Whether `e` says a name holds nothing: no entry, or a component on the way that is no directory.
-fn absent(e: &io::Error) -> bool {
+fn means_absent(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn placed(
 pub(crate) fn named(path: &Path, id: FsIdentity) -> io::Result<Option<Metadata>> {
     match uninterrupted(|| std::fs::symlink_metadata(path)) {
         Ok(meta) => Ok((FsIdentity::from_metadata(&meta) == id).then_some(meta)),
-        Err(e) if absent(&e) => Ok(None),
+        Err(e) if means_absent(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }

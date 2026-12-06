@@ -486,7 +486,7 @@ impl Engine {
         &mut self, profile_id: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
         proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
-        let last = reach == Reach::Close && self.deadline_reached(profile_id);
+        let last = reach == Reach::Close && self.is_deadline_reached(profile_id);
         match self.certify_probe_response(profile_id, target, proof, last, now, out) {
             CertifiedResponse::Read(reopened) => {
                 self.dispatch_pre_fire_read(profile_id, reopened, reach, sent, now, out);
@@ -923,7 +923,7 @@ impl Engine {
     /// this policy lives: `None` ⇒ a one-shot window one `settle` interval of that Profile wide
     /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
     /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them). A `--for 0s` yields
-    /// `expiry == now`, which `absorb_window_live` reads inert — a harmless operator-owned no-op,
+    /// `expiry == now`, which `is_absorb_window_live` reads inert — a harmless operator-owned no-op,
     /// no validation.
     ///
     /// [`Profile::arm_absorb`] sets the window **and** retro-latches any in-flight pre-fire burst
@@ -1175,7 +1175,7 @@ impl Engine {
     /// ([`Engine::transition_to_batching`]), or, its deadline reached, takes its closing read at
     /// once, whose answer is.
     fn rest_or_close(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
-        if self.deadline_reached(profile_id) {
+        if self.is_deadline_reached(profile_id) {
             self.transition_to_verifying(profile_id, Reach::Close, now, out);
         } else {
             self.transition_to_batching(profile_id, out);
@@ -1297,7 +1297,7 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
                 self.note_walk_unread(profile_id, [], now, out);
                 match reach {
-                    Reach::Close if self.deadline_reached(profile_id) => {
+                    Reach::Close if self.is_deadline_reached(profile_id) => {
                         self.abandon_burst(profile_id, now, out);
                     }
                     Reach::Close => self.transition_to_batching(profile_id, out),
@@ -1400,7 +1400,7 @@ impl Engine {
 
     /// True iff the Profile's pre-fire burst has reached its deadline ([`Deadline::Reached`]): its
     /// next answer that read is its last, and the outer gate lets it fire past a running descendant.
-    pub(crate) fn deadline_reached(&self, profile_id: ProfileId) -> bool {
+    pub(crate) fn is_deadline_reached(&self, profile_id: ProfileId) -> bool {
         self.profiles
             .get(profile_id)
             .and_then(Profile::pre_fire_burst)
@@ -5237,7 +5237,7 @@ mod tests {
             Some(specter_core::Opened { at: done_at, by: Unsettled::Event, path: None }),
             "its window opens at the completion, at no one entry",
         );
-        assert!(p.state().burst_fold_latched(), "born under the window live at the completion");
+        assert!(p.state().is_fold_latched(), "born under the window live at the completion");
     }
 
     /// What a bind another claim asked for, or none, finds against the fire-time view is the run's:
@@ -6006,7 +6006,7 @@ mod tests {
             now,
         );
         assert!(
-            !e.profiles.get(pid).unwrap().state().burst_fold_latched(),
+            !e.profiles.get(pid).unwrap().state().is_fold_latched(),
             "burst is unlatched before the arm (born without a window)",
         );
         let settle_timer = crate::testkit::batching_settle_id(&e, pid);
@@ -6014,7 +6014,7 @@ mod tests {
         // Arm the window while the burst is in Batching — the retro-latch.
         e.step(Input::ArmAbsorb { sub: sid, duration: None }, now);
         assert!(
-            e.profiles.get(pid).unwrap().state().burst_fold_latched(),
+            e.profiles.get(pid).unwrap().state().is_fold_latched(),
             "arm_absorb retro-latches the in-flight Batching burst",
         );
 
@@ -6152,7 +6152,7 @@ mod tests {
         // fold-latched (the window is live at its birth).
         let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now);
         assert!(
-            e.profiles.get(pid).unwrap().state().burst_fold_latched(),
+            e.profiles.get(pid).unwrap().state().is_fold_latched(),
             "the cold Seed is born fold-latched under the live window",
         );
 
@@ -6246,9 +6246,9 @@ mod tests {
 
         // The restarted burst is a fresh Standard Batching burst, born under the live window ⇒
         // fold-latched. The latch read is sealed to core; assert it through the public
-        // `burst_fold_latched()` accessor before destructuring the burst.
+        // `is_fold_latched()` accessor before destructuring the burst.
         assert!(
-            e.profiles.get(pid).unwrap().state().burst_fold_latched(),
+            e.profiles.get(pid).unwrap().state().is_fold_latched(),
             "the restarted burst froze the live window at its birth",
         );
         let settle_timer = match e.profiles.get(pid).unwrap().state() {
@@ -6370,7 +6370,7 @@ mod tests {
             t1,
         );
         assert!(
-            e.profiles.get(pid).unwrap().state().burst_fold_latched(),
+            e.profiles.get(pid).unwrap().state().is_fold_latched(),
             "premise: the burst is born fold-latched under the window",
         );
         // `x`, seen for the first time, reopens the pass; the read a `DISCOVERY_SETTLE` on mints it.

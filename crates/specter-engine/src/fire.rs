@@ -24,7 +24,7 @@ impl Engine {
     /// - a chain Profile reconciles its match set ([`Self::reconcile_matches`]), and pins;
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
     ///   ([`specter_core::Profile::note_suppressed`]);
-    /// - a burst born under an `absorb` window ([`specter_core::ProfileState::burst_fold_latched`])
+    /// - a burst born under an `absorb` window ([`specter_core::ProfileState::is_fold_latched`])
     ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
     ///   that would have run;
     /// - before its deadline, a covered descendant that may still run a command holds it in
@@ -50,11 +50,11 @@ impl Engine {
         } else if !p.differs() {
             p.note_suppressed();
             None
-        } else if p.state().burst_fold_latched() {
+        } else if p.state().is_fold_latched() {
             out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: profile_id });
             p.note_absorb_fold();
             None
-        } else if !self.deadline_reached(profile_id)
+        } else if !self.is_deadline_reached(profile_id)
             && crate::coverage::has_holding_descendant(
                 &self.tree,
                 &self.profiles,

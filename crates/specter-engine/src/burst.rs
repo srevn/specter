@@ -135,7 +135,7 @@ impl Engine {
         let max_settle = p.max_settle();
         // Birth consult, on the borrow already in hand: a Seed burst born under a live `absorb`
         // window freezes the fold latch, so a conclusion that would have run folds instead.
-        let fold_latched = p.absorb_window_live(now);
+        let fold_latched = p.is_absorb_window_live(now);
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Every pre-fire burst birth begins from the drained standing obligation — a semantic feature
@@ -203,7 +203,7 @@ impl Engine {
         let max_settle = p.max_settle();
         // Birth consult, on the borrow already in hand: a Standard burst born under a live `absorb`
         // window freezes the fold latch, so its eventual fire folds into the baseline instead.
-        let fold_latched = p.absorb_window_live(now);
+        let fold_latched = p.is_absorb_window_live(now);
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
 
         // Every pre-fire burst birth begins from the drained standing obligation: what a prior
@@ -859,7 +859,7 @@ impl Engine {
         };
         // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
         // folds the burst it restarts.
-        let (max_settle, fold_latched) = (p.max_settle(), p.absorb_window_live(now));
+        let (max_settle, fold_latched) = (p.max_settle(), p.is_absorb_window_live(now));
         let parked = p.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, profile_id, TimerKind::BurstDeadline);
         // `map_state` extracts the prior and installs the restart in one reconcile. The non-Active

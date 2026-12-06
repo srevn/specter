@@ -12,7 +12,7 @@ use std::time::Instant;
 
 impl<W: FsWatcher> EngineDriver<W> {
     /// The auto-reload's settled edit: once the config's pulses have been quiet past
-    /// `config_settle_until`, reload where the file's lstat moved ([`Self::config_meta_changed`]).
+    /// `config_settle_until`, reload where the file's lstat moved ([`Self::config_meta_differs`]).
     /// A sibling's write pulses the watcher on the config's directory and moves nothing, so the
     /// filter skips its parse. A refused file is said by the log alone: nothing asked that could be
     /// answered.
@@ -27,7 +27,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             return ControlFlow::Continue(());
         }
         self.config_settle_until = None;
-        if self.config_meta_changed() {
+        if self.config_meta_differs() {
             self.reload(ReloadTrigger::AutoReload, now).unwrap_or(ControlFlow::Continue(()))
         } else {
             ControlFlow::Continue(())
@@ -47,7 +47,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    attempt that logs and returns early. `loader.config_meta` is preserved across parse-fails,
     ///    so the next pulse repeats — but we do not loop on our own (`config_settle_until` is
     ///    consumed regardless), so the error is paced by external pulse rate, not internal spinning.
-    fn config_meta_changed(&self) -> bool {
+    fn config_meta_differs(&self) -> bool {
         match FileMeta::from_path(&self.config_path) {
             Ok(m) => m != self.loader.config_meta(),
             Err(_) => true,
