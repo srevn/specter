@@ -338,11 +338,11 @@ impl Engine {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
     /// every later closing read, with what its commit showed that no event announced; the window
-    /// reopens at `now` where the commit asked, by `reopened` and at its entry. A look holds the
-    /// burst's next read [`LOOK_REST`] times what it cost, from its answer; a closing read clears
-    /// `unread`, so a directory that closes again is named again.
+    /// reopens at `now` where the commit asked, by what `reopening` says and at its entry. A look
+    /// holds the burst's next read [`LOOK_REST`] times what it cost, from its answer; a closing read
+    /// clears `unread`, so a directory that closes again is named again.
     pub(crate) fn note_walk_read(
-        &mut self, profile: ProfileId, reopened: Option<WindowReopening>, now: Instant,
+        &mut self, profile: ProfileId, reopening: Option<WindowReopening>, now: Instant,
     ) {
         let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
             return;
@@ -361,7 +361,7 @@ impl Engine {
                 Reach::Close => pre.unread = PathSet::new(),
             }
         }
-        if let Some(WindowReopening { by, owed, path }) = reopened {
+        if let Some(WindowReopening { by, owed, path }) = reopening {
             pre.owed.extend(owed);
             pre.opened = Some(WindowOpening { at: now, by, path });
         }
@@ -929,7 +929,7 @@ fn listed_ancestor(
     let Some(rel) = tree.get(anchor).and_then(|a| path.strip_prefix(a.path()).ok()) else {
         return anchor;
     };
-    let (mut slot, mut frame) = (anchor, listing);
+    let (mut resource, mut frame) = (anchor, listing);
     for component in rel.components() {
         // A non-UTF-8 component names nothing a listing can hold.
         let Some(segment) = component.as_os_str().to_str() else {
@@ -938,12 +938,12 @@ fn listed_ancestor(
         let Some(next_frame) = frame.find_covered_dir(segment) else {
             break;
         };
-        let Some(next_slot) = tree.find(Some(slot), segment) else {
+        let Some(next_resource) = tree.find(Some(resource), segment) else {
             break;
         };
-        (slot, frame) = (next_slot, next_frame);
+        (resource, frame) = (next_resource, next_frame);
     }
-    slot
+    resource
 }
 
 /// Where a walk sent to read `read` roots, and what it must read afresh there — one value, so the

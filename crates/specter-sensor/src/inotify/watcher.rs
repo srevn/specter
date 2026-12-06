@@ -162,7 +162,7 @@ impl InotifyWatcher {
         let Some(mask) = self
             .watches
             .get(other)
-            .map(|entry| install_mask(entry.held.events(), entry.held.kind()))
+            .map(|entry| install_mask(entry.held.events(), entry.held.watch_kind()))
         else {
             tracing::error!(
                 %other,
@@ -317,7 +317,7 @@ impl InotifyEntry {
     fn event(&mut self, mask: u32) -> Option<FsEvent> {
         let moved = mask & IN_MOVE_SELF != 0;
         let notes = normalize::note_set(mask);
-        let look = match self.held.kind() {
+        let look = match self.held.watch_kind() {
             WatchKind::File => Some(self.held.named()),
             WatchKind::Dir => moved.then(|| self.held.named()),
         };

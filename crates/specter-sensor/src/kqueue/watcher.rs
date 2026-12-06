@@ -93,14 +93,14 @@ impl KqueueWatcher {
         let found = look(path)?;
         let kind = WatchKind::from_stat(found);
         let fflags = translate::class_set_to_fflags(events, kind);
-        if let Some(entry) = self.by_resource.get_mut(resource)
-            && entry.held.id() == found.fs_id()
+        if let Some(KqueueEntry { file, held }) = self.by_resource.get_mut(resource)
+            && held.id() == found.fs_id()
         {
-            if fflags != translate::class_set_to_fflags(entry.held.events(), entry.held.kind()) {
-                register(&self.kq, entry.file.as_fd(), resource, fflags)?;
+            if fflags != translate::class_set_to_fflags(held.events(), held.watch_kind()) {
+                register(&self.kq, file.as_fd(), resource, fflags)?;
             }
-            entry.held.set_events(events);
-            return bind::stat(&entry.file).map(|(stat, _)| WatchOutcome::Kept(stat));
+            held.set_events(events);
+            return bind::stat(file).map(|(stat, _)| WatchOutcome::Kept(stat));
         }
         if !self.by_resource.contains_key(resource) && self.by_resource.len() >= self.share {
             return Err(PAST_ITS_SHARE);

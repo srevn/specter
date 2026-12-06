@@ -211,8 +211,8 @@ impl SubprocessActuator {
                 break;
             }
             crossbeam::select! {
-                recv(reap_rx) -> r => match r {
-                    Ok(r) => state.on_reap_drop(r),
+                recv(reap_rx) -> msg => match msg {
+                    Ok(reaped) => state.on_reap_drop(reaped),
                     Err(crossbeam::channel::RecvError) => break,
                 },
                 recv(hard_shutdown_rx) -> _ => { grace = false; }
@@ -248,7 +248,7 @@ impl SubprocessActuator {
                 break;
             }
             match reap_rx.recv_timeout(final_deadline - now) {
-                Ok(r) => state.on_reap_drop(r),
+                Ok(reaped) => state.on_reap_drop(reaped),
                 Err(
                     crossbeam::channel::RecvTimeoutError::Timeout
                     | crossbeam::channel::RecvTimeoutError::Disconnected,

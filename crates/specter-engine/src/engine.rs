@@ -327,11 +327,11 @@ impl Engine {
         &self, target: &SubAttachTarget, out: &mut StepOutput,
     ) -> Option<AttachSite> {
         match target {
-            SubAttachTarget::At(SubAttachAnchor::Resource(slot)) => {
-                if self.tree.get(*slot).is_some() {
-                    Some(AttachSite::Slot(*slot))
+            SubAttachTarget::At(SubAttachAnchor::Resource(resource)) => {
+                if self.tree.get(*resource).is_some() {
+                    Some(AttachSite::Slot(*resource))
                 } else {
-                    out.diagnostics.push(Diagnostic::AttachResourceStale { resource: *slot });
+                    out.diagnostics.push(Diagnostic::AttachResourceStale { resource: *resource });
                     None
                 }
             }
@@ -346,7 +346,7 @@ impl Engine {
         &mut self, target: &SubAttachTarget, out: &mut StepOutput,
     ) -> Option<MaterializeResult> {
         Some(match self.admit_attach_target(target, out)? {
-            AttachSite::Slot(slot) => MaterializeResult::Materialized(slot),
+            AttachSite::Slot(resource) => MaterializeResult::Materialized(resource),
             AttachSite::Path(path) => self.materialize_path(&path),
         })
     }

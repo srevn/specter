@@ -49,7 +49,7 @@ impl WatchedObject {
         self.id
     }
 
-    pub(crate) const fn kind(&self) -> WatchKind {
+    pub(crate) const fn watch_kind(&self) -> WatchKind {
         match self.kind {
             ObjectKind::File(_) => WatchKind::File,
             ObjectKind::Dir => WatchKind::Dir,

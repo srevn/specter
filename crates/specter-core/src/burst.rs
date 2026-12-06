@@ -751,7 +751,7 @@ pub fn reopens(
     let mut sort = Sort::new(diff, base, heard, owed);
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.check(diff, prior, answer, proof);
-    let (by, rel) = sort.reopened?;
+    let (by, rel) = sort.reopening?;
     let path = sort.at(rel);
     Some(WindowReopening { by, owed: sort.owed.into_iter().collect(), path: Some(path) })
 }
@@ -771,7 +771,7 @@ struct Sort<'a> {
     /// What the burst owes every later closing read.
     owes: &'a PathScope,
     /// By what the window reopens, and the entry of the first difference of that kind.
-    reopened: Option<(WindowTrigger, &'a str)>,
+    reopening: Option<(WindowTrigger, &'a str)>,
     /// What nothing announced, as found: made a set once, where it is returned, for one path inserted
     /// at a time is a search apiece.
     owed: Vec<Arc<Path>>,
@@ -795,7 +795,7 @@ impl<'a> Sort<'a> {
                 .map(|rename| (rename.to.segment.as_str(), rename.from.segment.as_str()))
                 .collect(),
             owes,
-            reopened: None,
+            reopening: None,
             owed: Vec::new(),
         }
     }
@@ -806,7 +806,7 @@ impl<'a> Sort<'a> {
         &mut self, diff: &'a Diff, prior: &TreeSnapshot, answer: &TreeSnapshot, proof: ClassSet,
     ) -> ControlFlow<()> {
         if proof.contains(ClassSet::STRUCTURE) {
-            diff.deleted.iter().try_for_each(|entry| self.check_departed(&entry.segment))?;
+            diff.deleted.iter().try_for_each(|entry| self.check_gone(&entry.segment))?;
             diff.created.iter().try_for_each(|entry| self.check_first_seen(&entry.segment))?;
             diff.renamed.iter().try_for_each(|rename| {
                 self.check_renamed(&rename.from.segment, &rename.to.segment)
@@ -828,7 +828,7 @@ impl<'a> Sort<'a> {
 
     /// A known entry gone, unless it went with its directory: its own departure, or an event at its
     /// directory, announces it.
-    fn check_departed(&mut self, rel: &'a str) -> ControlFlow<()> {
+    fn check_gone(&mut self, rel: &'a str) -> ControlFlow<()> {
         if !is_under(rel, &self.deleted)
             && !self.heard_gone(rel)
             && !self.heard_listing(parent(rel))
@@ -921,7 +921,7 @@ impl<'a> Sort<'a> {
     /// A difference at `rel` something announced, an entry seen for the first time: the window
     /// reopens by an event, there where nothing reopened it before.
     fn reopen_by_event(&mut self, rel: &'a str) {
-        self.reopened.get_or_insert((WindowTrigger::Event, rel));
+        self.reopening.get_or_insert((WindowTrigger::Event, rel));
     }
 
     /// A difference at `rel` nothing announced: the window reopens by a surprise, there where no
@@ -929,8 +929,8 @@ impl<'a> Sort<'a> {
     /// read. A burst that owes the whole subtree reads it anyway, so nothing is owed, and the sort
     /// is settled: no difference after a surprise can move it.
     fn reopen_by_surprise(&mut self, rel: &'a str, owed: &str) -> ControlFlow<()> {
-        if !matches!(self.reopened, Some((WindowTrigger::Surprise, _))) {
-            self.reopened = Some((WindowTrigger::Surprise, rel));
+        if !matches!(self.reopening, Some((WindowTrigger::Surprise, _))) {
+            self.reopening = Some((WindowTrigger::Surprise, rel));
         }
         match self.owes {
             PathScope::Paths(_) => {

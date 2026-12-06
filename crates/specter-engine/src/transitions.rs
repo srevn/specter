@@ -110,7 +110,7 @@ impl Engine {
                 continue;
             };
 
-            let driven = if is_anchor && matches!(event, FsEvent::Gone(_)) {
+            let outcome = if is_anchor && matches!(event, FsEvent::Gone(_)) {
                 // An anchor's departure, which no mask opts out of.
                 self.depart_anchor(profile, out)
             } else if !profile_events.intersects(classes) {
@@ -141,7 +141,7 @@ impl Engine {
                 // diff-against-prior pass.
                 self.drive_burst(profile, &note, NoteOrigin::Event, now, out)
             };
-            if driven == DriveOutcome::Absorbed {
+            if outcome == DriveOutcome::Absorbed {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun { profile, resource, event });
             }
         }
@@ -482,8 +482,8 @@ impl Engine {
     ) {
         let last = reach == Reach::Close && self.is_deadline_reached(profile);
         match self.certify_probe_response(profile, target, proof, last, now, out) {
-            CertifiedResponse::Read(reopened) => {
-                self.dispatch_pre_fire_read(profile, reopened, reach, sent, now, out);
+            CertifiedResponse::Read(reopening) => {
+                self.dispatch_pre_fire_read(profile, reopening, reach, sent, now, out);
             }
             CertifiedResponse::Unread(denied) => {
                 self.dispatch_pre_fire_unread(profile, denied, reach, sent, now, out);
@@ -1130,14 +1130,14 @@ impl Engine {
     }
 
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
-    /// reopened the window by `reopened`: the burst notes it ([`Engine::note_walk_read`]); a closing
-    /// read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
+    /// reopened the window as `reopening` says: the burst notes it ([`Engine::note_walk_read`]); a
+    /// closing read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
     /// ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
-        &mut self, profile: ProfileId, reopened: Option<WindowReopening>, reach: Reach,
+        &mut self, profile: ProfileId, reopening: Option<WindowReopening>, reach: Reach,
         sent: Instant, now: Instant, out: &mut StepOutput,
     ) {
-        self.note_walk_read(profile, reopened, now);
+        self.note_walk_read(profile, reopening, now);
         match reach {
             Reach::Look => self.rest_or_close(profile, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
@@ -5880,9 +5880,9 @@ mod tests {
             e.commit(profile, anchor, TreeSnapshot::Dir(snap), &mut out)
                 .expect("the view takes the answer");
             let entry: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/a"));
-            let reopened =
+            let reopening =
                 WindowReopening { by, owed: PathSet::new(), path: Some(Arc::clone(&entry)) };
-            e.note_walk_read(profile, Some(reopened), now);
+            e.note_walk_read(profile, Some(reopening), now);
             e.dispatch_pre_fire_verdict(
                 profile,
                 &ProofAuthority::Authoritative,
