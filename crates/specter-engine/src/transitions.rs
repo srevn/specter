@@ -289,12 +289,10 @@ impl Engine {
             ProfileProbeRoute::Verifying { reach, target, sent } => {
                 match ProofOutcome::try_from(response.outcome) {
                     Ok(proof) => {
-                        self.dispatch_burst_outcome(
-                            profile_id, reach, target, sent, proof, now, out,
-                        );
+                        self.dispatch_pre_fire(profile_id, reach, target, sent, proof, now, out);
                     }
                     Err(WalkerContractViolation) => {
-                        self.walker_contract_violated_burst(profile_id, now, out);
+                        self.dispatch_burst_violation(profile_id, now, out);
                     }
                 }
             }
@@ -302,14 +300,14 @@ impl Engine {
                 match ProofOutcome::try_from(response.outcome) {
                     Ok(proof) => self.dispatch_rebase(profile_id, target, proof, now, out),
                     Err(WalkerContractViolation) => {
-                        self.walker_contract_violated_burst(profile_id, now, out);
+                        self.dispatch_burst_violation(profile_id, now, out);
                     }
                 }
             }
             ProfileProbeRoute::Descent => match DescentOutcome::try_from(response.outcome) {
                 Ok(descent) => self.dispatch_descent(profile_id, descent, now, out),
                 Err(WalkerContractViolation) => {
-                    self.walker_contract_violated_descent(profile_id, out);
+                    self.dispatch_descent_violation(profile_id, out);
                 }
             },
         }
@@ -325,7 +323,7 @@ impl Engine {
     /// does ([`Engine::abandon_burst`]). **Not** [`Self::lose_anchor`]: a walker defect is not an
     /// anchor-identity change, so the anchor watch, the view and the baseline stay. The probe slot
     /// was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
-    fn walker_contract_violated_burst(
+    fn dispatch_burst_violation(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
         debug_assert!(
@@ -484,7 +482,7 @@ impl Engine {
     /// `Vanished` / `Failed` ⇒ their pre-fire cleanups, which part a root below the anchor from the
     /// anchor itself ([`Self::dispatch_rebase`] maps the same variants to its own). `Degraded` ⇒
     /// nothing: the certifier already resolved the terminal.
-    fn dispatch_burst_outcome(
+    fn dispatch_pre_fire(
         &mut self, profile_id: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
         proof: ProofOutcome, now: Instant, out: &mut StepOutput,
     ) {
@@ -506,7 +504,7 @@ impl Engine {
         }
     }
 
-    /// The Rebasing route's twin of [`Self::dispatch_burst_outcome`]: the same certifier, then the
+    /// The Rebasing route's twin of [`Self::dispatch_pre_fire`]: the same certifier, then the
     /// post-fire consequence of what the response is. A rebase is not read again, so its answer is
     /// its burst's last, and is lowered at the bound.
     ///
@@ -1702,7 +1700,7 @@ mod tests {
         assert_seed_verifying(&e);
 
         // Drive the first Seed verify with a Dir-shaped response. The kind-classification fallback
-        // in `dispatch_burst_outcome` caches the anchor kind from the response shape on the *first*
+        // in `dispatch_pre_fire` caches the anchor kind from the response shape on the *first*
         // response, before the first-sample `Retry` verdict re-batches.
         let snap = dir_snap(&[]);
         let _ = answer_probe(&mut e, pid, proven(snap), now);
@@ -1713,13 +1711,13 @@ mod tests {
         );
     }
 
-    /// `dispatch_burst_outcome` is the one fan-out for every burst, a Seed's and a Standard one, so
-    /// the kind-classification fallback fires from every burst arm — not just Seed. Companion to
+    /// `dispatch_pre_fire` is the one fan-out for every burst, a Seed's and a Standard one, so the
+    /// kind-classification fallback fires from every burst arm — not just Seed. Companion to
     /// `attach_sub_unprobed_anchor_seeds_kind_on_first_response`: that test pins the Seed-Ok /
     /// `SubtreeProven` path; this one pins it explicitly through the same outcome shape and asserts
     /// the Profile reaches its first classification before any subsequent dispatcher work runs.
     #[test]
-    fn dispatch_burst_outcome_classifies_kind_on_first_seed_subtree() {
+    fn dispatch_pre_fire_classifies_kind_on_first_seed_subtree() {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         // Leave the Resource Unknown — anchor_kind from `Resource::kind()` collapses Unknown to None,
@@ -1746,7 +1744,7 @@ mod tests {
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
-            "SubtreeProven on a kind-None Profile classifies as Dir at dispatch_burst_outcome",
+            "SubtreeProven on a kind-None Profile classifies as Dir at dispatch_pre_fire",
         );
     }
 
@@ -1754,15 +1752,15 @@ mod tests {
     /// Profile whose `kind` was None classifies the anchor as `File`. The walker's response variant
     /// is the canonical witness, so the fallback cannot be specialised to one shape.
     #[test]
-    fn dispatch_burst_outcome_classifies_kind_on_first_seed_anchor() {
+    fn dispatch_pre_fire_classifies_kind_on_first_seed_anchor() {
         let mut e = Engine::new();
         let r = e.tree.ensure_root("anchor", ResourceRole::User);
         // Resource is Unknown ⇒ Profile.kind starts as None. The Seed burst emits
         // `ProbeRequest::Subtree` per the unified fallback (Subtree is the safe default for
         // unclassified anchors). The walker, finding a regular file at the path, replies with
         // `Vanished` in production (kind mismatch). For this test we synthesise an `AnchorOk(leaf)`
-        // response — a deliberate deviation that exercises the dispatch_burst_outcome classification
-        // path for AnchorOk; the walker never produces this response shape against a Subtree request,
+        // response — a deliberate deviation that exercises the dispatch_pre_fire classification path
+        // for AnchorOk; the walker never produces this response shape against a Subtree request,
         // but the engine's classification logic must still fall out correctly if it ever does
         // (defense-in-depth + symmetry with the SubtreeProven arm).
         let now = Instant::now();
@@ -1787,7 +1785,7 @@ mod tests {
         assert_eq!(
             e.profiles.get(pid).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File),
-            "AnchorOk on a kind-None Profile classifies as File at dispatch_burst_outcome",
+            "AnchorOk on a kind-None Profile classifies as File at dispatch_pre_fire",
         );
     }
 
@@ -1795,8 +1793,8 @@ mod tests {
     /// `ProbeRequest::Descent`; the only valid responses are `SegmentObserved`, `Vanished`, or
     /// `Failed`. An `AnchorOk` in this slot is a walker-side bug — descent never queries an anchor's
     /// `lstat` shape. `DescentOutcome::try_from` rejects it at the demux seam and the Descent arm
-    /// routes to `walker_contract_violated_descent`, which fires a `debug_assert!` in dev/CI and,
-    /// in release, emits `WalkerContractViolated` and abandons the descent prefix (no re-probe loop
+    /// routes to `dispatch_descent_violation`, which fires a `debug_assert!` in dev/CI and, in
+    /// release, emits `WalkerContractViolated` and abandons the descent prefix (no re-probe loop
     /// against a buggy walker). The test pins the dev/CI panic.
     ///
     /// Disabled in release builds via the standard `cfg_attr` discipline, mirroring
@@ -1832,7 +1830,7 @@ mod tests {
         // `AnchorOk` from a Descent probe is structurally impossible from the production walker —
         // `probe_descent` answers a structural query and can only yield `SegmentObserved` /
         // `Vanished` / `Failed`. We synthesise the breach to exercise the walker-contract
-        // debug_assert in `walker_contract_violated_descent`.
+        // debug_assert in `dispatch_descent_violation`.
         let leaf = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
         let _ = answer_probe(&mut e, pid, anchor_ok(leaf), now);
     }

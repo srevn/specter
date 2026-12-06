@@ -327,10 +327,10 @@ impl crate::Engine {
     }
 
     /// Fan a typed descent response out to its terminal helper — symmetric with
-    /// [`Self::dispatch_burst_outcome`], total over the three [`DescentOutcome`] variants. The
-    /// illegal `AnchorOk` / `SubtreeProven` shapes were already rejected by the
-    /// `DescentOutcome::try_from` parse at the demux seam, so they never reach here. The prefix's
-    /// departure dispatches its `Vanished` here too ([`Self::on_descent_departure`]).
+    /// [`Self::dispatch_pre_fire`], total over the three [`DescentOutcome`] variants. The illegal
+    /// `AnchorOk` / `SubtreeProven` shapes were already rejected by the `DescentOutcome::try_from`
+    /// parse at the demux seam, so they never reach here. The prefix's departure dispatches its
+    /// `Vanished` here too ([`Self::on_descent_departure`]).
     ///
     /// **Re-probe-owed repay.** After the arm runs, this is the single point that repays any debt
     /// owed — whether latched by a signal that raced the just-consumed probe (a prefix event or
@@ -348,7 +348,7 @@ impl crate::Engine {
     ///   gone, `descent_state_mut` is `None`, the debt died with the state (the Seed's `WholeSubtree`
     ///   probe postdates everything; an abandoned descent must not re-probe).
     ///
-    /// The walker-contract-violation arm (`walker_contract_violated_descent`) bypasses this hook by
+    /// The walker-contract-violation arm (`dispatch_descent_violation`) bypasses this hook by
     /// construction — it is dispatched directly from `on_probe_response`, never through here, so a
     /// buggy walker is never auto-re-probed into a tight loop.
     pub(crate) fn dispatch_descent(
@@ -385,9 +385,7 @@ impl crate::Engine {
     /// (recovery via the park's own doors — overflow, re-attach — and self-healing on a fresh
     /// descent). The probe slot was disarmed by `take_owner_probe` before dispatch and the descent
     /// state is unflipped at entry, so the release helper's preconditions hold.
-    pub(crate) fn walker_contract_violated_descent(
-        &mut self, owner: ProfileId, out: &mut StepOutput,
-    ) {
+    pub(crate) fn dispatch_descent_violation(&mut self, owner: ProfileId, out: &mut StepOutput) {
         debug_assert!(
             false,
             "walker contract violated: a Descent probe received a non-enumeration \
