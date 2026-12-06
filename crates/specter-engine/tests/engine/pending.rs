@@ -9,9 +9,9 @@
 use super::fire_standard_once;
 use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, segment_observed};
 use specter_core::{
-    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, Forced, FsEvent, Input,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole,
-    Sub, SubAttachAnchor, SubtreeScan, TimerKind, Unsettled,
+    ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, ForcedWindow, FsEvent,
+    Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind,
+    ResourceRole, Sub, SubAttachAnchor, SubtreeScan, TimerKind, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -87,7 +87,10 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // `Verifying(ProbeSlot::armed(corr))` and emits its Probe directly.
     match e.profiles().get(profile).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
-            assert!(matches!(pre.owed, specter_core::Owed::Whole), "a Seed owes the whole subtree");
+            assert!(
+                matches!(pre.owed, specter_core::PathScope::Whole),
+                "a Seed owes the whole subtree"
+            );
             assert!(
                 matches!(pre.phase, specter_core::PreFirePhase::Verifying { .. }),
                 "a Seed reads at its birth; got {:?}",
@@ -215,7 +218,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         Diagnostic::SubFired { forced, .. } => Some(forced),
         _ => None,
     });
-    assert_eq!(fired, Some(&Some(Forced { by: Unsettled::Event, path: None })));
+    assert_eq!(fired, Some(&Some(ForcedWindow { by: WindowTrigger::Event, path: None })));
 }
 
 /// A prefix event that *races* the in-flight descent probe — arriving before its response is

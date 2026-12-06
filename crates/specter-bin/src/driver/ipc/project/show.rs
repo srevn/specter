@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use compact_str::CompactString;
 use specter_config::Config;
 use specter_core::{
-    AbsorbWindow, ActiveBurst, ClassSet, Owed, PostFirePhase, PreFireBurst, PreFirePhase, Profile,
-    ProfileId, ProfileState, Reaction, Sub, SubId, SubParams,
+    AbsorbWindow, ActiveBurst, ClassSet, PathScope, PostFirePhase, PreFireBurst, PreFirePhase,
+    Profile, ProfileId, ProfileState, Reaction, Sub, SubId, SubParams,
 };
 use specter_engine::{Engine, Unwatched};
 
@@ -22,8 +22,8 @@ use crate::ipc::protocol::{
 };
 use crate::ipc::wire::{
     WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder,
-    WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireSome, WireUnsettled,
-    WireUnwatchableKind, WireUnwatched,
+    WireMintedAbsorbing, WirePath, WirePathScope, WireSome, WireUnwatchableKind, WireUnwatched,
+    WireWindowOpening, WireWindowTrigger,
 };
 
 use super::{millis, program, project_last_run, project_wall};
@@ -163,11 +163,11 @@ fn project_state(
 
 /// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where
 /// nothing is owed.
-fn left_unread(owed: &Owed) -> Option<WireOwed> {
+fn left_unread(owed: &PathScope) -> Option<WirePathScope> {
     match owed {
-        Owed::Whole => Some(WireOwed::Whole),
-        Owed::Paths(paths) => (!paths.is_empty())
-            .then(|| WireOwed::Paths { paths: WireSome::new(paths.iter(), WirePath::from) }),
+        PathScope::Whole => Some(WirePathScope::Whole),
+        PathScope::Paths(paths) => (!paths.is_empty())
+            .then(|| WirePathScope::Paths { paths: WireSome::new(paths.iter(), WirePath::from) }),
     }
 }
 
@@ -177,9 +177,9 @@ fn wire_burst(
     engine: &Engine, profile: ProfileId, pre: &PreFireBurst, settle: Duration, now: Instant,
 ) -> WireBurst {
     WireBurst {
-        opened: pre.opened.as_ref().map(|opened| WireOpened {
+        opened: pre.opened.as_ref().map(|opened| WireWindowOpening {
             quiet_ms: millis(now.saturating_duration_since(opened.at)),
-            opened_by: WireUnsettled::from(opened.by),
+            opened_by: WireWindowTrigger::from(opened.by),
             opened_path: opened.path.as_ref().map(WirePath::from),
         }),
         window_ms: millis(settle),
@@ -252,8 +252,8 @@ mod tests {
     use crate::ipc::protocol::{DisabledSource, ShowResponse, WireId, WireReaction, WireState};
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireFailures, WireHolder,
-        WireLastRun, WireOpened, WireOwed, WirePath, WireSome, WireTermination, WireUnsettled,
-        WireUnwatchableKind, WireUnwatched,
+        WireLastRun, WirePath, WirePathScope, WireSome, WireTermination, WireUnwatchableKind,
+        WireUnwatched, WireWindowOpening, WireWindowTrigger,
     };
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
@@ -334,9 +334,9 @@ mod tests {
         let _ = engine
             .step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
         let window = |quiet| WireBurst {
-            opened: Some(WireOpened {
+            opened: Some(WireWindowOpening {
                 quiet_ms: quiet,
-                opened_by: WireUnsettled::Event,
+                opened_by: WireWindowTrigger::Event,
                 opened_path: Some(path("/w/a")),
             }),
             window_ms: 200,
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(
             state_of(&engine, &config, "w", ended),
             Some(WireState::Idle {
-                left_unread: Some(WireOwed::Paths {
+                left_unread: Some(WirePathScope::Paths {
                     paths: WireSome { count: 1, first: vec![path("/w")] },
                 }),
             }),

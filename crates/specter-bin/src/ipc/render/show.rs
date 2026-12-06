@@ -21,8 +21,8 @@ use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
 use crate::ipc::wire::{
     WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
-    WireHolder, WireLastRun, WireOwed, WirePath, WireReactionKind, WireSome, WireStateLabel,
-    WireTermination, WireUnsettled, WireUnwatchableKind,
+    WireHolder, WireLastRun, WirePath, WirePathScope, WireReactionKind, WireSome, WireStateLabel,
+    WireTermination, WireUnwatchableKind, WireWindowTrigger,
 };
 
 /// Render the response as one operator-readable block into the caller's buffer. `sty` gates ANSI
@@ -250,10 +250,10 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
         WireState::Idle { left_unread: None } | WireState::Parked { resumes_at: None } => {
             out.push('\n');
         }
-        WireState::Idle { left_unread: Some(WireOwed::Whole) } => {
+        WireState::Idle { left_unread: Some(WirePathScope::Whole) } => {
             reason(out, "the whole tree left unread: read at the next change");
         }
-        WireState::Idle { left_unread: Some(WireOwed::Paths { paths }) } => {
+        WireState::Idle { left_unread: Some(WirePathScope::Paths { paths }) } => {
             let count = counted(paths.count, "path", "paths");
             reason(out, format_args!("{count} left unread: read at the next change"));
             path_lines(out, &paths.first, paths.unnamed());
@@ -335,10 +335,10 @@ fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
     }
     if let Some(opened) = &burst.opened {
         let what = match (opened.opened_by, &opened.opened_path) {
-            (WireUnsettled::Event, Some(_)) => "an event announced a change",
-            (WireUnsettled::Surprise, Some(_)) => "a read found a change no event announced",
-            (WireUnsettled::Event, None) => "changes were announced",
-            (WireUnsettled::Surprise, None) => "what an earlier read left is read again",
+            (WireWindowTrigger::Event, Some(_)) => "an event announced a change",
+            (WireWindowTrigger::Surprise, Some(_)) => "a read found a change no event announced",
+            (WireWindowTrigger::Event, None) => "changes were announced",
+            (WireWindowTrigger::Surprise, None) => "what an earlier read left is read again",
         };
         let _ = writeln!(out, "{}{what}", label_cell(sty, "last"));
         if let Some(path) = &opened.opened_path {
@@ -460,8 +460,9 @@ mod tests {
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
-        WireHolder, WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath, WireSome,
-        WireTermination, WireTime, WireUnsettled, WireUnwatchableKind, WireUnwatched,
+        WireHolder, WireLastRun, WireMintedAbsorbing, WirePath, WirePathScope, WireSome,
+        WireTermination, WireTime, WireUnwatchableKind, WireUnwatched, WireWindowOpening,
+        WireWindowTrigger,
     };
     use specter_core::ClassSet;
     use std::num::NonZeroU32;
@@ -679,7 +680,7 @@ mod tests {
             first: first.iter().map(|p| path(p)).collect(),
         };
         let opened = |quiet_ms, opened_by, opened_path: Option<&str>| {
-            Some(WireOpened { quiet_ms, opened_by, opened_path: opened_path.map(path) })
+            Some(WireWindowOpening { quiet_ms, opened_by, opened_path: opened_path.map(path) })
         };
         let burst = |opened, window_ms, deadline_in_ms, unread| WireBurst {
             opened,
@@ -699,12 +700,12 @@ mod tests {
         let rows = [
             (WireState::Idle { left_unread: None }, "state               idle"),
             (
-                WireState::Idle { left_unread: Some(WireOwed::Whole) },
+                WireState::Idle { left_unread: Some(WirePathScope::Whole) },
                 "state               idle   the whole tree left unread: read at the next change",
             ),
             (
                 WireState::Idle {
-                    left_unread: Some(WireOwed::Paths {
+                    left_unread: Some(WirePathScope::Paths {
                         paths: some(5, &["/w/a", "/w/b", "/w/c"]),
                     }),
                 },
@@ -731,7 +732,7 @@ mod tests {
             (
                 WireState::Batching {
                     burst: burst(
-                        opened(37_123, WireUnsettled::Event, Some("/srv/media/new")),
+                        opened(37_123, WireWindowTrigger::Event, Some("/srv/media/new")),
                         120_000,
                         2_472_345,
                         some(0, &[]),
@@ -746,7 +747,7 @@ mod tests {
             (
                 WireState::Batching {
                     burst: burst(
-                        opened(150, WireUnsettled::Surprise, None),
+                        opened(150, WireWindowTrigger::Surprise, None),
                         200,
                         0,
                         some(4, &["/w/p"]),
@@ -770,7 +771,7 @@ mod tests {
             (
                 WireState::Verifying {
                     burst: burst(
-                        opened(300, WireUnsettled::Surprise, Some("/w/a")),
+                        opened(300, WireWindowTrigger::Surprise, Some("/w/a")),
                         200,
                         9_000,
                         some(0, &[]),
@@ -784,7 +785,12 @@ mod tests {
             ),
             (
                 WireState::Draining {
-                    burst: burst(opened(300, WireUnsettled::Event, None), 200, 9_000, some(0, &[])),
+                    burst: burst(
+                        opened(300, WireWindowTrigger::Event, None),
+                        200,
+                        9_000,
+                        some(0, &[]),
+                    ),
                     held_by: WireSome {
                         count: 1000,
                         first: vec![

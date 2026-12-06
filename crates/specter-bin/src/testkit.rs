@@ -8,10 +8,10 @@ use specter_config::Config;
 use specter_core::testkit::{dir_snap, key, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, Forced,
+    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, ForcedWindow,
     FsEvent, Input, MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure,
     ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
-    Termination, TimerId, Unsettled, UnwatchableKind, WatchFailure,
+    Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -483,8 +483,8 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 sub: SubRef { id: key(151), name: "watch@/srv/c".into(), minted_by: Some(key(159)) },
                 profile: key(152),
                 count: NonZeroU32::new(3).expect("three"),
-                forced: Some(Forced {
-                    by: Unsettled::Surprise,
+                forced: Some(ForcedWindow {
+                    by: WindowTrigger::Surprise,
                     path: Some(path("/srv/c/name.part")),
                 }),
             },

@@ -51,9 +51,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-    DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, Forced, FsEvent, MintEntry,
-    OverflowScope, ProbeFailure, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
-    SpliceFailureCause, StateLabel, SubRef, Termination, Unsettled, UnwatchableKind, WatchFailure,
+    DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, ForcedWindow, FsEvent,
+    MintEntry, OverflowScope, ProbeFailure, ProfileStateDiscriminant, Reaction, ReapTrigger,
+    ResourceKind, SpliceFailureCause, StateLabel, SubRef, Termination, UnwatchableKind,
+    WatchFailure, WindowTrigger,
 };
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -481,7 +482,7 @@ pub(crate) enum WireDiagnostic {
         sub: WireSubRef,
         profile: WireId,
         count: NonZeroU32,
-        forced: Option<WireForced>,
+        forced: Option<WireForcedWindow>,
     },
     RunFailed {
         #[serde(flatten)]
@@ -731,7 +732,7 @@ impl From<&Diagnostic> for WireDiagnostic {
                 sub: WireSubRef::from(sub),
                 profile: WireId::from(*profile),
                 count: *count,
-                forced: forced.as_ref().map(WireForced::from),
+                forced: forced.as_ref().map(WireForcedWindow::from),
             },
             Diagnostic::RunFailed { sub, profile, commands, failures } => Self::RunFailed {
                 sub: WireSubRef::from(sub),
@@ -2253,25 +2254,25 @@ pub(crate) struct WireMintedAbsorbing {
     pub(crate) last: WireAbsorbWindow,
 }
 
-/// What last asked a burst for quiet ([`Unsettled`]): an event, or a read that found a change no
-/// event announced.
+/// What last asked a burst for quiet ([`WindowTrigger`]): an event, or a read that found a change
+/// no event announced.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum WireUnsettled {
+pub(crate) enum WireWindowTrigger {
     Event,
     Surprise,
 }
 
-impl From<Unsettled> for WireUnsettled {
-    fn from(u: Unsettled) -> Self {
+impl From<WindowTrigger> for WireWindowTrigger {
+    fn from(u: WindowTrigger) -> Self {
         match u {
-            Unsettled::Event => Self::Event,
-            Unsettled::Surprise => Self::Surprise,
+            WindowTrigger::Event => Self::Event,
+            WindowTrigger::Surprise => Self::Surprise,
         }
     }
 }
 
-impl WireUnsettled {
+impl WireWindowTrigger {
     /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
     const ALL: [Self; 2] = [Self::Event, Self::Surprise];
 
@@ -2286,36 +2287,36 @@ impl WireUnsettled {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireUnsettled) -> WireUnsettled {
+    const fn all_complete(v: WireWindowTrigger) -> WireWindowTrigger {
         match v {
-            WireUnsettled::Event => WireUnsettled::ALL[0],
-            WireUnsettled::Surprise => WireUnsettled::ALL[1],
+            WireWindowTrigger::Event => WireWindowTrigger::ALL[0],
+            WireWindowTrigger::Surprise => WireWindowTrigger::ALL[1],
         }
     }
-    const _: fn(WireUnsettled) -> WireUnsettled = all_complete;
+    const _: fn(WireWindowTrigger) -> WireWindowTrigger = all_complete;
 };
 
-impl std::fmt::Display for WireUnsettled {
+impl std::fmt::Display for WireWindowTrigger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-/// What a burst's deadline cut short where it forced the run ([`Forced`]): what last opened the
-/// window, and at which entry.
+/// What a burst's deadline cut short where it forced the run ([`ForcedWindow`]): what last opened
+/// the window, and at which entry.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireForced {
-    pub(crate) by: WireUnsettled,
+pub(crate) struct WireForcedWindow {
+    pub(crate) by: WireWindowTrigger,
     pub(crate) path: Option<WirePath>,
 }
 
-impl From<&Forced> for WireForced {
-    fn from(f: &Forced) -> Self {
-        Self { by: WireUnsettled::from(f.by), path: f.path.as_ref().map(WirePath::from) }
+impl From<&ForcedWindow> for WireForcedWindow {
+    fn from(f: &ForcedWindow) -> Self {
+        Self { by: WireWindowTrigger::from(f.by), path: f.path.as_ref().map(WirePath::from) }
     }
 }
 
-impl std::fmt::Display for WireForced {
+impl std::fmt::Display for WireForcedWindow {
     /// One token, as a line's field takes it: `event(/srv/a/log)`, or the word alone where no one
     /// entry opened the window.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2351,10 +2352,10 @@ impl<T> WireSome<T> {
     }
 }
 
-/// Paths owed a read, or the whole tree ([`specter_core::Owed`]).
+/// Paths owed a read, or the whole tree ([`specter_core::PathScope`]).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "of", rename_all = "snake_case")]
-pub(crate) enum WireOwed {
+pub(crate) enum WirePathScope {
     Whole,
     Paths {
         #[serde(flatten)]
@@ -2362,12 +2363,12 @@ pub(crate) enum WireOwed {
     },
 }
 
-/// When a burst's window last opened, by what, and at which entry ([`specter_core::Opened`]), counted
-/// back from the answer's instant.
+/// When a burst's window last opened, by what, and at which entry ([`specter_core::WindowOpening`]),
+/// counted back from the answer's instant.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireOpened {
+pub(crate) struct WireWindowOpening {
     pub(crate) quiet_ms: u64,
-    pub(crate) opened_by: WireUnsettled,
+    pub(crate) opened_by: WireWindowTrigger,
     pub(crate) opened_path: Option<WirePath>,
 }
 
@@ -2377,7 +2378,7 @@ pub(crate) struct WireOpened {
 pub(crate) struct WireBurst {
     /// `None` where nothing has asked the burst for quiet.
     #[serde(flatten)]
-    pub(crate) opened: Option<WireOpened>,
+    pub(crate) opened: Option<WireWindowOpening>,
     pub(crate) window_ms: u64,
     pub(crate) deadline_in_ms: u64,
     pub(crate) unread: WireSome<WirePath>,
@@ -2460,11 +2461,11 @@ mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireClassSet,
         WireDeparture, WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic,
-        WireEffectOutcome, WireEffectScope, WireForced, WireFsEvent, WireLevel, WireLine,
+        WireEffectOutcome, WireEffectScope, WireForcedWindow, WireFsEvent, WireLevel, WireLine,
         WireMintEntry, WireOverflowScope, WirePath, WireProbeFailure, WireProfileStateDiscriminant,
         WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome,
         WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTermination, WireTime,
-        WireUnsettled, WireUnwatchableKind, WireWatchFailure,
+        WireUnwatchableKind, WireWatchFailure, WireWindowTrigger,
     };
     use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
@@ -2474,7 +2475,7 @@ mod tests {
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
         DetachReason, EffectOutcome, EffectScope, FsEvent, MintEntry, OverflowScope, ProbeFailure,
         ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel,
-        Termination, Unsettled, UnwatchableKind, WatchFailure,
+        Termination, UnwatchableKind, WatchFailure, WindowTrigger,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2627,19 +2628,19 @@ mod tests {
         let log = WirePath::from(Path::new("/srv/a/log"));
         for (forced, token, json) in [
             (
-                WireForced { by: WireUnsettled::Event, path: Some(log) },
+                WireForcedWindow { by: WireWindowTrigger::Event, path: Some(log) },
                 "event(/srv/a/log)",
                 r#"{"by":"event","path":"/srv/a/log"}"#,
             ),
             (
-                WireForced { by: WireUnsettled::Surprise, path: None },
+                WireForcedWindow { by: WireWindowTrigger::Surprise, path: None },
                 "surprise",
                 r#"{"by":"surprise","path":null}"#,
             ),
         ] {
             assert_eq!(forced.to_string(), token);
             assert_eq!(serde_json::to_string(&forced).expect("serialize"), json);
-            let back: WireForced = serde_json::from_str(json).expect("deserialize");
+            let back: WireForcedWindow = serde_json::from_str(json).expect("deserialize");
             assert_eq!(back, forced);
         }
     }
@@ -2900,7 +2901,7 @@ mod tests {
             WireStateLabel::ALL,
         );
         onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
-        onto([Unsettled::Event, Unsettled::Surprise], WireUnsettled::ALL);
+        onto([WindowTrigger::Event, WindowTrigger::Surprise], WireWindowTrigger::ALL);
         onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
         // Five words carry a payload and have no `ALL`: each is spelled whole.
         onto(
@@ -3020,8 +3021,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_unsettled_round_trips_every_variant() {
-        assert_snake_round_trip(&WireUnsettled::ALL, WireUnsettled::as_str);
+    fn wire_window_trigger_round_trips_every_variant() {
+        assert_snake_round_trip(&WireWindowTrigger::ALL, WireWindowTrigger::as_str);
     }
 
     #[test]

@@ -32,7 +32,7 @@ use specter_core::ResourceKind;
 // Probe + effect correlation.
 use specter_core::{CorrelationId, ProbeCorrelation};
 // Engine step I/O.
-use specter_core::{Diagnostic, FsEvent, Input, Noted, StepOutput, SubRef};
+use specter_core::{Diagnostic, EntryNote, FsEvent, Input, StepOutput, SubRef};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -299,9 +299,8 @@ impl Engine {
                 self.join_profile(profile, join, now, out);
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
-                    let noted = Noted::new(Arc::clone(&path), event);
-                    if self.drive_burst(profile, &noted, Said::Event, now, out) == Driven::Absorbed
-                    {
+                    let note = EntryNote::new(Arc::clone(&path), event);
+                    if self.drive_burst(profile, &note, Said::Event, now, out) == Driven::Absorbed {
                         out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
                             profile,
                             resource: terminus,
@@ -439,7 +438,7 @@ impl Engine {
                 if let Some(p) = self.profiles.get_mut(profile) {
                     p.note_appeared();
                 }
-                Some(Noted::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
+                Some(EntryNote::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
             }
         };
         self.start_seed_burst(profile, trigger, now, out);

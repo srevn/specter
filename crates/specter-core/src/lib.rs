@@ -27,13 +27,13 @@ mod sub;
 mod tree;
 
 pub use burst::{
-    ActiveBurst, AwaitVerdict, Deadline, Failures, Named, Noted, Opened, Owed, PathSet,
-    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Reopened,
-    Residual, Run, RunEnd, StableReason, SubRun, TimerKind, Unsettled, Window, quiescence_verdict,
-    reopens,
+    ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet,
+    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual,
+    Run, RunEnd, StableReason, SubRun, TimerKind, Window, WindowOpening, WindowReopening,
+    WindowTrigger, quiescence_verdict, reopens,
 };
 pub use diag::{
-    BurstHelper, ClaimKind, DetachReason, Diagnostic, Forced, SpliceFailureCause, SubRef,
+    BurstHelper, ClaimKind, DetachReason, Diagnostic, ForcedWindow, SpliceFailureCause, SubRef,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{

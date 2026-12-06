@@ -22,11 +22,11 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
     DirMeta, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
-    Failures, FsEvent, FsIdentity, Input, LeafEntry, Opened, Owed, PostFirePhase, PreFirePhase,
+    Failures, FsEvent, FsIdentity, Input, LeafEntry, PathScope, PostFirePhase, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, RunEnd, SpawnSpec, StepOutput, Sub,
     SubAttachAnchor, SubAttachRequest, SubId, SubParams, SubRef, SubtreeScan, Termination,
-    TreeSnapshot, Unsettled,
+    TreeSnapshot, WindowOpening, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -263,7 +263,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     assert_eq!(format!("{:?}", post.phase), phase_before, "phase unchanged after absorb");
     let child_path = e.tree().path_of(child).expect("the descendant resolves");
     assert!(
-        matches!(&post.absorbed, Owed::Paths(absorbed) if absorbed.iter().eq([&child_path])),
+        matches!(&post.absorbed, PathScope::Paths(absorbed) if absorbed.iter().eq([&child_path])),
         "the run absorbed the descendant's chain; got {:?}",
         post.absorbed,
     );
@@ -365,7 +365,11 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
             );
             assert_eq!(
                 pre.opened,
-                Some(Opened { at: said_at, by: Unsettled::Event, path: Some(child_path) }),
+                Some(WindowOpening {
+                    at: said_at,
+                    by: WindowTrigger::Event,
+                    path: Some(child_path)
+                }),
                 "its window opens where and when the event said it, not at the rebase's answer",
             );
         }

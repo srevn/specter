@@ -9,7 +9,7 @@
 use specter_core::testkit::{dir_snap, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, OverflowScope,
-    Owed, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    PathScope, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
     ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, StepOutput,
     SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, WatchOp,
 };
@@ -846,7 +846,7 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
         e.profiles()
             .get(parent_profile)
             .and_then(specter_core::Profile::pre_fire_burst)
-            .is_some_and(|pre| matches!(pre.owed, Owed::Paths(_))),
+            .is_some_and(|pre| matches!(pre.owed, PathScope::Paths(_))),
         "fixture: before the overflow, the ancestor's reconfirm owes the chains it was told",
     );
 
@@ -860,7 +860,8 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
         matches!(
             e.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
-                if matches!(pre.phase, PreFirePhase::Draining) && matches!(pre.owed, Owed::Whole),
+                if matches!(pre.phase, PreFirePhase::Draining)
+                    && matches!(pre.owed, PathScope::Whole),
         ),
         "the ancestor keeps its place, owing the whole subtree",
     );

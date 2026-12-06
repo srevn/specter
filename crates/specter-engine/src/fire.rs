@@ -7,9 +7,9 @@ use crate::path::empty_path;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, Forced, ProfileId,
-    Reaction, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId, SubParams,
-    SubRef, SubRun, Tree,
+    BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, ForcedWindow,
+    ProfileId, Reaction, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId,
+    SubParams, SubRef, SubRun, Tree,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -82,8 +82,8 @@ impl Engine {
     /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
     /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
     /// through one `Arc`. Where the deadline forced the conclusion (`reason`), every Effect is told
-    /// so, and each Sub's line says what the deadline cut short ([`Forced`]). A burst on its way
-    /// out ([`BurstFinish::Reap`]) runs nothing: its Subs are gone.
+    /// so, and each Sub's line says what the deadline cut short ([`ForcedWindow`]). A burst on its
+    /// way out ([`BurstFinish::Reap`]) runs nothing: its Subs are gone.
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, a share for each Sub that ran, or
     /// `None` where it appended none. Each Sub that ran is counted
@@ -104,7 +104,7 @@ impl Engine {
             StableReason::Natural => None,
             StableReason::Forced(by) => {
                 let path = p.pre_fire_burst().and_then(|pre| pre.opened.as_ref()?.path.clone());
-                Some(Forced { by, path })
+                Some(ForcedWindow { by, path })
             }
         };
         let anchor = p.resource();

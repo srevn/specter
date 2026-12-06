@@ -1128,8 +1128,8 @@ mod tests {
     // excluded), a cold burst never holds, each holder yielded, and chain determinism.
 
     use specter_core::{
-        ActiveBurst, BurstFinish, Named, Opened, Owed, PreFireBurst, ProfileState, TimerId,
-        Unsettled,
+        ActiveBurst, BurstFinish, EntryNotes, PathScope, PreFireBurst, ProfileState, TimerId,
+        WindowOpening, WindowTrigger,
     };
 
     /// A Profile at `resource` with `builder`'s config, left `Idle`.
@@ -1141,8 +1141,8 @@ mod tests {
     }
 
     /// What an event asks of a burst: quiet, from now.
-    fn asked() -> Opened {
-        Opened { at: Instant::now(), by: Unsettled::Event, path: None }
+    fn asked() -> WindowOpening {
+        WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None }
     }
 
     /// A Profile at `resource` driven into a pre-fire burst `opened` by what asked it for quiet, if
@@ -1151,14 +1151,14 @@ mod tests {
     /// ids are never inspected (these Profiles are never stepped).
     fn attach_active(
         tree: &mut Tree, profiles: &mut ProfileMap, resource: ResourceId,
-        builder: SubtreeScanBuilder, opened: Option<Opened>,
+        builder: SubtreeScanBuilder, opened: Option<WindowOpening>,
     ) -> ProfileId {
         let mut p = profile_at(resource, builder.build());
         p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                 TimerId::from(1),
-                Named::default(),
-                Owed::default(),
+                EntryNotes::default(),
+                PathScope::default(),
                 opened,
                 Instant::now(),
                 false,
@@ -1279,7 +1279,7 @@ mod tests {
     fn has_holding_descendant_false_for_a_cold_descendant() {
         // A descendant's burst that nothing asked for quiet holds no ancestor; the same burst asked
         // for quiet does.
-        let topo = |opened: Option<Opened>| {
+        let topo = |opened: Option<WindowOpening>| {
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
             let root = tree.ensure_root("root", ResourceRole::User);

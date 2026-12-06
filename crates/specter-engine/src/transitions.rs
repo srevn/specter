@@ -15,11 +15,11 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, Deadline, Denial, DescentEntry,
     DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey, EffectOutcome,
-    FsEvent, NonEmptyPathSet, Noted, OverflowScope, Owed, PathSet, PostFirePhase, PreFirePhase,
-    ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    QuiescenceVerdict, Reach, Reopened, ResourceId, ResourceKind, StepOutput, SubId, SubRef,
-    SubRegistryDiff, TimerId, TimerKind, TreeSnapshot, Unsettled, diff_leaf, quiescence_verdict,
-    reopens,
+    EntryNote, FsEvent, NonEmptyPathSet, OverflowScope, PathScope, PathSet, PostFirePhase,
+    PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
+    QuiescenceVerdict, Reach, ResourceId, ResourceKind, StepOutput, SubId, SubRef, SubRegistryDiff,
+    TimerId, TimerKind, TreeSnapshot, WindowReopening, WindowTrigger, diff_leaf,
+    quiescence_verdict, reopens,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -68,7 +68,7 @@ impl Engine {
         // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
         // kind, which gives a departure its class, is read off the live slot too: the departure's
         // own dispatch below can reap it. An unprobed slot reads as File-shape (`kind_or_file`).
-        let noted = Noted::new(Arc::clone(r.path()), event);
+        let note = EntryNote::new(Arc::clone(r.path()), event);
         let resource_kind = r.kind_or_file();
 
         let carriers = self.classify_event_carriers(resource);
@@ -139,7 +139,7 @@ impl Engine {
                 // A change that passes the filter, or a covered descendant's departure, drives the
                 // burst; the next probe response reconciles a departed slot through the
                 // diff-against-prior pass.
-                self.drive_burst(profile, &noted, Said::Event, now, out)
+                self.drive_burst(profile, &note, Said::Event, now, out)
             };
             if driven == Driven::Absorbed {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun { profile, resource, event });
@@ -342,8 +342,8 @@ impl Engine {
     ///   unread.
     /// - **Read, or not.** An answer that read all it was sent for is the view from its arrival,
     ///   before it is judged ([`Engine::commit`] at `target`, the walk's root), so the watch set
-    ///   follows the tree at the pace of reads, and its diff is sorted ([`Self::reopened`]); one
-    ///   the walker could not fully read changes nothing.
+    ///   follows the tree at the pace of reads, and its diff is sorted ([`Self::window_reopening`]);
+    ///   one the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
         &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
@@ -412,7 +412,9 @@ impl Engine {
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
         match self.commit(profile, target, snap, out) {
-            Some(committed) => CertifiedResponse::Read(self.reopened(profile, target, &committed)),
+            Some(committed) => {
+                CertifiedResponse::Read(self.window_reopening(profile, target, &committed))
+            }
             None => {
                 debug_assert!(
                     false,
@@ -429,9 +431,9 @@ impl Engine {
     /// window for ([`reopens`]), against what the walk covered, what was noted while it ran and what
     /// the burst owes. Nothing where the commit was the Profile's first read, which is its baseline,
     /// and nothing past its fire: a rebase's cut proves nothing.
-    fn reopened(
+    fn window_reopening(
         &self, profile: ProfileId, target: ResourceId, committed: &Committed,
-    ) -> Option<Reopened> {
+    ) -> Option<WindowReopening> {
         let p = self.profiles.get(profile)?;
         let pre = p.pre_fire_burst()?;
         let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
@@ -445,8 +447,12 @@ impl Engine {
         // The commit has just reached `target`, so its path resolves; a miss reopens the window
         // rather than conclude over a diff nothing sorted.
         let Some(base) = self.tree.path_of(target) else {
-            debug_assert!(false, "reopened: the commit's root {target:?} resolves no path");
-            return Some(Reopened { by: Unsettled::Event, owed: PathSet::new(), path: None });
+            debug_assert!(false, "window_reopening: the commit's root {target:?} resolves no path");
+            return Some(WindowReopening {
+                by: WindowTrigger::Event,
+                owed: PathSet::new(),
+                path: None,
+            });
         };
         reopens(
             &committed.diff,
@@ -630,14 +636,16 @@ impl Engine {
         let profile = key.profile();
         let failure = match (outcome, key) {
             (EffectOutcome::Ok, _) => None,
-            (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => Some((ended, Owed::Whole)),
+            (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => {
+                Some((ended, PathScope::Whole))
+            }
             // A slot another watch's release reaped while the run was in flight resolves no path:
             // the whole subtree, so the baseline moves less, never more.
             (EffectOutcome::Failed(ended), EffectKey::PerFile { resource, .. }) => Some((
                 ended,
-                self.tree
-                    .path_of(resource)
-                    .map_or(Owed::Whole, |file| Owed::Paths(std::iter::once(file).collect())),
+                self.tree.path_of(resource).map_or(PathScope::Whole, |file| {
+                    PathScope::Paths(std::iter::once(file).collect())
+                }),
             )),
         };
         let Some(p) = self.profiles.get_mut(profile) else {
@@ -876,13 +884,13 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
     }
 
-    /// Note what `noted` says, said by `said`, for `profile`'s next read, as what the Profile is
-    /// doing takes it: at rest a burst opens on it — over a view, a Standard burst resting for its
-    /// first read; with none (a first read that could not read), a Seed reading whole at its birth;
-    /// in a burst, it is told it ([`Self::note`]), before its fire however it was said, past it by
-    /// who said it and when. Each caller narrates its own cause, by where the entry went.
+    /// Note what `note` says, said by `said`, for `profile`'s next read, as what the Profile is doing
+    /// takes it: at rest a burst opens on it — over a view, a Standard burst resting for its first
+    /// read; with none (a first read that could not read), a Seed reading whole at its birth; in a
+    /// burst, it is told it ([`Self::note`]), before its fire however it was said, past it by who
+    /// said it and when. Each caller narrates its own cause, by where the entry went.
     pub(crate) fn drive_burst(
-        &mut self, profile: ProfileId, noted: &Noted, said: Said, now: Instant,
+        &mut self, profile: ProfileId, note: &EntryNote, said: Said, now: Instant,
         out: &mut StepOutput,
     ) -> Driven {
         let Some(p) = self.profiles.get(profile) else {
@@ -891,13 +899,13 @@ impl Engine {
         match p.state() {
             ProfileState::Idle => {
                 if p.has_view() {
-                    self.start_standard_burst(profile, noted.clone(), now, out);
+                    self.start_standard_burst(profile, note.clone(), now, out);
                 } else {
-                    self.start_seed_burst(profile, Some(noted.clone()), now, out);
+                    self.start_seed_burst(profile, Some(note.clone()), now, out);
                 }
                 Driven::Opened
             }
-            ProfileState::Active(_, _) => self.note(profile, noted, said, now, out),
+            ProfileState::Active(_, _) => self.note(profile, note, said, now, out),
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
             // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
             // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
@@ -1121,8 +1129,8 @@ impl Engine {
     /// read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
     /// ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
-        &mut self, profile: ProfileId, reopened: Option<Reopened>, reach: Reach, sent: Instant,
-        now: Instant, out: &mut StepOutput,
+        &mut self, profile: ProfileId, reopened: Option<WindowReopening>, reach: Reach,
+        sent: Instant, now: Instant, out: &mut StepOutput,
     ) {
         self.note_walk_read(profile, reopened, now);
         match reach {
@@ -1228,7 +1236,7 @@ impl Engine {
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
                 self.note_walk_read(profile, None, now);
-                self.note(profile, &Noted::Gone(root), Said::Own, now, out);
+                self.note(profile, &EntryNote::Gone(root), Said::Own, now, out);
                 self.rest_or_close(profile, now, out);
             }
             _ => {
@@ -1338,7 +1346,7 @@ impl Engine {
         };
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.note(profile, &Noted::Gone(root), Said::Own, now, out);
+                self.note(profile, &EntryNote::Gone(root), Said::Own, now, out);
                 self.restart_or_finish(profile, now, out);
             }
             _ => {
@@ -1466,7 +1474,7 @@ pub(crate) enum ParkNarration {
 /// from one that could not, committing and sorting the first — and yields this result.
 ///
 /// - `Read`: the walk read all it was sent for, its answer is committed, and what the commit reopened
-///   the burst's window for ([`Engine::reopened`]).
+///   the burst's window for ([`Engine::window_reopening`]).
 /// - `Unread`: the walk had cause to read these directories and could not; nothing is committed.
 /// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
 ///   to its own per-route cleanup.
@@ -1486,7 +1494,7 @@ pub(crate) enum ParkNarration {
 /// violations gracefully, not to handle a reachable fault.
 #[derive(Debug)]
 enum CertifiedResponse {
-    Read(Option<Reopened>),
+    Read(Option<WindowReopening>),
     Unread(NonEmptyPathSet),
     Vanished,
     Failed(ProbeFailure),
@@ -1520,13 +1528,13 @@ mod tests {
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
         ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
         DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
-        EntryKind, FS_ROOT_SEGMENT, Forced, FsEvent, FsIdentity, Input, LeafEntry, Named,
-        NonEmptyPathSet, Opened, OverflowScope, Owed, PathSet, Placeholder, PostFirePhase,
+        EntryKind, EntryNotes, FS_ROOT_SEGMENT, ForcedWindow, FsEvent, FsIdentity, Input,
+        LeafEntry, NonEmptyPathSet, OverflowScope, PathScope, PathSet, Placeholder, PostFirePhase,
         PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
-        ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, Reopened,
-        ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
-        SubAttachRequest, SubParams, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot,
-        Unsettled, WatchOp,
+        ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
+        ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest,
+        SubParams, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp,
+        WindowOpening, WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1614,7 +1622,7 @@ mod tests {
             let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
                 continue;
             };
-            if matches!(pre.owed, Owed::Whole) {
+            if matches!(pre.owed, PathScope::Whole) {
                 assert!(
                     matches!(pre.phase, PreFirePhase::Verifying { .. }),
                     "a Seed reads at its birth: expected Verifying, got {:?}",
@@ -1837,7 +1845,10 @@ mod tests {
         let pre = e.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
         let anchor = said.parent().expect("a.rs lies under the anchor");
         assert!(
-            matches!(&pre.owed, Owed::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])),
+            matches!(
+                &pre.owed,
+                PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
+            ),
             "it owes what its burst parked, what its run absorbed: {:?}",
             pre.owed,
         );
@@ -2337,7 +2348,7 @@ mod tests {
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert_eq!(
             burst.opened,
-            Some(Opened { at, by: Unsettled::Event, path: e.tree.path_of(root) })
+            Some(WindowOpening { at, by: WindowTrigger::Event, path: e.tree.path_of(root) })
         );
         let _ = e.cancel_all_probes();
     }
@@ -2905,8 +2916,9 @@ mod tests {
             t0,
         );
         let root_path = e.tree.path_of(root).expect("anchor path resolves");
-        let at_root =
-            |at| Some(Opened { at, by: Unsettled::Event, path: Some(Arc::clone(&root_path)) });
+        let at_root = |at| {
+            Some(WindowOpening { at, by: WindowTrigger::Event, path: Some(Arc::clone(&root_path)) })
+        };
         assert!(
             matches!(
                 e.profiles.get(profile).unwrap().state(),
@@ -3370,7 +3382,7 @@ mod tests {
         };
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(
-            burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
+            burst.named.is_empty() && matches!(burst.owed, PathScope::Whole),
             "the reseed is told nothing and owes the whole subtree",
         );
         assert!(e.pending_probe_for(profile).is_some(), "the reseed reads at its birth");
@@ -3419,7 +3431,7 @@ mod tests {
             (&opened, deadline),
             "its window and deadline stand"
         );
-        assert!(matches!(pre.owed, Owed::Whole));
+        assert!(matches!(pre.owed, PathScope::Whole));
         assert!(
             matches!(
                 pre.phase,
@@ -3476,7 +3488,7 @@ mod tests {
         };
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(
-            burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
+            burst.named.is_empty() && matches!(burst.owed, PathScope::Whole),
             "the reseed is told nothing and owes the whole subtree",
         );
         let _ = e.cancel_all_probes();
@@ -3495,7 +3507,11 @@ mod tests {
 
         let post = e.profiles.get(profile).unwrap().post_fire_burst().expect("the run is kept");
         assert!(matches!(post.phase, PostFirePhase::Awaiting(_)));
-        assert!(matches!(post.absorbed, Owed::Whole), "the run absorbs it: {:?}", post.absorbed);
+        assert!(
+            matches!(post.absorbed, PathScope::Whole),
+            "the run absorbs it: {:?}",
+            post.absorbed
+        );
         assert!(post.residual.is_empty(), "the residual owes nothing for it: {:?}", post.residual);
         let out = e.step(
             Input::EffectComplete(EffectCompletion::new(
@@ -3532,7 +3548,10 @@ mod tests {
             s => panic!("expected the rebase kept; got {s:?}"),
         };
         assert!(matches!(post.phase, PostFirePhase::Rebasing { .. }));
-        assert!(matches!(post.residual.owed, Owed::Whole), "the burst it restarts reads it whole");
+        assert!(
+            matches!(post.residual.owed, PathScope::Whole),
+            "the burst it restarts reads it whole"
+        );
         let _ = e.cancel_all_probes();
     }
 
@@ -3742,7 +3761,7 @@ mod tests {
             matches!(
                 e.profiles.get(profile_a).unwrap().state(),
                 ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                    if matches!(pre.owed, Owed::Whole)
+                    if matches!(pre.owed, PathScope::Whole)
             ),
             "Profile A (anchor at a) reseeded",
         );
@@ -3877,7 +3896,7 @@ mod tests {
             e.profiles.get(profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), _)
                 if matches!(post.phase, PostFirePhase::Awaiting(_))
-                    && matches!(post.absorbed, Owed::Whole)
+                    && matches!(post.absorbed, PathScope::Whole)
         ));
     }
 
@@ -4073,7 +4092,7 @@ mod tests {
                 p.state(),
                 ProfileState::Active(ActiveBurst::PreFire(pre), _)
                     if matches!(pre.phase, PreFirePhase::Verifying { .. })
-                        && matches!(pre.owed, Owed::Whole)
+                        && matches!(pre.owed, PathScope::Whole)
             ),
             "ConfigDiff.added attaches the Sub and starts its Seed burst, reading at its birth",
         );
@@ -5256,7 +5275,7 @@ mod tests {
         assert!(pre.named.files.contains(&e.tree.path_of(a).expect("a.rs resolves")));
         assert_eq!(
             pre.opened,
-            Some(specter_core::Opened { at: done_at, by: Unsettled::Event, path: None }),
+            Some(specter_core::WindowOpening { at: done_at, by: WindowTrigger::Event, path: None }),
             "its window opens at the completion, at no one entry",
         );
         assert!(p.state().is_fold_latched(), "born under the window live at the completion");
@@ -5283,8 +5302,8 @@ mod tests {
             let post = e.profiles.get(profile).unwrap().post_fire_burst().expect("past its fire");
             assert!(post.residual.is_empty(), "never the residual's: {:?}", post.residual);
             match &post.absorbed {
-                Owed::Paths(paths) => paths.iter().cloned().collect(),
-                Owed::Whole => panic!("the run absorbed the whole subtree"),
+                PathScope::Paths(paths) => paths.iter().cloned().collect(),
+                PathScope::Whole => panic!("the run absorbed the whole subtree"),
             }
         };
 
@@ -5417,7 +5436,7 @@ mod tests {
         let pre =
             e.profiles.get(profile).unwrap().pre_fire_burst().expect("the change opens a burst");
         assert!(
-            matches!(&pre.owed, Owed::Paths(owed) if owed.iter().eq([&anchor, &file])),
+            matches!(&pre.owed, PathScope::Paths(owed) if owed.iter().eq([&anchor, &file])),
             "it owes what the rebase parked: {:?}",
             pre.owed,
         );
@@ -5480,7 +5499,10 @@ mod tests {
         let pre = e.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
         let anchor = said.parent().expect("a.rs lies under the anchor");
         assert!(
-            matches!(&pre.owed, Owed::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])),
+            matches!(
+                &pre.owed,
+                PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
+            ),
             "it owes what the rebase parked: {:?}",
             pre.owed,
         );
@@ -5511,7 +5533,10 @@ mod tests {
         let pre = e.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
         let anchor = said.parent().expect("a.rs lies under the anchor");
         assert!(
-            matches!(&pre.owed, Owed::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])),
+            matches!(
+                &pre.owed,
+                PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
+            ),
             "it owes what the rebase parked: {:?}",
             pre.owed,
         );
@@ -5627,7 +5652,7 @@ mod tests {
         assert!(matches!(p.state(), ProfileState::Idle), "nothing said since: the watch rests");
         let parked = p.take_standing_obligation();
         assert!(
-            matches!(&parked, Owed::Paths(paths) if paths.iter().eq([&f])),
+            matches!(&parked, PathScope::Paths(paths) if paths.iter().eq([&f])),
             "what the run absorbed is parked: {parked:?}",
         );
     }
@@ -5789,7 +5814,7 @@ mod tests {
         let late: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/late"));
         assert_eq!(
             fired,
-            Some(&Some(Forced { by: Unsettled::Surprise, path: Some(late) })),
+            Some(&Some(ForcedWindow { by: WindowTrigger::Surprise, path: Some(late) })),
             "the fire's line names the entry the surprise showed",
         );
     }
@@ -5805,8 +5830,8 @@ mod tests {
         let deadline = e.timers.schedule(now + MAX_SETTLE, profile, TimerKind::BurstDeadline);
         let mut rested = PreFireBurst::new(
             deadline,
-            Named::default(),
-            Owed::default(),
+            EntryNotes::default(),
+            PathScope::default(),
             None,
             now,
             false,
@@ -5823,7 +5848,7 @@ mod tests {
     /// first, so the answer differs from it and runs.
     #[test]
     fn dispatch_pre_fire_verdict_says_on_the_fire_line_what_a_forced_run_cut_short() {
-        for by in [Unsettled::Event, Unsettled::Surprise] {
+        for by in [WindowTrigger::Event, WindowTrigger::Surprise] {
             let (mut e, profile, _sub, anchor, now) = engine_with_attached_sub();
             complete_seed_burst(&mut e, profile);
 
@@ -5834,7 +5859,7 @@ mod tests {
                     reach: Reach::Close,
                     slot: ProbeSlot::empty(),
                     target: anchor,
-                    covers: Named::default(),
+                    covers: EntryNotes::default(),
                     obligation: ProofObligation::WholeSubtree,
                     sent: now,
                 },
@@ -5850,7 +5875,8 @@ mod tests {
             e.commit(profile, anchor, TreeSnapshot::Dir(snap), &mut out)
                 .expect("the view takes the answer");
             let entry: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/a"));
-            let reopened = Reopened { by, owed: PathSet::new(), path: Some(Arc::clone(&entry)) };
+            let reopened =
+                WindowReopening { by, owed: PathSet::new(), path: Some(Arc::clone(&entry)) };
             e.note_walk_read(profile, Some(reopened), now);
             e.dispatch_pre_fire_verdict(
                 profile,
@@ -5870,7 +5896,7 @@ mod tests {
             });
             assert_eq!(
                 fired,
-                Some(&Some(Forced { by, path: Some(entry) })),
+                Some(&Some(ForcedWindow { by, path: Some(entry) })),
                 "{by:?}: the fire's line says what the deadline cut short, and where",
             );
             assert!(
@@ -5899,7 +5925,7 @@ mod tests {
                 reach: Reach::Close,
                 slot: ProbeSlot::empty(),
                 target: anchor,
-                covers: Named::default(),
+                covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
                 sent: now,
             },

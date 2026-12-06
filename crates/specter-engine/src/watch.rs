@@ -17,7 +17,7 @@ use crate::transitions::{ParkNarration, Said};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
-    EntryStat, FsIdentity, LeafEntry, Noted, ProfileId, ProfileState, Release, ResourceId,
+    EntryNote, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId,
     StepOutput, Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
     subtree_at_dir,
 };
@@ -337,11 +337,11 @@ impl Engine {
             // Read as bound, or not read yet: its read follows the watch.
             Some(Against::AsRead) | None => {}
             Some(Against::Moved) => {
-                let noted = match bound {
-                    EntryStat::Dir(_) => Noted::Listing,
-                    EntryStat::File { .. } => Noted::File,
+                let note = match bound {
+                    EntryStat::Dir(_) => EntryNote::Listing,
+                    EntryStat::File { .. } => EntryNote::File,
                 };
-                self.note_finding(viewer.profile(), resource, noted, said, now, out);
+                self.note_finding(viewer.profile(), resource, note, said, now, out);
             }
             Some(Against::Other) => self.depart_view(viewer, said, resource, now, out),
         }
@@ -375,23 +375,23 @@ impl Engine {
     }
 
     /// The entry at `resource`, which `profile`'s view does not hold as a bind found it, is noted
-    /// for its next read as `noted` says it of the entry's path, `said` saying whose bind it was. A
+    /// for its next read as `note` says it of the entry's path, `said` saying whose bind it was. A
     /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
     /// the Profile's mask: the Profile asked for this watch, and a view that is not the disk with
     /// nothing stepped for it is the claim's own falsifier.
     fn note_finding(
-        &mut self, profile: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted,
+        &mut self, profile: ProfileId, resource: ResourceId, note: fn(Arc<Path>) -> EntryNote,
         said: Said, now: Instant, out: &mut StepOutput,
     ) {
         out.diagnostics.push(Diagnostic::BoundNotAsRead { profile, resource });
         if let Some(path) = self.tree.path_of(resource) {
-            self.drive_burst(profile, &noted(path), said, now, out);
+            self.drive_burst(profile, &note(path), said, now, out);
         }
     }
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
     /// none: an anchor departs ([`Self::depart_anchor`]), and an entry is noted gone, as `said`,
-    /// which a walk reads at the listing that held it ([`specter_core::Named::chains`]).
+    /// which a walk reads at the listing that held it ([`specter_core::EntryNotes::chains`]).
     fn depart_view(
         &mut self, viewer: Viewer, said: Said, resource: ResourceId, now: Instant,
         out: &mut StepOutput,
@@ -401,7 +401,7 @@ impl Engine {
                 self.depart_anchor(profile, out);
             }
             Viewer::Entry(profile) => {
-                self.note_finding(profile, resource, Noted::Gone, said, now, out);
+                self.note_finding(profile, resource, EntryNote::Gone, said, now, out);
             }
         }
     }

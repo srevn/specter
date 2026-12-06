@@ -1,6 +1,6 @@
 //! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
-use crate::burst::{Failures, Unsettled};
+use crate::burst::{Failures, WindowTrigger};
 use crate::effect::EffectOutcome;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::{FsEvent, OverflowScope};
@@ -132,10 +132,10 @@ pub struct SubRef {
 }
 
 /// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
-/// window, and at which entry — the `by` and the `path` of its [`crate::Opened`].
+/// window, and at which entry — the `by` and the `path` of its [`crate::WindowOpening`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Forced {
-    pub by: Unsettled,
+pub struct ForcedWindow {
+    pub by: WindowTrigger,
     pub path: Option<Arc<Path>>,
 }
 
@@ -386,7 +386,7 @@ pub enum Diagnostic {
     /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. `forced` is what
     /// the burst's deadline cut short where it forced the run; a forced conclusion that runs nothing
     /// — a view its baseline holds, a fold — says nothing of its deadline.
-    SubFired { sub: SubRef, profile: ProfileId, count: NonZeroU32, forced: Option<Forced> },
+    SubFired { sub: SubRef, profile: ProfileId, count: NonZeroU32, forced: Option<ForcedWindow> },
     /// A Sub's share of a run ended with `failures.count` of its `commands` failed, the last of them
     /// as `failures.last` says. Said once a share, at its last completion, which need not be a
     /// failure's; a share whose commands all exited Ok says nothing.

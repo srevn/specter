@@ -3,8 +3,8 @@
 
 use crate::testkit::key;
 use crate::{
-    CorrelationId, Named, Owed, PathSet, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeSlot, ProofObligation, Residual, ResourceId, Run, SubRef, SubRun, TimerId,
+    CorrelationId, EntryNotes, PathScope, PathSet, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeSlot, ProofObligation, Residual, ResourceId, Run, SubRef, SubRun, TimerId,
 };
 use smallvec::smallvec;
 use std::num::NonZeroU32;
@@ -47,8 +47,8 @@ pub fn held(set: &PathSet) -> Vec<&Path> {
 pub fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
     PreFireBurst::new(
         deadline,
-        Named::default(),
-        Owed::default(),
+        EntryNotes::default(),
+        PathScope::default(),
         None,
         Instant::now(),
         false,

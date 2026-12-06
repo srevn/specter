@@ -6,7 +6,7 @@
 //! `attach`/`detach` are the only mutators of either index.
 
 use crate::burst::{
-    ActiveBurst, AwaitVerdict, Owed, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
     Residual, TimerKind,
 };
 use crate::diff::Diff;
@@ -268,7 +268,7 @@ impl ProfileState {
     /// [`Self::timer_token`].
     #[must_use]
     pub fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failure: Option<(Termination, Owed)>,
+        &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
             Self::Active(burst, _) => burst.note_effect_completion(correlation, failure),
@@ -281,10 +281,10 @@ impl ProfileState {
     /// `Idle | Parked | Pending ⇒` an empty take (no burst, no evidence — the "nothing to park"
     /// shape). Wildcard-free, same layered shape as the other burst-carrier delegates.
     #[must_use]
-    pub(crate) fn take_burst_evidence(&mut self) -> Owed {
+    pub(crate) fn take_burst_evidence(&mut self) -> PathScope {
         match self {
             Self::Active(burst, _) => burst.take_evidence(),
-            Self::Idle | Self::Parked | Self::Pending(_) => Owed::default(),
+            Self::Idle | Self::Parked | Self::Pending(_) => PathScope::default(),
         }
     }
 
@@ -958,8 +958,8 @@ impl Baseline {
     /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the
     /// whole subtree kept leaves it as it is. A file anchor's leaf is kept or not, whole; a
     /// directory's paths are put back by [`crate::keeping`], over this baseline's listing of it.
-    fn rebase(&mut self, view: TreeSnapshot, kept: &Owed, base: &Path) {
-        let Owed::Paths(kept) = kept else {
+    fn rebase(&mut self, view: TreeSnapshot, kept: &PathScope, base: &Path) {
+        let PathScope::Paths(kept) = kept else {
             return;
         };
         if kept.is_empty() {
@@ -1203,7 +1203,7 @@ pub struct Profile {
     /// signal". That is the deliberate trade: it is event-driven (no probe drumbeat against a
     /// permanently unreadable region), it preserves the terminal's stop-burning-probes intent, and
     /// it is the architecture's existing posture for [`ProfileState::Parked`] Profiles.
-    standing_obligation: Owed,
+    standing_obligation: PathScope,
 }
 
 impl Profile {
@@ -1253,7 +1253,7 @@ impl Profile {
             absorb: None,
             absorb_count: 0,
             suppressed_count: 0,
-            standing_obligation: Owed::default(),
+            standing_obligation: PathScope::default(),
         }
     }
 
@@ -1305,7 +1305,7 @@ impl Profile {
             ProfileState::Active(ActiveBurst::PreFire(_), _)
             | ProfileState::Idle
             | ProfileState::Parked
-            | ProfileState::Pending(_) => Cow::Owned(Owed::default()),
+            | ProfileState::Pending(_) => Cow::Owned(PathScope::default()),
         };
         let Some(view) = self.view() else {
             debug_assert!(false, "rebase_baseline: no view to move the baseline to");
@@ -1796,7 +1796,7 @@ impl Profile {
     /// the [`PostFireBurst`] whose [`crate::Run`] is the count's one writer.
     #[must_use]
     pub fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failure: Option<(Termination, Owed)>,
+        &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         self.state.note_effect_completion(correlation, failure)
     }
@@ -1820,7 +1820,7 @@ impl Profile {
 
     /// What owes a fresh read before the next fire — see the field doc.
     #[must_use]
-    pub const fn standing_obligation(&self) -> &Owed {
+    pub const fn standing_obligation(&self) -> &PathScope {
         &self.standing_obligation
     }
 
@@ -1831,7 +1831,7 @@ impl Profile {
     /// before it concludes — a genuinely cold attach has nothing parked by construction (fresh
     /// Profile).
     #[must_use]
-    pub fn take_standing_obligation(&mut self) -> Owed {
+    pub fn take_standing_obligation(&mut self) -> PathScope {
         std::mem::take(&mut self.standing_obligation)
     }
 
@@ -2512,7 +2512,7 @@ mod tests {
     }
 
     /// `profile` holding a post-fire burst whose run failed `failed`.
-    fn run_failed(profile: &mut Profile, failed: Owed) {
+    fn run_failed(profile: &mut Profile, failed: PathScope) {
         let mut post = awaiting_post(run(1, 1));
         post.failed = failed;
         profile.transition_state(ProfileState::Active(
@@ -2547,7 +2547,7 @@ mod tests {
         p.install_view_dir(listing(leaf(1, 10), leaf(1, 11)));
         p.install_view_dir(listing(leaf(2, 10), leaf(2, 11)));
 
-        run_failed(&mut p, Owed::Whole);
+        run_failed(&mut p, PathScope::Whole);
         p.rebase_baseline(base);
         assert_eq!(
             p.baseline_dir().expect("a baseline").entries(),
@@ -2555,7 +2555,7 @@ mod tests {
             "a run that failed whole leaves the baseline",
         );
 
-        run_failed(&mut p, Owed::Paths(path_set(&["/anchor/f"])));
+        run_failed(&mut p, PathScope::Paths(path_set(&["/anchor/f"])));
         p.rebase_baseline(base);
         assert_eq!(
             p.baseline_dir().expect("a baseline").entries(),
@@ -2577,12 +2577,12 @@ mod tests {
         p.install_view_file(leaf(1));
         p.install_view_file(leaf(2));
 
-        run_failed(&mut p, Owed::Paths(path_set(&["/anchor"])));
+        run_failed(&mut p, PathScope::Paths(path_set(&["/anchor"])));
         p.rebase_baseline(base);
         let kept = Baseline::Snapshot(TreeSnapshot::File(leaf(1)));
         assert_eq!(p.baseline(), &kept, "its own path, kept");
 
-        run_failed(&mut p, Owed::Paths(path_set(&["/elsewhere"])));
+        run_failed(&mut p, PathScope::Paths(path_set(&["/elsewhere"])));
         p.rebase_baseline(base);
         let moved = Baseline::Snapshot(TreeSnapshot::File(leaf(2)));
         assert_eq!(p.baseline(), &moved, "a path elsewhere keys nothing");
@@ -2605,10 +2605,10 @@ mod tests {
         let created: Vec<_> = p.net_diff().created.iter().map(|e| e.segment.clone()).collect();
         assert_eq!(created, ["a", "b"]);
 
-        run_failed(&mut p, Owed::Paths(path_set(&["/anchor"])));
+        run_failed(&mut p, PathScope::Paths(path_set(&["/anchor"])));
         p.rebase_baseline(base);
         assert_eq!(p.baseline(), &Baseline::Absent, "the anchor kept over absence");
-        run_failed(&mut p, Owed::Paths(path_set(&["/anchor/a"])));
+        run_failed(&mut p, PathScope::Paths(path_set(&["/anchor/a"])));
         p.rebase_baseline(base);
         assert_eq!(p.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
 
@@ -2749,8 +2749,9 @@ mod tests {
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::burst::{
-        ActiveBurst, AwaitVerdict, Deadline, Named, Noted, Opened, Owed, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, Unsettled,
+        ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, WindowOpening,
+        WindowTrigger,
     };
     use crate::ids::{CorrelationId, ProbeCorrelation};
     use crate::op::ProofObligation;
@@ -2830,7 +2831,7 @@ mod tests {
                         reach: Reach::Close,
                         slot: ProbeSlot::empty(),
                         target: resource,
-                        covers: Named::default(),
+                        covers: EntryNotes::default(),
                         obligation: ProofObligation::WholeSubtree,
                         sent: Instant::now(),
                     },
@@ -2873,7 +2874,11 @@ mod tests {
         let chain =
             || Profile::new(resource, ProfileIdentity::discovery(Arc::clone(&pattern)), None);
         let asked = || PreFireBurst {
-            opened: Some(Opened { at: Instant::now(), by: Unsettled::Event, path: None }),
+            opened: Some(WindowOpening {
+                at: Instant::now(),
+                by: WindowTrigger::Event,
+                path: None,
+            }),
             ..batching_burst(tid(1), tid(2))
         };
         let folding = || {
@@ -3060,7 +3065,7 @@ mod tests {
         assert!(matches!(p.note_effect_completion(c(2), None), AwaitVerdict::LastReached(..)));
     }
 
-    fn rebasing_post(named: Named) -> PostFireBurst {
+    fn rebasing_post(named: EntryNotes) -> PostFireBurst {
         let residual = Residual { named, ..Residual::default() };
         PostFireBurst::new(rebasing(), residual)
     }
@@ -3078,8 +3083,8 @@ mod tests {
         let at = |path: &str| -> Arc<Path> { Arc::from(Path::new(path)) };
 
         // Pre-fire: a departure is owed at the listing that held it.
-        let mut covers = Named::default();
-        covers.note(Noted::File(at("/w/c3")));
+        let mut covers = EntryNotes::default();
+        covers.note(EntryNote::File(at("/w/c3")));
         let mut pre = unit_pre(
             PreFirePhase::Verifying {
                 reach: Reach::Close,
@@ -3091,8 +3096,8 @@ mod tests {
             },
             tid(2),
         );
-        pre.named.note(Noted::Gone(at("/w/d/x")));
-        pre.owed = Owed::Paths(path_set(&["/w/c0"]));
+        pre.named.note(EntryNote::Gone(at("/w/d/x")));
+        pre.owed = PathScope::Paths(path_set(&["/w/c0"]));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(pre)),
             BurstFinish::ReturnToIdle,
@@ -3103,7 +3108,7 @@ mod tests {
 
         // A second pre-fire park unions onto the first.
         let mut told = batching_burst(tid(1), tid(2));
-        told.named.note(Noted::File(at("/w/c4")));
+        told.named.note(EntryNote::File(at("/w/c4")));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(told)),
             BurstFinish::ReturnToIdle,
@@ -3111,7 +3116,7 @@ mod tests {
         p.park_burst_evidence();
         let drained = p.take_standing_obligation();
         assert!(
-            matches!(&drained, Owed::Paths(paths) if held(paths) == [
+            matches!(&drained, PathScope::Paths(paths) if held(paths) == [
                 Path::new("/w/c0"), Path::new("/w/c3"), Path::new("/w/c4"), Path::new("/w/d"),
             ]),
             "consecutive parks union: {drained:?}",
@@ -3123,16 +3128,16 @@ mod tests {
 
         // Post-fire: what the run absorbed, beside what is parked already; the residual stays.
         let mut owing = batching_burst(tid(1), tid(2));
-        owing.owed = Owed::Paths(path_set(&["/w/c5"]));
+        owing.owed = PathScope::Paths(path_set(&["/w/c5"]));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(owing)),
             BurstFinish::ReturnToIdle,
         ));
         p.park_burst_evidence();
-        let mut residual = Named::default();
-        residual.note(Noted::File(at("/w/c2")));
+        let mut residual = EntryNotes::default();
+        residual.note(EntryNote::File(at("/w/c2")));
         let mut post = rebasing_post(residual);
-        post.absorb(&Noted::File(at("/w/c6")));
+        post.absorb(&EntryNote::File(at("/w/c6")));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PostFire(Box::new(post)),
             BurstFinish::ReturnToIdle,
@@ -3145,7 +3150,7 @@ mod tests {
         );
         let drained = p.take_standing_obligation();
         assert!(
-            matches!(&drained, Owed::Paths(paths) if held(paths) == [
+            matches!(&drained, PathScope::Paths(paths) if held(paths) == [
                 Path::new("/w/c5"), Path::new("/w/c6"),
             ]),
             "a rebase that could not read parks what its run absorbed: {drained:?}",
@@ -3188,7 +3193,7 @@ mod tests {
 
         // Active(PostFire): no latch field — latch is a no-op.
         let mut postfire = ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(rebasing_post(Named::default()))),
+            ActiveBurst::PostFire(Box::new(rebasing_post(EntryNotes::default()))),
             BurstFinish::ReturnToIdle,
         );
         postfire.latch_fold();
@@ -3291,9 +3296,9 @@ mod tests {
         p.note_suppressed();
         assert_eq!(p.suppressed_count(), 0, "nothing asked a cold read for quiet");
 
-        let asked = crate::burst::Opened {
+        let asked = crate::burst::WindowOpening {
             at: Instant::now(),
-            by: crate::burst::Unsettled::Event,
+            by: crate::burst::WindowTrigger::Event,
             path: None,
         };
         p.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
@@ -3584,7 +3589,7 @@ mod tests {
 
         p.transition_state(active_postfire());
         let post = p.post_fire_burst_mut().expect("PostFire carries the payload");
-        post.residual.named.note(Noted::File(Arc::from(Path::new("/w/anchor"))));
+        post.residual.named.note(EntryNote::File(Arc::from(Path::new("/w/anchor"))));
         assert_eq!(
             held(&p.post_fire_burst_mut().expect("still PostFire").residual.named.files),
             [Path::new("/w/anchor")],

@@ -33,7 +33,7 @@ use specter_core::{ProfileId, ResourceId, SubId};
 use super::framing::InfallibleSerialize;
 use super::wire::{
     WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder, WireLastRun,
-    WireMintedAbsorbing, WireOwed, WirePath, WireReactionKind, WireReloadTrigger, WireSome,
+    WireMintedAbsorbing, WirePath, WirePathScope, WireReactionKind, WireReloadTrigger, WireSome,
     WireStateLabel, WireTime, WireUnwatchableKind, WireUnwatched,
 };
 use std::num::NonZeroU32;
@@ -518,9 +518,9 @@ impl InfallibleSerialize for WireRequest {}
 /// built from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and
 /// [`WireState`] keep the property: internally-tagged serialization can fail only for variant
 /// payloads that cannot carry an inline tag (newtype/tuple variants), and every variant of theirs,
-/// as of the [`WireOwed`] inside a state, is a struct or a unit. Marks the daemon-side response paths
-/// ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s best-effort
-/// Busy write to a refused client) safe for the wrapper.
+/// as of the [`WirePathScope`] inside a state, is a struct or a unit. Marks the daemon-side response
+/// paths ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s
+/// best-effort Busy write to a refused client) safe for the wrapper.
 impl InfallibleSerialize for ResponsePayload {}
 
 /// `specter show <name>` detail block for an attached Sub.
@@ -570,7 +570,7 @@ pub(crate) struct SubDetails {
 pub(crate) enum WireState {
     /// At rest: `left_unread` is what a read that could not be taken left, which the next change's
     /// burst reads.
-    Idle { left_unread: Option<WireOwed> },
+    Idle { left_unread: Option<WirePathScope> },
     /// No anchor to watch: a change in `resumes_at`, its parent, resumes it (none at the root).
     Parked { resumes_at: Option<WirePath> },
     /// The anchor's path is not there yet: its next name, `awaits`, is not under `under`, or holds
@@ -700,9 +700,9 @@ mod tests {
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
-        WireHolder, WireLastRun, WireMintedAbsorbing, WireOpened, WireOwed, WirePath,
-        WireReactionKind, WireReloadTrigger, WireSome, WireStateLabel, WireTermination, WireTime,
-        WireUnsettled, WireUnwatchableKind, WireUnwatched,
+        WireHolder, WireLastRun, WireMintedAbsorbing, WirePath, WirePathScope, WireReactionKind,
+        WireReloadTrigger, WireSome, WireStateLabel, WireTermination, WireTime,
+        WireUnwatchableKind, WireUnwatched, WireWindowOpening, WireWindowTrigger,
     };
     use compact_str::CompactString;
     use serde::Deserialize;
@@ -1345,9 +1345,9 @@ mod tests {
             unread: WireSome { count: 4, first: vec![path("/w/x")] },
         };
         let opened = || {
-            Some(WireOpened {
+            Some(WireWindowOpening {
                 quiet_ms: 37,
-                opened_by: WireUnsettled::Surprise,
+                opened_by: WireWindowTrigger::Surprise,
                 opened_path: Some(path("/w/a")),
             })
         };
@@ -1370,9 +1370,9 @@ mod tests {
         };
         for state in [
             WireState::Idle { left_unread: None },
-            WireState::Idle { left_unread: Some(WireOwed::Whole) },
+            WireState::Idle { left_unread: Some(WirePathScope::Whole) },
             WireState::Idle {
-                left_unread: Some(WireOwed::Paths {
+                left_unread: Some(WirePathScope::Paths {
                     paths: WireSome { count: 2, first: vec![path("/w/a")] },
                 }),
             },
@@ -1405,9 +1405,10 @@ mod tests {
             draining["held_by"],
             serde_json::json!({"count": 2, "first": [{"watch": "inner"}, {"removed": "old"}]}),
         );
-        assert_eq!(value(WireState::Idle { left_unread: Some(WireOwed::Whole) })["left_unread"], {
-            serde_json::json!({"of": "whole"})
-        });
+        assert_eq!(
+            value(WireState::Idle { left_unread: Some(WirePathScope::Whole) })["left_unread"],
+            { serde_json::json!({"of": "whole"}) }
+        );
     }
 
     /// Construct a [`SubDetails`] with constant scaffolding so the flatten tests focus on the

@@ -16,9 +16,9 @@ use super::sink;
 use crossbeam::channel::unbounded;
 use specter_core::testkit::{key, nz};
 use specter_core::{
-    ClassSet, Input, Named, Noted, Owed, ProbeCorrelation, ProbeOutcome, ProbeRequest,
-    ProofAuthority, ProofObligation, Reopened, ScanConfig, SubtreeScan, TreeSnapshot, Unsettled,
-    diff_dir_pair, reopens,
+    ClassSet, EntryNote, EntryNotes, Input, PathScope, ProbeCorrelation, ProbeOutcome,
+    ProbeRequest, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, TreeSnapshot,
+    WindowReopening, WindowTrigger, diff_dir_pair, reopens,
 };
 use specter_sensor::{Prober, WorkerProber};
 use std::path::Path;
@@ -68,14 +68,14 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     // What a commit of `answer` over `prior` reopens, the burst told `told`.
     let sorted = |prior: &Arc<specter_core::DirSnapshot>,
                   answer: &Arc<specter_core::DirSnapshot>,
-                  told: &Named| {
+                  told: &EntryNotes| {
         reopens(
             &diff_dir_pair(prior, answer),
             root,
             Some(&TreeSnapshot::Dir(Arc::clone(prior))),
             &TreeSnapshot::Dir(Arc::clone(answer)),
-            [told, &Named::default()],
-            &Owed::default(),
+            [told, &EntryNotes::default()],
+            &PathScope::default(),
             ClassSet::SUBTREE_CHANGES,
         )
     };
@@ -87,16 +87,16 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
 
     // The point event that opens the Standard burst: `incoming`'s listing moved.
     std::fs::write(root.join("incoming/x"), b"x").unwrap();
-    let mut told = Named::default();
-    told.note(Noted::Listing(Arc::from(root.join("incoming"))));
+    let mut told = EntryNotes::default();
+    told.note(EntryNote::Listing(Arc::from(root.join("incoming"))));
 
     prober.submit(whole(2, Some(Arc::clone(&s0))));
     let (s1, a1) = recv_snapshot(&rx);
     assert_eq!(a1, ProofAuthority::Authoritative);
     assert_eq!(
         sorted(&s0, &s1, &told),
-        Some(Reopened {
-            by: Unsettled::Event,
+        Some(WindowReopening {
+            by: WindowTrigger::Event,
             owed: specter_core::PathSet::new(),
             path: Some(Arc::from(root.join("incoming/x"))),
         }),
@@ -115,8 +115,8 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     let blob: Arc<Path> = Arc::from(root.join("data/blob.bin"));
     assert_eq!(
         sorted(&s1, &s2, &told),
-        Some(Reopened {
-            by: Unsettled::Surprise,
+        Some(WindowReopening {
+            by: WindowTrigger::Surprise,
             owed: std::iter::once(Arc::clone(&blob)).collect(),
             path: Some(blob),
         }),
