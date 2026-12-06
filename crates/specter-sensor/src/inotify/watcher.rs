@@ -93,22 +93,22 @@ impl InotifyWatcher {
         })
     }
 
-    /// Put `r`'s watch on what `path` names. The watch descriptor the add hands back says what the
-    /// name holds: the slot's own is the inode the slot watches, kept for `events`; another slot's
-    /// is that slot's inode, taken over where that slot's name no longer holds it, and otherwise a
-    /// second link to it, refused, with that slot's mask given back; a new one is placed where the
-    /// name still holds its inode once the add stands ([`bind::placed`]). A watch placed lets go of
-    /// the one the slot held on another inode. Where the bind places no watch, the slot keeps the
-    /// watch it held, and a new one goes.
+    /// Put `resource`'s watch on what `path` names. The watch descriptor the add hands back says
+    /// what the name holds: the slot's own is the inode the slot watches, kept for `events`; another
+    /// slot's is that slot's inode, taken over where that slot's name no longer holds it, and
+    /// otherwise a second link to it, refused, with that slot's mask given back; a new one is placed
+    /// where the name still holds its inode once the add stands ([`bind::placed`]). A watch placed
+    /// lets go of the one the slot held on another inode. Where the bind places no watch, the slot
+    /// keeps the watch it held, and a new one goes.
     fn bind(
-        &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
+        &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
         let kind = Kind::from_stat(bind::stat(&file)?.0);
         let mask = install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(
-            %r,
+            r = %resource,
             ?path,
             ?kind,
             ?events,
@@ -117,8 +117,8 @@ impl InotifyWatcher {
             "inotify add"
         );
         let (stat, meta) = match self.watches.owner(wd) {
-            Some(owner) if owner == r => {
-                if let Some(entry) = self.watches.get_mut(r) {
+            Some(owner) if owner == resource => {
+                if let Some(entry) = self.watches.get_mut(resource) {
                     entry.held.set_events(events);
                 }
                 return bind::stat(&file).map(|(stat, _)| WatchOutcome::Kept(stat));
@@ -140,7 +140,7 @@ impl InotifyWatcher {
             },
         };
         let entry = InotifyEntry { wd, held: Held::new(Arc::clone(path), stat, &meta, events) };
-        if let Some(held) = self.watches.place(r, entry) {
+        if let Some(held) = self.watches.place(resource, entry) {
             self.release(held);
         }
         Ok(WatchOutcome::Placed(stat))
@@ -233,19 +233,19 @@ impl FsWatcher for InotifyWatcher {
     /// run of them leaves it unread for longer.
     const PACE: Duration = Duration::from_millis(1);
 
-    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         self.read_when_due();
-        let outcome = self.bind(r, path, events).unwrap_or_else(identity);
+        let outcome = self.bind(resource, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);
         outcome
     }
 
-    /// Let go of `r`'s kernel watch (`InotifyWatcher::release`). Idempotent on stale ids.
-    fn unwatch(&mut self, r: ResourceId) {
+    /// Let go of `resource`'s kernel watch (`InotifyWatcher::release`). Idempotent on stale ids.
+    fn unwatch(&mut self, resource: ResourceId) {
         self.read_when_due();
-        if let Some(wd) = self.watches.remove(r) {
+        if let Some(wd) = self.watches.remove(resource) {
             self.release(wd);
-            tracing::debug!(%r, wd, "inotify unwatch");
+            tracing::debug!(r = %resource, wd, "inotify unwatch");
         }
     }
 

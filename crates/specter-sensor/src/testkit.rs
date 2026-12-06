@@ -108,8 +108,8 @@ impl MockFsWatcher {
     /// Queue a per-resource event for delivery on the next `drain_ready` call. The queue drains
     /// entirely on drain — caller is responsible for re-injecting between successive drains. Bumps
     /// the readiness substrate so a reactor on [`AsFd::as_fd`] sees the fd transition to readable.
-    pub fn inject(&mut self, r: ResourceId, ev: FsEvent) {
-        self.queued_events.push((r, ev));
+    pub fn inject(&mut self, resource: ResourceId, ev: FsEvent) {
+        self.queued_events.push((resource, ev));
         self.bump_fd();
     }
 
@@ -126,10 +126,10 @@ impl MockFsWatcher {
         self.bump_fd();
     }
 
-    /// Owe `ev` at `r`: the next `drain_ready` hands it over first, and no readiness byte announces
-    /// it.
-    pub fn owe(&mut self, r: ResourceId, ev: FsEvent) {
-        self.owed.push((r, ev));
+    /// Owe `ev` at `resource`: the next `drain_ready` hands it over first, and no readiness byte
+    /// announces it.
+    pub fn owe(&mut self, resource: ResourceId, ev: FsEvent) {
+        self.owed.push((resource, ev));
     }
 
     /// Have the next `watch` call no answer is set for yet answer `outcome`, holding the slot only
@@ -172,23 +172,23 @@ impl FsWatcher for MockFsWatcher {
 
     /// A slot the mock holds is kept, any other placed, each with the stat served for its path; an
     /// answer a test set for this call overrides it.
-    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         let stat = self.stats.get(path.as_ref()).copied().unwrap_or(UNSERVED_STAT);
         let answer = self.answers.pop_front().unwrap_or_else(|| {
-            if self.installed.contains_key(r) {
+            if self.installed.contains_key(resource) {
                 WatchOutcome::Kept(stat)
             } else {
                 WatchOutcome::Placed(stat)
             }
         });
         if let WatchOutcome::Kept(_) | WatchOutcome::Placed(_) = answer {
-            self.installed.insert(r, MockEntry { path: path.to_path_buf(), events });
+            self.installed.insert(resource, MockEntry { path: path.to_path_buf(), events });
         }
         answer
     }
 
-    fn unwatch(&mut self, r: ResourceId) {
-        self.installed.remove(r);
+    fn unwatch(&mut self, resource: ResourceId) {
+        self.installed.remove(resource);
     }
 
     fn owes(&self) -> bool {
@@ -247,12 +247,12 @@ pub struct PacedMockFsWatcher(pub MockFsWatcher);
 impl FsWatcher for PacedMockFsWatcher {
     const PACE: Duration = Duration::from_millis(100);
 
-    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.0.watch(r, path, events)
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.0.watch(resource, path, events)
     }
 
-    fn unwatch(&mut self, r: ResourceId) {
-        self.0.unwatch(r);
+    fn unwatch(&mut self, resource: ResourceId) {
+        self.0.unwatch(resource);
     }
 
     fn owes(&self) -> bool {

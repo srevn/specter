@@ -80,36 +80,36 @@ impl KqueueWatcher {
         })
     }
 
-    /// Put `r`'s watch on what `path` names, looked at first: nothing but a regular file or a
-    /// directory is opened. Where the slot's descriptor is on the object the look finds, the watch
+    /// Put `resource`'s watch on what `path` names, looked at first: nothing but a regular file or
+    /// a directory is opened. Where the slot's descriptor is on the object the look finds, the watch
     /// is kept for `events`, and registered again only where their fflags moved. Otherwise the name's
     /// object is opened and registered, and the descriptor the slot held is let go for it where the
     /// name still holds that object once the registration stands ([`bind::placed`]) — but a slot
     /// that holds none is refused unopened where the watcher holds its share. Where the bind places
     /// no watch, the slot keeps what it held, and a new descriptor closes.
     fn bind(
-        &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
+        &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let found = look(path)?;
         let kind = Kind::from_stat(found);
         let fflags = translate::class_set_to_fflags(events, kind);
-        if let Some(entry) = self.by_resource.get_mut(r)
+        if let Some(entry) = self.by_resource.get_mut(resource)
             && entry.held.id() == found.fs_id()
         {
             if fflags != translate::class_set_to_fflags(entry.held.events(), entry.held.kind()) {
-                register(&self.kq, entry.file.as_fd(), r, fflags)?;
+                register(&self.kq, entry.file.as_fd(), resource, fflags)?;
             }
             entry.held.set_events(events);
             return bind::stat(&entry.file).map(|(stat, _)| WatchOutcome::Kept(stat));
         }
-        if !self.by_resource.contains_key(r) && self.by_resource.len() >= self.share {
+        if !self.by_resource.contains_key(resource) && self.by_resource.len() >= self.share {
             return Err(PAST_ITS_SHARE);
         }
         let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
-        register(&self.kq, file.as_fd(), r, fflags)?;
+        register(&self.kq, file.as_fd(), resource, fflags)?;
         let (stat, meta) = bind::placed(&file, path, kind)?;
         tracing::debug!(
-            %r,
+            r = %resource,
             ?path,
             ?kind,
             ?events,
@@ -117,7 +117,7 @@ impl KqueueWatcher {
             "kqueue watch"
         );
         let held = Held::new(Arc::clone(path), stat, &meta, events);
-        self.by_resource.insert(r, KqueueEntry { file, held });
+        self.by_resource.insert(resource, KqueueEntry { file, held });
         Ok(WatchOutcome::Placed(stat))
     }
 }
@@ -152,11 +152,11 @@ fn look(path: &Path) -> Result<EntryStat, WatchOutcome> {
     bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path))).map(|(stat, _)| stat)
 }
 
-/// Register `fd` on `kq` for `fflags`, its notes carrying `r`.
+/// Register `fd` on `kq` for `fflags`, its notes carrying `resource`.
 fn register(
-    kq: &OwnedFd, fd: BorrowedFd<'_>, r: ResourceId, fflags: u32,
+    kq: &OwnedFd, fd: BorrowedFd<'_>, resource: ResourceId, fflags: u32,
 ) -> Result<(), WatchOutcome> {
-    ffi::register_vnode(kq, fd, r.data().as_ffi(), fflags).map_err(|e| bind::failed(&e))
+    ffi::register_vnode(kq, fd, resource.data().as_ffi(), fflags).map_err(|e| bind::failed(&e))
 }
 
 impl FsWatcher for KqueueWatcher {
@@ -165,17 +165,17 @@ impl FsWatcher for KqueueWatcher {
     /// pace is what a run may be late by, an eighth of the default `settle`.
     const PACE: Duration = Duration::from_millis(25);
 
-    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        let outcome = self.bind(r, path, events).unwrap_or_else(identity);
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        let outcome = self.bind(resource, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);
         outcome
     }
 
-    fn unwatch(&mut self, r: ResourceId) {
+    fn unwatch(&mut self, resource: ResourceId) {
         // Dropping the entry closes its descriptor, and the kernel removes the vnode registration
         // as it closes. Idempotent on stale ids.
-        let removed = self.by_resource.remove(r).is_some();
-        tracing::debug!(%r, removed, "kqueue unwatch");
+        let removed = self.by_resource.remove(resource).is_some();
+        tracing::debug!(r = %resource, removed, "kqueue unwatch");
     }
 
     /// A bind touches no descriptor but its own slot's: every event comes from a note.
@@ -218,13 +218,16 @@ impl FsWatcher for KqueueWatcher {
             }
         }
         let before = out.len();
-        for (r, fflags) in self.notes.take() {
+        for (resource, fflags) in self.notes.take() {
             // Closing a descriptor removes the notes queued on it, so a note's slot holds the
             // descriptor that raised it.
-            let entry = self.by_resource.get_mut(r);
-            debug_assert!(entry.is_some(), "a kqueue note for {r:?}, which holds no descriptor");
+            let entry = self.by_resource.get_mut(resource);
+            debug_assert!(
+                entry.is_some(),
+                "a kqueue note for {resource:?}, which holds no descriptor"
+            );
             if let Some(event) = entry.and_then(|entry| entry.event(fflags)) {
-                out.push(WatcherEvent::Fs { resource: r, event });
+                out.push(WatcherEvent::Fs { resource, event });
             }
         }
         let total = out.len() - before;

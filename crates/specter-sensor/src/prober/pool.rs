@@ -409,8 +409,8 @@ mod tests {
         Arc::new(Mutex::new(BTreeMap::new()))
     }
 
-    fn seed(map: &ExpectedMap, p: ProfileId, c: u64) {
-        map.lock().unwrap().insert(p, ProbeCorrelation::from(c));
+    fn seed(map: &ExpectedMap, profile: ProfileId, c: u64) {
+        map.lock().unwrap().insert(profile, ProbeCorrelation::from(c));
     }
 
     /// Test-side [`ProberResponseSender`] — wraps a single `Sender<Input>` clone and forwards each

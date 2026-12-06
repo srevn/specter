@@ -182,21 +182,21 @@ pub trait FsWatcher: Send + AsFd {
     /// record.
     const PACE: Duration;
 
-    /// Put `r`'s watch on what `path` names, registered for `events` — the slot's class union;
+    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's class union;
     /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found
     /// ([`WatchOutcome`]): the slot's watch kept on the name's object, or placed on it where the
     /// name still holds it once the registration stands, letting go of one on an object the name no
     /// longer holds, each with the stat taken once the registration stood; the name found holding
     /// nothing, or another object since the bind resolved it; or what the install met. On anything
     /// but a placed watch the slot keeps exactly what it held.
-    fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome;
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome;
 
     /// Remove a watch. Idempotent on stale ids. The sensor releases its kernel-level registration
     /// (kqueue: closes the watched fd; inotify: `inotify_rm_watch(wd)`) and clears every internal
-    /// map keyed by `r`. Pending kernel-level events for the resource (kqueue: queued events on the
-    /// closed fd; inotify: events queued on the soon-to-be-reaped wd before `IN_IGNORED`) are
-    /// sensor-internal and never cross the trait boundary.
-    fn unwatch(&mut self, r: ResourceId);
+    /// map keyed by `resource`. Pending kernel-level events for the resource (kqueue: queued events
+    /// on the closed fd; inotify: events queued on the soon-to-be-reaped wd before `IN_IGNORED`)
+    /// are sensor-internal and never cross the trait boundary.
+    fn unwatch(&mut self, resource: ResourceId);
 
     /// Whether the watcher holds what no queued record announces, for the next
     /// [`drain_ready`](Self::drain_ready) to hand over: an event of its own making — what a

@@ -193,22 +193,22 @@ pub(crate) struct Notes {
 }
 
 impl Notes {
-    /// `r`'s watch raised a note carrying `flags`.
-    pub(crate) fn gather(&mut self, r: ResourceId, flags: u32) {
-        if let Some(gathered) = self.flags_mut(r) {
+    /// `id`'s watch raised a note carrying `flags`.
+    pub(crate) fn gather(&mut self, id: ResourceId, flags: u32) {
+        if let Some(gathered) = self.flags_mut(id) {
             *gathered |= flags;
         } else {
-            self.at.insert(r, self.gathered.len());
-            self.gathered.push((r, flags));
+            self.at.insert(id, self.gathered.len());
+            self.gathered.push((id, flags));
         }
     }
 
-    /// `r`'s notes so far say nothing: the watch that raised them went. The slot keeps its place,
+    /// `id`'s notes so far say nothing: the watch that raised them went. The slot keeps its place,
     /// for a note its next watch raises. Asked by inotify alone: a kqueue note is judged by the drain
     /// that read it, before any watch can go.
     #[cfg(target_os = "linux")]
-    pub(crate) fn forget(&mut self, r: ResourceId) {
-        if let Some(gathered) = self.flags_mut(r) {
+    pub(crate) fn forget(&mut self, id: ResourceId) {
+        if let Some(gathered) = self.flags_mut(id) {
             *gathered = 0;
         }
     }
@@ -219,11 +219,11 @@ impl Notes {
         self.gathered.drain(..).filter(|&(_, flags)| flags != 0)
     }
 
-    /// The flags gathered for `r`, where `gathered` holds it.
-    fn flags_mut(&mut self, r: ResourceId) -> Option<&mut u32> {
-        let &i = self.at.get(r)?;
+    /// The flags gathered for `id`, where `gathered` holds it.
+    fn flags_mut(&mut self, id: ResourceId) -> Option<&mut u32> {
+        let &i = self.at.get(id)?;
         match self.gathered.get_mut(i)? {
-            (slot, flags) if *slot == r => Some(flags),
+            (owner, flags) if *owner == id => Some(flags),
             _ => None,
         }
     }

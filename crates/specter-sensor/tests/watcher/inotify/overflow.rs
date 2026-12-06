@@ -44,13 +44,13 @@ fn read_max_queued_events() -> Option<usize> {
     Some(queue_cap)
 }
 
-/// A watcher whose watch `r_dir` of a fresh directory has overflowed its queue: `queue_cap` and some
-/// more files made there with no drain, each raising an `IN_CREATE`. `None` ⇒ skip.
-fn overflowed(queue_cap: usize, r_dir: ResourceId) -> Option<(TempDir, InotifyWatcher)> {
+/// A watcher whose watch at `resource`, on a fresh directory, has overflowed its queue: `queue_cap`
+/// and some more files made there with no drain, each raising an `IN_CREATE`. `None` ⇒ skip.
+fn overflowed(queue_cap: usize, resource: ResourceId) -> Option<(TempDir, InotifyWatcher)> {
     let tmp = TempDir::new().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
     let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    let outcome = w.watch(resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
     for i in 0..queue_cap + 2_000 {
         // `OpenOptions::create_new` minimizes per-file overhead vs `std::fs::write`. The kernel only

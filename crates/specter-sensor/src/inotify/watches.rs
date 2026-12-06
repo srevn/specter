@@ -50,14 +50,14 @@ impl Watches {
         self.by_resource.len()
     }
 
-    /// The watch `r` holds.
-    pub(super) fn get(&self, r: ResourceId) -> Option<&InotifyEntry> {
-        self.by_resource.get(r)
+    /// The watch `id` holds.
+    pub(super) fn get(&self, id: ResourceId) -> Option<&InotifyEntry> {
+        self.by_resource.get(id)
     }
 
-    /// The watch `r` holds, to set its classes or judge its records.
-    pub(super) fn get_mut(&mut self, r: ResourceId) -> Option<&mut InotifyEntry> {
-        self.by_resource.get_mut(r)
+    /// The watch `id` holds, to set its classes or judge its records.
+    pub(super) fn get_mut(&mut self, id: ResourceId) -> Option<&mut InotifyEntry> {
+        self.by_resource.get_mut(id)
     }
 
     /// The slot whose watch `wd` is.
@@ -70,29 +70,29 @@ impl Watches {
         self.highest_wd = self.highest_wd.max(wd);
     }
 
-    /// `r` holds `entry`'s watch from now, a watch that was not `r`'s. Where it was another slot's,
+    /// `id` holds `entry`'s watch from now, a watch that was not `id`'s. Where it was another slot's,
     /// that slot holds none, and is owed its departure: the inode left its name, and a departure
-    /// queued on the watch would now be read as `r`'s. What that slot's notes said goes with the
-    /// watch it held, as does what `r`'s said. The watch `r` held before routes nowhere: its
+    /// queued on the watch would now be read as `id`'s. What that slot's notes said goes with the
+    /// watch it held, as does what `id`'s said. The watch `id` held before routes nowhere: its
     /// descriptor is returned, for the kernel's release.
-    pub(super) fn place(&mut self, r: ResourceId, entry: InotifyEntry) -> Option<libc::c_int> {
-        self.withdraw(r);
-        if let Some(from) = self.by_wd.insert(entry.wd, r) {
-            debug_assert_ne!(from, r, "a placed watch is new to its slot");
+    pub(super) fn place(&mut self, id: ResourceId, entry: InotifyEntry) -> Option<libc::c_int> {
+        self.withdraw(id);
+        if let Some(from) = self.by_wd.insert(entry.wd, id) {
+            debug_assert_ne!(from, id, "a placed watch is new to its slot");
             self.by_resource.remove(from);
             self.notes.forget(from);
             self.owed.push(from);
         }
-        let held = self.by_resource.insert(r, entry)?;
+        let held = self.by_resource.insert(id, entry)?;
         self.unroute(held.wd);
         Some(held.wd)
     }
 
-    /// `r` holds no watch from now. The one it held routes nowhere: its descriptor is returned, for
-    /// the kernel's release.
-    pub(super) fn remove(&mut self, r: ResourceId) -> Option<libc::c_int> {
-        self.withdraw(r);
-        let held = self.by_resource.remove(r)?;
+    /// `id` holds no watch from now. The one it held routes nowhere: its descriptor is returned,
+    /// for the kernel's release.
+    pub(super) fn remove(&mut self, id: ResourceId) -> Option<libc::c_int> {
+        self.withdraw(id);
+        let held = self.by_resource.remove(id)?;
         self.unroute(held.wd);
         Some(held.wd)
     }
@@ -110,8 +110,8 @@ impl Watches {
     /// A record of `wd`, carrying `mask`, was read: it is noted under the slot it is for
     /// ([`Self::route`]).
     pub(super) fn gather(&mut self, wd: libc::c_int, mask: u32) {
-        if let Some(r) = self.route(wd, mask) {
-            self.notes.gather(r, mask);
+        if let Some(id) = self.route(wd, mask) {
+            self.notes.gather(id, mask);
         }
     }
 
@@ -121,18 +121,18 @@ impl Watches {
     pub(super) fn take_notes(
         &mut self, mut judge: impl FnMut(ResourceId, u32, Option<&mut InotifyEntry>),
     ) {
-        for (r, mask) in self.notes.take() {
-            judge(r, mask, self.by_resource.get_mut(r));
+        for (id, mask) in self.notes.take() {
+            judge(id, mask, self.by_resource.get_mut(id));
         }
     }
 
-    /// `r` is owed nothing: it holds a watch again, or none is wanted. A watch let go takes what
+    /// `id` is owed nothing: it holds a watch again, or none is wanted. A watch let go takes what
     /// was queued on it with it, as a kqueue descriptor closing does, and what a read took off the
     /// queue for it too. A watch the kernel reaped is no watch let go: what its records said is the
     /// drain's to tell ([`Self::route`]).
-    fn withdraw(&mut self, r: ResourceId) {
-        self.owed.retain(|&owed| owed != r);
-        self.notes.forget(r);
+    fn withdraw(&mut self, id: ResourceId) {
+        self.owed.retain(|&owed| owed != id);
+        self.notes.forget(id);
     }
 
     /// `wd` routes nowhere from now, and the records queued for it are dropped until its
@@ -150,16 +150,16 @@ impl Watches {
     fn route(&mut self, wd: libc::c_int, mask: u32) -> Option<ResourceId> {
         if mask & libc::IN_IGNORED != 0 {
             if !self.draining.remove(&wd)
-                && let Some(r) = self.by_wd.remove(&wd)
+                && let Some(id) = self.by_wd.remove(&wd)
             {
-                self.by_resource.remove(r);
+                self.by_resource.remove(id);
             }
             return None;
         }
         if self.draining.contains(&wd) {
             return None;
         }
-        let Some(&r) = self.by_wd.get(&wd) else {
+        let Some(&id) = self.by_wd.get(&wd) else {
             debug_assert!(wd <= self.highest_wd, "inotify record of a wd no add returned ({wd})");
             tracing::trace!(
                 wd,
@@ -169,10 +169,10 @@ impl Watches {
             return None;
         };
         debug_assert!(
-            self.by_resource.contains_key(r),
-            "inotify wd {wd} maps to {r:?}, which holds no entry"
+            self.by_resource.contains_key(id),
+            "inotify wd {wd} maps to {id:?}, which holds no entry"
         );
-        Some(r)
+        Some(id)
     }
 }
 

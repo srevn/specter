@@ -736,12 +736,14 @@ mod tests {
     impl FsWatcher for ReadAfterChannels {
         const PACE: Duration = MockFsWatcher::PACE;
 
-        fn watch(&mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-            self.inner.watch(r, path, events)
+        fn watch(
+            &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
+        ) -> WatchOutcome {
+            self.inner.watch(resource, path, events)
         }
 
-        fn unwatch(&mut self, r: ResourceId) {
-            self.inner.unwatch(r);
+        fn unwatch(&mut self, resource: ResourceId) {
+            self.inner.unwatch(resource);
         }
 
         fn owes(&self) -> bool {
