@@ -1,7 +1,7 @@
 //! What a slot's watch holds of its object, and what a drain makes of the notes it raised: each
 //! backend reads its kernel's flags, and both judge them here.
 
-use crate::bind::{self, Kind};
+use crate::bind::{self, WatchKind};
 use slotmap::SecondaryMap;
 use specter_core::{ClassSet, EntryStat, FsIdentity, ResourceId, Stamp};
 use std::fs::Metadata;
@@ -16,31 +16,31 @@ use std::sync::Arc;
 /// placed and by a drain's judgement, never by a re-ask: a note queued before the re-ask is judged
 /// against what was seen before it.
 #[derive(Debug)]
-pub(crate) struct Held {
+pub(crate) struct WatchedObject {
     /// The name the watch was put on.
     path: Arc<Path>,
     id: FsIdentity,
     /// The classes the slot's watch is registered for: the only ones its notes are reported as.
     events: ClassSet,
-    on: On,
+    kind: ObjectKind,
 }
 
 /// What a watch is on: a regular file, as the drains last saw it, or a directory.
 #[derive(Debug)]
-enum On {
-    File(Seen),
+enum ObjectKind {
+    File(FileStat),
     Dir,
 }
 
-impl Held {
+impl WatchedObject {
     /// What a watch put on `path`, registered for `events`, holds of the object `stat` describes,
     /// read from `meta`.
     pub(crate) fn new(path: Arc<Path>, stat: EntryStat, meta: &Metadata, events: ClassSet) -> Self {
-        let on = match stat {
-            EntryStat::File { .. } => On::File(Seen::from_metadata(meta)),
-            EntryStat::Dir(_) => On::Dir,
+        let kind = match stat {
+            EntryStat::File { .. } => ObjectKind::File(FileStat::from_metadata(meta)),
+            EntryStat::Dir(_) => ObjectKind::Dir,
         };
-        Self { path, id: stat.fs_id(), events, on }
+        Self { path, id: stat.fs_id(), events, kind }
     }
 
     /// Asked by kqueue's bind alone: inotify's kernel tells a bind whose watch an inode holds.
@@ -49,10 +49,10 @@ impl Held {
         self.id
     }
 
-    pub(crate) const fn kind(&self) -> Kind {
-        match self.on {
-            On::File(_) => Kind::File,
-            On::Dir => Kind::Dir,
+    pub(crate) const fn kind(&self) -> WatchKind {
+        match self.kind {
+            ObjectKind::File(_) => WatchKind::File,
+            ObjectKind::Dir => WatchKind::Dir,
         }
     }
 
@@ -70,7 +70,7 @@ impl Held {
         bind::named(&self.path, self.id)
     }
 
-    /// The classes a drain's notes for this watch, saying `said`, stand for — of those its slot is
+    /// The classes `notes`, a drain's notes for this watch, stand for — of those its slot is
     /// registered for.
     ///
     /// A directory's are its listing's. A file's are judged against `look`, the drain's one stat of
@@ -80,23 +80,25 @@ impl Held {
     /// where anything moved, and a write, which moves the status change time, is not. A file the
     /// drain could not stat is judged as though everything moved, and its held stat stands.
     pub(crate) fn classes(
-        &mut self, said: Said, look: impl FnOnce() -> Option<Metadata>,
+        &mut self, notes: NoteSet, look: impl FnOnce() -> Option<Metadata>,
     ) -> ClassSet {
-        self.judge(said, || look().map(|meta| Seen::from_metadata(&meta)))
+        self.judge(notes, || look().map(|meta| FileStat::from_metadata(&meta)))
     }
 
-    fn judge(&mut self, said: Said, look: impl FnOnce() -> Option<Seen>) -> ClassSet {
-        let classes = match &mut self.on {
-            On::Dir if said.intersects(Said::WRITE | Said::LINK) => ClassSet::STRUCTURE,
-            On::Dir => ClassSet::EMPTY,
-            On::File(seen) => {
-                let moved = look().map_or(Moved::Content, |now| seen.renew(now));
+    fn judge(&mut self, notes: NoteSet, look: impl FnOnce() -> Option<FileStat>) -> ClassSet {
+        let classes = match &mut self.kind {
+            ObjectKind::Dir if notes.intersects(NoteSet::WRITE | NoteSet::LINK) => {
+                ClassSet::STRUCTURE
+            }
+            ObjectKind::Dir => ClassSet::EMPTY,
+            ObjectKind::File(seen) => {
+                let moved = look().map_or(StatChange::Content, |now| seen.renew(now));
                 let mut classes = ClassSet::EMPTY;
-                if said.intersects(Said::WRITE) || moved == Moved::Content {
+                if notes.intersects(NoteSet::WRITE) || moved == StatChange::Content {
                     classes |= ClassSet::CONTENT;
                 }
-                if said.intersects(Said::LINK)
-                    || (said.intersects(Said::ATTRIBUTE) && moved != Moved::Nothing)
+                if notes.intersects(NoteSet::LINK)
+                    || (notes.intersects(NoteSet::ATTRIBUTE) && moved != StatChange::Nothing)
                 {
                     classes |= ClassSet::METADATA;
                 }
@@ -110,7 +112,7 @@ impl Held {
 /// What one stat says of a regular file but its access time. Its mode, owner and link count are held
 /// beside the status change time, which a coarse clock can leave unmoved by a chmod.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct Seen {
+struct FileStat {
     stamp: Stamp,
     ctime: (i64, i64),
     mode: u32,
@@ -120,7 +122,7 @@ struct Seen {
 
 /// What moved between two stats of a file.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Moved {
+enum StatChange {
     Nothing,
     /// Something, the size and the mtime unmoved.
     Attributes,
@@ -128,7 +130,7 @@ enum Moved {
     Content,
 }
 
-impl Seen {
+impl FileStat {
     fn from_metadata(meta: &Metadata) -> Self {
         Self {
             stamp: Stamp::from_metadata(meta),
@@ -140,14 +142,14 @@ impl Seen {
     }
 
     /// What moved since `self`, which becomes `now`.
-    fn renew(&mut self, now: Self) -> Moved {
+    fn renew(&mut self, now: Self) -> StatChange {
         let was = mem::replace(self, now);
         if was.stamp != now.stamp {
-            Moved::Content
+            StatChange::Content
         } else if was != now {
-            Moved::Attributes
+            StatChange::Attributes
         } else {
-            Moved::Nothing
+            StatChange::Nothing
         }
     }
 }
@@ -156,9 +158,9 @@ impl Seen {
 /// data written — a file's bytes, a directory's listing —, an attribute of it changed, a link to it
 /// made or let go.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Said(u8);
+pub(crate) struct NoteSet(u8);
 
-impl Said {
+impl NoteSet {
     pub(crate) const WRITE: Self = Self(1);
     pub(crate) const ATTRIBUTE: Self = Self(1 << 1);
     pub(crate) const LINK: Self = Self(1 << 2);
@@ -168,14 +170,14 @@ impl Said {
     }
 }
 
-impl BitOr for Said {
+impl BitOr for NoteSet {
     type Output = Self;
     fn bitor(self, rhs: Self) -> Self {
         Self(self.0 | rhs.0)
     }
 }
 
-impl BitOrAssign for Said {
+impl BitOrAssign for NoteSet {
     fn bitor_assign(&mut self, rhs: Self) {
         self.0 |= rhs.0;
     }
@@ -231,7 +233,7 @@ impl Notes {
 
 #[cfg(test)]
 mod tests {
-    use super::{Held, Notes, On, Said, Seen};
+    use super::{FileStat, NoteSet, Notes, ObjectKind, WatchedObject};
     use specter_core::testkit::key;
     use specter_core::{ClassSet, FsIdentity, Stamp};
     use std::path::Path;
@@ -241,17 +243,22 @@ mod tests {
     const CONTENT: ClassSet = ClassSet::CONTENT;
     const METADATA: ClassSet = ClassSet::METADATA;
 
-    fn seen() -> Seen {
+    fn seen() -> FileStat {
         let stamp = Stamp::synthetic(4, SystemTime::UNIX_EPOCH + Duration::from_secs(10));
-        Seen { stamp, ctime: (10, 0), mode: 0o100_644, owner: (501, 20), links: 1 }
+        FileStat { stamp, ctime: (10, 0), mode: 0o100_644, owner: (501, 20), links: 1 }
     }
 
-    fn held(events: ClassSet, on: On) -> Held {
-        Held { path: Arc::from(Path::new("/w")), id: FsIdentity::synthetic(1, 1), events, on }
+    fn held(events: ClassSet, kind: ObjectKind) -> WatchedObject {
+        WatchedObject {
+            path: Arc::from(Path::new("/w")),
+            id: FsIdentity::synthetic(1, 1),
+            events,
+            kind,
+        }
     }
 
-    fn file(events: ClassSet) -> Held {
-        held(events, On::File(seen()))
+    fn file(events: ClassSet) -> WatchedObject {
+        held(events, ObjectKind::File(seen()))
     }
 
     /// What a drain's notes for a file stand for, by what they said and what the drain's stat shows
@@ -261,30 +268,32 @@ mod tests {
     #[test]
     fn a_files_notes_are_judged_by_what_they_said_and_what_moved() {
         let held = seen();
-        let ctime = Seen { ctime: (11, 0), ..held };
-        let size = Seen { stamp: Stamp::synthetic(0, held.stamp.mtime()), ..ctime };
-        let mtime =
-            Seen { stamp: Stamp::synthetic(held.stamp.size(), SystemTime::UNIX_EPOCH), ..ctime };
-        let mode = Seen { mode: 0o100_600, ..ctime };
-        let owner = Seen { owner: (0, 0), ..ctime };
-        let links = Seen { links: 2, ..ctime };
+        let ctime = FileStat { ctime: (11, 0), ..held };
+        let size = FileStat { stamp: Stamp::synthetic(0, held.stamp.mtime()), ..ctime };
+        let mtime = FileStat {
+            stamp: Stamp::synthetic(held.stamp.size(), SystemTime::UNIX_EPOCH),
+            ..ctime
+        };
+        let mode = FileStat { mode: 0o100_600, ..ctime };
+        let owner = FileStat { owner: (0, 0), ..ctime };
+        let links = FileStat { links: 2, ..ctime };
         let rows = [
-            (Said::WRITE, held, CONTENT),
-            (Said::WRITE, ctime, CONTENT),
-            (Said::WRITE | Said::ATTRIBUTE, size, CONTENT | METADATA),
-            (Said::ATTRIBUTE, size, CONTENT | METADATA),
-            (Said::ATTRIBUTE, mtime, CONTENT | METADATA),
-            (Said::ATTRIBUTE, mode, METADATA),
-            (Said::ATTRIBUTE, owner, METADATA),
-            (Said::ATTRIBUTE, ctime, METADATA),
-            (Said::ATTRIBUTE, links, METADATA),
-            (Said::ATTRIBUTE, held, ClassSet::EMPTY),
-            (Said::LINK, links, METADATA),
-            (Said::LINK, held, METADATA),
+            (NoteSet::WRITE, held, CONTENT),
+            (NoteSet::WRITE, ctime, CONTENT),
+            (NoteSet::WRITE | NoteSet::ATTRIBUTE, size, CONTENT | METADATA),
+            (NoteSet::ATTRIBUTE, size, CONTENT | METADATA),
+            (NoteSet::ATTRIBUTE, mtime, CONTENT | METADATA),
+            (NoteSet::ATTRIBUTE, mode, METADATA),
+            (NoteSet::ATTRIBUTE, owner, METADATA),
+            (NoteSet::ATTRIBUTE, ctime, METADATA),
+            (NoteSet::ATTRIBUTE, links, METADATA),
+            (NoteSet::ATTRIBUTE, held, ClassSet::EMPTY),
+            (NoteSet::LINK, links, METADATA),
+            (NoteSet::LINK, held, METADATA),
         ];
-        for (i, (said, now, classes)) in rows.into_iter().enumerate() {
-            let judged = file(CONTENT | METADATA).judge(said, || Some(now));
-            assert_eq!(judged, classes, "row {i}: {said:?}");
+        for (i, (notes, now, classes)) in rows.into_iter().enumerate() {
+            let judged = file(CONTENT | METADATA).judge(notes, || Some(now));
+            assert_eq!(judged, classes, "row {i}: {notes:?}");
         }
     }
 
@@ -294,18 +303,18 @@ mod tests {
     fn a_truncation_before_a_link_notes_stat_is_told_by_that_note() {
         let mut held = file(CONTENT);
         let truncated =
-            Seen { stamp: Stamp::synthetic(0, seen().stamp.mtime()), links: 2, ..seen() };
-        assert_eq!(held.judge(Said::LINK, || Some(truncated)), CONTENT);
-        assert_eq!(held.judge(Said::ATTRIBUTE, || Some(truncated)), ClassSet::EMPTY);
+            FileStat { stamp: Stamp::synthetic(0, seen().stamp.mtime()), links: 2, ..seen() };
+        assert_eq!(held.judge(NoteSet::LINK, || Some(truncated)), CONTENT);
+        assert_eq!(held.judge(NoteSet::ATTRIBUTE, || Some(truncated)), ClassSet::EMPTY);
     }
 
     /// A slot reports only the classes it is registered for: a chmod is nothing to a content watch,
     /// a write nothing to a metadata one.
     #[test]
     fn a_slot_reports_only_what_it_is_registered_for() {
-        let chmod = Seen { mode: 0o100_600, ctime: (11, 0), ..seen() };
-        assert_eq!(file(CONTENT).judge(Said::ATTRIBUTE, || Some(chmod)), ClassSet::EMPTY);
-        assert_eq!(file(METADATA).judge(Said::WRITE, || Some(seen())), ClassSet::EMPTY);
+        let chmod = FileStat { mode: 0o100_600, ctime: (11, 0), ..seen() };
+        assert_eq!(file(CONTENT).judge(NoteSet::ATTRIBUTE, || Some(chmod)), ClassSet::EMPTY);
+        assert_eq!(file(METADATA).judge(NoteSet::WRITE, || Some(seen())), ClassSet::EMPTY);
     }
 
     /// A file the drain could not stat is judged as though everything moved, and its held stat
@@ -313,10 +322,10 @@ mod tests {
     #[test]
     fn a_file_the_drain_could_not_stat_is_judged_as_though_everything_moved() {
         let mut held = file(CONTENT | METADATA);
-        assert_eq!(held.judge(Said::ATTRIBUTE, || None), CONTENT | METADATA);
-        assert_eq!(held.judge(Said::WRITE, || None), CONTENT);
+        assert_eq!(held.judge(NoteSet::ATTRIBUTE, || None), CONTENT | METADATA);
+        assert_eq!(held.judge(NoteSet::WRITE, || None), CONTENT);
         assert_eq!(
-            held.judge(Said::ATTRIBUTE, || Some(seen())),
+            held.judge(NoteSet::ATTRIBUTE, || Some(seen())),
             ClassSet::EMPTY,
             "held stat stood"
         );
@@ -326,11 +335,11 @@ mod tests {
     /// structure, and an attribute note nothing.
     #[test]
     fn a_directorys_notes_are_its_listings() {
-        let mut held = held(ClassSet::STRUCTURE, On::Dir);
-        let unread = || -> Option<Seen> { panic!("a directory is stat'ed") };
-        assert_eq!(held.judge(Said::WRITE, unread), ClassSet::STRUCTURE);
-        assert_eq!(held.judge(Said::LINK, unread), ClassSet::STRUCTURE);
-        assert_eq!(held.judge(Said::ATTRIBUTE, unread), ClassSet::EMPTY);
+        let mut held = held(ClassSet::STRUCTURE, ObjectKind::Dir);
+        let unread = || -> Option<FileStat> { panic!("a directory is stat'ed") };
+        assert_eq!(held.judge(NoteSet::WRITE, unread), ClassSet::STRUCTURE);
+        assert_eq!(held.judge(NoteSet::LINK, unread), ClassSet::STRUCTURE);
+        assert_eq!(held.judge(NoteSet::ATTRIBUTE, unread), ClassSet::EMPTY);
     }
 
     /// A drain's notes are gathered one set of flags a slot, the slots in the order they were first

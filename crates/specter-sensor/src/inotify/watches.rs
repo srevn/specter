@@ -1,7 +1,7 @@
 //! The kernel watches an [`InotifyWatcher`](super::InotifyWatcher) holds, by slot and by watch
 //! descriptor, and what each one's records said since a drain last took them.
 
-use crate::held::{Held, Notes};
+use crate::held::{Notes, WatchedObject};
 use slotmap::SecondaryMap;
 use specter_core::ResourceId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug)]
 pub(super) struct InotifyEntry {
     pub(super) wd: libc::c_int,
-    pub(super) held: Held,
+    pub(super) held: WatchedObject,
 }
 
 /// Each slot's watch, and each watch descriptor's way back to its slot: a record names its watch by
@@ -179,7 +179,7 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::{InotifyEntry, Watches};
-    use crate::held::Held;
+    use crate::held::WatchedObject;
     use specter_core::testkit::key;
     use specter_core::{ClassSet, EntryStat};
     use std::path::Path;
@@ -189,7 +189,7 @@ mod tests {
     fn entry(wd: libc::c_int) -> InotifyEntry {
         let meta = std::fs::symlink_metadata("/").expect("a look at /");
         let stat = EntryStat::from_metadata(&meta).expect("/ is a directory");
-        let held = Held::new(Arc::from(Path::new("/")), stat, &meta, ClassSet::EMPTY);
+        let held = WatchedObject::new(Arc::from(Path::new("/")), stat, &meta, ClassSet::EMPTY);
         InotifyEntry { wd, held }
     }
 

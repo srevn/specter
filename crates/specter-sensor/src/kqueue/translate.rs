@@ -1,4 +1,4 @@
-//! `(ClassSet, Kind) → kqueue NOTE_* fflags`: what a watch registers for its slot's classes.
+//! `(ClassSet, WatchKind) → kqueue NOTE_* fflags`: what a watch registers for its slot's classes.
 //!
 //! | Class      | Dir bits                                  | File bits                                 |
 //! |------------|-------------------------------------------|-------------------------------------------|
@@ -12,7 +12,7 @@
 //! The link flag is a file's link count, and on a directory the `..` of a subdirectory its listing
 //! gained or lost.
 
-use crate::bind::Kind;
+use crate::bind::WatchKind;
 use libc::{
     NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
 };
@@ -24,15 +24,15 @@ pub(super) const IDENTITY_FLOOR: u32 = NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE;
 
 /// The fflags a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`].
 #[must_use]
-pub(super) const fn class_set_to_fflags(events: ClassSet, kind: Kind) -> u32 {
+pub(super) const fn class_set_to_fflags(events: ClassSet, kind: WatchKind) -> u32 {
     let mut fflags = IDENTITY_FLOOR;
     match kind {
-        Kind::Dir => {
+        WatchKind::Dir => {
             if events.intersects(ClassSet::STRUCTURE) {
                 fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_LINK;
             }
         }
-        Kind::File => {
+        WatchKind::File => {
             if events.intersects(ClassSet::CONTENT) {
                 fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB;
             }
@@ -47,7 +47,7 @@ pub(super) const fn class_set_to_fflags(events: ClassSet, kind: Kind) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{IDENTITY_FLOOR, class_set_to_fflags};
-    use crate::bind::Kind;
+    use crate::bind::WatchKind;
     use libc::{
         NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
     };
@@ -71,7 +71,7 @@ mod tests {
     /// fixture-defaulted `ClassSet::EMPTY` watches.
     #[test]
     fn empty_class_set_yields_identity_floor_only() {
-        for kind in [Kind::Dir, Kind::File] {
+        for kind in [WatchKind::Dir, WatchKind::File] {
             assert_eq!(
                 class_set_to_fflags(ClassSet::EMPTY, kind),
                 IDENTITY_FLOOR,
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn structure_on_dir_adds_write_extend_link() {
-        let f = class_set_to_fflags(ClassSet::STRUCTURE, Kind::Dir);
+        let f = class_set_to_fflags(ClassSet::STRUCTURE, WatchKind::Dir);
         assert_eq!(
             f,
             IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK,
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn structure_on_file_is_noop() {
         // STRUCTURE is dir-only; on File it contributes no extra bits.
-        assert_eq!(class_set_to_fflags(ClassSet::STRUCTURE, Kind::File), IDENTITY_FLOOR);
+        assert_eq!(class_set_to_fflags(ClassSet::STRUCTURE, WatchKind::File), IDENTITY_FLOOR);
     }
 
     // ── CONTENT ──────────────────────────────────────────────────────
@@ -104,14 +104,14 @@ mod tests {
     /// link flag.
     #[test]
     fn content_on_file_adds_write_extend_attrib() {
-        let f = class_set_to_fflags(ClassSet::CONTENT, Kind::File);
+        let f = class_set_to_fflags(ClassSet::CONTENT, WatchKind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
     }
 
     #[test]
     fn content_on_dir_is_noop() {
         // CONTENT is file-only; on Dir it contributes no extra bits.
-        assert_eq!(class_set_to_fflags(ClassSet::CONTENT, Kind::Dir), IDENTITY_FLOOR);
+        assert_eq!(class_set_to_fflags(ClassSet::CONTENT, WatchKind::Dir), IDENTITY_FLOOR);
     }
 
     // ── METADATA ─────────────────────────────────────────────────────
@@ -119,13 +119,13 @@ mod tests {
     /// A directory registers no attribute flag under any mask, and its link flag is structure's.
     #[test]
     fn metadata_on_dir_is_noop() {
-        assert_eq!(class_set_to_fflags(ClassSet::METADATA, Kind::Dir), IDENTITY_FLOOR);
+        assert_eq!(class_set_to_fflags(ClassSet::METADATA, WatchKind::Dir), IDENTITY_FLOOR);
     }
 
     #[test]
     fn metadata_on_file_adds_attrib_and_link() {
         // NOTE_LINK on a File is METADATA (hardlink count change).
-        let f = class_set_to_fflags(ClassSet::METADATA, Kind::File);
+        let f = class_set_to_fflags(ClassSet::METADATA, WatchKind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_ATTRIB | NOTE_LINK);
     }
 
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn structure_and_content_on_dir_only_structure_applies() {
         // STRUCTURE | CONTENT on Dir: STRUCTURE wins; CONTENT is no-op.
-        let f = class_set_to_fflags(ClassSet::STRUCTURE | ClassSet::CONTENT, Kind::Dir);
+        let f = class_set_to_fflags(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
     }
 
@@ -142,14 +142,14 @@ mod tests {
     fn structure_and_content_on_file_only_content_applies() {
         // STRUCTURE | CONTENT on File: CONTENT wins; STRUCTURE is no-op. This is the
         // `DEFAULT_SUBTREE_ROOT` × file-leaf case.
-        let f = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, Kind::File);
+        let f = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
     }
 
     #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let f = class_set_to_fflags(all, Kind::Dir);
+        let f = class_set_to_fflags(all, WatchKind::Dir);
         // Dir gets STRUCTURE (W|E|L); CONTENT and METADATA are no-ops.
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
     }
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let f = class_set_to_fflags(all, Kind::File);
+        let f = class_set_to_fflags(all, WatchKind::File);
         // File gets CONTENT (W|E|A) + METADATA (A|L); STRUCTURE is no-op.
         assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
     }
@@ -176,7 +176,7 @@ mod tests {
             ClassSet::DEFAULT_PER_FILE,
             ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
         ] {
-            for kind in [Kind::Dir, Kind::File] {
+            for kind in [WatchKind::Dir, WatchKind::File] {
                 let a = class_set_to_fflags(events, kind);
                 let b = class_set_to_fflags(events, kind);
                 assert_eq!(a, b, "{events:?} × {kind:?} not deterministic");

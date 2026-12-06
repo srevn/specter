@@ -4,7 +4,7 @@
 //! A flag that rides one hint with a registered one is raised though unregistered: an unlink raises
 //! `NOTE_DELETE | NOTE_LINK` on a watch that registered the delete alone.
 
-use crate::held::Said;
+use crate::held::NoteSet;
 use libc::{
     NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
 };
@@ -26,24 +26,24 @@ pub(super) const fn departure(fflags: u32) -> Option<Departure> {
 /// What `fflags` say outright: a write or an extend writes the object's data, the attribute flag
 /// changes an attribute, and the link flag makes or lets go of a link — on a directory, the `..` of
 /// a subdirectory its listing gained or lost.
-pub(super) fn said(fflags: u32) -> Said {
-    let mut said = Said::default();
+pub(super) fn note_set(fflags: u32) -> NoteSet {
+    let mut notes = NoteSet::default();
     if fflags & (NOTE_WRITE | NOTE_EXTEND) != 0 {
-        said |= Said::WRITE;
+        notes |= NoteSet::WRITE;
     }
     if fflags & NOTE_ATTRIB != 0 {
-        said |= Said::ATTRIBUTE;
+        notes |= NoteSet::ATTRIBUTE;
     }
     if fflags & NOTE_LINK != 0 {
-        said |= Said::LINK;
+        notes |= NoteSet::LINK;
     }
-    said
+    notes
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{departure, said};
-    use crate::held::Said;
+    use super::{departure, note_set};
+    use crate::held::NoteSet;
     use libc::{
         NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
     };
@@ -62,11 +62,11 @@ mod tests {
     /// own word; a departure flag says none of them.
     #[test]
     fn each_flag_says_its_word() {
-        assert_eq!(said(NOTE_WRITE), Said::WRITE);
-        assert_eq!(said(NOTE_EXTEND), Said::WRITE);
-        assert_eq!(said(NOTE_ATTRIB), Said::ATTRIBUTE);
-        assert_eq!(said(NOTE_LINK | NOTE_DELETE), Said::LINK);
-        assert_eq!(said(NOTE_WRITE | NOTE_ATTRIB), Said::WRITE | Said::ATTRIBUTE);
-        assert_eq!(said(NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE), Said::default());
+        assert_eq!(note_set(NOTE_WRITE), NoteSet::WRITE);
+        assert_eq!(note_set(NOTE_EXTEND), NoteSet::WRITE);
+        assert_eq!(note_set(NOTE_ATTRIB), NoteSet::ATTRIBUTE);
+        assert_eq!(note_set(NOTE_LINK | NOTE_DELETE), NoteSet::LINK);
+        assert_eq!(note_set(NOTE_WRITE | NOTE_ATTRIB), NoteSet::WRITE | NoteSet::ATTRIBUTE);
+        assert_eq!(note_set(NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE), NoteSet::default());
     }
 }

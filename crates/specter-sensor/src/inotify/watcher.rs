@@ -26,8 +26,8 @@
 //! that slot's inode, or the inode moved from that slot's name to its own, which the watch then
 //! follows, the slot it leaves told so at the next drain.
 
-use crate::bind::{self, Kind, PressureWarning};
-use crate::held::{Held, Said};
+use crate::bind::{self, PressureWarning, WatchKind};
+use crate::held::{NoteSet, WatchedObject};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent};
@@ -104,7 +104,7 @@ impl InotifyWatcher {
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
-        let kind = Kind::from_stat(bind::stat(&file)?.0);
+        let kind = WatchKind::from_stat(bind::stat(&file)?.0);
         let mask = install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(
@@ -139,7 +139,8 @@ impl InotifyWatcher {
                 }
             },
         };
-        let entry = InotifyEntry { wd, held: Held::new(Arc::clone(path), stat, &meta, events) };
+        let entry =
+            InotifyEntry { wd, held: WatchedObject::new(Arc::clone(path), stat, &meta, events) };
         if let Some(held) = self.watches.place(resource, entry) {
             self.release(held);
         }
@@ -315,21 +316,21 @@ impl InotifyEntry {
     /// a move-self.
     fn event(&mut self, mask: u32) -> Option<FsEvent> {
         let moved = mask & IN_MOVE_SELF != 0;
-        let said = normalize::said(mask);
+        let notes = normalize::note_set(mask);
         let look = match self.held.kind() {
-            Kind::File => Some(self.held.named()),
-            Kind::Dir => moved.then(|| self.held.named()),
+            WatchKind::File => Some(self.held.named()),
+            WatchKind::Dir => moved.then(|| self.held.named()),
         };
-        let (said, look) = match look {
-            Some(Ok(Some(meta))) => (if moved { said | Said::LINK } else { said }, Some(meta)),
+        let (notes, look) = match look {
+            Some(Ok(Some(meta))) => (if moved { notes | NoteSet::LINK } else { notes }, Some(meta)),
             Some(Ok(None)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
             Some(Ok(None)) if mask & IN_ATTRIB != 0 => {
                 return Some(FsEvent::Gone(Departure::Removed));
             }
             Some(Err(_)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
-            _ => (said, None),
+            _ => (notes, None),
         };
-        FsEvent::changed(self.held.classes(said, || look))
+        FsEvent::changed(self.held.classes(notes, || look))
     }
 }
 
@@ -356,9 +357,9 @@ impl AsFd for InotifyWatcher {
 /// already binds to a specific inode and the fstat verification has already confirmed Dir-ness —
 /// but the kernel-side guard catches any race the userspace chain missed and is free at install time.
 #[must_use]
-const fn install_mask(events: ClassSet, kind: Kind) -> u32 {
+const fn install_mask(events: ClassSet, kind: WatchKind) -> u32 {
     let mut mask = translate::class_set_to_mask(events, kind);
-    if matches!(kind, Kind::Dir) {
+    if matches!(kind, WatchKind::Dir) {
         mask |= libc::IN_ONLYDIR;
     }
     mask

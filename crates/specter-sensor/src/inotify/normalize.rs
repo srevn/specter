@@ -5,7 +5,7 @@
 //! gathered), and a move-self says the watched inode left its name only where a look at the name
 //! does not find it there (the watcher's).
 
-use crate::held::Said;
+use crate::held::NoteSet;
 use libc::{
     IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MODIFY, IN_MOVED_FROM,
     IN_MOVED_TO, IN_UNMOUNT,
@@ -27,23 +27,23 @@ pub(super) const fn gone(mask: u32) -> Option<Departure> {
 
 /// What `mask` says outright: a modify or a close-write writes a file's data, a child created,
 /// deleted or moved writes a directory's listing, and the attribute record changes an attribute.
-pub(super) fn said(mask: u32) -> Said {
-    let mut said = Said::default();
+pub(super) fn note_set(mask: u32) -> NoteSet {
+    let mut notes = NoteSet::default();
     if mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)
         != 0
     {
-        said |= Said::WRITE;
+        notes |= NoteSet::WRITE;
     }
     if mask & IN_ATTRIB != 0 {
-        said |= Said::ATTRIBUTE;
+        notes |= NoteSet::ATTRIBUTE;
     }
-    said
+    notes
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{gone, said};
-    use crate::held::Said;
+    use super::{gone, note_set};
+    use crate::held::NoteSet;
     use libc::{
         IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MODIFY, IN_MOVE_SELF,
         IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
@@ -63,10 +63,10 @@ mod tests {
     #[test]
     fn each_bit_says_its_word() {
         for write in [IN_MODIFY, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO] {
-            assert_eq!(said(write), Said::WRITE, "{write:#x}");
+            assert_eq!(note_set(write), NoteSet::WRITE, "{write:#x}");
         }
-        assert_eq!(said(IN_ATTRIB), Said::ATTRIBUTE);
-        assert_eq!(said(IN_MODIFY | IN_ATTRIB), Said::WRITE | Said::ATTRIBUTE);
-        assert_eq!(said(IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT), Said::default());
+        assert_eq!(note_set(IN_ATTRIB), NoteSet::ATTRIBUTE);
+        assert_eq!(note_set(IN_MODIFY | IN_ATTRIB), NoteSet::WRITE | NoteSet::ATTRIBUTE);
+        assert_eq!(note_set(IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT), NoteSet::default());
     }
 }

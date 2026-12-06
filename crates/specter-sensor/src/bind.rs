@@ -12,12 +12,12 @@ use std::sync::Once;
 /// What a watch is on. A bind puts one on a regular file or a directory and on nothing else, so no
 /// other kind reaches a translator or a normalizer.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Kind {
+pub(crate) enum WatchKind {
     File,
     Dir,
 }
 
-impl Kind {
+impl WatchKind {
     /// The kind of the entry `stat` describes.
     pub(crate) const fn from_stat(stat: EntryStat) -> Self {
         match stat {
@@ -94,10 +94,11 @@ pub(crate) fn watchable(meta: io::Result<Metadata>) -> Result<(EntryStat, Metada
 /// and a change of hands in between is no change the registration reports: where the name holds
 /// another object, or none, the object the bind found has left it.
 pub(crate) fn placed(
-    file: &File, path: &Path, kind: Kind,
+    file: &File, path: &Path, kind: WatchKind,
 ) -> Result<(EntryStat, Metadata), WatchOutcome> {
     let (stat, meta) = stat(file)?;
-    if Kind::from_stat(stat) == kind && named(path, stat.fs_id()).map_err(|e| failed(&e))?.is_some()
+    if WatchKind::from_stat(stat) == kind
+        && named(path, stat.fs_id()).map_err(|e| failed(&e))?.is_some()
     {
         Ok((stat, meta))
     } else {
@@ -117,7 +118,7 @@ pub(crate) fn named(path: &Path, id: FsIdentity) -> io::Result<Option<Metadata>>
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, failed, placed, unbound};
+    use super::{WatchKind, failed, placed, unbound};
     use specter_core::{EntryStat, WatchFailure, WatchOutcome};
     use std::fs::{self, File};
     use std::io;
@@ -151,16 +152,20 @@ mod tests {
         let file = File::open(&path).unwrap();
 
         let placed = |kind| placed(&file, &path, kind).map(|(stat, _)| stat);
-        let held = placed(Kind::File);
+        let held = placed(WatchKind::File);
         assert!(matches!(held, Ok(EntryStat::File { .. })), "{held:?}");
-        let other_kind = placed(Kind::Dir);
+        let other_kind = placed(WatchKind::Dir);
         assert_eq!(other_kind, Err(WatchOutcome::Vanished), "flags picked for another kind");
 
         fs::rename(&path, tmp.path().join("g")).unwrap();
-        assert_eq!(placed(Kind::File), Err(WatchOutcome::Vanished), "nothing at the name");
+        assert_eq!(placed(WatchKind::File), Err(WatchOutcome::Vanished), "nothing at the name");
 
         fs::write(&path, "y").unwrap();
-        assert_eq!(placed(Kind::File), Err(WatchOutcome::Vanished), "another object at the name");
+        assert_eq!(
+            placed(WatchKind::File),
+            Err(WatchOutcome::Vanished),
+            "another object at the name"
+        );
     }
 
     /// A closing look the name refuses fails with what it met: the bind cannot tell the name's
@@ -175,7 +180,7 @@ mod tests {
         let file = File::open(&path).unwrap();
 
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = placed(&file, &path, Kind::File).map(|(stat, _)| stat);
+        let refused = placed(&file, &path, WatchKind::File).map(|(stat, _)| stat);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let met = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EACCES });
         assert_eq!(refused, Err(met));

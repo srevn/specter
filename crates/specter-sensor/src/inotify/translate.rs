@@ -1,4 +1,4 @@
-//! `(ClassSet, Kind) → inotify mask`: what a watch registers for its slot's classes.
+//! `(ClassSet, WatchKind) → inotify mask`: what a watch registers for its slot's classes.
 //!
 //! | Class       | Dir bits                                                  | File bits                     |
 //! |-------------|-----------------------------------------------------------|-------------------------------|
@@ -27,7 +27,7 @@
 //! satisfied entirely by `O_NOFOLLOW`; adding `IN_DONT_FOLLOW` would actively break the race-free
 //! install.
 
-use crate::bind::Kind;
+use crate::bind::WatchKind;
 use libc::{
     IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_EXCL_UNLINK, IN_MODIFY,
     IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
@@ -54,15 +54,15 @@ pub(super) const ADD_WATCH_DEFENCE: u32 = IN_EXCL_UNLINK;
 /// The mask a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`] and
 /// [`ADD_WATCH_DEFENCE`], and `IN_ATTRIB` on a file.
 #[must_use]
-pub(super) const fn class_set_to_mask(events: ClassSet, kind: Kind) -> u32 {
+pub(super) const fn class_set_to_mask(events: ClassSet, kind: WatchKind) -> u32 {
     let mut mask = IDENTITY_FLOOR | ADD_WATCH_DEFENCE;
     match kind {
-        Kind::Dir => {
+        WatchKind::Dir => {
             if events.intersects(ClassSet::STRUCTURE) {
                 mask |= IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
             }
         }
-        Kind::File => {
+        WatchKind::File => {
             mask |= IN_ATTRIB;
             if events.intersects(ClassSet::CONTENT) {
                 mask |= IN_MODIFY | IN_CLOSE_WRITE;
@@ -75,7 +75,7 @@ pub(super) const fn class_set_to_mask(events: ClassSet, kind: Kind) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{ADD_WATCH_DEFENCE, IDENTITY_FLOOR, class_set_to_mask};
-    use crate::bind::Kind;
+    use crate::bind::WatchKind;
     use libc::{
         IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_DONT_FOLLOW,
         IN_EXCL_UNLINK, IN_MODIFY, IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_ONLYDIR,
@@ -135,15 +135,15 @@ mod tests {
     #[test]
     fn empty_class_set_yields_floor_and_defence_and_a_files_attrib() {
         let floor = IDENTITY_FLOOR | ADD_WATCH_DEFENCE;
-        assert_eq!(class_set_to_mask(ClassSet::EMPTY, Kind::Dir), floor);
-        assert_eq!(class_set_to_mask(ClassSet::EMPTY, Kind::File), floor | IN_ATTRIB);
+        assert_eq!(class_set_to_mask(ClassSet::EMPTY, WatchKind::Dir), floor);
+        assert_eq!(class_set_to_mask(ClassSet::EMPTY, WatchKind::File), floor | IN_ATTRIB);
     }
 
     // ── STRUCTURE ─────────────────────────────────────────────────────
 
     #[test]
     fn structure_on_dir_adds_create_delete_moved_from_to() {
-        let m = class_set_to_mask(ClassSet::STRUCTURE, Kind::Dir);
+        let m = class_set_to_mask(ClassSet::STRUCTURE, WatchKind::Dir);
         assert_eq!(
             m,
             IDENTITY_FLOOR
@@ -160,7 +160,7 @@ mod tests {
     fn structure_on_file_is_noop() {
         // STRUCTURE is dir-only; on File it contributes no extra bits.
         assert_eq!(
-            class_set_to_mask(ClassSet::STRUCTURE, Kind::File),
+            class_set_to_mask(ClassSet::STRUCTURE, WatchKind::File),
             IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB,
         );
     }
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn content_on_file_adds_modify_close_write() {
-        let m = class_set_to_mask(ClassSet::CONTENT, Kind::File);
+        let m = class_set_to_mask(ClassSet::CONTENT, WatchKind::File);
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 
@@ -177,7 +177,7 @@ mod tests {
     fn content_on_dir_is_noop() {
         // CONTENT is file-only; on Dir it contributes no extra bits.
         assert_eq!(
-            class_set_to_mask(ClassSet::CONTENT, Kind::Dir),
+            class_set_to_mask(ClassSet::CONTENT, WatchKind::Dir),
             IDENTITY_FLOOR | ADD_WATCH_DEFENCE,
         );
     }
@@ -187,14 +187,14 @@ mod tests {
     /// A directory registers no attribute record under any mask.
     #[test]
     fn metadata_on_dir_is_noop() {
-        let m = class_set_to_mask(ClassSet::METADATA, Kind::Dir);
+        let m = class_set_to_mask(ClassSet::METADATA, WatchKind::Dir);
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE);
     }
 
     /// A file's metadata is heard by the attribute record every file watch registers.
     #[test]
     fn metadata_on_file_adds_nothing_more() {
-        let m = class_set_to_mask(ClassSet::METADATA, Kind::File);
+        let m = class_set_to_mask(ClassSet::METADATA, WatchKind::File);
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB);
     }
 
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn structure_and_content_on_dir_only_structure_applies() {
-        let m = class_set_to_mask(ClassSet::STRUCTURE | ClassSet::CONTENT, Kind::Dir);
+        let m = class_set_to_mask(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
         assert_eq!(
             m,
             IDENTITY_FLOOR
@@ -217,14 +217,14 @@ mod tests {
     #[test]
     fn default_subtree_root_on_file_yields_content_only() {
         // STRUCTURE | CONTENT × File = CONTENT (STRUCTURE no-op on File).
-        let m = class_set_to_mask(ClassSet::DEFAULT_SUBTREE_ROOT, Kind::File);
+        let m = class_set_to_mask(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 
     #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let m = class_set_to_mask(all, Kind::Dir);
+        let m = class_set_to_mask(all, WatchKind::Dir);
         // Dir gets STRUCTURE (CREATE | DELETE | MOVED_*); CONTENT and METADATA are no-ops on Dir.
         assert_eq!(
             m,
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let m = class_set_to_mask(all, Kind::File);
+        let m = class_set_to_mask(all, WatchKind::File);
         // File gets ATTRIB + CONTENT (MODIFY | CLOSE_WRITE); STRUCTURE and METADATA add nothing.
         assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
@@ -258,7 +258,7 @@ mod tests {
             ClassSet::DEFAULT_PER_FILE,
             ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
         ] {
-            for kind in [Kind::Dir, Kind::File] {
+            for kind in [WatchKind::Dir, WatchKind::File] {
                 let a = class_set_to_mask(events, kind);
                 let b = class_set_to_mask(events, kind);
                 assert_eq!(a, b, "{events:?} × {kind:?} not deterministic");

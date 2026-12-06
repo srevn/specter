@@ -17,8 +17,8 @@
 //!   its vnode registration on close.
 //! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
-use crate::bind::{self, Kind, PressureWarning};
-use crate::held::{Held, Notes, Said};
+use crate::bind::{self, PressureWarning, WatchKind};
+use crate::held::{NoteSet, Notes, WatchedObject};
 use crate::kqueue::{ffi, normalize, translate};
 use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
@@ -62,7 +62,7 @@ pub struct KqueueWatcher {
 #[derive(Debug)]
 struct KqueueEntry {
     file: File,
-    held: Held,
+    held: WatchedObject,
 }
 
 impl KqueueWatcher {
@@ -91,7 +91,7 @@ impl KqueueWatcher {
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let found = look(path)?;
-        let kind = Kind::from_stat(found);
+        let kind = WatchKind::from_stat(found);
         let fflags = translate::class_set_to_fflags(events, kind);
         if let Some(entry) = self.by_resource.get_mut(resource)
             && entry.held.id() == found.fs_id()
@@ -116,7 +116,7 @@ impl KqueueWatcher {
             fflags = format_args!("{fflags:#x}"),
             "kqueue watch"
         );
-        let held = Held::new(Arc::clone(path), stat, &meta, events);
+        let held = WatchedObject::new(Arc::clone(path), stat, &meta, events);
         self.by_resource.insert(resource, KqueueEntry { file, held });
         Ok(WatchOutcome::Placed(stat))
     }
@@ -131,18 +131,18 @@ impl KqueueEntry {
     /// one at home only after it was renamed away and back: its listing is read again. Any other
     /// note is judged against the descriptor's stat.
     fn event(&mut self, fflags: u32) -> Option<FsEvent> {
-        let said = normalize::said(fflags);
-        let (said, look) = match normalize::departure(fflags) {
-            None => (said, None),
+        let notes = normalize::note_set(fflags);
+        let (notes, look) = match normalize::departure(fflags) {
+            None => (notes, None),
             Some(Departure::Revoked) => return Some(FsEvent::Gone(Departure::Revoked)),
             Some(departure) => match self.held.named() {
-                Ok(Some(meta)) => (said | Said::LINK, Some(meta)),
+                Ok(Some(meta)) => (notes | NoteSet::LINK, Some(meta)),
                 Ok(None) | Err(_) => return Some(FsEvent::Gone(departure)),
             },
         };
         let classes = self
             .held
-            .classes(said, || look.or_else(|| uninterrupted(|| self.file.metadata()).ok()));
+            .classes(notes, || look.or_else(|| uninterrupted(|| self.file.metadata()).ok()));
         FsEvent::changed(classes)
     }
 }

@@ -3,7 +3,7 @@
 //! Layered (mirror of `crate::kqueue`):
 //! - [`ffi`]: thin libc wrappers (the only `unsafe` surface).
 //! - [`record`]: parser for the `inotify_event` record format.
-//! - [`translate`]: `(ClassSet, Kind) → mask`.
+//! - [`translate`]: `(ClassSet, WatchKind) → mask`.
 //! - [`normalize`]: `(mask, kind) → FsEvent`.
 //! - [`watches`]: each slot's watch, each watch descriptor's way back to its slot, and what each
 //!   watch's records said since a drain last took them.
