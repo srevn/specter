@@ -1,7 +1,7 @@
 //! The writers of a burst's phase and variant, and the rule a walk's root is chosen by.
 
 use crate::Engine;
-use crate::transitions::{Driven, Said};
+use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot,
@@ -235,7 +235,7 @@ impl Engine {
         );
     }
 
-    /// `note` was said, by `said`, while `profile`'s burst is in flight.
+    /// `note` was said, from `origin`, while `profile`'s burst is in flight.
     ///
     /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
     /// an event, at its entry. A walk in flight is kept, and its answer meets the window open. A
@@ -251,35 +251,35 @@ impl Engine {
     /// nothing is the command's, so what an event says is that burst's too, its window opening at
     /// `now`.
     pub(crate) fn note(
-        &mut self, profile: ProfileId, note: &EntryNote, said: Said, now: Instant,
+        &mut self, profile: ProfileId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
-    ) -> Driven {
+    ) -> DriveOutcome {
         if !self.require(profile, BurstHelper::Note, out) {
-            return Driven::Dropped;
+            return DriveOutcome::Dropped;
         }
         if let Some(post) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut) {
-            return match (said, &post.phase) {
-                (Said::Event, PostFirePhase::Awaiting(_)) | (Said::Other, _) => {
+            return match (origin, &post.phase) {
+                (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
                     post.absorb(note);
-                    Driven::Absorbed
+                    DriveOutcome::Absorbed
                 }
-                (Said::Own, _) => {
+                (NoteOrigin::Own, _) => {
                     post.residual.named.note(note.clone());
-                    Driven::Joined
+                    DriveOutcome::Joined
                 }
-                (Said::Event, PostFirePhase::Rebasing { .. }) => {
+                (NoteOrigin::Event, PostFirePhase::Rebasing { .. }) => {
                     post.residual.named.note(note.clone());
                     post.residual.opened = Some(WindowOpening {
                         at: now,
                         by: WindowTrigger::Event,
                         path: Some(Arc::clone(note.path())),
                     });
-                    Driven::Joined
+                    DriveOutcome::Joined
                 }
             };
         }
         let Some(settle) = self.settle_floor(profile) else {
-            return Driven::Dropped;
+            return DriveOutcome::Dropped;
         };
         let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
             unreachable!("note: Profile {profile:?} not Active after require proved it");
@@ -300,7 +300,7 @@ impl Engine {
         if rests_again {
             self.transition_to_batching(profile, out);
         }
-        Driven::Joined
+        DriveOutcome::Joined
     }
 
     /// The burst holds no walk: it rests for the read it takes next, on a `Settle` timer armed where
@@ -985,7 +985,7 @@ mod tests {
     use super::LOOK_REST;
     use crate::Engine;
     use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests};
-    use crate::transitions::Said;
+    use crate::transitions::NoteOrigin;
     use specter_core::testkit::{
         covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
     };
@@ -1194,8 +1194,8 @@ mod tests {
         let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         e.start_standard_burst(profile, EntryNote::Listing(Arc::clone(&ap)), t0, &mut out);
-        e.note(profile, &EntryNote::File(Arc::from(rp.join("f"))), Said::Event, t0, &mut out);
-        e.note(profile, &EntryNote::Gone(Arc::from(bp.join("x"))), Said::Event, t0, &mut out);
+        e.note(profile, &EntryNote::File(Arc::from(rp.join("f"))), NoteOrigin::Event, t0, &mut out);
+        e.note(profile, &EntryNote::Gone(Arc::from(bp.join("x"))), NoteOrigin::Event, t0, &mut out);
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
         let look = crate::testkit::batching_settle_id(&e, profile);
@@ -1212,7 +1212,13 @@ mod tests {
         let view = dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]);
         let _ = crate::testkit::answer_probe(&mut e, profile, proven(view), t0 + cost);
         let mut out = StepOutput::default();
-        e.note(profile, &EntryNote::Listing(Arc::clone(&ap)), Said::Event, t0 + cost, &mut out);
+        e.note(
+            profile,
+            &EntryNote::Listing(Arc::clone(&ap)),
+            NoteOrigin::Event,
+            t0 + cost,
+            &mut out,
+        );
         assert_eq!(e.next_deadline(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
         let _ = e.cancel_all_probes();
     }
@@ -1238,7 +1244,13 @@ mod tests {
         let rp = rpath(&e, root);
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         e.start_standard_burst(profile, EntryNote::File(Arc::from(rp.join("a/f"))), t0, &mut out);
-        e.note(profile, &EntryNote::Listing(Arc::from(rp.join("b"))), Said::Event, t0, &mut out);
+        e.note(
+            profile,
+            &EntryNote::Listing(Arc::from(rp.join("b"))),
+            NoteOrigin::Event,
+            t0,
+            &mut out,
+        );
         let look = crate::testkit::batching_settle_id(&e, profile);
         let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t0);
@@ -1432,7 +1444,13 @@ mod tests {
         for k in 1..=10 {
             last_event = t0 + Duration::from_millis(50 * k);
             let mut out = StepOutput::default();
-            e.note(profile, &EntryNote::File(Arc::clone(&file)), Said::Event, last_event, &mut out);
+            e.note(
+                profile,
+                &EntryNote::File(Arc::clone(&file)),
+                NoteOrigin::Event,
+                last_event,
+                &mut out,
+            );
         }
 
         // ── Invariant 1: the window opened at the latest note, at its entry.
@@ -1531,7 +1549,7 @@ mod tests {
         let resource = e.profiles.get(profile).unwrap().resource();
         let rp = rpath(&e, resource);
 
-        e.note(profile, &EntryNote::Listing(rp), Said::Event, Instant::now(), &mut out);
+        e.note(profile, &EntryNote::Listing(rp), NoteOrigin::Event, Instant::now(), &mut out);
         let _ = e.take_owner_probe(profile);
         e.transition_to_batching(profile, &mut out);
         assert_eq!(armed, deadline(&e), "no note and no rest arms the deadline again");
@@ -2039,8 +2057,8 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(profile, EntryNote::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(profile, &EntryNote::Listing(Arc::clone(&rp)), Said::Event, now, &mut out);
-        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.note(profile, &EntryNote::Listing(Arc::clone(&rp)), NoteOrigin::Event, now, &mut out);
+        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), NoteOrigin::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
@@ -2099,7 +2117,7 @@ mod tests {
             path: Some(Arc::clone(&rp)),
         };
         e.note_walk_read(profile, Some(surprise), now);
-        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), NoteOrigin::Event, now, &mut out);
         e.transition_to_batching(profile, &mut out);
 
         let mut probe_out = StepOutput::default();
@@ -2154,7 +2172,7 @@ mod tests {
         // resolving to the anchor.
         let mut out = StepOutput::default();
         e.start_standard_burst(profile, EntryNote::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), NoteOrigin::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
@@ -2254,7 +2272,7 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(profile, EntryNote::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), NoteOrigin::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
@@ -2289,7 +2307,7 @@ mod tests {
         let now = Instant::now();
         let mut out = StepOutput::default();
         e.start_standard_burst(profile, EntryNote::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.note(profile, &EntryNote::Listing(Arc::clone(&bp)), NoteOrigin::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
         e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);

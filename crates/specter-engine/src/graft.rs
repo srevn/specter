@@ -13,15 +13,15 @@ use std::sync::Arc;
 /// A walk's answer that read all it was sent for, as its commit took it: the diff the view moved
 /// by, its entries read at the walk's root, what the commit was made over there, and the answer.
 #[derive(Debug)]
-pub(crate) struct Committed {
+pub(crate) struct Commit {
     pub(crate) diff: Diff,
-    pub(crate) over: Over,
+    pub(crate) prior: PriorView,
     pub(crate) answer: TreeSnapshot,
 }
 
 /// What a commit was made over, at its walk's root.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Over {
+pub(crate) enum PriorView {
     /// No view and no baseline: the Profile's first read, which its install takes as the baseline.
     /// Everything it shows is what the watch attached over.
     Nothing,
@@ -32,7 +32,7 @@ pub(crate) enum Over {
     View(TreeSnapshot),
 }
 
-impl Over {
+impl PriorView {
     /// What a commit made over `prior`, the view at its walk's root, finds: the view, or, where there
     /// is none, the Profile's first read or a return to its baseline.
     pub(crate) fn new(prior: Option<TreeSnapshot>, baseline: &Baseline) -> Self {
@@ -222,7 +222,7 @@ pub(crate) fn claim_departed(
 pub(crate) fn graft(
     profile: ProfileId, target: ResourceId, answer: &Arc<DirSnapshot>, tree: &mut Tree,
     profiles: &mut ProfileMap, out: &mut StepOutput,
-) -> Option<Committed> {
+) -> Option<Commit> {
     let p = profiles.get(profile)?;
     let (anchor, prior) = (p.resource(), p.view_dir());
     let baseline = p.baseline();
@@ -248,14 +248,18 @@ pub(crate) fn graft(
     release_deleted(&diff, profile, target, tree, out);
     claim_created(&diff, p, profile, target, answer, tree, out);
     claim_departed(profile, target, tree, out);
-    let over = Over::new(at_target.map(TreeSnapshot::Dir), baseline);
+    let commit = Commit {
+        diff,
+        prior: PriorView::new(at_target.map(TreeSnapshot::Dir), baseline),
+        answer: TreeSnapshot::Dir(Arc::clone(answer)),
+    };
     profiles.get_mut(profile)?.install_view_dir(view);
-    Some(Committed { diff, over, answer: TreeSnapshot::Dir(Arc::clone(answer)) })
+    Some(commit)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Over, claim_created, find_descendant, graft, release_deleted};
+    use super::{PriorView, claim_created, find_descendant, graft, release_deleted};
     use crate::testkit::MAX_SETTLE;
     use compact_str::CompactString;
     use smallvec::smallvec;
@@ -632,10 +636,10 @@ mod tests {
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
 
         let mut out = StepOutput::default();
-        let committed = graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
+        let commit = graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
-        assert_eq!(committed.diff, Diff::all_created(&response));
-        assert_eq!(committed.over, Over::Nothing, "the view held nothing at the root");
+        assert_eq!(commit.diff, Diff::all_created(&response));
+        assert_eq!(commit.prior, PriorView::Nothing, "the view held nothing at the root");
         let p = profiles.get(profile).unwrap();
         assert!(p.view().is_some());
         let view = p.view().unwrap();
@@ -822,8 +826,8 @@ mod tests {
         let response = dir_snap(200, vec![]);
 
         let mut out = StepOutput::default();
-        let committed = graft(profile, b_id, &response, &mut tree, &mut profiles, &mut out);
-        assert!(committed.is_none(), "a splice that cannot reach its target applies nothing");
+        let commit = graft(profile, b_id, &response, &mut tree, &mut profiles, &mut out);
+        assert!(commit.is_none(), "a splice that cannot reach its target applies nothing");
 
         let has_diag = out.diagnostics.iter().any(|d| {
             matches!(

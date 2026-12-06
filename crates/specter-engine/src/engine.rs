@@ -11,7 +11,7 @@ use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
-use crate::transitions::{Driven, ParkNarration, Said};
+use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
 use compact_str::format_compact;
 // Identity.
 use specter_core::{ProfileId, ResourceId, SubId, TimerId};
@@ -300,7 +300,9 @@ impl Engine {
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
                     let note = EntryNote::new(Arc::clone(&path), event);
-                    if self.drive_burst(profile, &note, Said::Event, now, out) == Driven::Absorbed {
+                    if self.drive_burst(profile, &note, NoteOrigin::Event, now, out)
+                        == DriveOutcome::Absorbed
+                    {
                         out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
                             profile,
                             resource: terminus,

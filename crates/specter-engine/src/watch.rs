@@ -13,7 +13,7 @@
 
 use crate::Engine;
 use crate::path::empty_path;
-use crate::transitions::{ParkNarration, Said};
+use crate::transitions::{NoteOrigin, ParkNarration};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
@@ -117,18 +117,18 @@ impl Viewer {
 
     /// Who says what a bind `asker` asked for found against this view: the view's own claim, or
     /// another — or no claim, as an overflow's ask and a narrowed union's are.
-    fn told_by(self, asker: Option<ContribKey>) -> Said {
+    fn origin(self, asker: Option<ContribKey>) -> NoteOrigin {
         let own = match self {
             Self::Anchor(profile) => ContribKey::Anchor(profile),
             Self::Entry(profile) => ContribKey::Descendant(profile),
         };
-        if asker == Some(own) { Said::Own } else { Said::Other }
+        if asker == Some(own) { NoteOrigin::Own } else { NoteOrigin::Other }
     }
 }
 
 /// How a bound entry stands against a view of it.
 #[derive(Debug, Eq, PartialEq)]
-enum Against {
+enum ViewVerdict {
     /// The bind found what the view holds.
     AsRead,
     /// The view's object, moved since it was read.
@@ -137,7 +137,7 @@ enum Against {
     Other,
 }
 
-impl Against {
+impl ViewVerdict {
     /// A leaf read as `leaf`: as read where the bind found a regular file of its identity and stamp.
     fn leaf(leaf: &LeafEntry, bound: &EntryStat) -> Self {
         match *bound {
@@ -285,7 +285,14 @@ impl Engine {
             // watch did not cover. One let go since its ask took its entry out of the view with it.
             WatchOutcome::Kept(bound) => {
                 if let Some(ContribKey::Descendant(profile)) = asker {
-                    self.check_view(Viewer::Entry(profile), Said::Own, resource, &bound, now, out);
+                    self.check_view(
+                        Viewer::Entry(profile),
+                        NoteOrigin::Own,
+                        resource,
+                        &bound,
+                        now,
+                        out,
+                    );
                 }
             }
             // A new registration vouches for no read before it: what waits there for a watch looks
@@ -295,7 +302,7 @@ impl Engine {
                 let carriers = self.classify_event_carriers(resource).but_asker(asker);
                 self.reobserve(&carriers, out);
                 for viewer in self.viewers(resource) {
-                    self.check_view(viewer, viewer.told_by(asker), resource, &bound, now, out);
+                    self.check_view(viewer, viewer.origin(asker), resource, &bound, now, out);
                 }
             }
             // The slot's departure, told to every claim that leans on it, whatever its mask: each
@@ -304,7 +311,7 @@ impl Engine {
                 let carriers = self.classify_event_carriers(resource);
                 self.depart(resource, &carriers, now, out);
                 for viewer in self.viewers(resource) {
-                    self.depart_view(viewer, viewer.told_by(asker), resource, now, out);
+                    self.depart_view(viewer, viewer.origin(asker), resource, now, out);
                 }
             }
             WatchOutcome::Failed(failure) => self.refuse(resource, failure, out),
@@ -326,35 +333,37 @@ impl Engine {
             .collect()
     }
 
-    /// Compare what was bound at `resource` with `viewer`'s read of it, and tell the Profile, as
-    /// `said`, where it is not as read: an entry moved since is noted as what was compared, a
+    /// Compare what was bound at `resource` with `viewer`'s read of it, and tell the Profile, from
+    /// `origin`, where it is not as read: an entry moved since is noted as what was compared, a
     /// directory's listing or a file; another object under its name is the read object's departure.
     fn check_view(
-        &mut self, viewer: Viewer, said: Said, resource: ResourceId, bound: &EntryStat,
+        &mut self, viewer: Viewer, origin: NoteOrigin, resource: ResourceId, bound: &EntryStat,
         now: Instant, out: &mut StepOutput,
     ) {
-        match self.against(viewer, resource, bound) {
+        match self.view_verdict(viewer, resource, bound) {
             // Read as bound, or not read yet: its read follows the watch.
-            Some(Against::AsRead) | None => {}
-            Some(Against::Moved) => {
+            Some(ViewVerdict::AsRead) | None => {}
+            Some(ViewVerdict::Moved) => {
                 let note = match bound {
                     EntryStat::Dir(_) => EntryNote::Listing,
                     EntryStat::File { .. } => EntryNote::File,
                 };
-                self.note_finding(viewer.profile(), resource, note, said, now, out);
+                self.note_finding(viewer.profile(), resource, note, origin, now, out);
             }
-            Some(Against::Other) => self.depart_view(viewer, said, resource, now, out),
+            Some(ViewVerdict::Other) => self.depart_view(viewer, origin, resource, now, out),
         }
     }
 
     /// How `bound` stands against `viewer`'s read of the entry at `resource` — an anchor's own, or
     /// the entry in the listing that holds it — `None` where the view holds no read of it.
-    fn against(&self, viewer: Viewer, resource: ResourceId, bound: &EntryStat) -> Option<Against> {
+    fn view_verdict(
+        &self, viewer: Viewer, resource: ResourceId, bound: &EntryStat,
+    ) -> Option<ViewVerdict> {
         let profile = self.profiles.get(viewer.profile())?;
         match viewer {
             Viewer::Anchor(_) => Some(match profile.view()? {
-                TreeSnapshot::File(leaf) => Against::leaf(&leaf, bound),
-                TreeSnapshot::Dir(root) => Against::dir(root.root_meta(), bound),
+                TreeSnapshot::File(leaf) => ViewVerdict::leaf(&leaf, bound),
+                TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_meta(), bound),
             }),
             Viewer::Entry(_) => {
                 let listing = subtree_at_dir(
@@ -364,10 +373,12 @@ impl Engine {
                     &self.tree,
                 )?;
                 Some(match listing.entries().get(self.tree.name(resource)?)? {
-                    ChildEntry::Leaf(leaf) => Against::leaf(leaf, bound),
-                    ChildEntry::Dir(DirChild::Covered(dir)) => Against::dir(dir.root_meta(), bound),
+                    ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
+                    ChildEntry::Dir(DirChild::Covered(dir)) => {
+                        ViewVerdict::dir(dir.root_meta(), bound)
+                    }
                     ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
-                        Against::identity(*read, bound)
+                        ViewVerdict::identity(*read, bound)
                     }
                 })
             }
@@ -375,25 +386,25 @@ impl Engine {
     }
 
     /// The entry at `resource`, which `profile`'s view does not hold as a bind found it, is noted
-    /// for its next read as `note` says it of the entry's path, `said` saying whose bind it was. A
-    /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
+    /// for its next read as `note` says it of the entry's path, `origin` saying whose bind it was.
+    /// A bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
     /// the Profile's mask: the Profile asked for this watch, and a view that is not the disk with
     /// nothing stepped for it is the claim's own falsifier.
     fn note_finding(
         &mut self, profile: ProfileId, resource: ResourceId, note: fn(Arc<Path>) -> EntryNote,
-        said: Said, now: Instant, out: &mut StepOutput,
+        origin: NoteOrigin, now: Instant, out: &mut StepOutput,
     ) {
         out.diagnostics.push(Diagnostic::BoundNotAsRead { profile, resource });
         if let Some(path) = self.tree.path_of(resource) {
-            self.drive_burst(profile, &note(path), said, now, out);
+            self.drive_burst(profile, &note(path), origin, now, out);
         }
     }
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
-    /// none: an anchor departs ([`Self::depart_anchor`]), and an entry is noted gone, as `said`,
+    /// none: an anchor departs ([`Self::depart_anchor`]), and an entry is noted gone, from `origin`,
     /// which a walk reads at the listing that held it ([`specter_core::EntryNotes::chains`]).
     fn depart_view(
-        &mut self, viewer: Viewer, said: Said, resource: ResourceId, now: Instant,
+        &mut self, viewer: Viewer, origin: NoteOrigin, resource: ResourceId, now: Instant,
         out: &mut StepOutput,
     ) {
         match viewer {
@@ -401,7 +412,7 @@ impl Engine {
                 self.depart_anchor(profile, out);
             }
             Viewer::Entry(profile) => {
-                self.note_finding(profile, resource, EntryNote::Gone, said, now, out);
+                self.note_finding(profile, resource, EntryNote::Gone, origin, now, out);
             }
         }
     }
@@ -467,7 +478,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Against, claim_watch, release_watch};
+    use super::{ViewVerdict, claim_watch, release_watch};
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_probe, attach_returning,
@@ -522,25 +533,33 @@ mod tests {
     #[test]
     fn the_compare_tells_a_read_entry_from_a_moved_one_and_another_object() {
         let leaf = file_leaf(EntryKind::File, 7);
-        assert_eq!(Against::leaf(&leaf, &file(7, 0)), Against::AsRead);
-        assert_eq!(Against::leaf(&leaf, &file(7, 1)), Against::Moved);
-        assert_eq!(Against::leaf(&leaf, &file(8, 0)), Against::Other);
-        assert_eq!(Against::leaf(&leaf, &dir(7, 0)), Against::Other, "a directory of its number");
+        assert_eq!(ViewVerdict::leaf(&leaf, &file(7, 0)), ViewVerdict::AsRead);
+        assert_eq!(ViewVerdict::leaf(&leaf, &file(7, 1)), ViewVerdict::Moved);
+        assert_eq!(ViewVerdict::leaf(&leaf, &file(8, 0)), ViewVerdict::Other);
+        assert_eq!(
+            ViewVerdict::leaf(&leaf, &dir(7, 0)),
+            ViewVerdict::Other,
+            "a directory of its number"
+        );
         let link = file_leaf(EntryKind::Symlink, 7);
         assert_eq!(
-            Against::leaf(&link, &file(7, 0)),
-            Against::Other,
+            ViewVerdict::leaf(&link, &file(7, 0)),
+            ViewVerdict::Other,
             "a file of the link's number"
         );
 
         let listed = DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(3, 0));
-        assert_eq!(Against::dir(listed, &dir(3, 0)), Against::AsRead);
-        assert_eq!(Against::dir(listed, &dir(3, 1)), Against::Moved);
-        assert_eq!(Against::dir(listed, &dir(4, 0)), Against::Other);
+        assert_eq!(ViewVerdict::dir(listed, &dir(3, 0)), ViewVerdict::AsRead);
+        assert_eq!(ViewVerdict::dir(listed, &dir(3, 1)), ViewVerdict::Moved);
+        assert_eq!(ViewVerdict::dir(listed, &dir(4, 0)), ViewVerdict::Other);
 
         let boundary = FsIdentity::synthetic(5, 0);
-        assert_eq!(Against::identity(boundary, &dir(5, 9)), Against::AsRead, "no stamp is held");
-        assert_eq!(Against::identity(boundary, &dir(6, 0)), Against::Other);
+        assert_eq!(
+            ViewVerdict::identity(boundary, &dir(5, 9)),
+            ViewVerdict::AsRead,
+            "no stamp is held"
+        );
+        assert_eq!(ViewVerdict::identity(boundary, &dir(6, 0)), ViewVerdict::Other);
     }
 
     /// A watch that stood vouches for the views on its slot, all but the asker's, which read its

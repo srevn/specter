@@ -7,7 +7,7 @@
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
-use crate::graft::{Committed, Over, claim_departed, graft};
+use crate::graft::{Commit, PriorView, claim_departed, graft};
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::watch::reask_watch;
 use compact_str::CompactString;
@@ -139,9 +139,9 @@ impl Engine {
                 // A change that passes the filter, or a covered descendant's departure, drives the
                 // burst; the next probe response reconciles a departed slot through the
                 // diff-against-prior pass.
-                self.drive_burst(profile, &note, Said::Event, now, out)
+                self.drive_burst(profile, &note, NoteOrigin::Event, now, out)
             };
-            if driven == Driven::Absorbed {
+            if driven == DriveOutcome::Absorbed {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun { profile, resource, event });
             }
         }
@@ -412,8 +412,8 @@ impl Engine {
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
         match self.commit(profile, target, snap, out) {
-            Some(committed) => {
-                CertifiedResponse::Read(self.window_reopening(profile, target, &committed))
+            Some(commit) => {
+                CertifiedResponse::Read(self.window_reopening(profile, target, &commit))
             }
             None => {
                 debug_assert!(
@@ -427,22 +427,22 @@ impl Engine {
         }
     }
 
-    /// What `committed`, the answer of `profile`'s walk rooted at `target`, reopens the burst's
-    /// window for ([`reopens`]), against what the walk covered, what was noted while it ran and what
-    /// the burst owes. Nothing where the commit was the Profile's first read, which is its baseline,
+    /// What `commit`, the answer of `profile`'s walk rooted at `target`, reopens the burst's window
+    /// for ([`reopens`]), against what the walk covered, what was noted while it ran and what the
+    /// burst owes. Nothing where the commit was the Profile's first read, which is its baseline,
     /// and nothing past its fire: a rebase's cut proves nothing.
     fn window_reopening(
-        &self, profile: ProfileId, target: ResourceId, committed: &Committed,
+        &self, profile: ProfileId, target: ResourceId, commit: &Commit,
     ) -> Option<WindowReopening> {
         let p = self.profiles.get(profile)?;
         let pre = p.pre_fire_burst()?;
         let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
             return None;
         };
-        let prior = match &committed.over {
-            Over::Nothing => return None,
-            Over::Absence => None,
-            Over::View(prior) => Some(prior),
+        let prior = match &commit.prior {
+            PriorView::Nothing => return None,
+            PriorView::Absence => None,
+            PriorView::View(prior) => Some(prior),
         };
         // The commit has just reached `target`, so its path resolves; a miss reopens the window
         // rather than conclude over a diff nothing sorted.
@@ -455,10 +455,10 @@ impl Engine {
             });
         };
         reopens(
-            &committed.diff,
+            &commit.diff,
             &base,
             prior,
-            &committed.answer,
+            &commit.answer,
             [covers, &pre.named],
             &pre.owed,
             p.config().proof_classes(),
@@ -536,7 +536,7 @@ impl Engine {
     pub(crate) fn commit(
         &mut self, profile: ProfileId, target: ResourceId, answer: TreeSnapshot,
         out: &mut StepOutput,
-    ) -> Option<Committed> {
+    ) -> Option<Commit> {
         match answer {
             TreeSnapshot::Dir(listing) => {
                 graft(profile, target, &listing, &mut self.tree, &mut self.profiles, out)
@@ -544,11 +544,14 @@ impl Engine {
             TreeSnapshot::File(leaf) => {
                 let p = self.profiles.get_mut(profile)?;
                 let prior = p.view_file().cloned();
-                let diff = diff_leaf(prior.as_ref(), &leaf);
-                let over = Over::new(prior.map(TreeSnapshot::File), p.baseline());
-                p.install_view_file(leaf.clone());
+                let commit = Commit {
+                    diff: diff_leaf(prior.as_ref(), &leaf),
+                    prior: PriorView::new(prior.map(TreeSnapshot::File), p.baseline()),
+                    answer: TreeSnapshot::File(leaf.clone()),
+                };
+                p.install_view_file(leaf);
                 claim_departed(profile, target, &mut self.tree, out);
-                Some(Committed { diff, over, answer: TreeSnapshot::File(leaf) })
+                Some(commit)
             }
         }
     }
@@ -884,17 +887,17 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
     }
 
-    /// Note what `note` says, said by `said`, for `profile`'s next read, as what the Profile is doing
+    /// Note what `note` says, from `origin`, for `profile`'s next read, as what the Profile is doing
     /// takes it: at rest a burst opens on it — over a view, a Standard burst resting for its first
     /// read; with none (a first read that could not read), a Seed reading whole at its birth; in a
     /// burst, it is told it ([`Self::note`]), before its fire however it was said, past it by who
     /// said it and when. Each caller narrates its own cause, by where the entry went.
     pub(crate) fn drive_burst(
-        &mut self, profile: ProfileId, note: &EntryNote, said: Said, now: Instant,
+        &mut self, profile: ProfileId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
-    ) -> Driven {
+    ) -> DriveOutcome {
         let Some(p) = self.profiles.get(profile) else {
-            return Driven::Dropped;
+            return DriveOutcome::Dropped;
         };
         match p.state() {
             ProfileState::Idle => {
@@ -903,14 +906,14 @@ impl Engine {
                 } else {
                     self.start_seed_burst(profile, Some(note.clone()), now, out);
                 }
-                Driven::Opened
+                DriveOutcome::Opened
             }
-            ProfileState::Active(_, _) => self.note(profile, note, said, now, out),
+            ProfileState::Active(_, _) => self.note(profile, note, origin, now, out),
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
             // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
             // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
             // route to the recovery arm instead). Defensive no-ops.
-            ProfileState::Pending(_) | ProfileState::Parked => Driven::Dropped,
+            ProfileState::Pending(_) | ProfileState::Parked => DriveOutcome::Dropped,
         }
     }
 
@@ -1030,17 +1033,19 @@ impl Engine {
     /// replaced anchor as any change the run made, whose commit asks for its watch again, and a gone
     /// one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
     /// ([`Self::lose_anchor_to_descent`]).
-    pub(crate) fn depart_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) -> Driven {
+    pub(crate) fn depart_anchor(
+        &mut self, profile: ProfileId, out: &mut StepOutput,
+    ) -> DriveOutcome {
         match self.profiles.get(profile).map(Profile::state) {
             Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
                 if matches!(post.phase, PostFirePhase::Awaiting(_)) =>
             {
                 self.owe_whole_subtree(profile);
-                Driven::Absorbed
+                DriveOutcome::Absorbed
             }
             _ => {
                 self.lose_anchor_to_descent(profile, out);
-                Driven::Dropped
+                DriveOutcome::Dropped
             }
         }
     }
@@ -1236,7 +1241,7 @@ impl Engine {
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
                 self.note_walk_read(profile, None, now);
-                self.note(profile, &EntryNote::Gone(root), Said::Own, now, out);
+                self.note(profile, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
                 self.rest_or_close(profile, now, out);
             }
             _ => {
@@ -1346,7 +1351,7 @@ impl Engine {
         };
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.note(profile, &EntryNote::Gone(root), Said::Own, now, out);
+                self.note(profile, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
                 self.restart_or_finish(profile, now, out);
             }
             _ => {
@@ -1426,7 +1431,7 @@ impl Engine {
 /// Who said what [`Engine::drive_burst`] is told. A burst past its fire parts on it: what is said
 /// while its command runs may be the command's own write.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum Said {
+pub(crate) enum NoteOrigin {
     /// An event: the kernel said it, as it is stepped.
     Event,
     /// What the Profile's own walk, or a bind its own claim asked for, found against its view.
@@ -1438,7 +1443,7 @@ pub(crate) enum Said {
 /// Where [`Engine::drive_burst`] put a named entry — what the Profile was doing, and who said it,
 /// decided it.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum Driven {
+pub(crate) enum DriveOutcome {
     /// At rest: a burst opened on it.
     Opened,
     /// A burst took it in for a read: a pre-fire burst's next, or the burst a post-fire one restarts.
