@@ -494,15 +494,12 @@ impl crate::Engine {
         };
         d.note_observed_present();
 
-        // Materialize the next segment as a Tree slot. Look it up first; if absent, ensure as
-        // DescentScaffold (the terminal arms may promote it to User via `promote_scaffold`).
-        let new_resource = match self.tree.find(Some(prefix), &next_segment) {
-            Some(r) => r,
-            None => self
-                .tree
-                .ensure_child(prefix, &next_segment, ResourceRole::DescentScaffold)
-                .expect("descent prefix held alive by the DescentPrefix contribution"),
-        };
+        // The next segment's slot: the one the Tree holds, its role as it stands, or a fresh
+        // `DescentScaffold` (the terminal arm may promote it to `User` via `promote_scaffold`).
+        let new_resource = self
+            .tree
+            .ensure_child(prefix, &next_segment, ResourceRole::DescentScaffold)
+            .expect("descent prefix held alive by the DescentPrefix contribution");
         self.tree.set_kind(new_resource, kind);
 
         if is_terminal {
