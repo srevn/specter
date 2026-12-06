@@ -1131,10 +1131,10 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 
 #[test]
 fn release_descendant_claim_idle_detach_reaps_covered_dir() {
-    // Idle Profile with one Sub + one covered Dir descendant. Detach the Sub: `detach_sub_inner`
-    // runs `reap_profile` immediately (Idle ⇒ ReapNow). `release_descendant_claim` walks
-    // `Profile.current` and releases `subdir`'s `watch_demand` contribution; the slot reaps, so the
-    // descendant does not leak.
+    // Idle Profile with one Sub + one covered Dir descendant. Detach the Sub: `detach_sub` runs
+    // `reap_profile` immediately (Idle ⇒ ReapNow). `release_descendant_claim` walks `Profile.current`
+    // and releases `subdir`'s `watch_demand` contribution; the slot reaps, so the descendant does
+    // not leak.
     let mut e = Engine::new();
     let (_root, child, sid, pid) = setup_with_surviving_child(&mut e);
 

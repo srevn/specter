@@ -109,8 +109,8 @@ impl From<LastReload> for WireLastReload {
     }
 }
 
-/// What drove a reload. Three sources converge on the same `EngineDriver::dispatch_reload` body;
-/// this enum carries the per-caller attribution into [`DriverState::record_reload`].
+/// What drove a reload. Three sources converge on the same `EngineDriver::reload` body; this enum
+/// carries the per-caller attribution into [`DriverState::record_reload`].
 ///
 /// `pub(crate)` so the IPC layer (`crate::driver::ipc::project`) can project the recorded trigger
 /// into the wire-side `status` response. The enum is constructed at the call site that knows the
@@ -122,7 +122,7 @@ pub(crate) enum ReloadTrigger {
     /// SIGHUP from the signal thread reached the reload-pulse drain in `EngineDriver::tick`.
     Sighup,
     /// Auto-reload settle expiry observed `FileMeta` drift against `loader.config_meta`
-    /// (config-watcher pulse → settle window → lstat diff → `dispatch_reload`).
+    /// (config-watcher pulse → settle window → lstat diff → `reload`).
     AutoReload,
     /// IPC `Reload` request arrived through the driver's IPC drain (per-conn `WireRequest::Reload`
     /// line → driver). Single-source attribution: constructed at the IPC drain's `Reload` arm, not

@@ -1,12 +1,11 @@
 //! Scan configuration.
 //!
-//! [`compute_config_hash`] is the canonical hash of `(ScanConfig, max_settle, events)`;
-//! [`ProfileIdentity`] is its reified preimage, sealed over the digest at construction —
-//! [`ProfileIdentity::config_hash`] is the sole public route and reads the sealed value. Equal hash
-//! ⇒ Subs share one Profile (snapshot, burst lifecycle). Both fold sites force completeness — the
-//! kernel's exhaustive destructure per scan shape, the constructor's exhaustive struct literal per
-//! identity axis — so a new identity-bearing field is a compile error until folded — the
-//! fold-completeness ratchet.
+//! [`hash_config`] is the canonical hash of `(ScanConfig, max_settle, events)`; [`ProfileIdentity`]
+//! is its reified preimage, sealed over the digest at construction — [`ProfileIdentity::config_hash`]
+//! is the sole public route and reads the sealed value. Equal hash ⇒ Subs share one Profile
+//! (snapshot, burst lifecycle). Both fold sites force completeness — the kernel's exhaustive
+//! destructure per scan shape, the constructor's exhaustive struct literal per identity axis — so a
+//! new identity-bearing field is a compile error until folded — the fold-completeness ratchet.
 //!
 //! A [`SubtreeScan`] is a `[[watch]]`'s scan knobs; a [`ScanConfig`] is what a walk reads — a subtree
 //! scan, or a pattern's chain. An identity is built from either: [`ProfileIdentity::new`] from a
@@ -15,8 +14,8 @@
 //!
 //! `GlobPattern` carries the canonical `source` string alongside the compiled `globset::GlobMatcher`.
 //! Equality and ordering are over `source` only — the matcher is a transient compiled artifact. There
-//! is no `Hash` impl: the single hashing path through these types is `compute_config_hash`, which
-//! reads `source` directly via `core::hash::hasher`.
+//! is no `Hash` impl: the single hashing path through these types is `hash_config`, which reads
+//! `source` directly via `core::hash::hasher`.
 
 use crate::hash::hasher;
 use crate::pattern::PatternSpec;
@@ -32,9 +31,9 @@ use std::time::Duration;
 
 /// A glob pattern: the canonical `source` text and its compiled matcher.
 ///
-/// `source` is the sole identity axis across `PartialEq`/`Eq`/`Ord` and the `compute_config_hash`
-/// fold. `matcher` is a transient compiled artifact derived from `source` — never key any of those
-/// four on it.
+/// `source` is the sole identity axis across `PartialEq`/`Eq`/`Ord` and the `hash_config` fold.
+/// `matcher` is a transient compiled artifact derived from `source` — never key any of those four
+/// on it.
 #[derive(Clone, Debug)]
 pub struct GlobPattern {
     source: CompactString,
@@ -122,7 +121,7 @@ impl SubtreeScan {
 /// The one constructor of a [`SubtreeScan`].
 ///
 /// `build` canonicalises `exclude` — sorted by source, adjacent duplicates dropped — so equal logical
-/// knobs are byte-equal under `compute_config_hash`, which folds the list in that order.
+/// knobs are byte-equal under `hash_config`, which folds the list in that order.
 ///
 /// Its default is a `[[watch]]` that writes none of these knobs: every depth, no dotfiles, no filter.
 #[derive(Debug, Default)]
@@ -168,8 +167,8 @@ impl SubtreeScanBuilder {
     pub fn build(mut self) -> SubtreeScan {
         // Sort then collapse duplicates: `GlobPattern` equality is source-keyed, so after the sort
         // every duplicate source is adjacent and `dedup` removes it exactly. This is the
-        // canonicalisation `compute_config_hash` relies on — a logically equal exclude set must
-        // produce one Profile, not fork on accidental repetition.
+        // canonicalisation `hash_config` relies on — a logically equal exclude set must produce one
+        // Profile, not fork on accidental repetition.
         self.exclude.sort();
         self.exclude.dedup();
         SubtreeScan {
@@ -461,9 +460,7 @@ fn validate_source_reachability(s: &str) -> Result<(), GlobError> {
 /// collide byte-for-byte. `events` folds too, so two Subs differing only on their event-class mask
 /// fork separate Profiles ("Profile-union infection" defence).
 #[must_use]
-pub(crate) fn compute_config_hash(
-    scan: &ScanConfig, max_settle: Duration, events: ClassSet,
-) -> u64 {
+pub(crate) fn hash_config(scan: &ScanConfig, max_settle: Duration, events: ClassSet) -> u64 {
     let mut h = hasher();
 
     match scan {
@@ -552,7 +549,7 @@ pub struct ProfileIdentity {
     config: Arc<ScanConfig>,
     max_settle: Duration,
     events: ClassSet,
-    /// The Profile partition key itself — [`compute_config_hash`] over the three axes above.
+    /// The Profile partition key itself — [`hash_config`] over the three axes above.
     hash: u64,
 }
 
@@ -587,9 +584,9 @@ impl ProfileIdentity {
         // Fold-completeness ratchet, identity tier: a new axis on `ProfileIdentity` is a compile
         // error at this literal until it is given a field here — and it must also be threaded into
         // the canonical hash above, or the axis silently merges Profiles (the `ScanConfig` ratchet
-        // inside `compute_config_hash` does not cover an axis that is neither scan-config,
-        // max_settle, nor events).
-        let hash = compute_config_hash(&config, max_settle, events);
+        // inside `hash_config` does not cover an axis that is neither scan-config, max_settle, nor
+        // events).
+        let hash = hash_config(&config, max_settle, events);
         Self { config: Arc::new(config), max_settle, events, hash }
     }
 
@@ -633,7 +630,7 @@ impl ProfileIdentity {
 mod tests {
     use super::{
         ClassSet, GlobError, GlobPattern, PatternSpec, ProfileIdentity, ResourceKind, ScanConfig,
-        SubtreeScan, compute_config_hash,
+        SubtreeScan, hash_config,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -657,7 +654,7 @@ mod tests {
 
     /// `scan`'s hash under the suite's ceiling and an empty mask.
     fn hash(scan: SubtreeScan) -> u64 {
-        compute_config_hash(&scan.into(), SETTLE, NO_EVENTS)
+        hash_config(&scan.into(), SETTLE, NO_EVENTS)
     }
 
     #[test]
@@ -717,9 +714,9 @@ mod tests {
     }
 
     /// Duplicate excludes collapse at `build()`: `["a", "a", "z"]` and `["a", "z"]` are the same
-    /// logical config, so they must share one Profile. Without the `dedup()`, `compute_config_hash`
-    /// folds the count (`3` vs `2`) and each source, forking two Profiles on a logically equal set.
-    /// Pins both the canonical list shape and the hash equality.
+    /// logical config, so they must share one Profile. Without the `dedup()`, `hash_config` folds
+    /// the count (`3` vs `2`) and each source, forking two Profiles on a logically equal set. Pins
+    /// both the canonical list shape and the hash equality.
     #[test]
     fn build_collapses_duplicate_excludes() {
         let with_dup =
@@ -740,8 +737,8 @@ mod tests {
     fn hash_distinguishes_max_settle() {
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
         assert_ne!(
-            compute_config_hash(&cfg, Duration::from_secs(1), NO_EVENTS),
-            compute_config_hash(&cfg, Duration::from_secs(2), NO_EVENTS),
+            hash_config(&cfg, Duration::from_secs(1), NO_EVENTS),
+            hash_config(&cfg, Duration::from_secs(2), NO_EVENTS),
         );
     }
 
@@ -783,11 +780,10 @@ mod tests {
     #[test]
     fn hash_distinguishes_events_mask() {
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let empty = compute_config_hash(&cfg, SETTLE, ClassSet::EMPTY);
-        let content = compute_config_hash(&cfg, SETTLE, ClassSet::CONTENT);
-        let metadata = compute_config_hash(&cfg, SETTLE, ClassSet::METADATA);
-        let content_meta =
-            compute_config_hash(&cfg, SETTLE, ClassSet::CONTENT | ClassSet::METADATA);
+        let empty = hash_config(&cfg, SETTLE, ClassSet::EMPTY);
+        let content = hash_config(&cfg, SETTLE, ClassSet::CONTENT);
+        let metadata = hash_config(&cfg, SETTLE, ClassSet::METADATA);
+        let content_meta = hash_config(&cfg, SETTLE, ClassSet::CONTENT | ClassSet::METADATA);
         // Pairwise distinct — every distinct mask produces a distinct hash.
         assert_ne!(empty, content);
         assert_ne!(empty, metadata);
@@ -797,14 +793,14 @@ mod tests {
         assert_ne!(metadata, content_meta);
     }
 
-    /// `compute_config_hash` is order-stable across `events` mask: the canonical bit representation
+    /// `hash_config` is order-stable across `events` mask: the canonical bit representation
     /// determines the fold, not call order.
     #[test]
     fn hash_events_is_canonical_over_or_order() {
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
         let a = ClassSet::CONTENT | ClassSet::METADATA;
         let b = ClassSet::METADATA | ClassSet::CONTENT;
-        assert_eq!(compute_config_hash(&cfg, SETTLE, a), compute_config_hash(&cfg, SETTLE, b));
+        assert_eq!(hash_config(&cfg, SETTLE, a), hash_config(&cfg, SETTLE, b));
     }
 
     /// Discrimination complement to the fold-completeness ratchets: the compile errors at the fold
@@ -877,7 +873,7 @@ mod tests {
     /// its own pairs.
     #[test]
     fn hash_distinguishes_scan_shape() {
-        let chain_h = compute_config_hash(&chain("/srv/*/log"), SETTLE, NO_EVENTS);
+        let chain_h = hash_config(&chain("/srv/*/log"), SETTLE, NO_EVENTS);
         assert_ne!(hash(SubtreeScan::builder().build()), chain_h);
     }
 
@@ -887,8 +883,8 @@ mod tests {
     #[test]
     fn hash_distinguishes_match_chain_sources() {
         assert_ne!(
-            compute_config_hash(&chain("/srv/*/log"), SETTLE, NO_EVENTS),
-            compute_config_hash(&chain("/srv/*/data"), SETTLE, NO_EVENTS),
+            hash_config(&chain("/srv/*/log"), SETTLE, NO_EVENTS),
+            hash_config(&chain("/srv/*/data"), SETTLE, NO_EVENTS),
         );
     }
 
@@ -960,13 +956,12 @@ mod tests {
         );
     }
 
-    /// Golden test — pins the canonical `compute_config_hash` encoding. Drift here changes every
-    /// Profile's `config_hash` this binary computes; update only this constant after a deliberate
-    /// review.
+    /// Golden test — pins the canonical `hash_config` encoding. Drift here changes every Profile's
+    /// `config_hash` this binary computes; update only this constant after a deliberate review.
     #[test]
     fn hash_known_good() {
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let h = compute_config_hash(&cfg, Duration::from_secs(1), ClassSet::EMPTY);
+        let h = hash_config(&cfg, Duration::from_secs(1), ClassSet::EMPTY);
         assert_eq!(h, GOLDEN_HASH);
     }
 

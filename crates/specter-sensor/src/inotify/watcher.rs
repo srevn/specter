@@ -105,7 +105,7 @@ impl InotifyWatcher {
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
         let kind = Kind::of(bind::stat(&file)?.0);
-        let mask = compute_install_mask(events, kind);
+        let mask = install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(
             %r,
@@ -161,7 +161,7 @@ impl InotifyWatcher {
         let Some(mask) = self
             .watches
             .get(other)
-            .map(|entry| compute_install_mask(entry.held.events(), entry.held.kind()))
+            .map(|entry| install_mask(entry.held.events(), entry.held.kind()))
         else {
             tracing::error!(
                 %other,
@@ -356,7 +356,7 @@ impl AsFd for InotifyWatcher {
 /// already binds to a specific inode and the fstat verification has already confirmed Dir-ness —
 /// but the kernel-side guard catches any race the userspace chain missed and is free at install time.
 #[must_use]
-const fn compute_install_mask(events: ClassSet, kind: Kind) -> u32 {
+const fn install_mask(events: ClassSet, kind: Kind) -> u32 {
     let mut mask = translate::class_set_to_mask(events, kind);
     if matches!(kind, Kind::Dir) {
         mask |= libc::IN_ONLYDIR;

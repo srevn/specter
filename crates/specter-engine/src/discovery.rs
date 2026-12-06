@@ -295,7 +295,7 @@ impl Engine {
                 sub,
                 path: self.anchor_path(slot),
             });
-            self.detach_sub_inner(sub, DetachReason::MatchVanished, out);
+            self.detach_sub(sub, DetachReason::MatchVanished, out);
         }
     }
 
@@ -327,7 +327,7 @@ impl Engine {
     /// hands back orphans of its own.
     pub(crate) fn reap_orphans(&mut self, orphans: BTreeSet<SubId>, out: &mut StepOutput) {
         for orphan in orphans {
-            self.detach_sub_inner(orphan, DetachReason::TemplateDetached, out);
+            self.detach_sub(orphan, DetachReason::TemplateDetached, out);
         }
     }
 

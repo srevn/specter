@@ -52,7 +52,7 @@ fn count(haystack: &str, needle: &str) -> usize {
 // ---------- 1. Edit triggers reload (golden path) -------------------
 
 /// Editor-lifecycle smoke: a regular in-place edit of the live config fires the kqueue / inotify
-/// event → `config_event` pulse → settle → lstat-vs-`config_meta` filter → `handle_reload` → "config
+/// event → `config_event` pulse → settle → lstat-vs-`config_meta` filter → `on_reload` → "config
 /// reload applied".
 #[test]
 fn edit_triggers_reload() {
@@ -76,7 +76,7 @@ fn edit_triggers_reload() {
 /// immediate-handle semantics.
 ///
 /// Procedure: edit the config, then send SIGHUP *before* the auto-reload settle window expires.
-/// Either path can fire first (race-driven), but both terminate at `handle_reload`. The test asserts
+/// Either path can fire first (race-driven), but both terminate at `on_reload`. The test asserts
 /// "at least one reload applied" + clean exit.
 #[test]
 fn sighup_still_works_with_auto_reload_on() {
@@ -231,8 +231,8 @@ fn startup_toctou_edit_triggers_reload() {
 // ---------- 7. enabled toggle round-trips via auto-reload -----------
 
 /// Round-trip the operator-control surface: a watch is born enabled, then disabled via an edit, then
-/// re-enabled. Both transitions surface through the same `handle_reload` path the diff layer drives
-/// — the disable yields `removed=1` (engine sees a deletion), the re-enable yields `added=1` (engine
+/// re-enabled. Both transitions surface through the same `on_reload` path the diff layer drives —
+/// the disable yields `removed=1` (engine sees a deletion), the re-enable yields `added=1` (engine
 /// sees a fresh attach). This is the load-bearing claim of the feature: flipping `enabled` reduces
 /// to the add/remove shape the engine already handles, so no engine-side state machine learns about
 /// the flag.
@@ -277,8 +277,8 @@ fn enabled_toggle_round_trips_via_auto_reload() {
 
 /// `chmod` doesn't move mtime — only mode (and ctime, which we don't fingerprint). The bin's
 /// `FileMeta` includes `mode` precisely so this case is observable. Behaviour: pulse → settle → lstat
-/// (mode differs from stored meta) → `handle_reload` → re-parse the unchanged file → diff is empty
-/// → "config reload: no watch changes" + meta rotation.
+/// (mode differs from stored meta) → `on_reload` → re-parse the unchanged file → diff is empty →
+/// "config reload: no watch changes" + meta rotation.
 ///
 /// This is the "wasted parse" the design accepts as the price of recovering from
 /// `chmod`-after-EACCES; the test's whole purpose is to confirm the mode-bit path is wired. A

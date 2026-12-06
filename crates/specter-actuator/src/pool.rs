@@ -162,7 +162,7 @@ impl SubprocessActuator {
         loop {
             crossbeam::select! {
                 recv(effects_rx) -> msg => match msg {
-                    Ok(effect) => state.handle_submit(effect),
+                    Ok(effect) => state.on_submit(effect),
                     Err(crossbeam::channel::RecvError) => {
                         // Bin closed `effects_tx` — the driver's `ActuatorIO` dropped. Distinct
                         // trigger from the `shutdown_rx` / `hard_shutdown_rx` arms below: those are
@@ -176,7 +176,7 @@ impl SubprocessActuator {
                     }
                 },
                 recv(reap_rx) -> msg => match msg {
-                    Ok(reaped) => state.handle_reap(reaped),
+                    Ok(reaped) => state.on_reap(reaped),
                     Err(_) => unreachable!(
                         "the state's sender keeps reap_rx connected for run's lifetime",
                     ),
@@ -212,7 +212,7 @@ impl SubprocessActuator {
             }
             crossbeam::select! {
                 recv(reap_rx) -> r => match r {
-                    Ok(r) => state.handle_reap_drop(r),
+                    Ok(r) => state.on_reap_drop(r),
                     Err(crossbeam::channel::RecvError) => break,
                 },
                 recv(hard_shutdown_rx) -> _ => { grace = false; }
@@ -248,7 +248,7 @@ impl SubprocessActuator {
                 break;
             }
             match reap_rx.recv_timeout(final_deadline - now) {
-                Ok(r) => state.handle_reap_drop(r),
+                Ok(r) => state.on_reap_drop(r),
                 Err(
                     crossbeam::channel::RecvTimeoutError::Timeout
                     | crossbeam::channel::RecvTimeoutError::Disconnected,

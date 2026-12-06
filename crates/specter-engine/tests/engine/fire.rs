@@ -834,7 +834,7 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     // The pre-fire BurstDeadline timer scheduled at start_standard_burst remains in the heap when
     // the burst transitions to Awaiting. Once the burst is post-fire, is_timer_referenced filters
     // BurstDeadline out of Awaiting — pop_expired drops the stale entry without dispatching
-    // handle_burst_deadline (which would otherwise try to re-emit a probe).
+    // on_burst_deadline_expired (which would otherwise try to re-emit a probe).
     let mut e = Engine::new();
     let r = anchor_dir(&mut e, "src");
     let now = Instant::now();

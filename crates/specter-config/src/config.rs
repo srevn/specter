@@ -303,7 +303,7 @@ impl Config {
         let mut s = String::new();
         f.read_to_string(&mut s)
             .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        let cfg = Self::from_str_inner(&s, Some(path))?;
+        let cfg = Self::from_toml(&s, Some(path))?;
         // `disabled_watches` names the entries `enabled = false` suppressed, `[]` when none rather
         // than a branch in the format: an operator asking why a watch never fires finds its name in
         // the log rather than re-reading the TOML. `discovery` counts the dynamic entries, the
@@ -319,7 +319,7 @@ impl Config {
         Ok((cfg, meta))
     }
 
-    fn from_str_inner(s: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
+    fn from_toml(s: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
         let raw: RawConfig = toml::from_str(s).map_err(|e| ConfigError::parse(path, &e))?;
         validate(&raw, path)
     }
@@ -329,7 +329,7 @@ impl std::str::FromStr for Config {
     type Err = ConfigError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::from_str_inner(s, None)
+        Self::from_toml(s, None)
     }
 }
 

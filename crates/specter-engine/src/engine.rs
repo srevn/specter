@@ -5,8 +5,7 @@
 //!
 //! `step` is the single dispatch point; each `Input` variant routes to the corresponding `on_*`
 //! handler — Sub attachment and detachment enter as `Input::AttachSub` / `Input::DetachSub` through
-//! `step`, not as standalone methods (`attach_sub_inner` / `detach_sub_inner` are `pub(crate)`
-//! internals).
+//! `step`, not as standalone methods (`attach_sub` / `detach_sub` are `pub(crate)` internals).
 
 use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
@@ -104,8 +103,8 @@ impl Engine {
 
     /// Pure, deterministic, total. Consumes one [`Input`], emits a sorted [`StepOutput`]. Each
     /// variant routes to the corresponding `on_*` handler (`transitions.rs`) or registration entry
-    /// (`attach_sub_inner` / `detach_sub_inner`). Exhaustive — adding a variant to [`Input`] is a
-    /// compile error here until a handler lands.
+    /// (`attach_sub` / `detach_sub`). Exhaustive — adding a variant to [`Input`] is a compile error
+    /// here until a handler lands.
     ///
     /// Lifecycle inputs ([`Input::AttachSub`], [`Input::DetachSub`]) take effect on the engine's
     /// registries and narrate the outcome via `out.diagnostics` ([`Diagnostic::SubAttached`]), not
@@ -142,15 +141,15 @@ impl Engine {
             Input::SensorOverflow { scope } => {
                 self.on_sensor_overflow(scope, now, &mut out);
             }
-            Input::AttachSub(req) => self.attach_sub_inner(req, now, &mut out),
+            Input::AttachSub(req) => self.attach_sub(req, now, &mut out),
             Input::DetachSub(sub) => {
                 // [`Input::DetachSub`] is the engine's public detach surface. Its sole external
                 // producer is the bin's IPC `disable` handler. Hardcode the canonical reason here
                 // so the engine's public input shape stays a single-arg `SubId` rather than widening
                 // with a caller-supplied reason that has exactly one valid value. Internal call sites
-                // (`on_config_diff`, the discovery cascade) call `detach_sub_inner` directly with
-                // their own reason.
-                self.detach_sub_inner(sub, DetachReason::IpcDisabled, &mut out);
+                // (`on_config_diff`, the discovery cascade) call `detach_sub` directly with their
+                // own reason.
+                self.detach_sub(sub, DetachReason::IpcDisabled, &mut out);
             }
             Input::ArmAbsorb { sub, duration } => {
                 self.on_arm_absorb(sub, duration, now, &mut out);
@@ -208,9 +207,7 @@ impl Engine {
     /// 3. **Per-origin bookkeeping.** A Profile that already stood takes the join; a fresh one seeds
     ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
     ///    ([`Self::enter_descent`]), whose terminus runs the same tail when the anchor appears.
-    pub(crate) fn attach_sub_inner(
-        &mut self, req: SubAttachRequest, now: Instant, out: &mut StepOutput,
-    ) {
+    pub(crate) fn attach_sub(&mut self, req: SubAttachRequest, now: Instant, out: &mut StepOutput) {
         let SubAttachRequest { name, target, scan, max_settle, events, params } = req;
         let Some(resolved) = self.resolve_attach_target(&target, out) else {
             return;
@@ -494,9 +491,7 @@ impl Engine {
     /// **A template's minted set follows it**, whatever `reason` removed the template (IPC disable,
     /// config removal, identity change): [`SubRegistry::remove`] hands back what it minted and
     /// [`Self::reap_orphans`] detaches each.
-    pub(crate) fn detach_sub_inner(
-        &mut self, sub: SubId, reason: DetachReason, out: &mut StepOutput,
-    ) {
+    pub(crate) fn detach_sub(&mut self, sub: SubId, reason: DetachReason, out: &mut StepOutput) {
         let Some(removed) = self.subs.remove(sub) else {
             out.diagnostics.push(Diagnostic::DetachUnknownSub { sub });
             return;
@@ -547,7 +542,7 @@ impl Engine {
                     .is_some_and(|p| p.mark_active_for_reap(settle));
                 debug_assert!(
                     marked,
-                    "detach_sub_inner: DetachLifecycle::DeferToBurstEnd requires \
+                    "detach_sub: DetachLifecycle::DeferToBurstEnd requires \
                      ProfileState::Active(_, _) (profile = {profile_id:?})",
                 );
             }
@@ -568,7 +563,7 @@ impl Engine {
     ///
     /// On a stale [`SubId`] (the dispatcher just resolved it through `find_by_name`, so this is
     /// structurally unexpected), emits [`Diagnostic::RebindUnknownSub`] and changes nothing.
-    pub(crate) fn rebind_sub_inner(&mut self, sub: SubId, params: SubParams, out: &mut StepOutput) {
+    pub(crate) fn rebind_sub(&mut self, sub: SubId, params: SubParams, out: &mut StepOutput) {
         let Some(rebound) = self.subs.rebind(sub, params) else {
             out.diagnostics.push(Diagnostic::RebindUnknownSub { sub });
             return;
@@ -583,9 +578,8 @@ impl Engine {
     /// Resource, and emit a [`Diagnostic::ProfileReaped`] carrying the [`ReapTrigger`] that drove
     /// this reap. The trigger is supplied by the caller (not derived from state) because the two
     /// paths reach `reap_profile` with structurally distinct preconditions: `Immediate` from
-    /// `detach_sub_inner` on Idle/Pending (no burst), and `DeferredFromBurst` from
-    /// `finish_burst_to_idle` honouring a prior [`BurstFinish::Reap`] (the burst's drain has just
-    /// run).
+    /// `detach_sub` on Idle/Pending (no burst), and `DeferredFromBurst` from `finish_burst_to_idle`
+    /// honouring a prior [`BurstFinish::Reap`] (the burst's drain has just run).
     ///
     /// **Quartet.** A Profile may hold up to four kinds of contribution to per-Resource
     /// `watch_demand`:
@@ -669,9 +663,9 @@ impl Engine {
     /// intentional; the field clears and `watch_root_parent` release are deliberately partitioned
     /// across the two helpers.
     ///
-    /// Sole call sites: `detach_sub_inner` (Idle / Pending Profile, immediate reap; `via =
-    /// Immediate`) and `finish_burst_to_idle` (deferred reap when [`BurstFinish::Reap`] was set
-    /// mid-burst; `via = DeferredFromBurst`).
+    /// Sole call sites: `detach_sub` (Idle / Pending Profile, immediate reap; `via = Immediate`)
+    /// and `finish_burst_to_idle` (deferred reap when [`BurstFinish::Reap`] was set mid-burst; `via =
+    /// DeferredFromBurst`).
     pub(crate) fn reap_profile(
         &mut self, profile_id: ProfileId, via: ReapTrigger, out: &mut StepOutput,
     ) {
@@ -1159,9 +1153,9 @@ mod tests {
     }
 
     /// End-to-end gate enforcement: a relative-path attach request rolls up no `SubId`, no Tree
-    /// slots, and no Profile — only the diagnostic surfaces. Pins the contract that
-    /// `attach_sub_inner`'s `Tree::parse_attach_path` short-circuit is total: rejection produces
-    /// `None` plus zero side-effects on engine state.
+    /// slots, and no Profile — only the diagnostic surfaces. Pins the contract that `attach_sub`'s
+    /// `Tree::parse_attach_path` short-circuit is total: rejection produces `None` plus zero
+    /// side-effects on engine state.
     #[test]
     fn attach_with_relative_path_emits_diagnostic_and_no_state() {
         let mut e = Engine::new();
@@ -1454,10 +1448,10 @@ mod tests {
     /// per the trichotomy invariant). Returns the IDs the test body needs to inspect the post-release
     /// state.
     ///
-    /// The fixture uses `attach_sub_inner` to bootstrap so every per-Resource contribution lands
-    /// through the canonical `claim_watch` path rather than a hand-rolled mutation that would not
-    /// exercise refcount discipline. The Dir snapshot installed onto `Profile.current` after attach
-    /// gives `release_descendant_claim` something to release.
+    /// The fixture uses `attach_sub` to bootstrap so every per-Resource contribution lands through
+    /// the canonical `claim_watch` path rather than a hand-rolled mutation that would not exercise
+    /// refcount discipline. The Dir snapshot installed onto `Profile.current` after attach gives
+    /// `release_descendant_claim` something to release.
     fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {
         use compact_str::CompactString;
         use specter_core::{

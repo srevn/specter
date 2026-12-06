@@ -1,9 +1,9 @@
 //! Sub-count derivation invariance.
 //!
 //! `SubRegistry::at(profile).len()` is the *sole* source of a Profile's live-Sub count, and the
-//! `detach_sub_inner` choreography derives its post-detach count from it directly. This pins the
-//! invariant: across an arbitrary attach/detach permutation on Subs sharing one Profile, the derived
-//! count tracks the live set exactly — no drift, since there is no second counter to drift from.
+//! `detach_sub` choreography derives its post-detach count from it directly. This pins the invariant:
+//! across an arbitrary attach/detach permutation on Subs sharing one Profile, the derived count
+//! tracks the live set exactly — no drift, since there is no second counter to drift from.
 
 use specter_core::{Input, ResourceRole, SubAttachAnchor, SubId, SubtreeScan};
 use specter_engine::Engine;

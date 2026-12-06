@@ -34,7 +34,7 @@ use std::path::Path;
 /// ownership is the precise filter for "could this affect bytes or readability"; ctime is too coarse.
 ///
 /// The cycle recovery further requires `loader.config_meta` to rotate on **every** read attempt
-/// (success or failure), not just on success — see `EngineDriver::handle_reload`'s parse-fail branch.
+/// (success or failure), not just on success — see `EngineDriver::on_reload`'s parse-fail branch.
 /// Without that, the chmod-EACCES recovery cycle is silently broken: the stored meta freezes at the
 /// pre-tighten state, and the post-loosen lstat compares equal to it because mode is bistable.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

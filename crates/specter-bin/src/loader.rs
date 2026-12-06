@@ -30,8 +30,7 @@ pub(crate) struct Loader {
     /// out from under the bytes). Rotated alongside `current_config` on every successful reload —
     /// **including the empty-diff branch**, so a re-saved-but-identical file still updates the stored
     /// identity. Without that rotation, the auto-reload settle-expiry filter would observe a fresh
-    /// lstat that differs from the stored value forever, looping `dispatch_reload` against the same
-    /// content.
+    /// lstat that differs from the stored value forever, looping `reload` against the same content.
     config_meta: FileMeta,
 }
 
@@ -65,10 +64,10 @@ impl Loader {
     }
 
     /// Atomic rotation across all three fields on a successful reload — both the apply-diff and
-    /// empty-diff branches of `EngineDriver::dispatch_reload` converge here. The empty-diff branch
-    /// passes `config == self.current_config` and an identical log shape; rotation is still required
-    /// because `meta` must advance to the fresh lstat so the auto-reload settle filter doesn't loop
-    /// against an already-applied edit. The `meta` value is captured atomically with the parsed bytes
+    /// empty-diff branches of `EngineDriver::reload` converge here. The empty-diff branch passes
+    /// `config == self.current_config` and an identical log shape; rotation is still required because
+    /// `meta` must advance to the fresh lstat so the auto-reload settle filter doesn't loop against
+    /// an already-applied edit. The `meta` value is captured atomically with the parsed bytes
     /// ([`Config::from_path_with_meta`]), so a concurrent `rename(2)` can't rotate it out from under
     /// the content this snapshot represents.
     pub(crate) fn rotate_apply(&mut self, config: Config, log: LogConfig, meta: FileMeta) {
@@ -82,7 +81,7 @@ impl Loader {
     /// the post-loosen lstat would compare equal — silently breaking auto-recovery (see
     /// [`FileMeta`]'s rustdoc on mode/uid/gid as the access-side fingerprint). The post-fail lstat
     /// captures the locked-out state instead, so the recovery chmod's lstat differs and re-fires
-    /// `dispatch_reload`.
+    /// `reload`.
     pub(crate) const fn rotate_meta_only(&mut self, meta: FileMeta) {
         self.config_meta = meta;
     }

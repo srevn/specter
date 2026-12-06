@@ -11,9 +11,9 @@
 //! Two channel-bundle types pair through one [`ActuatorIO::pair`] call:
 //!
 //! - [`ActuatorIO`] — driver-side handles. Lives on [`crate::driver::EngineDriver`] for the daemon's
-//!   lifetime; [`crate::driver::EngineDriver::dispatch_signal_with_exit_fn`] pulses
-//!   `shutdown_actuator_tx` / `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`.
-//!   `effects_tx` carries every emitted [`Effect`].
+//!   lifetime; [`crate::driver::EngineDriver::dispatch_signal_with`] pulses `shutdown_actuator_tx`
+//!   / `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`. `effects_tx` carries every
+//!   emitted [`Effect`].
 //! - [`RunWiring`] — actuator-thread handles. Owned by the actuator's
 //!   [`specter_actuator::SubprocessActuator::run`] for the lifetime of the call. There is no bin-side
 //!   mirror name: the actuator's own contract is the one struct that crosses the seam.
@@ -48,8 +48,8 @@ use specter_core::Effect;
 /// [`Self::pair`] paired with [`RunWiring`].
 ///
 /// Threaded into [`crate::driver::EngineDriver::new`] at `App::run` time; the soft / hard / confirm
-/// legs are pulsed from [`crate::driver::EngineDriver::dispatch_signal_with_exit_fn`] on observed
-/// SIGINT / SIGTERM.
+/// legs are pulsed from [`crate::driver::EngineDriver::dispatch_signal_with`] on observed SIGINT /
+/// SIGTERM.
 #[derive(Debug)]
 #[must_use]
 pub struct ActuatorIO {

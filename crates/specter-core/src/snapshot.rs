@@ -37,8 +37,8 @@
 //!   walker pays SipHash-2-4 on its worker thread (parallel pool); the engine driver reads the field
 //!   via a `const fn` accessor. Eager construction collapses the prior `OnceLock<u128>` cache
 //!   discipline (manual `Clone` / `PartialEq` / `Debug` impls, `with_cached_hash` poisoning hazard)
-//!   into a function-of-data invariant: `leaf_hash(l) == compute_leaf_hash(l.fields)` and
-//!   `dir_hash(d) == compute_dir_hash(d.fields)` hold by construction, not by convention.
+//!   into a function-of-data invariant: `leaf_hash(l) == hash_leaf(l.fields)` and `dir_hash(d) ==
+//!   hash_dir(d.fields)` hold by construction, not by convention.
 //! - 128-bit width (`siphasher::sip128`): pair-comparison space at scale (`O(levels × bursts ×
 //!   profiles)`) makes 64-bit collision probability uncomfortable; 128 bits is astronomically safe.
 //! - `FsIdentity` folds into a digest only via [`crate::inode::encode_into`] (`inode` then `device`,
@@ -87,9 +87,9 @@ use std::time::SystemTime;
 /// `lstat`s the kernel can bump the mtime and recycle the inode independently, so a torn `(mtime,
 /// fs_id)` assembled from separate observations names no coherent directory state. The fields are
 /// private and the sole production constructor, [`DirMeta::from_metadata`], reads both halves from
-/// one `&Metadata`. The pair feeds both `compute_dir_hash` (via `fs_id`) and the walker's
-/// whole-`DirMeta` mtime-skip compare, so a torn pair is correctness-adjacent, not hygiene — the
-/// invariant is discharged by the type, not by caller convention.
+/// one `&Metadata`. The pair feeds both `hash_dir` (via `fs_id`) and the walker's whole-`DirMeta`
+/// mtime-skip compare, so a torn pair is correctness-adjacent, not hygiene — the invariant is
+/// discharged by the type, not by caller convention.
 ///
 /// `Ord`/`PartialOrd` are intentionally absent: nothing orders `DirMeta` (the `pair_renames` index
 /// keys on `FsIdentity`). `Eq`/ `PartialEq` are load-bearing — the walker's mtime-skip compares the
@@ -149,8 +149,8 @@ impl DirMeta {
 ///
 /// Every field is private: every production leaf is built from one `&Metadata` via
 /// [`LeafEntry::from_metadata`] / [`LeafEntry::from_metadata_or_inherit`], so what it holds is one
-/// `lstat`'s and `leaf_hash == compute_leaf_hash(body, fs_id)` holds by construction. `Clone` /
-/// `PartialEq` / `Debug` auto-derive correctly because the hash is a pure function of the data.
+/// `lstat`'s and `leaf_hash == hash_leaf(body, fs_id)` holds by construction. `Clone` / `PartialEq`
+/// / `Debug` auto-derive correctly because the hash is a pure function of the data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LeafEntry {
     body: LeafBody,
@@ -181,7 +181,7 @@ impl LeafEntry {
     /// inherited) routes through here, so the eager-hash invariant has exactly one production
     /// enforcement point.
     fn from_parts(body: LeafBody, fs_id: FsIdentity) -> Self {
-        Self { body, fs_id, leaf_hash: compute_leaf_hash(body, fs_id) }
+        Self { body, fs_id, leaf_hash: hash_leaf(body, fs_id) }
     }
 
     /// Construct from a single freshly-`lstat`ed `Metadata`, computing `leaf_hash` eagerly.
@@ -581,7 +581,7 @@ impl DirSnapshot {
     pub fn new(
         root_meta: DirMeta, captured_with: u64, entries: BTreeMap<CompactString, ChildEntry>,
     ) -> Self {
-        let dir_hash = compute_dir_hash(&root_meta, captured_with, &entries);
+        let dir_hash = hash_dir(&root_meta, captured_with, &entries);
         Self { root_meta, captured_with, entries, dir_hash }
     }
 
@@ -715,8 +715,8 @@ impl TreeSnapshot {
 // Hash helpers
 // ---------------------------------------------------------------------------
 
-// Per-child variant discriminators folded into `compute_dir_hash` so the encoding is unambiguous
-// across variants. `0u8` is reserved (never emitted) — the gap defends against zero-padded inputs
+// Per-child variant discriminators folded into `hash_dir` so the encoding is unambiguous across
+// variants. `0u8` is reserved (never emitted) — the gap defends against zero-padded inputs
 // masquerading as a real tag and leaves room for future variants without renumbering the existing
 // ones.
 
@@ -733,7 +733,7 @@ const DIR_UNCOVERED_TAG: u8 = 3;
 /// [`DIR_UNCOVERED_TAG`], so a denied directory and a boundary of one identity fold apart.
 const DIR_DENIED_TAG: u8 = 4;
 
-fn compute_leaf_hash(body: LeafBody, fs_id: FsIdentity) -> u128 {
+fn hash_leaf(body: LeafBody, fs_id: FsIdentity) -> u128 {
     let mut h = hasher_128();
     h.put_u8(body.kind() as u8);
     if let Some(Stamp { size, mtime }) = body.stamp() {
@@ -744,7 +744,7 @@ fn compute_leaf_hash(body: LeafBody, fs_id: FsIdentity) -> u128 {
     h.finish_u128()
 }
 
-fn compute_dir_hash(
+fn hash_dir(
     root_meta: &DirMeta, captured_with: u64, entries: &BTreeMap<CompactString, ChildEntry>,
 ) -> u128 {
     let mut h = hasher_128();
@@ -982,9 +982,9 @@ fn splice_dir_prior(
 ///
 /// **Performance.** Each ancestor on the path-to-anchor clones its `BTreeMap<CompactString,
 /// ChildEntry>` to install one updated slot — `O(Σ fanout_per_ancestor)` per splice, plus one
-/// `compute_dir_hash` fold per rebuilt ancestor. Worst-case for a 1000-entry directory at depth-3
-/// splice: ~3000 `ChildEntry` clones plus the `BTreeMap`'s interior-node allocs (4-8 entries per
-/// node ⇒ ~150 node allocs per level).
+/// `hash_dir` fold per rebuilt ancestor. Worst-case for a 1000-entry directory at depth-3 splice:
+/// ~3000 `ChildEntry` clones plus the `BTreeMap`'s interior-node allocs (4-8 entries per node ⇒ ~150
+/// node allocs per level).
 fn splice_dir(
     prior: &Arc<DirSnapshot>, rest: &[ResourceId], replacement: Arc<DirSnapshot>, tree: &Tree,
 ) -> Result<Arc<DirSnapshot>, SpliceFailureCause> {
@@ -2117,7 +2117,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // compute_dir_hash — per-variant tag discrimination
+    // hash_dir — per-variant tag discrimination
     // ---------------------------------------------------------------------------
     //
     // The per-variant tags make the child shapes structurally distinguishable in the fold. Verify

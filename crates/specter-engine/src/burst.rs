@@ -727,7 +727,7 @@ impl Engine {
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
     /// (the last Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after
     /// the Draining sweep — `via = DeferredFromBurst` distinguishes this path from the immediate
-    /// reap in `detach_sub_inner`. Otherwise the Profile rests at [`ProfileState::Idle`].
+    /// reap in `detach_sub`. Otherwise the Profile rests at [`ProfileState::Idle`].
     pub(crate) fn finish_burst_to_idle(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
         // Cancel-first entry precondition (debug). The `map_state` below consumes the prior burst;
         // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
@@ -806,10 +806,10 @@ impl Engine {
         }
 
         // Honour the burst-finish directive captured from the prior state. `Reap` is set by
-        // `detach_sub_inner` (last Sub detached mid-burst); we defer the reap to here so the
-        // Profile's burst doesn't fire Effects against a Sub registry that no longer holds the
-        // reference. `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm
-        // above installed it as part of the same single reconcile).
+        // `detach_sub` (last Sub detached mid-burst); we defer the reap to here so the Profile's
+        // burst doesn't fire Effects against a Sub registry that no longer holds the reference.
+        // `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm above
+        // installed it as part of the same single reconcile).
         if matches!(finish, BurstFinish::Reap { .. }) {
             self.reap_profile(profile_id, ReapTrigger::DeferredFromBurst, out);
         }

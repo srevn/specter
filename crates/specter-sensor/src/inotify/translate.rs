@@ -11,7 +11,7 @@
 //! the one a `touch` raises; it is a link count's record too, inotify raising no link record. A
 //! directory registers it under no mask: its own attributes are no part of what a read compares. A
 //! directory watch adds `IN_ONLYDIR` at install, a flag of the add and no event
-//! (`super::watcher::compute_install_mask`).
+//! (`super::watcher::install_mask`).
 //!
 //! ## Why no `IN_DONT_FOLLOW`
 //!
@@ -118,7 +118,7 @@ mod tests {
     }
 
     /// `ADD_WATCH_DEFENCE` must not include `IN_ONLYDIR` either — that directional flag is applied
-    /// per-install in `super::compute_install_mask` only when the resource is a Dir. Including it
+    /// per-install in `super::install_mask` only when the resource is a Dir. Including it
     /// unconditionally would reject every File watch.
     #[test]
     fn add_watch_defence_excludes_onlydir() {
@@ -126,7 +126,7 @@ mod tests {
             ADD_WATCH_DEFENCE & IN_ONLYDIR,
             0,
             "ADD_WATCH_DEFENCE must not OR IN_ONLYDIR: it's a per-install directional \
-             flag the watcher OR-s only on Dir watches via compute_install_mask."
+             flag the watcher OR-s only on Dir watches via install_mask."
         );
     }
 

@@ -72,7 +72,7 @@ impl DiffTmpFile {
         temp_dir: &Path, actuator_pid: u32, correlation: CorrelationId, diff: &Diff,
     ) -> io::Result<Self> {
         let path = build_path(temp_dir, actuator_pid, correlation);
-        match write_inner(&path, diff) {
+        match write_diff(&path, diff) {
             Ok(()) => Ok(Self { path }),
             Err(e) => {
                 unlink_quiet(&path);
@@ -102,7 +102,7 @@ fn build_path(temp_dir: &Path, actuator_pid: u32, correlation: CorrelationId) ->
 /// Write the [`Diff`] to `path` in the tab-separated format documented in this module's header,
 /// creating `path` at [`DIFF_FILE_MODE`] (owner-only). The `BufWriter` coalesces the per-entry
 /// `writeln!` calls into one `write` syscall at flush time.
-fn write_inner(path: &Path, diff: &Diff) -> io::Result<()> {
+fn write_diff(path: &Path, diff: &Diff) -> io::Result<()> {
     let f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)

@@ -92,9 +92,9 @@ pub enum StaleIdError {
 /// - Every other `segments()[i]` is a non-empty UTF-8 string containing no path separators, no `.`
 ///   / `..`, and no Windows prefix.
 ///
-/// Downstream consumers (`Engine::materialize_path_or_pending`, `Engine::attach_sub_inner`'s descent
-/// setup) take `&TreePath` and rely on these invariants without re-checking. The opaque field
-/// guarantees the only producer is the parser.
+/// Downstream consumers (`Engine::materialize_path_or_pending`, `Engine::attach_sub`'s descent setup)
+/// take `&TreePath` and rely on these invariants without re-checking. The opaque field guarantees
+/// the only producer is the parser.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TreePath {
     segments: Vec<CompactString>,

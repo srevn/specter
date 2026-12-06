@@ -270,7 +270,7 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// forgets the `unwrap_or` will panic here in dev rather than surface as an opaque `ENOTDIR` at spawn
 /// time.
 #[must_use]
-pub(crate) fn compute_cwd(effect: &Effect) -> &Path {
+pub(crate) fn resolve_cwd(effect: &Effect) -> &Path {
     let anchor_path: &Path = &effect.anchor_path;
     match effect.anchor_kind {
         ResourceKind::File => {

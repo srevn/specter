@@ -5,8 +5,8 @@
 //! the partitioned [`super::reactor::DrainedTick`] in canonical order: listener accept → sensor
 //! inputs → expired timers → signals → config-event + settle expiry → effect completions →
 //! actuator-gone gate → operator-IPC verbs → WRITABLE drain / interest rearm. The settle-expiry
-//! filter and `dispatch_reload` itself live in [`super::reload`]; downstream dispatch in
-//! [`super::forward`]; IPC dispatch in [`super::ipc`]; per-conn state machinery on [`super::Hub`].
+//! filter and `reload` itself live in [`super::reload`]; downstream dispatch in [`super::forward`];
+//! IPC dispatch in [`super::ipc`]; per-conn state machinery on [`super::Hub`].
 //!
 //! # IPC drain placement
 //!
@@ -45,8 +45,8 @@
 //! editor bursts (atomic-save sequences, in-place writes) defer the reload until quiet. Apply-side:
 //! on settle expiry, a single `lstat` of `config_path` filters phantom pulses (kqueue parent-dir
 //! spillover from sibling writes); on confirmed [`FileMeta`](specter_config::FileMeta) drift the
-//! driver runs the same [`super::EngineDriver::dispatch_reload`] SIGHUP uses, so meta-rotation
-//! discipline converges across the two pulse sources.
+//! driver runs the same [`super::EngineDriver::reload`] SIGHUP uses, so meta-rotation discipline
+//! converges across the two pulse sources.
 //!
 //! # Disconnect policy
 //!
@@ -82,7 +82,7 @@ use std::time::{Duration, Instant};
 /// Auto-reload settle window. Each config-event pulse arms
 /// [`super::EngineDriver::config_settle_until`] to `now + CONFIG_SETTLE`; quiet for a full window
 /// expires the deadline and the driver runs the lstat-vs-`loader.config_meta` filter (and on drift,
-/// `dispatch_reload`).
+/// `reload`).
 ///
 /// `100ms` covers common editor patterns — atomic save (vim, Helix: write-tmp → rename → fsync;
 /// ~10–30ms wall) and in-place modify (`echo > file`; ~1–5ms per syscall, sustained bursts well under
@@ -108,7 +108,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // Compute the block-until timeout. `None` blocks forever (mio honors `None` directly);
         // `Some(ZERO)` polls once non-blockingly so the next iteration's drains run without a
         // spurious wait.
-        let timeout = self.compute_block_timeout(now);
+        let timeout = self.block_timeout(now);
 
         // Block on mio + drain every ready static Source non-blockingly. `poll_and_drain` partitions
         // the ready set into per-source buckets on [`super::reactor::DrainedTick`]; the listener's
@@ -150,8 +150,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
 
         // 3. Signals — iterate the batch; short-circuit on first Break (SIGINT/SIGTERM observed).
-        //    SIGHUP routes through `dispatch_reload` and continues; the second SIGINT/SIGTERM within
-        //    `HARD_EXIT_WINDOW` escalates inside `dispatch_signal_with_exit_fn`.
+        //    SIGHUP routes through `reload` and continues; the second SIGINT/SIGTERM within
+        //    `HARD_EXIT_WINDOW` escalates inside `dispatch_signal_with`.
         for sig in drained.signals.iter().copied() {
             if self.dispatch_signal(sig, now).is_break() {
                 return self.begin_shutdown();
@@ -186,7 +186,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // set; the same path covers both the clean exit (actuator finished shutdown phases naturally)
         // and the crash exit (actuator panic). The hard-exit handshake stays installed up to and
         // through this point because the SignalPipe lives on the Reactor lives on this driver — the
-        // second-SIGINT escalation reaches `dispatch_signal_inner`'s HardExit arm naturally.
+        // second-SIGINT escalation reaches `resolve_signal`'s HardExit arm naturally.
         if drained.actuator_gone {
             return self.begin_shutdown();
         }
@@ -227,7 +227,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///   a drain the watcher is due)**: the `min` of the active deadlines, clamped to a non-negative
     ///   duration from `now`. `saturating_duration_since` returns `ZERO` if the deadline already
     ///   elapsed — the next poll is non-blocking, and the body's drain pass acts on it immediately.
-    pub(super) fn compute_block_timeout(&mut self, now: Instant) -> Option<Duration> {
+    pub(super) fn block_timeout(&mut self, now: Instant) -> Option<Duration> {
         [
             self.engine.next_deadline(),
             self.config_settle_until,

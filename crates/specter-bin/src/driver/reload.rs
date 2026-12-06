@@ -18,7 +18,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// answered.
     ///
     /// `pub(super)` so the driver's tests pass a synthetic `now` across the window; `tick` passes
-    /// `Instant::now()`. `Break` is [`Self::dispatch_reload`]'s.
+    /// `Instant::now()`. `Break` is [`Self::reload`]'s.
     pub(super) fn apply_config_settle_expiry(&mut self, now: Instant) -> ControlFlow<()> {
         let Some(deadline) = self.config_settle_until else {
             return ControlFlow::Continue(());
@@ -28,8 +28,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
         self.config_settle_until = None;
         if self.config_meta_changed() {
-            self.dispatch_reload(ReloadTrigger::AutoReload, now)
-                .unwrap_or(ControlFlow::Continue(()))
+            self.reload(ReloadTrigger::AutoReload, now).unwrap_or(ControlFlow::Continue(()))
         } else {
             ControlFlow::Continue(())
         }
@@ -41,9 +40,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Treating an lstat error as "changed" is a defensive choice with two desirable properties:
     ///
     /// 1. **Recovery semantics.** An ENOENT / EACCES that recovers (operator un-deletes / chmods 644)
-    ///    flips the lstat from `Err` to `Ok`, which is structurally a transition — `dispatch_reload`
-    ///    runs on the next pulse and either succeeds (rotation) or fails again (parse-fail; meta
-    ///    NOT rotated; retry on next pulse).
+    ///    flips the lstat from `Err` to `Ok`, which is structurally a transition — `reload` runs on
+    ///    the next pulse and either succeeds (rotation) or fails again (parse-fail; meta NOT rotated;
+    ///    retry on next pulse).
     /// 2. **Fail-stable.** If the file is permanently unreachable, the next pulse fires a parse
     ///    attempt that logs and returns early. `loader.config_meta` is preserved across parse-fails,
     ///    so the next pulse repeats — but we do not loop on our own (`config_settle_until` is
@@ -63,7 +62,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// `Break` is a shutdown the apply's `forward` met; the probes the apply armed are drained before
     /// it returns, so a caller may drop the driver on it.
-    pub(crate) fn dispatch_reload(
+    pub(crate) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
     ) -> Result<ControlFlow<()>, ConfigError> {
         // A SIGHUP or `specter reload` takes the edit the auto-reload's window would have taken; a
@@ -100,7 +99,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // Filter the diff against `disabled_runtime` BEFORE the engine sees it: any attach /
         // re-attach / re-bind / detach for a runtime-disabled Sub is dropped so the engine stays
         // consistent with the operator's "off" preference across the apply.
-        let diff = self.compute_watch_diff(&new_config);
+        let diff = self.watch_diff(&new_config);
         let outcome = if diff.is_empty() {
             tracing::info!("config reload: no watch changes");
             ControlFlow::Continue(())
@@ -210,7 +209,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// disabled. The four buckets (`added`, `removed`, `modified_identity`, `modified_params`) are
     /// name-disjoint by construction, so retaining by name on each is exhaustive. Discovery templates
     /// are ordinary operator-named Subs here, so the runtime-disable override covers them uniformly.
-    pub(super) fn compute_watch_diff(&self, new_config: &Config) -> specter_core::SubRegistryDiff {
+    pub(super) fn watch_diff(&self, new_config: &Config) -> specter_core::SubRegistryDiff {
         let mut diff = specter_config::diff(self.loader.current_config(), new_config);
         let disabled = &self.disabled_runtime;
         diff.added.retain(|r| !disabled.contains(r.name.as_str()));
@@ -231,10 +230,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Reads through the FULL [`Config::watches`] list so the TOML-disabled retention case works
     /// correctly — filtering through [`Config::active_watches`] would drop those entries.
     ///
-    /// Sole production caller is [`Self::dispatch_reload`] *after*
-    /// [`crate::loader::Loader::rotate_apply`] — so `current_config` is the newly-applied state.
-    /// `pub(super)` so the driver's own tests can exercise the helper directly without driving the
-    /// full reload pipeline.
+    /// Sole production caller is [`Self::reload`] *after* [`crate::loader::Loader::rotate_apply`] —
+    /// so `current_config` is the newly-applied state. `pub(super)` so the driver's own tests can
+    /// exercise the helper directly without driving the full reload pipeline.
     pub(super) fn prune_disabled_runtime_against_current_config(&mut self) {
         self.disabled_runtime.retain(|name| {
             self.loader.current_config().watches.iter().any(|s| s.name.as_str() == name.as_str())

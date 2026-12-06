@@ -4,12 +4,12 @@
 //!
 //! Lives between [`EngineDriver::tick`](crate::driver::EngineDriver::tick) (which collects per-conn
 //! readiness into the [`crate::driver::reactor::DrainedTick`]) and the downstream sinks
-//! ([`super::Hub::dispatch_to_subscribers`] for fan-out,
-//! [`crate::driver::EngineDriver::dispatch_reload`] for the reload pipeline, and the
-//! [`super::project`] free functions for status / list / show projections). Every handler returns
-//! [`ControlFlow<()>`] so a mid-handler shutdown (a [`crate::driver::EngineDriver::forward`] that
-//! observed a downstream disconnect, or a `dispatch_reload` that observed shutdown mid-apply)
-//! propagates back through the tick and into [`crate::driver::EngineDriver::begin_shutdown`].
+//! ([`super::Hub::dispatch_to_subscribers`] for fan-out, [`crate::driver::EngineDriver::reload`]
+//! for the reload pipeline, and the [`super::project`] free functions for status / list / show
+//! projections). Every handler returns [`ControlFlow<()>`] so a mid-handler shutdown (a
+//! [`crate::driver::EngineDriver::forward`] that observed a downstream disconnect, or a `reload`
+//! that observed shutdown mid-apply) propagates back through the tick and into
+//! [`crate::driver::EngineDriver::begin_shutdown`].
 //!
 //! # Visibility
 //!
@@ -65,8 +65,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Walks every per-conn Token in `read_tokens`, asks the [`super::Hub`] to pull bytes off the
     /// kernel buffer into LF-delimited line chunks, and dispatches each line through
-    /// [`Self::handle_ipc_line`]. The two termination semantics are distinguished by the
-    /// [`ReadOutcome`] return:
+    /// [`Self::on_ipc_line`]. The two termination semantics are distinguished by the [`ReadOutcome`]
+    /// return:
     ///
     /// - [`ReadOutcome::PeerGone`] (EOF or unrecoverable read error) ⇒ unconditional
     ///   [`super::Hub::terminate_conn`]. Any pending write-queue bytes are wasted because the peer's
@@ -107,7 +107,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 }
             };
             for line in lines {
-                if self.handle_ipc_line(token, &line, now).is_break() {
+                if self.on_ipc_line(token, &line, now).is_break() {
                     return ControlFlow::Break(());
                 }
             }
@@ -139,7 +139,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///   this dispatch (or a write failure removed the entry mid-tick). Re-acking is impossible —
     ///   the conn is gone.
     ///
-    /// The Subscribe ack flow is the lone exception: [`Self::handle_subscribe`] gates the
+    /// The Subscribe ack flow is the lone exception: [`Self::on_subscribe`] gates the
     /// [`super::conns::ConnState::transition_to_sub`] role flip on the `Accepted` discriminant and
     /// therefore reaches [`super::Hub::enqueue_response`] directly.
     fn respond<T: InfallibleSerialize>(&mut self, token: Token, payload: &T) {
@@ -175,7 +175,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// winding down. Read-only verbs (`Status`, `List`, `Show`) and `Subscribe` (bin-local mutation
     /// only — flips `conn.role` without touching engine state) stay accessible so operators can
     /// `tail` the wind-down.
-    fn handle_ipc_line(&mut self, token: Token, line: &[u8], now: Instant) -> ControlFlow<()> {
+    fn on_ipc_line(&mut self, token: Token, line: &[u8], now: Instant) -> ControlFlow<()> {
         let trimmed =
             line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
         let request: WireRequest = match parse_strict(trimmed) {
@@ -248,12 +248,12 @@ impl<W: FsWatcher> EngineDriver<W> {
                 self.respond(token, &ResponsePayload::Show(resp));
                 ControlFlow::Continue(())
             }
-            WireRequest::Subscribe { name } => self.handle_subscribe(token, name.as_ref()),
-            WireRequest::Reload => self.handle_reload(token, now),
-            WireRequest::Disable { name } => self.handle_disable(token, name, now),
-            WireRequest::Enable { name } => self.handle_enable(token, name.as_str(), now),
+            WireRequest::Subscribe { name } => self.on_subscribe(token, name.as_ref()),
+            WireRequest::Reload => self.on_reload(token, now),
+            WireRequest::Disable { name } => self.on_disable(token, name, now),
+            WireRequest::Enable { name } => self.on_enable(token, name.as_str(), now),
             WireRequest::Absorb { name, duration_ms } => {
-                self.handle_absorb(token, name.as_str(), duration_ms, now)
+                self.on_absorb(token, name.as_str(), duration_ms, now)
             }
         }
     }
@@ -274,7 +274,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    [`ConnRole::Sub`] takes effect, so the wire-order contract (`SubscribeAck` precedes every
     ///    future diag) holds structurally. Pinned by the `subscribe_ack_precedes_diag_on_wire`
     ///    regression test.
-    fn handle_subscribe(&mut self, token: Token, name: Option<&CompactString>) -> ControlFlow<()> {
+    fn on_subscribe(&mut self, token: Token, name: Option<&CompactString>) -> ControlFlow<()> {
         // Gate 1: refuse a second Subscribe with a structured error. `is_some_and` consumes the
         // conn_ref borrow before the following `respond`'s `&mut self` reach.
         let already_subscribed =
@@ -321,11 +321,11 @@ impl<W: FsWatcher> EngineDriver<W> {
         ControlFlow::Continue(())
     }
 
-    /// Operator-requested reload, attributed to `ipc` ([`Self::dispatch_reload`]): `Ok` once the
-    /// loader took the file, acked after the work as [`Self::handle_disable`] is; a file it refused
-    /// answers [`WireErrorCode::ReloadRefused`] with the loader's message, the running config kept.
-    fn handle_reload(&mut self, token: Token, now: Instant) -> ControlFlow<()> {
-        match self.dispatch_reload(ReloadTrigger::Ipc, now) {
+    /// Operator-requested reload, attributed to `ipc` ([`Self::reload`]): `Ok` once the loader took
+    /// the file, acked after the work as [`Self::on_disable`] is; a file it refused answers
+    /// [`WireErrorCode::ReloadRefused`] with the loader's message, the running config kept.
+    fn on_reload(&mut self, token: Token, now: Instant) -> ControlFlow<()> {
+        match self.reload(ReloadTrigger::Ipc, now) {
             Ok(outcome) => {
                 self.respond(token, &ResponsePayload::Ok);
                 outcome
@@ -395,9 +395,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// [`Self::forward`], so the `Ok` ack is truthful regardless of whether `forward` observes
     /// shutdown mid-flight; the [`ControlFlow`] return propagates the shutdown signal so the tick
     /// can resolve cleanly.
-    fn handle_disable(
-        &mut self, token: Token, name: CompactString, now: Instant,
-    ) -> ControlFlow<()> {
+    fn on_disable(&mut self, token: Token, name: CompactString, now: Instant) -> ControlFlow<()> {
         if self.disabled_runtime.contains(name.as_str()) {
             self.respond(
                 token,
@@ -433,9 +431,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    step drives re-attach, and per-anchor outcomes (Pending descent, `AttachPathInvalid`)
     ///    surface via diag fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
     ///
-    /// The reply is acked unconditionally after the work — same discipline as
-    /// [`Self::handle_disable`].
-    fn handle_enable(&mut self, token: Token, name: &str, now: Instant) -> ControlFlow<()> {
+    /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`].
+    fn on_enable(&mut self, token: Token, name: &str, now: Instant) -> ControlFlow<()> {
         if !self.disabled_runtime.remove(name) {
             self.respond(
                 token,
@@ -469,19 +466,19 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// burst there (or one in flight, retro-latched) advances the baseline silently instead of
     /// firing, folding an expected replication into the settled reference rather than echoing it.
     ///
-    /// [`Self::admit_watch`] admits a watch, as for [`Self::handle_disable`]. A dynamic watch that
-    /// holds no match arms nothing and is acked all the same: the verb reaches the matches the watch
-    /// holds when it is asked, and refusing would stop an `absorb && rsync` exactly where the rsync
-    /// is what creates them.
+    /// [`Self::admit_watch`] admits a watch, as for [`Self::on_disable`]. A dynamic watch that holds
+    /// no match arms nothing and is acked all the same: the verb reaches the matches the watch holds
+    /// when it is asked, and refusing would stop an `absorb && rsync` exactly where the rsync is
+    /// what creates them.
     ///
     /// On the apply path the operator's `duration_ms` is rebuilt into a [`Duration`] **and clamped**
     /// to [`MAX_ABSORB_WINDOW`] before the engine step — the lone overflow guard for the feature
     /// (see that constant). A `None` duration threads through as the engine's consume-on-first
     /// default (one `settle` interval).
     ///
-    /// The reply is acked unconditionally after the work — same discipline as
-    /// [`Self::handle_disable`] / [`Self::handle_enable`].
-    fn handle_absorb(
+    /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`]
+    /// / [`Self::on_enable`].
+    fn on_absorb(
         &mut self, token: Token, name: &str, duration_ms: Option<u64>, now: Instant,
     ) -> ControlFlow<()> {
         let Some(sub) = self.admit_watch(token, name) else {

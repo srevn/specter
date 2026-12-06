@@ -3,7 +3,7 @@
 //!
 //! The override is cleared even on the [`crate::ipc::protocol::WireErrorCode::TomlDisabled`] path:
 //! the operator's "no longer want this disabled" intent is honoured regardless of whether the daemon
-//! can immediately re-attach. See `EngineDriver::handle_enable` for the server-side ordering.
+//! can immediately re-attach. See `EngineDriver::on_enable` for the server-side ordering.
 //!
 //! Exit-code discipline matches the other unit-ack verbs.
 

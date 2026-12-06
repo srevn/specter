@@ -69,8 +69,8 @@ pub enum DetachLifecycle {
 /// Trigger that drove a Profile's reap, threaded into [`crate::Diagnostic::ProfileReaped`]. Two paths
 /// converge on the same `reap_profile` machinery:
 ///
-/// - [`Self::Immediate`]: `detach_sub_inner` on an Idle/Pending Profile whose last Sub just detached.
-///   No burst to wait on, so reap runs inline.
+/// - [`Self::Immediate`]: `detach_sub` on an Idle/Pending Profile whose last Sub just detached. No
+///   burst to wait on, so reap runs inline.
 /// - [`Self::DeferredFromBurst`]: `finish_burst_to_idle` honouring the [`BurstFinish::Reap`]
 ///   directive at burst-end. The Profile spent time as a zombie burst before reaching reap.
 ///
@@ -199,8 +199,8 @@ impl ProfileState {
         }
     }
 
-    /// Classify the reap path when a Profile's last Sub detaches. Called by `detach_sub_inner` once
-    /// no Subs remain on the Profile — the result chooses between immediate `reap_profile` and
+    /// Classify the reap path when a Profile's last Sub detaches. Called by `detach_sub` once no
+    /// Subs remain on the Profile — the result chooses between immediate `reap_profile` and
     /// deferred-to-burst-end via [`Self::mark_active_for_reap`].
     ///
     /// Lives on [`ProfileState`] because the choice is a pure projection over the variant — the
@@ -2163,7 +2163,7 @@ mod tests {
     use crate::pattern::PatternSpec;
     use crate::probe::ProbeSlot;
     use crate::resource::{ResourceKind, ResourceRole};
-    use crate::scan::compute_config_hash;
+    use crate::scan::hash_config;
     use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
     use crate::snapshot::{ChildEntry, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
@@ -2293,11 +2293,11 @@ mod tests {
     }
 
     #[test]
-    fn config_hash_matches_compute_config_hash() {
+    fn config_hash_matches_hash_config() {
         let mut tree = Tree::new();
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let c = cfg();
-        let expected = compute_config_hash(&ScanConfig::from(c.clone()), MAX_SETTLE, NO_EVENTS);
+        let expected = hash_config(&ScanConfig::from(c.clone()), MAX_SETTLE, NO_EVENTS);
         let p = mk_profile(r, c, MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.config_hash(), expected);
     }

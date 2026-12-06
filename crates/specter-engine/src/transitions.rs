@@ -577,7 +577,7 @@ impl Engine {
         }
         match kind {
             TimerKind::Settle => self.on_settle_expired(profile, now, out),
-            TimerKind::BurstDeadline => self.handle_burst_deadline(profile, now, out),
+            TimerKind::BurstDeadline => self.on_burst_deadline_expired(profile, now, out),
         }
     }
 
@@ -718,11 +718,11 @@ impl Engine {
     /// The `modified` bucket is split into two semantically distinct transformations; the engine's
     /// response collapses to each arm's natural shape:
     ///
-    /// 1. **Sub `removed`** — resolve the name. `Some` ⇒ `detach_sub_inner` (reap the Profile if
-    ///    its last Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`] (a name
-    ///    whose prior attach failed and never entered the registry — nothing to detach).
+    /// 1. **Sub `removed`** — resolve the name. `Some` ⇒ `detach_sub` (reap the Profile if its last
+    ///    Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`] (a name whose
+    ///    prior attach failed and never entered the registry — nothing to detach).
     /// 2. **Sub `modified_params`** — target + identity unchanged; only the params differ. Resolve
-    ///    the name; on `Some`, [`Self::rebind_sub_inner`] rebinds the Sub in place via the
+    ///    the name; on `Some`, [`Self::rebind_sub`] rebinds the Sub in place via the
     ///    [`specter_core::SubRegistry::rebind`] edge, a template with the set it minted — no Profile
     ///    churn, no kernel-watch flap, no baseline loss. On `None`, the prior attach failed and the
     ///    Sub never entered the registry; the engine degrades the entry to a fresh attach
@@ -733,7 +733,7 @@ impl Engine {
     ///    Sub (if present) and attaches the new. A refused target leaves the old Sub in place —
     ///    **structural rollback** at the composition layer: the gate captures nothing, the attach
     ///    re-derives, so the state-mid-operation problem doesn't arise.
-    /// 4. **Sub `added`** — `attach_sub_inner` materialises the anchor and registers the Sub.
+    /// 4. **Sub `added`** — `attach_sub` materialises the anchor and registers the Sub.
     ///
     /// **Ordering: removed → params → identity → added.** `removed` first frees name slots a
     /// downstream identity-arm might want (defense in depth — the four buckets are name-disjoint by
@@ -751,13 +751,13 @@ impl Engine {
         // removed → modified_params → modified_identity → added
         for name in subs.removed {
             match self.subs.find_by_name(&name) {
-                Some(sid) => self.detach_sub_inner(sid, DetachReason::ConfigDiffRemoved, out),
+                Some(sid) => self.detach_sub(sid, DetachReason::ConfigDiffRemoved, out),
                 None => out.diagnostics.push(Diagnostic::ConfigDiffUnknownSub { name }),
             }
         }
         for req in subs.modified_params {
             match self.subs.find_by_name(&req.name) {
-                Some(sid) => self.rebind_sub_inner(sid, req.params, out),
+                Some(sid) => self.rebind_sub(sid, req.params, out),
                 None => {
                     // Prior attach failed; the Sub never entered the registry. Params alone cannot
                     // apply to a non-existent Sub — degrade to a fresh attach, narrating the *reason*
@@ -765,7 +765,7 @@ impl Engine {
                     out.diagnostics.push(Diagnostic::ConfigDiffRebindFallbackAttach {
                         name: req.name.clone(),
                     });
-                    self.attach_sub_inner(req, now, out);
+                    self.attach_sub(req, now, out);
                 }
             }
         }
@@ -774,12 +774,12 @@ impl Engine {
                 continue;
             }
             if let Some(old) = self.subs.find_by_name(&req.name) {
-                self.detach_sub_inner(old, DetachReason::ConfigDiffIdentityChanged, out);
+                self.detach_sub(old, DetachReason::ConfigDiffIdentityChanged, out);
             }
-            self.attach_sub_inner(req, now, out);
+            self.attach_sub(req, now, out);
         }
         for req in subs.added {
-            self.attach_sub_inner(req, now, out);
+            self.attach_sub(req, now, out);
         }
         // The single-StepOutput sort happens at `step`'s caller.
     }
@@ -1416,20 +1416,15 @@ impl Engine {
     /// The caller is reached only through `is_timer_referenced`, which returns false for
     /// `BurstDeadline` in `Awaiting` / `Rebasing`, so only pre-fire phases arrive and the
     /// structurally-unreachable non-pre-fire re-read folds to "no read" — a silent no-op.
-    fn handle_burst_deadline(&mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput) {
+    fn on_burst_deadline_expired(
+        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+    ) {
         self.reach_deadline(profile_id);
-        let needs_verify = self
-            .profiles
-            .get(profile_id)
-            .and_then(|p| match p.state() {
-                ProfileState::Active(ActiveBurst::PreFire(pre), _) => Some(matches!(
-                    &pre.phase,
-                    PreFirePhase::Batching { .. } | PreFirePhase::Draining,
-                )),
-                _ => None,
-            })
-            .unwrap_or(false);
-        if needs_verify {
+        let holds_no_walk =
+            self.profiles.get(profile_id).and_then(Profile::pre_fire_burst).is_some_and(|pre| {
+                matches!(pre.phase, PreFirePhase::Batching { .. } | PreFirePhase::Draining)
+            });
+        if holds_no_walk {
             self.transition_to_verifying(profile_id, Reach::Close, now, out);
         }
     }
@@ -1655,9 +1650,9 @@ mod tests {
     }
 
     /// `Profile.kind` is the cached witness of the anchor's classification:
-    /// `transition_to_verifying`'s probe-target dispatch and `Engine::emit`'s `compute_cwd` dispatch
+    /// `transition_to_verifying`'s probe-target dispatch and `Engine::emit`'s `resolve_cwd` dispatch
     /// read this rather than re-deriving the kind from the Tree on every call. A resource-based
-    /// attach against a kind-classified slot must populate the field at the `attach_sub_inner`
+    /// attach against a kind-classified slot must populate the field at the `attach_sub`
     /// post-`Profile::new` write.
     #[test]
     fn attach_sub_caches_anchor_kind_for_classified_resource() {
@@ -2190,10 +2185,10 @@ mod tests {
         );
         assert_eq!(out.effects().len(), 1);
         let eff = &out.effects()[0];
-        // File-kind anchor: actuator's `compute_cwd` returns parent dir. The engine's job here is
-        // to pin (anchor_path, anchor_kind) so the actuator's compute_cwd reaches "parentdir". The
+        // File-kind anchor: actuator's `resolve_cwd` returns parent dir. The engine's job here is
+        // to pin (anchor_path, anchor_kind) so the actuator's resolve_cwd reaches "parentdir". The
         // original cwd assertion ("File-kind anchor uses parent dir as cwd") is now structural:
-        // anchor_path is the file, anchor_kind is File ⇒ compute_cwd returns parent.
+        // anchor_path is the file, anchor_kind is File ⇒ resolve_cwd returns parent.
         assert_eq!(eff.anchor_path.as_os_str(), "parentdir/main.rs");
         assert_eq!(eff.anchor_kind, specter_core::ResourceKind::File);
         // SPECTER_PATH and SPECTER_ANCHOR both derive from `anchor_path` for a File-anchor Subtree
@@ -4218,7 +4213,7 @@ mod tests {
                 ))),
                 "diff_program's template references ${{specter.created}}"
             );
-            // anchor_path + anchor_kind ⇒ actuator's compute_cwd("anchor", Dir) = "anchor".
+            // anchor_path + anchor_kind ⇒ actuator's resolve_cwd("anchor", Dir) = "anchor".
             assert_eq!(eff.anchor_path.as_os_str(), "anchor");
             assert_eq!(eff.anchor_kind, specter_core::ResourceKind::Dir);
             // relative() ⇒ SPECTER_RELATIVE_PATH source. The resolver derives SPECTER_PATH =
@@ -5729,7 +5724,7 @@ mod tests {
         );
 
         // Fire the BurstDeadline mid-Batching: `reach_deadline` marks it reached, and
-        // `handle_burst_deadline` takes the read at once (Batching phase: no probe in flight).
+        // `on_burst_deadline_expired` takes the read at once (Batching phase: no probe in flight).
         let bd_id = match e.profiles.get(pid).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
                 crate::testkit::burst_deadline_id(&e, pid)

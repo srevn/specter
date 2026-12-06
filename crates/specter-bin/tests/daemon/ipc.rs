@@ -291,7 +291,7 @@ fn unknown_op_returns_err() {
 
 // ---------- reload via IPC -------------------------------------------
 
-/// `{"op":"reload"}` routes through the IPC drain to `handle_reload` and bumps `reload_count`. A
+/// `{"op":"reload"}` routes through the IPC drain to `on_reload` and bumps `reload_count`. A
 /// follow-up `status` call carries the updated counter and `last_reload_via = "ipc"`.
 #[test]
 fn reload_via_ipc_increments_counters() {
@@ -318,7 +318,7 @@ fn reload_via_ipc_increments_counters() {
         "successful reload stamps a non-empty RFC 3339 wall-clock token",
     );
 
-    // Confirm the log carries the reload-pipeline line — the `handle_reload` ran end-to-end. The
+    // Confirm the log carries the reload-pipeline line — the `on_reload` ran end-to-end. The
     // sandbox's config is empty (no `[[watch]]` blocks), so the diff is empty and the log line is
     // "config reload: no watch changes" rather than "config reload applied". Both branches converge
     // on the same `record_reload` bump, so the assertion is for the empty-diff side.
@@ -1172,8 +1172,8 @@ fn disable_suppresses_fires_enable_restores_them() {
 
 /// IPC `disable` of a single-Sub Profile drives two diagnostics in causal order:
 /// `SubDetached(IpcDisabled)` first, then `ProfileReaped`. The engine emits them at adjacent sites
-/// (`detach_sub_inner` → `reap_profile`) and the broker's dispatch loop preserves insertion order;
-/// the contract holds end-to-end at the streamed subscriber.
+/// (`detach_sub` → `reap_profile`) and the broker's dispatch loop preserves insertion order; the
+/// contract holds end-to-end at the streamed subscriber.
 ///
 /// Distinct from the unit-level emission-order assertions in `engine`: this pin closes the wire
 /// boundary, so a future refactor that reordered the engine emissions, or one that re-sorted
@@ -1455,8 +1455,8 @@ enabled   = false
 // ---------- reload filter blocks re-attach of disabled sub ----------
 
 /// A TOML edit that produces a `modified_params` diff entry for a runtime-disabled Sub gets filtered
-/// out by `compute_watch_diff`: the engine never sees the rebind, so the Sub stays detached. Pins
-/// the `compute_watch_diff` filter at the integration level.
+/// out by `watch_diff`: the engine never sees the rebind, so the Sub stays detached. Pins the
+/// `watch_diff` filter at the integration level.
 #[test]
 fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     let sb = Sandbox::new();

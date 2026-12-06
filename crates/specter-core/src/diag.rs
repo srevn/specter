@@ -94,7 +94,7 @@ pub enum SpliceFailureCause {
 /// — adding one to the engine's detach surface is a compile error here.
 ///
 /// - [`Self::ConfigDiffRemoved`]: the operator removed the `[[watch]]` block from config;
-///   hot-reload's `subs.removed` arm in `on_config_diff` drives the detach via `detach_sub_inner`.
+///   hot-reload's `subs.removed` arm in `on_config_diff` drives the detach via `detach_sub`.
 /// - [`Self::ConfigDiffIdentityChanged`]: the operator changed the Sub's identity (anchor / scan
 ///   config / `max_settle` / events) in config; the diff's `modified_identity` bucket routes through
 ///   detach + attach, so the same operator name briefly leaves the registry. Distinct from the
@@ -428,10 +428,10 @@ pub enum Diagnostic {
     /// naming the template: a count of the Subs it reached would repeat the minted set's size at
     /// that instant, and a line per Sub would be noise at fan-out.
     SubRebound { sub: SubRef },
-    /// `rebind_sub_inner` was invoked with a stale [`SubId`]. The invariant is that the dispatcher
-    /// resolves names through [`crate::SubRegistry::find_by_name`] in the same step as the rebind,
-    /// so a stale id is structurally unexpected: the variant surfaces a routing breach rather than
-    /// a benign no-op. Distinct from [`Self::DetachUnknownSub`] (a stale-id detach attempt) and from
+    /// `rebind_sub` was invoked with a stale [`SubId`]. The invariant is that the dispatcher resolves
+    /// names through [`crate::SubRegistry::find_by_name`] in the same step as the rebind, so a stale
+    /// id is structurally unexpected: the variant surfaces a routing breach rather than a benign
+    /// no-op. Distinct from [`Self::DetachUnknownSub`] (a stale-id detach attempt) and from
     /// [`Self::EffectCompleteForUnknownSub`] (a stray completion arrival).
     RebindUnknownSub { sub: SubId },
     /// `template`'s pass matched `path` and minted a Sub for it. `kind` is the kind the Tree stamped

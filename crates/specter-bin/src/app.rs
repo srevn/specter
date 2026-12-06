@@ -379,8 +379,8 @@ pub fn run(args: DaemonArgs) -> ExitCode {
 
     // 14. Initial attach against the boot-parsed config.
     //
-    //     MUST precede the startup-TOCTOU close (#15): `dispatch_reload`'s contract is "engine and
-    //     loader are in sync; rotate them both forward atomically." Calling it before initial-attach
+    //     MUST precede the startup-TOCTOU close (#15): `reload`'s contract is "engine and loader
+    //     are in sync; rotate them both forward atomically." Calling it before initial-attach
     //     violates that precondition — the diff's `added` bucket would attach Subs against an empty
     //     engine, rotate the loader to the post-TOCTOU config, then `run_initial_attach` would walk
     //     the rotated loader and double-attach those Subs, tripping `SubRegistry::insert`'s
@@ -393,44 +393,41 @@ pub fn run(args: DaemonArgs) -> ExitCode {
 
     // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_meta`
     //     capture (line 116) and the config-watcher's registration (the `Reactor::new` return). A
-    //     single `lstat` here catches the drift; on inequality the driver runs
-    //     `dispatch_reload(Startup)` directly. Initial-attach has already run (#14), so the engine
-    //     is in sync with the loader's pre-rotation state and the diff's `added` / `removed` /
-    //     `modified` buckets dispatch cleanly. Attribution via [`ReloadTrigger::Startup`] so
-    //     operators see "boot-time drift caught and applied" in `status.last_reload_via`.
+    //     single `lstat` here catches the drift; on inequality the driver runs `reload(Startup)`
+    //     directly. Initial-attach has already run (#14), so the engine is in sync with the loader's
+    //     pre-rotation state and the diff's `added` / `removed` / `modified` buckets dispatch
+    //     cleanly. Attribution via [`ReloadTrigger::Startup`] so operators see "boot-time drift
+    //     caught and applied" in `status.last_reload_via`.
     //
     //     The lstat-Err branch is "no drift": a missing config at startup is unusual but recovers
     //     via the auto-reload settle pipeline on the next config-watcher pulse.
     //
     //     The `!initial_attach_break` guard is load-bearing: the prior call drained probes through
-    //     `begin_shutdown` on its `Break` path; re-arming probes mid-shutdown via `dispatch_reload`
-    //     would violate the linear-edge invariant. On a `Break` from `dispatch_reload`'s own
-    //     apply-branch `forward`, the inner drain runs symmetrically (see the
-    //     [`EngineDriver::dispatch_reload`] rustdoc).
+    //     `begin_shutdown` on its `Break` path; re-arming probes mid-shutdown via `reload` would
+    //     violate the linear-edge invariant. On a `Break` from `reload`'s own apply-branch `forward`,
+    //     the inner drain runs symmetrically (see the [`EngineDriver::reload`] rustdoc).
     let drift_break = if !initial_attach_break
         && let Ok(post_meta) = FileMeta::from_path(driver.config_path())
         && post_meta != initial_meta
     {
         tracing::info!("config changed during startup; running reload now");
-        driver
-            .dispatch_reload(ReloadTrigger::Startup, Instant::now())
-            .is_ok_and(|flow| flow.is_break())
+        driver.reload(ReloadTrigger::Startup, Instant::now()).is_ok_and(|flow| flow.is_break())
     } else {
         false
     };
 
     // 16. Run. Skip the main loop on any `Break` observed above — both `run_initial_attach` and
-    //     `dispatch_reload` drain their own in-flight probes through `begin_shutdown` on `Break`,
-    //     so the engine is probe-free and the driver is safe to drop below.
+    //     `reload` drain their own in-flight probes through `begin_shutdown` on `Break`, so the
+    //     engine is probe-free and the driver is safe to drop below.
     //
     //     `driver.run()` returns only when (a) the actuator's `WakingSink` dropped (closing its
     //     `Sender<Input>` clone) and the driver's next tick observed `DrainedTick.actuator_gone ==
-    //     true`, OR (b) a second-within-window SIGINT/SIGTERM escalated through
-    //     `dispatch_signal_inner`'s HardExit arm (production's `exit_fn` is `std::process::exit`,
-    //     which does not return — the join below is unreachable in that arm). The first SIGINT does
-    //     not break the loop; the driver keeps ticking through the actuator's SIGTERM → grace →
-    //     SIGKILL → reap-drain pipeline so `SignalPipe` stays installed for the entire window — no
-    //     second-tap handshake is orphaned mid-grace.
+    //     true`, OR (b) a second-within-window SIGINT/SIGTERM escalated through `resolve_signal`'s
+    //     HardExit arm (production's `exit_fn` is `std::process::exit`, which does not return — the
+    //     join below is unreachable in that arm). The first SIGINT does not break the loop; the
+    //     driver keeps ticking through the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline
+    //     so `SignalPipe` stays installed for the entire window — no second-tap handshake is orphaned
+    //     mid-grace.
     if initial_attach_break || drift_break {
         tracing::info!("shutdown observed during boot; engine drained");
     } else {

@@ -99,9 +99,9 @@ pub enum TickOutcome {
 /// or crashed — and its `Box<dyn EffectCompleteSender>` adapter dropped the inner
 /// [`wake::WakingSink`], which closes its `Sender<Input>` clone via the [`wake::WakingSink::drop`]
 /// close-then-wake protocol), or (b) the operator escalates a second SIGINT/SIGTERM within
-/// [`crate::signals::HARD_EXIT_WINDOW`] and [`dispatch_signal_inner`] reaches the `HardExit` arm.
-/// The first SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_term` (the
-/// IPC-mutating-verb gate); the driver keeps ticking — mutating IPC verbs refuse with
+/// [`crate::signals::HARD_EXIT_WINDOW`] and [`resolve_signal`] reaches the `HardExit` arm. The first
+/// SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_term` (the IPC-mutating-verb gate);
+/// the driver keeps ticking — mutating IPC verbs refuse with
 /// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]; effect completions and probe responses
 /// arriving during the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline continue to flow
 /// through [`EngineDriver::forward`]. [`crate::signals::SignalPipe`] lives inside
@@ -115,8 +115,8 @@ pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// CLI overrides applied to `[log]` at startup. Re-applied on every SIGHUP-driven reload so CLI
     /// precedence stays consistent across the process lifetime (`CLI > config > default`).
     cli_log_overrides: CliLogOverrides,
-    /// Subscriber handle for runtime updates (`set_level`, `reopen_file`). Held here so
-    /// `dispatch_reload` can fire both on SIGHUP without going through the loader.
+    /// Subscriber handle for runtime updates (`set_level`, `reopen_file`). Held here so `reload`
+    /// can fire both on SIGHUP without going through the loader.
     obs_handle: ObservabilityHandle,
     /// Process-level facts (startup instants + reload counters + socket path). Constructed at boot
     /// via [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge
@@ -125,8 +125,8 @@ pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     prober: Arc<dyn Prober>,
     /// Auto-reload settle deadline — armed by the config-event drain, expires after `CONFIG_SETTLE`
     /// of quiet, at which point the driver runs the lstat-vs-`loader.config_meta` filter and (on
-    /// drift) calls [`Self::dispatch_reload`]. Reset to `None` on expiry and re-armed per pulse
-    /// (settle resets, so sustained bursts defer the reload until the edits actually settle).
+    /// drift) calls [`Self::reload`]. Reset to `None` on expiry and re-armed per pulse (settle
+    /// resets, so sustained bursts defer the reload until the edits actually settle).
     ///
     /// Two consumers:
     /// - The [`Self::tick`] block-timeout math feeds the deadline into `mio::Poll::poll`'s timeout
@@ -142,17 +142,17 @@ pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     disabled_runtime: BTreeSet<CompactString>,
     /// Driver-side actuator-coordination channels — effects pipe + the three shutdown handshake legs.
     /// Wired in by [`Self::new`] from `App::run`'s [`ActuatorIO::pair`] allocation;
-    /// [`Self::dispatch_signal_with_exit_fn`] pulses `shutdown_actuator_tx` /
-    /// `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`. [`Self::forward`] dispatches
-    /// every emitted [`Effect`](specter_core::Effect) through `effects_tx`.
+    /// [`Self::dispatch_signal_with`] pulses `shutdown_actuator_tx` / `hard_shutdown_actuator_tx`
+    /// and waits on `hard_shutdown_done_rx`. [`Self::forward`] dispatches every emitted
+    /// [`Effect`](specter_core::Effect) through `effects_tx`.
     actuator_io: ActuatorIO,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
     /// the hard-exit path. Outside the window, the field re-arms with the new timestamp.
     ///
     /// **Dual role: shutdown-in-flight gate.** `first_term.is_some()` is the IPC-mutating-verb gate
-    /// read by [`Self::handle_ipc_line`] — `Reload` / `Disable` / `Enable` / `Absorb` requests
-    /// arriving after the first termination signal refuse with
+    /// read by [`Self::on_ipc_line`] — `Reload` / `Disable` / `Enable` / `Absorb` requests arriving
+    /// after the first termination signal refuse with
     /// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]. Read-only verbs and `Subscribe`
     /// (bin-local mutation) stay accessible so operators can `specter tail` the wind-down. One source
     /// of truth — adding a parallel `shutdown_in_flight: bool` would shadow this field's semantics;
@@ -294,7 +294,7 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Inline dispatch for a single signal value drained off the Reactor's `TOKEN_SIGNAL` arm.
     ///
-    /// Production wrapper: delegates to [`Self::dispatch_signal_with_exit_fn`] with the real
+    /// Production wrapper: delegates to [`Self::dispatch_signal_with`] with the real
     /// `std::process::exit` as the escalation closure. Tests call the `_with_exit_fn` variant
     /// directly with a recording closure so the test process survives the assertion.
     ///
@@ -309,7 +309,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// signum to this method in arrival order. No cross-thread coordination, no global-handler racing
     /// — the dispatch runs on the same thread that owns the engine.
     pub(crate) fn dispatch_signal(&mut self, sig: i32, now: Instant) -> ControlFlow<()> {
-        self.dispatch_signal_with_exit_fn(sig, now, |code| std::process::exit(code))
+        self.dispatch_signal_with(sig, now, |code| std::process::exit(code))
     }
 
     /// Test-friendly variant of [`Self::dispatch_signal`] that takes an injectable `exit_fn` closure
@@ -317,14 +317,14 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// std::process::exit(code)`; tests pass a closure that records the requested exit code so the
     /// test runner survives the hard-exit branch.
     ///
-    /// The pure signal-classification work runs in [`dispatch_signal_inner`] against `&mut
-    /// self.first_term` and `&self.actuator_io`; this method then resolves the action's outer effect
-    /// (the SIGHUP arm calls [`Self::dispatch_reload`]; the first SIGINT/SIGTERM arm continues —
-    /// the driver stays alive through the actuator's grace and exits via the actuator-gone signal
-    /// on `effect_complete_rx`; the second-within-window arm escalates to `exit_fn` and returns
-    /// `Break` for test sanity). Splitting the work this way lets the inner function take field
-    /// references that don't conflict with the `&mut self` the reload arm needs — the borrow checker
-    /// is satisfied because the two borrows are disjoint in time.
+    /// The pure signal-classification work runs in [`resolve_signal`] against `&mut self.first_term`
+    /// and `&self.actuator_io`; this method then resolves the action's outer effect (the SIGHUP arm
+    /// calls [`Self::reload`]; the first SIGINT/SIGTERM arm continues — the driver stays alive
+    /// through the actuator's grace and exits via the actuator-gone signal on `effect_complete_rx`;
+    /// the second-within-window arm escalates to `exit_fn` and returns `Break` for test sanity).
+    /// Splitting the work this way lets the inner function take field references that don't conflict
+    /// with the `&mut self` the reload arm needs — the borrow checker is satisfied because the two
+    /// borrows are disjoint in time.
     ///
     /// **`SignalAction::Shutdown` returns `Continue`.** The first termination signal pulses
     /// `shutdown_actuator_tx` and arms `first_term` (the IPC-mutating-verb gate; see
@@ -335,19 +335,17 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// routes through [`Self::begin_shutdown`]. `SignalPipe` lives inside the Reactor (inside this
     /// driver), so the second-tap hard-exit handshake stays installed across the entire
     /// actuator-grace window — no handshake is orphaned mid-grace.
-    pub(crate) fn dispatch_signal_with_exit_fn<F: FnOnce(i32)>(
+    pub(crate) fn dispatch_signal_with<F: FnOnce(i32)>(
         &mut self, sig: i32, now: Instant, exit_fn: F,
     ) -> ControlFlow<()> {
-        let action =
-            dispatch_signal_inner(sig, now, &mut self.first_term, &self.actuator_io, exit_fn);
+        let action = resolve_signal(sig, now, &mut self.first_term, &self.actuator_io, exit_fn);
         match action {
             SignalAction::None | SignalAction::Shutdown => ControlFlow::Continue(()),
             SignalAction::Reload => {
                 // A refused file is said by the log alone: a signal has no one to answer. The only
                 // way out of `Continue` here is the apply's `forward` meeting a shutdown — its
                 // `Break` returns through this method so the outer tick resolves to `Shutdown`.
-                self.dispatch_reload(state::ReloadTrigger::Sighup, now)
-                    .unwrap_or(ControlFlow::Continue(()))
+                self.reload(state::ReloadTrigger::Sighup, now).unwrap_or(ControlFlow::Continue(()))
             }
             SignalAction::HardExit => ControlFlow::Break(()),
         }
@@ -383,18 +381,18 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 }
 
-/// Outcome of [`dispatch_signal_inner`]: what side effect the caller owes the engine driver after
-/// the inner function's classification + actuator-coord pulse has run.
+/// Outcome of [`resolve_signal`]: what side effect the caller owes the engine driver after the inner
+/// function's classification + actuator-coord pulse has run.
 ///
 /// The pure inner function returns this discriminator; the wrapping method
-/// ([`EngineDriver::dispatch_signal_with_exit_fn`]) then runs the lifecycle effect tied to each arm.
-/// This split keeps the inner function pure (only touches `first_term` + `actuator_io`) so unit tests
+/// ([`EngineDriver::dispatch_signal_with`]) then runs the lifecycle effect tied to each arm. This
+/// split keeps the inner function pure (only touches `first_term` + `actuator_io`) so unit tests
 /// can exercise every branch without constructing a full [`EngineDriver`].
 #[derive(Debug, Eq, PartialEq)]
 enum SignalAction {
     /// Unknown signal. The dispatch caller returns [`ControlFlow::Continue`].
     None,
-    /// SIGHUP. The dispatch caller runs `dispatch_reload` with [`state::ReloadTrigger::Sighup`].
+    /// SIGHUP. The dispatch caller runs `reload` with [`state::ReloadTrigger::Sighup`].
     Reload,
     /// First SIGINT/SIGTERM observed (or first after the [`crate::signals::HARD_EXIT_WINDOW`]
     /// expired). The inner function has already armed `first_term`, logged the observation, and
@@ -411,13 +409,13 @@ enum SignalAction {
     HardExit,
 }
 
-/// Pure dispatch core for [`EngineDriver::dispatch_signal_with_exit_fn`].
+/// Pure dispatch core for [`EngineDriver::dispatch_signal_with`].
 ///
 /// Separated from the method so the borrow checker can hold `&mut first_term` + `&io` simultaneously
 /// without conflicting with the `&mut self` that the SIGHUP arm's outer effect
-/// ([`EngineDriver::dispatch_reload`]) needs — the inner function returns its action discriminator,
-/// then drops every borrow before the caller takes the `&mut self` it needs for the reload step.
-fn dispatch_signal_inner<F: FnOnce(i32)>(
+/// ([`EngineDriver::reload`]) needs — the inner function returns its action discriminator, then drops
+/// every borrow before the caller takes the `&mut self` it needs for the reload step.
+fn resolve_signal<F: FnOnce(i32)>(
     sig: i32, now: Instant, first_term: &mut Option<Instant>, io: &ActuatorIO, exit_fn: F,
 ) -> SignalAction {
     use crate::signals::{HARD_EXIT_CODE, HARD_EXIT_WINDOW, HARD_SHUTDOWN_CONFIRM_TIMEOUT};
@@ -772,8 +770,8 @@ settle    = "50ms"
     /// and the loop only closes via the actuator-gone signal
     /// ([`super::reactor::DrainedTick::actuator_gone`]), surfaced when the actuator-thread's
     /// `WakingSink::Drop` closes the effect-completion channel and `try_recv` observes Disconnected.
-    /// The pure dispatch-classification path is also pinned by `dispatch_signal_inner` below; this
-    /// test covers the method-level wrapper from the rig's surface.
+    /// The pure dispatch-classification path is also pinned by `resolve_signal` below; this test
+    /// covers the method-level wrapper from the rig's surface.
     #[test]
     fn dispatch_signal_first_sigterm_continues_loop_and_arms_first_term() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -829,7 +827,7 @@ settle    = "50ms"
     /// with [`WireErrorCode::ShuttingDown`]. Read-only verbs and `Subscribe` continue working —
     /// verifies the gate is precisely scoped to mutating verbs.
     ///
-    /// The gate lives at the top of `handle_ipc_line` on `first_term.is_some()`; the test arms
+    /// The gate lives at the top of `on_ipc_line` on `first_term.is_some()`; the test arms
     /// `first_term` via `dispatch_signal` then issues a `Reload` request and asserts the structured
     /// `ShuttingDown` reply.
     #[test]
@@ -1331,7 +1329,7 @@ enabled   = false
     }
 
     // ============================================================
-    // Reload pipeline: SIGHUP → dispatch_reload
+    // Reload pipeline: SIGHUP → reload
     // ============================================================
 
     /// Reload against an invalid path keeps the running config — the parse early-return preserves
@@ -1344,7 +1342,7 @@ enabled   = false
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config.clone(), cfg_path);
 
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.loader.current_config(), &config);
     }
@@ -1372,7 +1370,7 @@ actions   = [{{ exec = ["true"] }}]
         let sid_before =
             rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
 
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let sid_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
         assert_eq!(sid_before, sid_after);
@@ -1419,7 +1417,7 @@ settle    = "100ms"
         assert!(rig.driver.engine.subs().find_by_name("b").is_none());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
         assert!(rig.driver.engine.subs().find_by_name("b").is_some());
@@ -1463,7 +1461,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.subs().find_by_name("b").is_some());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
         assert!(rig.driver.engine.subs().find_by_name("b").is_none());
@@ -1494,7 +1492,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.subs().is_empty());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let sid = rig
             .driver
@@ -1531,7 +1529,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.subs().find_by_name("logs").is_some());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("logs").is_none());
 
@@ -1577,7 +1575,7 @@ actions   = [{{ exec = ["{exec}"] }}]
         assert_eq!(minted.len(), 2, "premise: the walk mints both matches");
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let subs = rig.driver.engine.subs();
         assert_eq!(subs.find_by_name("logs"), Some(template), "the template keeps its id");
@@ -1635,7 +1633,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(!rig.driver.engine.subs().get(static_sid).expect("live Sub").is_template());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let dyn_sid = rig
             .driver
@@ -1682,7 +1680,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.subs().get(dyn_sid).expect("live Sub").is_template());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let static_sid = rig
             .driver
@@ -1740,7 +1738,7 @@ settle    = "100ms"
         std::fs::write(&cfg_path, &v2_text).unwrap();
         let expected_meta = FileMeta::from_path(&cfg_path).expect("lstat ok");
 
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.loader.config_meta(), expected_meta);
         assert!(rig.driver.engine.subs().find_by_name("b").is_some());
@@ -1774,7 +1772,7 @@ actions   = [{{ exec = ["true"] }}]
         let expected_meta = FileMeta::from_path(&cfg_path).expect("lstat ok");
         assert_ne!(expected_meta, dummy_meta());
 
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.loader.config_meta(), expected_meta);
         assert_eq!(rig.driver.loader.current_config(), &initial);
@@ -1813,7 +1811,7 @@ actions   = [{{ exec = ["true"] }}]
         let v2_lstat = FileMeta::from_path(&cfg_path).expect("v2 lstat ok");
         assert_ne!(v1_meta, v2_lstat);
 
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.loader.config_meta(), v2_lstat);
         assert_eq!(rig.driver.loader.current_config(), &v1_config);
@@ -1856,7 +1854,7 @@ level       = "info"
 
         std::thread::sleep(Duration::from_millis(10));
         std::fs::write(&cfg_path, v_stderr).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(
             rig.driver.loader.current_log().destination,
@@ -1960,7 +1958,7 @@ actions   = [{{ exec = ["true"] }}]
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Settle expiry whose lstat detects drift triggers `dispatch_reload`, rotating config and meta.
+    /// Settle expiry whose lstat detects drift triggers `reload`, rotating config and meta.
     #[test]
     fn apply_config_settle_expiry_triggers_reload_on_meta_drift() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2016,8 +2014,8 @@ actions   = [{{ exec = ["true"] }}]
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Lstat error routes through the "treat-as-changed" branch: `dispatch_reload` runs but fails
-    /// to read; loader state preserved. Settle slot consumed regardless.
+    /// Lstat error routes through the "treat-as-changed" branch: `reload` runs but fails to read;
+    /// loader state preserved. Settle slot consumed regardless.
     #[test]
     fn apply_config_settle_expiry_treats_missing_path_as_changed() {
         let cfg_path = PathBuf::from("/dev/null/no/such/file.toml");
@@ -2040,7 +2038,7 @@ actions   = [{{ exec = ["true"] }}]
 
     /// SIGHUP-driven reload bumps with `trigger = Sighup`.
     #[test]
-    fn dispatch_reload_via_sighup_bumps_counters_with_sighup_trigger() {
+    fn reload_via_sighup_bumps_counters_with_sighup_trigger() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
         let v1_text = format!(
@@ -2076,7 +2074,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.driver_state.last_reload.is_none());
 
         std::fs::write(&cfg_path, &v2_text).unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.driver_state.reload_count, 1);
         let lr = rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
@@ -2085,9 +2083,9 @@ actions   = [{{ exec = ["true"] }}]
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Auto-reload settle expiry threads `AutoReload` into `dispatch_reload`.
+    /// Auto-reload settle expiry threads `AutoReload` into `reload`.
     #[test]
-    fn dispatch_reload_via_auto_reload_bumps_counters_with_auto_reload_trigger() {
+    fn reload_via_auto_reload_bumps_counters_with_auto_reload_trigger() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
         let v1_text = format!(
@@ -2141,28 +2139,28 @@ actions   = [{{ exec = ["true"] }}]
     /// Parse-fail reload does NOT bump the counters — the early return short-circuits before
     /// `record_reload`.
     #[test]
-    fn dispatch_reload_does_not_bump_counters_on_parse_fail() {
+    fn reload_does_not_bump_counters_on_parse_fail() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
         std::fs::write(&cfg_path, "not valid toml [[[").unwrap();
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, cfg_path);
 
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.driver_state.reload_count, 0);
         assert!(rig.driver.driver_state.last_reload.is_none());
     }
 
     // ============================================================
-    // Boot-order lifecycle — initial-attach BEFORE startup-TOCTOU dispatch_reload
+    // Boot-order lifecycle — initial-attach BEFORE startup-TOCTOU reload
     // ============================================================
 
     /// [`EngineDriver::run_initial_attach`] runs against the loader's initial config *before* any
-    /// [`EngineDriver::dispatch_reload`] (`Startup`) call. Initial-attach observes an empty engine
-    /// and attaches each Sub directly. A subsequent `dispatch_reload(Startup)` then sees an engine
-    /// in sync with the loader — the diff's `added` bucket attaches new entries cleanly, never
-    /// colliding in [`specter_core::SubRegistry::insert`]'s `by_name` index.
+    /// [`EngineDriver::reload`] (`Startup`) call. Initial-attach observes an empty engine and
+    /// attaches each Sub directly. A subsequent `reload(Startup)` then sees an engine in sync with
+    /// the loader — the diff's `added` bucket attaches new entries cleanly, never colliding in
+    /// [`specter_core::SubRegistry::insert`]'s `by_name` index.
     ///
     /// Reversing the order would attach the diff's `added` Subs against an empty engine, rotate the
     /// loader to the post-TOCTOU config, and then `run_initial_attach` would walk the rotated loader
@@ -2222,10 +2220,10 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.subs().find_by_name("bar").is_none());
         assert_eq!(rig.driver.engine.subs().len(), 1);
 
-        // Step 2 — startup-TOCTOU dispatch_reload sees the drifted file, computes `diff(boot,
-        // drift)` = `{added: [bar, logs]}`, and applies. With the engine in sync with the loader's
-        // pre-rotation boot state, the `added` bucket dispatches cleanly.
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Startup, Instant::now());
+        // Step 2 — startup-TOCTOU reload sees the drifted file, computes `diff(boot, drift)` =
+        // `{added: [bar, logs]}`, and applies. With the engine in sync with the loader's pre-rotation
+        // boot state, the `added` bucket dispatches cleanly.
+        let _ = rig.driver.reload(ReloadTrigger::Startup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("foo").is_some());
         assert!(rig.driver.engine.subs().find_by_name("bar").is_some());
@@ -2244,11 +2242,7 @@ actions   = [{{ exec = ["true"] }}]
 
         // The trigger surfaces as `Startup` on the next `status` query — operators distinguish
         // boot-time drift apply from a later SIGHUP / IPC reload.
-        let lr = rig
-            .driver
-            .driver_state
-            .last_reload
-            .expect("Startup dispatch_reload populated the pair");
+        let lr = rig.driver.driver_state.last_reload.expect("Startup reload populated the pair");
         assert_eq!(lr.via, ReloadTrigger::Startup);
 
         let _ = rig.driver.begin_shutdown();
@@ -2520,7 +2514,7 @@ actions   = [{{ exec = ["true"] }}]
     // ============================================================
 
     #[test]
-    fn compute_watch_diff_filters_disabled_runtime_from_all_four_buckets() {
+    fn watch_diff_filters_disabled_runtime_from_all_four_buckets() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
         let anchor = tmp.path().display();
@@ -2591,7 +2585,7 @@ max_settle = "500ms"
             rig.driver.disabled_runtime.insert(CompactString::const_new(name));
         }
 
-        let filtered = rig.driver.compute_watch_diff(&new);
+        let filtered = rig.driver.watch_diff(&new);
         assert!(filtered.added.is_empty());
         assert_eq!(filtered.removed, [] as [CompactString; 0]);
         assert!(filtered.modified_identity.is_empty());
@@ -2599,7 +2593,7 @@ max_settle = "500ms"
     }
 
     #[test]
-    fn compute_watch_diff_with_empty_disabled_runtime_passes_diff_through() {
+    fn watch_diff_with_empty_disabled_runtime_passes_diff_through() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
         let initial = Config::from_str("").expect("empty config parses");
@@ -2615,7 +2609,7 @@ actions   = [{{ exec = ["true"] }}]
         let new = Config::from_str(&new_text).expect("new config parses");
 
         let rig = rig_for(initial, cfg_path);
-        let diff = rig.driver.compute_watch_diff(&new);
+        let diff = rig.driver.watch_diff(&new);
         assert_eq!(diff.added.len(), 1);
         assert_eq!(diff.added[0].name, "added");
     }
@@ -2657,9 +2651,9 @@ enabled   = false
         assert_eq!(rig.driver.disabled_runtime.len(), 2);
     }
 
-    /// `dispatch_reload` runs the prune AFTER `rotate_apply`.
+    /// `reload` runs the prune AFTER `rotate_apply`.
     #[test]
-    fn dispatch_reload_runs_prune_against_post_rotation_config() {
+    fn reload_runs_prune_against_post_rotation_config() {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg_path = tmp.path().join("specter.toml");
         let anchor = tmp.path().display();
@@ -2678,7 +2672,7 @@ actions   = [{{ exec = ["true"] }}]
         rig.driver.disabled_runtime.insert(CompactString::const_new("doomed"));
 
         std::fs::write(&cfg_path, "").unwrap();
-        let _ = rig.driver.dispatch_reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.disabled_runtime.is_empty());
     }
@@ -3885,13 +3879,13 @@ actions    = [{{ exec = ["true"] }}]
         let config = Config::from_str("").expect("empty config parses");
         let mut rig =
             rig_with(PacedMockFsWatcher::default(), config, tmp.path().join("specter.toml"));
-        assert_eq!(rig.driver.compute_block_timeout(Instant::now()), None, "nothing is due");
+        assert_eq!(rig.driver.block_timeout(Instant::now()), None, "nothing is due");
         for _ in 0..2 {
             let content = FsEvent::Changed(ClassSet::CONTENT);
             rig.driver.reactor.watcher_mut().0.inject(ResourceId::default(), content);
             assert_eq!(rig.driver.tick(), TickOutcome::Continue);
         }
-        let timeout = rig.driver.compute_block_timeout(Instant::now());
+        let timeout = rig.driver.block_timeout(Instant::now());
         assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
     }
 
@@ -3904,7 +3898,7 @@ actions    = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
         let (_, out, fired_at) = fired(&mut rig);
         assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
-        assert_eq!(rig.driver.compute_block_timeout(fired_at), None, "nothing is due");
+        assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 
     /// A watcher that owes an event of its own making, which no record announces, is due at once:
@@ -3915,23 +3909,19 @@ actions    = [{{ exec = ["true"] }}]
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, tmp.path().join("specter.toml"));
         let now = Instant::now();
-        assert_eq!(rig.driver.compute_block_timeout(now), None, "nothing is due");
+        assert_eq!(rig.driver.block_timeout(now), None, "nothing is due");
         let departure = FsEvent::Gone(Departure::Renamed);
         rig.driver.reactor.watcher_mut().owe(ResourceId::default(), departure);
-        assert_eq!(rig.driver.compute_block_timeout(now), Some(Duration::ZERO));
+        assert_eq!(rig.driver.block_timeout(now), Some(Duration::ZERO));
         assert_eq!(rig.driver.tick(), TickOutcome::Continue);
-        assert_eq!(
-            rig.driver.compute_block_timeout(Instant::now()),
-            None,
-            "the tick handed it over"
-        );
+        assert_eq!(rig.driver.block_timeout(Instant::now()), None, "the tick handed it over");
     }
 
     // ============================================================
-    // dispatch_signal_inner: signum → SignalAction + actuator pulses
+    // resolve_signal: signum → SignalAction + actuator pulses
     // ============================================================
 
-    mod dispatch_signal_inner {
+    mod resolve_signal {
         use super::super::*;
         use crossbeam::channel::{Receiver, Sender};
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1};
@@ -3998,7 +3988,7 @@ actions    = [{{ exec = ["true"] }}]
             let recorder = ExitRecorder::new();
             let mut first_term: Option<Instant> = None;
             let action =
-                dispatch_signal_inner(SIGHUP, Instant::now(), &mut first_term, &fixture.io, |c| {
+                resolve_signal(SIGHUP, Instant::now(), &mut first_term, &fixture.io, |c| {
                     recorder.record(c);
                 });
             assert_eq!(action, SignalAction::Reload);
@@ -4016,7 +4006,7 @@ actions    = [{{ exec = ["true"] }}]
             let recorder = ExitRecorder::new();
             let mut first_term: Option<Instant> = None;
             let now = Instant::now();
-            let action = dispatch_signal_inner(SIGTERM, now, &mut first_term, &fixture.io, |c| {
+            let action = resolve_signal(SIGTERM, now, &mut first_term, &fixture.io, |c| {
                 recorder.record(c);
             });
             assert_eq!(action, SignalAction::Shutdown);
@@ -4038,7 +4028,7 @@ actions    = [{{ exec = ["true"] }}]
             let recorder = ExitRecorder::new();
             let mut first_term: Option<Instant> = None;
             let action =
-                dispatch_signal_inner(SIGINT, Instant::now(), &mut first_term, &fixture.io, |c| {
+                resolve_signal(SIGINT, Instant::now(), &mut first_term, &fixture.io, |c| {
                     recorder.record(c);
                 });
             assert_eq!(action, SignalAction::Shutdown);
@@ -4059,13 +4049,13 @@ actions    = [{{ exec = ["true"] }}]
             let mut first_term: Option<Instant> = None;
 
             let t0 = Instant::now();
-            let _ = dispatch_signal_inner(SIGINT, t0, &mut first_term, &fixture.io, |c| {
+            let _ = resolve_signal(SIGINT, t0, &mut first_term, &fixture.io, |c| {
                 recorder.record(c);
             });
             assert_eq!(recorder.taken(), None, "first SIGINT does not escalate");
 
             let t1 = t0 + Duration::from_millis(100);
-            let action = dispatch_signal_inner(SIGINT, t1, &mut first_term, &fixture.io, |c| {
+            let action = resolve_signal(SIGINT, t1, &mut first_term, &fixture.io, |c| {
                 recorder.record(c);
             });
             assert_eq!(action, SignalAction::HardExit);
@@ -4085,7 +4075,7 @@ actions    = [{{ exec = ["true"] }}]
             let mut first_term: Option<Instant> = None;
 
             let t0 = Instant::now();
-            let _ = dispatch_signal_inner(SIGTERM, t0, &mut first_term, &fixture.io, |c| {
+            let _ = resolve_signal(SIGTERM, t0, &mut first_term, &fixture.io, |c| {
                 recorder.record(c);
             });
             // Drain the first shutdown pulse so the channel has room for the second (bounded(1)).
@@ -4093,7 +4083,7 @@ actions    = [{{ exec = ["true"] }}]
 
             // 3s later — outside the 2s HARD_EXIT_WINDOW.
             let t1 = t0 + Duration::from_secs(3);
-            let action = dispatch_signal_inner(SIGTERM, t1, &mut first_term, &fixture.io, |c| {
+            let action = resolve_signal(SIGTERM, t1, &mut first_term, &fixture.io, |c| {
                 recorder.record(c);
             });
             assert_eq!(action, SignalAction::Shutdown);
@@ -4112,7 +4102,7 @@ actions    = [{{ exec = ["true"] }}]
             let recorder = ExitRecorder::new();
             let mut first_term: Option<Instant> = None;
             let action =
-                dispatch_signal_inner(SIGUSR1, Instant::now(), &mut first_term, &fixture.io, |c| {
+                resolve_signal(SIGUSR1, Instant::now(), &mut first_term, &fixture.io, |c| {
                     recorder.record(c);
                 });
             assert_eq!(action, SignalAction::None);

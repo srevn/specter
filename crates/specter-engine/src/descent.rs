@@ -1778,7 +1778,7 @@ mod tests {
     }
 
     /// A fresh `Profile::new` defaults to `ProfileState::Idle`, not Pending. Pending is reachable
-    /// only through the descent registry paths (`attach_sub_inner` Pending branch, `retry_anchor`,
+    /// only through the descent registry paths (`attach_sub` Pending branch, `retry_anchor`,
     /// `dispatch_descent_vanished` rewind).
     #[test]
     fn profile_state_default_is_idle() {
