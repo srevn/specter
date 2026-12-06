@@ -163,15 +163,15 @@ impl crate::Engine {
         // (`kind`) or a live claimant's watch. The FS-root (index 0) is observed by axiom — the
         // kernel always `lstat`s `/`, and the bootstrap above guarantees its slot.
         let mut pre_existed: Vec<bool> = Vec::with_capacity(components.len());
-        let mut cur_lookup: Option<ResourceId> = None;
+        let mut parent: Option<ResourceId> = None;
         for (i, comp) in components.iter().enumerate() {
-            let id = self.tree.find(cur_lookup, comp);
+            let id = self.tree.find(parent, comp);
             let observed = i == 0
                 || id
                     .and_then(|rid| self.tree.get(rid))
                     .is_some_and(specter_core::Resource::is_disk_observed);
             pre_existed.push(observed);
-            cur_lookup = id;
+            parent = id;
         }
         debug_assert!(pre_existed[0], "materialize_path: FS-root is observed by axiom (index 0)");
 
