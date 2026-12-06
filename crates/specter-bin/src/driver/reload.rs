@@ -70,7 +70,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.config_settle_until = None;
 
         // First, whatever the file holds: a logrotate's reopen does not wait on a config that parses.
-        self.obs_handle.reopen_file();
+        self.log_handle.reopen_file();
 
         let (new_config, new_meta) = match Config::from_path_with_meta(&self.config_path) {
             Ok(read) => read,
@@ -145,7 +145,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Per-field discipline — level and destination dispatch independently, no enum intermediate:
     ///
-    /// - **level** — hot-reloadable. When the request differs from runtime, `obs_handle.set_level`
+    /// - **level** — hot-reloadable. When the request differs from runtime, `log_handle.set_level`
     ///   sets it, and the applied level is the requested one.
     /// - **destination / path** — NOT hot-reloadable. When the request differs from runtime, logs
     ///   an `error!` instructing the operator to restart. The applied destination / path are always
@@ -184,7 +184,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         let running = self.loader.current_log();
 
         if requested.level != running.level {
-            self.obs_handle.set_level(requested.level);
+            self.log_handle.set_level(requested.level);
             tracing::info!(new_level = ?requested.level, "log level updated");
         }
 

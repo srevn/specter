@@ -102,13 +102,13 @@ impl AsFd for SignalPipe {
 /// Register `sa_sigaction` handlers for [`HANDLED_SIGNALS`] and return the reactor-visible
 /// [`SignalPipe`].
 ///
-/// Called from `App::run`'s prologue — *before* config load, observability init, and channel
-/// allocation. The kernel installs the handlers synchronously: any signal arriving in the
-/// initialisation window after this call is captured by the signal-pipeline's internal pipe (owned
-/// by the returned [`SignalPipe`]) and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain
-/// once the Reactor has registered the pipe fd against [`mio::Poll`]. Without this lift, every line
-/// of init ran with SIGTERM's kernel-default disposition (immediate process death) — see
-/// [`crate::app::run`] for the longer rationale.
+/// Called from `App::run`'s prologue — *before* config load, log init, and channel allocation. The
+/// kernel installs the handlers synchronously: any signal arriving in the initialisation window after
+/// this call is captured by the signal-pipeline's internal pipe (owned by the returned
+/// [`SignalPipe`]) and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain once the Reactor
+/// has registered the pipe fd against [`mio::Poll`]. Registered any later, a SIGTERM during init
+/// would take the kernel default, immediate process death: [`crate::app`]'s init order holds the
+/// longer rationale.
 ///
 /// The returned value is consumed by [`crate::driver::Reactor::new`] which registers the pipe fd as
 /// the reactor's `TOKEN_SIGNAL` source. Holding one [`SignalPipe`] for the daemon's lifetime means

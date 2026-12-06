@@ -21,8 +21,8 @@ use specter_config::{Config, FileMeta, LogConfig};
 pub(crate) struct Loader {
     current_config: Config,
     /// `[log]` block as resolved at startup or after the last successful reload — *with* CLI
-    /// overrides folded in. Compared against the next reload's resolved value to decide whether to
-    /// call `obs_handle.set_level` and / or fail-with-error on a destination change.
+    /// overrides folded in: what the next reload's resolved value is compared against
+    /// ([`EngineDriver::apply_log_reload`](crate::driver::EngineDriver::apply_log_reload)).
     current_log: LogConfig,
     /// Inode-level identity of `current_config`'s on-disk source — captured atomically with the
     /// content read via [`Config::from_path_with_meta`] (the `f.metadata()` call binds to the same

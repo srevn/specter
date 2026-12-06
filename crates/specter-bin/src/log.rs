@@ -20,13 +20,13 @@ use tracing::{Dispatch, Event, Metadata, Subscriber, span};
 
 /// The log's controls a reload takes: its level, and its file's reopen.
 #[derive(Debug)]
-pub(crate) struct ObservabilityHandle {
+pub(crate) struct LogHandle {
     level: Arc<AtomicLevel>,
     /// Where the log is a file, its writer.
     writer: Option<LogWriter>,
 }
 
-impl ObservabilityHandle {
+impl LogHandle {
     /// Set the finest line the log takes.
     pub(crate) fn set_level(&self, level: LogLevel) {
         self.level.store(level);
@@ -46,12 +46,12 @@ impl ObservabilityHandle {
 /// Stops a log file's writer when dropped ([`LogWriter::stop`]).
 #[derive(Debug)]
 #[must_use = "the log's writer stops when this drops: hold it until the last line is logged"]
-pub(crate) struct ObservabilityGuard {
+pub(crate) struct LogGuard {
     /// Where the log is a file, its writer.
     writer: Option<LogWriter>,
 }
 
-impl Drop for ObservabilityGuard {
+impl Drop for LogGuard {
     fn drop(&mut self) {
         if let Some(writer) = &self.writer {
             writer.stop();
@@ -60,7 +60,7 @@ impl Drop for ObservabilityGuard {
 }
 
 /// Build the log `cfg` names and install it for every thread: once a process.
-pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, ObservabilityGuard)> {
+pub(crate) fn init(cfg: &LogConfig) -> io::Result<(LogHandle, LogGuard)> {
     let (subscriber, handle, guard) = build(cfg)?;
     tracing::dispatcher::set_global_default(subscriber).map_err(io::Error::other)?;
     Ok((handle, guard))
@@ -69,9 +69,7 @@ pub(crate) fn init(cfg: &LogConfig) -> io::Result<(ObservabilityHandle, Observab
 /// The log `cfg` names, not installed: its subscriber, the handle a reload takes, and the guard that
 /// stops a log file's writer. A log file is opened here, so a path that cannot be opened fails the
 /// start with an error that names it.
-pub(crate) fn build(
-    cfg: &LogConfig,
-) -> io::Result<(Dispatch, ObservabilityHandle, ObservabilityGuard)> {
+pub(crate) fn build(cfg: &LogConfig) -> io::Result<(Dispatch, LogHandle, LogGuard)> {
     match cfg.destination {
         LogDestination::Stderr => {
             let (subscriber, level) = subscriber(
@@ -79,11 +77,7 @@ pub(crate) fn build(
                 io::stderr(),
                 style::resolve(ColorWhen::Auto, Stream::Stderr),
             );
-            Ok((
-                subscriber,
-                ObservabilityHandle { level, writer: None },
-                ObservabilityGuard { writer: None },
-            ))
+            Ok((subscriber, LogHandle { level, writer: None }, LogGuard { writer: None }))
         }
         LogDestination::File => {
             let path = cfg.path.as_ref().ok_or_else(|| {
@@ -96,8 +90,8 @@ pub(crate) fn build(
             let (subscriber, level) = subscriber(cfg.level, queue, Styler::Plain);
             Ok((
                 subscriber,
-                ObservabilityHandle { level, writer: Some(writer.clone()) },
-                ObservabilityGuard { writer: Some(writer) },
+                LogHandle { level, writer: Some(writer.clone()) },
+                LogGuard { writer: Some(writer) },
             ))
         }
     }
@@ -213,7 +207,7 @@ mod tests {
     use tracing::Level;
 
     /// The target of every line the tests say: the module they say their events in.
-    const TARGET: &str = "specter_bin::observability::tests";
+    const TARGET: &str = "specter_bin::log::tests";
 
     /// An event at each level, its message alone.
     fn levels() {

@@ -149,7 +149,7 @@ fn open_log(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use crate::ipc::render::style::Styler;
-    use crate::observability::subscriber;
+    use crate::log::subscriber;
     use specter_config::LogLevel;
     use std::fs;
     use tempfile::TempDir;

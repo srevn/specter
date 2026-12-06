@@ -38,7 +38,7 @@ mod wake;
 use crate::actuator::ActuatorIO;
 use crate::app::CliLogOverrides;
 use crate::loader::Loader;
-use crate::observability::ObservabilityHandle;
+use crate::log::LogHandle;
 use compact_str::CompactString;
 use specter_config::SubSpec;
 use specter_core::Input;
@@ -112,12 +112,10 @@ pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
     config_path: PathBuf,
-    /// CLI overrides applied to `[log]` at startup. Re-applied on every SIGHUP-driven reload so CLI
-    /// precedence stays consistent across the process lifetime (`CLI > config > default`).
+    /// CLI overrides applied to `[log]` at startup. Re-applied on every reload so CLI precedence
+    /// stays consistent across the process lifetime (`CLI > config > default`).
     cli_log_overrides: CliLogOverrides,
-    /// Subscriber handle for runtime updates (`set_level`, `reopen_file`). Held here so `reload`
-    /// can fire both on SIGHUP without going through the loader.
-    obs_handle: ObservabilityHandle,
+    log_handle: LogHandle,
     /// Process-level facts (startup instants + reload counters + socket path). Constructed at boot
     /// via [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge
     /// method guarantees the counter fields move together. Consumed by the IPC `status` surface.
@@ -187,7 +185,7 @@ impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
             .field("loader", &self.loader)
             .field("config_path", &self.config_path)
             .field("cli_log_overrides", &self.cli_log_overrides)
-            .field("obs_handle", &self.obs_handle)
+            .field("log_handle", &self.log_handle)
             .field("driver_state", &self.driver_state)
             .field("disabled_runtime", &self.disabled_runtime)
             .field("ipc", &self.ipc)
@@ -219,15 +217,15 @@ impl<W: FsWatcher> EngineDriver<W> {
     #[must_use]
     pub(crate) fn new(
         engine: Engine, loader: Loader, config_path: PathBuf, socket_path: PathBuf,
-        cli_log_overrides: CliLogOverrides, obs_handle: ObservabilityHandle,
-        prober: Arc<dyn Prober>, actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
+        cli_log_overrides: CliLogOverrides, log_handle: LogHandle, prober: Arc<dyn Prober>,
+        actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
     ) -> Self {
         Self {
             engine,
             loader,
             config_path,
             cli_log_overrides,
-            obs_handle,
+            log_handle,
             driver_state: DriverState::new(socket_path),
             prober,
             config_settle_until: None,
@@ -607,8 +605,8 @@ mod tests {
         // Stderr's log whatever the config names: a file's would open the path and start a writer
         // each reload reopens through. Its subscriber is dropped, installed nowhere: no rig races
         // another for the global subscriber, and a reload's level is stored where nothing loads it.
-        let (_, obs_handle, _) =
-            crate::observability::build(&LogConfig::default()).expect("stderr's log builds");
+        let (_, log_handle, _) =
+            crate::log::build(&LogConfig::default()).expect("stderr's log builds");
         let loader = Loader::new(config, log_cfg, dummy_meta());
 
         let driver = EngineDriver::new(
@@ -617,7 +615,7 @@ mod tests {
             config_path,
             socket_path.clone(),
             CliLogOverrides::default(),
-            obs_handle,
+            log_handle,
             prober.clone(),
             actuator_io,
             ipc,

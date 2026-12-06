@@ -16,7 +16,7 @@ mod app;
 mod driver;
 mod ipc;
 mod loader;
-mod observability;
+mod log;
 mod signals;
 
 #[cfg(feature = "testkit")]

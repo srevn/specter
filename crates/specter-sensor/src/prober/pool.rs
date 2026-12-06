@@ -29,7 +29,7 @@
 //! `Vec<JoinHandle<()>>` fields drain on the first call; a second call (explicit-then-Drop or
 //! Drop-only) is a structural no-op.
 //!
-//! # Shutdown observability
+//! # Shutdown logging
 //!
 //! The bin drops the engine driver as part of its shutdown sequence (see `App::run`). The drop
 //! releases the engine-side receiver, so the next [`ProberResponseSender::send`] from a worker

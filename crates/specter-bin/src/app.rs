@@ -14,9 +14,9 @@
 //!    init lands in that pipe and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain. Without
 //!    this lift, SIGTERM during config load would fall through to the kernel default (immediate
 //!    process death) and bypass orderly shutdown.
-//! 2. **Config + observability** — a config that does not parse, or a log file that does not open,
-//!    fails the start; the subscriber installed here takes every later step's lines through
-//!    `tracing::*` rather than `eprintln!`.
+//! 2. **Config + log** — a config that does not parse, or a log file that does not open, fails the
+//!    start; the subscriber installed here takes every later step's lines through `tracing::*` rather
+//!    than `eprintln!`.
 //! 3. **Sensor watcher + config watcher** — kernel fd handles that will register against the
 //!    reactor's [`mio::Poll`]; constructed before the [`Reactor`] takes ownership.
 //! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and
@@ -56,7 +56,7 @@ use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, ReloadTrigger, WakingSink};
 use crate::ipc::{resolve, sockpath};
 use crate::loader::Loader;
-use crate::observability;
+use crate::log;
 use crate::signals;
 use specter_actuator::{EffectCompleteSender, RunWiring, SubprocessActuator};
 use specter_config::{Config, DaemonArgs, FileMeta};
@@ -83,8 +83,8 @@ const DESCRIPTORS_AT_REST: usize = 16;
 
 /// Run the bin against the parsed daemon arguments.
 ///
-/// Loads + validates the config, initializes tracing, builds the reactor + the one surviving worker
-/// thread (the actuator), drives the engine to completion, and runs the shutdown sequence. Returns
+/// Loads + validates the config, starts the log, builds the reactor + the one surviving worker thread
+/// (the actuator), drives the engine to completion, and runs the shutdown sequence. Returns
 /// `ExitCode::SUCCESS` on graceful exit; `ExitCode::from(1)` on startup failure (config / watcher /
 /// prober / thread spawn / reactor / IPC server / listener bind).
 pub fn run(args: DaemonArgs) -> ExitCode {
@@ -119,11 +119,11 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         }
     };
 
-    // 2. Load config (fail-fast, pre-tracing). `from_path_with_meta` captures `FileMeta` atomically
-    //    with the bytes via a single `File` handle — closing the startup TOCTOU between the content
-    //    read and a separate path-level lstat. The captured value seeds `loader.config_meta` and is
-    //    consulted by the auto-reload settle filter to decide whether a watcher pulse reflects
-    //    substantive change.
+    // 2. Load config (fail-fast, before the log). `from_path_with_meta` captures `FileMeta`
+    //    atomically with the bytes via a single `File` handle — closing the startup TOCTOU between
+    //    the content read and a separate path-level lstat. The captured value seeds
+    //    `loader.config_meta` and is consulted by the auto-reload settle filter to decide whether a
+    //    watcher pulse reflects substantive change.
     let (initial_config, initial_meta) = match Config::from_path_with_meta(&config) {
         Ok(pair) => pair,
         Err(e) => {
@@ -132,7 +132,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         }
     };
 
-    // 3. Tracing — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
+    // 3. The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
     //    `ValidationIssue` (not wrapped in `ConfigError::Validate`): the issue's own `Display`
     //    carries the field + detail + kind, so we forward it verbatim.
     let log_cfg =
@@ -144,12 +144,12 @@ pub fn run(args: DaemonArgs) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-    // `_obs_guard` drops last, after the last line, and its drop stops the log file's writer once
+    // `_log_guard` drops last, after the last line, and its drop stops the log file's writer once
     // it has written what was queued.
-    let (obs_handle, _obs_guard) = match observability::init(&log_cfg) {
+    let (log_handle, _log_guard) = match log::init(&log_cfg) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("specter: observability init failed: {e}");
+            eprintln!("specter: log init failed: {e}");
             return ExitCode::from(1);
         }
     };
@@ -370,7 +370,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         config,
         socket_path,
         cli_log_overrides,
-        obs_handle,
+        log_handle,
         prober.clone(),
         actuator_io,
         ipc,
