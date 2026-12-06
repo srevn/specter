@@ -345,11 +345,9 @@ impl Engine {
     ///
     /// `debug_assert!` in dev/CI (a production walker never emits this shape), then in release emits
     /// [`Diagnostic::WalkerContractViolated`] and ends the burst as every walk that read nothing
-    /// does: what it owes a read is parked ([`Profile::park_burst_evidence`]), and it restarts or
-    /// finishes ([`Self::restart_or_finish`]). **Not** [`Self::finalize_anchor_lost`]: a walker
-    /// defect is not an anchor-identity change, so the anchor watch, the view and the baseline stay.
-    /// The probe slot was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish`
-    /// asks.
+    /// does ([`Engine::abandon_burst`]). **Not** [`Self::finalize_anchor_lost`]: a walker defect is
+    /// not an anchor-identity change, so the anchor watch, the view and the baseline stay. The probe
+    /// slot was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
     fn walker_contract_violated_burst(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
@@ -360,10 +358,7 @@ impl Engine {
              quiescence observation (owner = {profile_id:?})",
         );
         out.diagnostics.push(Diagnostic::WalkerContractViolated { owner: profile_id });
-        if let Some(p) = self.profiles.get_mut(profile_id) {
-            p.park_burst_evidence();
-        }
-        self.restart_or_finish(profile_id, now, out);
+        self.abandon_burst(profile_id, now, out);
     }
 
     /// Certify a Verifying / Rebasing probe response — the part both routes share, before they part
@@ -450,8 +445,7 @@ impl Engine {
 
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
-        // nothing, so nothing is concluded over it: the burst parks what it owes a read, for the
-        // next to re-prove, and ends.
+        // nothing, so nothing is concluded over it: the burst is abandoned.
         match self.commit(profile_id, target, snap, out) {
             Some(committed) => {
                 CertifiedResponse::Read(self.reopened(profile_id, target, &committed))
@@ -462,10 +456,7 @@ impl Engine {
                     "certify_probe_response: the view could not take an answer at its walk's root \
                      (profile = {profile_id:?}, target = {target:?})",
                 );
-                if let Some(p) = self.profiles.get_mut(profile_id) {
-                    p.park_burst_evidence();
-                }
-                self.restart_or_finish(profile_id, now, out);
+                self.abandon_burst(profile_id, now, out);
                 CertifiedResponse::Degraded
             }
         }
@@ -1211,9 +1202,8 @@ impl Engine {
     /// - [`QuiescenceVerdict::Retry`] — the burst rests for its next read, a look or its window's
     ///   close ([`Engine::transition_to_batching`]).
     /// - [`QuiescenceVerdict::Abandon`] — [`Diagnostic::QuiescenceCeilingUnreadable`] names the
-    ///   directory, and the burst finishes: its walk read nothing into the view. Its evidence parks
-    ///   rather than re-batching against a region that stays unreadable, and the next burst re-proves
-    ///   it.
+    ///   directory, and the burst is abandoned ([`Engine::abandon_burst`]) rather than rest again
+    ///   against a region that stays unreadable.
     fn dispatch_pre_fire_verdict(
         &mut self, profile_id: ProfileId, authority: &ProofAuthority, sent: Instant, now: Instant,
         out: &mut StepOutput,
@@ -1232,10 +1222,7 @@ impl Engine {
                     profile: profile_id,
                     first_unread,
                 });
-                if let Some(p) = self.profiles.get_mut(profile_id) {
-                    p.park_burst_evidence();
-                }
-                self.restart_or_finish(profile_id, now, out);
+                self.abandon_burst(profile_id, now, out);
             }
         }
     }
@@ -1295,8 +1282,9 @@ impl Engine {
     /// - [`ProbeFailure::Pressure`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
-    ///   ([`Self::unwalked`]): the burst reads again a `settle` on. A closing read's parks the
-    ///   burst's evidence once the deadline is reached; a look's reads on ([`Self::rest_or_close`]).
+    ///   ([`Self::unwalked`]): the burst reads again a `settle` on. A closing read's at a reached
+    ///   deadline abandons the burst ([`Engine::abandon_burst`]); a look's reads on
+    ///   ([`Self::rest_or_close`]).
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
@@ -1322,10 +1310,7 @@ impl Engine {
                 self.unwalked(profile_id, [], now, out);
                 match reach {
                     Reach::Close if self.deadline_reached(profile_id) => {
-                        if let Some(p) = self.profiles.get_mut(profile_id) {
-                            p.park_burst_evidence();
-                        }
-                        self.restart_or_finish(profile_id, now, out);
+                        self.abandon_burst(profile_id, now, out);
                     }
                     Reach::Close => self.transition_to_batching(profile_id, out),
                     Reach::Look => self.rest_or_close(profile_id, now, out),
@@ -1347,9 +1332,8 @@ impl Engine {
     /// directory it had cause to read and could not, named once
     /// ([`Diagnostic::QuiescenceUnreadable`]), and nothing where it lacked a resource. Nothing is
     /// committed, and it is not read again: the view stays the tree the fire was decided on, and
-    /// the baseline where the run's end left it, never moved blind. What its run absorbed is parked
-    /// ([`specter_core::Profile::park_burst_evidence`]) for the next burst to read, and the burst
-    /// ends ([`Engine::restart_or_finish`]).
+    /// the baseline where the run's end left it, never moved blind. The burst is abandoned
+    /// ([`Engine::abandon_burst`]): what its run absorbed is what it parks.
     fn dispatch_rebase_unread<'a>(
         &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
@@ -1357,10 +1341,7 @@ impl Engine {
         out.diagnostics.extend(unread.into_iter().map(|directory| {
             Diagnostic::QuiescenceUnreadable { profile: profile_id, unread: Arc::clone(directory) }
         }));
-        if let Some(p) = self.profiles.get_mut(profile_id) {
-            p.park_burst_evidence();
-        }
-        self.restart_or_finish(profile_id, now, out);
+        self.abandon_burst(profile_id, now, out);
     }
 
     /// (Rebase, Vanished) — the walk found nothing at `target`, its root, the post-fire mirror of

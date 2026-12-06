@@ -957,6 +957,18 @@ impl Engine {
             }
         });
     }
+
+    /// The burst ends over a walk that read nothing into the view: what it owes a read is parked,
+    /// for the next burst to re-prove ([`Profile::park_burst_evidence`]), and it restarts or finishes
+    /// ([`Self::restart_or_finish`]), whose contract on the walk's slot is this one's.
+    pub(crate) fn abandon_burst(
+        &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
+    ) {
+        if let Some(p) = self.profiles.get_mut(profile_id) {
+            p.park_burst_evidence();
+        }
+        self.restart_or_finish(profile_id, now, out);
+    }
 }
 
 /// Descend `listing` and the `Tree` together from `anchor` along `path`, and return the slot where
