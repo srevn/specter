@@ -124,10 +124,10 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
 #[test]
 fn sustained_undischarged_response_storm_paces_at_settle() {
     // An answer the walker could not fully read (`Undischarged`) folds to `QuiescenceVerdict::Retry`,
-    // and `Engine::unwalked` rests the next read a `settle` on, not on a backoff curve. We reproduce
-    // a sustained-undischarged burst: every probe response refuses the obligation; no events arrive
-    // in between. Each cycle's next-probe deadline must equal `last_response + settle`, regardless
-    // of how many cycles preceded.
+    // and `Engine::note_walk_unread` rests the next read a `settle` on, not on a backoff curve. We
+    // reproduce a sustained-undischarged burst: every probe response refuses the obligation; no
+    // events arrive in between. Each cycle's next-probe deadline must equal `last_response + settle`,
+    // regardless of how many cycles preceded.
     let mut e = Engine::new();
     let r = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(r, ResourceKind::Dir);

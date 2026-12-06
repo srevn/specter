@@ -149,7 +149,7 @@ impl InotifyWatcher {
     /// Install or update the kernel's watch on `fd`'s inode: the one way a wd enters the watcher.
     fn add_watch(&mut self, fd: BorrowedFd<'_>, mask: u32) -> io::Result<libc::c_int> {
         let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, mask)?;
-        self.watches.added(wd);
+        self.watches.note_wd(wd);
         Ok(wd)
     }
 

@@ -420,10 +420,11 @@ impl Engine {
     ///    that install adds nothing).
     /// 3. Start the Seed burst, which reads the anchor whole at its birth
     ///    ([`Self::start_seed_burst`]). `Appeared` is drained into its two readers, one per kind of
-    ///    reaction: every template on the Profile closes its enumeration ([`Self::prefix_appeared`]),
-    ///    the appearance makes a baseline never set absence ([`specter_core::Profile::appeared`]),
-    ///    and it is the Seed's trigger, noted as what it is at the anchor — a directory's listing
-    ///    moved, a file changed — so its window opens. `Cold` tells the Seed nothing.
+    ///    reaction: every template on the Profile closes its enumeration
+    ///    ([`Self::close_enumerations`]), the appearance makes a baseline never set absence
+    ///    ([`specter_core::Profile::note_appeared`]), and it is the Seed's trigger, noted as what
+    ///    it is at the anchor — a directory's listing moved, a file changed — so its window opens.
+    ///    `Cold` tells the Seed nothing.
     ///
     /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
     /// — around this call.
@@ -440,9 +441,9 @@ impl Engine {
         let trigger = match witness {
             SeedWitness::Cold => None,
             SeedWitness::Appeared => {
-                self.prefix_appeared(profile_id);
+                self.close_enumerations(profile_id);
                 if let Some(p) = self.profiles.get_mut(profile_id) {
-                    p.appeared();
+                    p.note_appeared();
                 }
                 Some(Noted::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
             }
@@ -690,10 +691,10 @@ impl Engine {
         // Idle. Idempotent: emits Cancel iff a probe was in flight (Pending with a descent probe in
         // flight for this call path; an Active burst never reaches `reap_profile`'s entry armed —
         // `finish_burst_to_idle` runs `reap_profile` only after the slot was consumed, by the burst
-        // response or by an anchor's loss). Mirrors `refused`'s descent-purge pattern. A missed
-        // disarm is not silently tolerated: the armed slot would reach
-        // `release_descent_prefix_claim`'s state discard (or `profiles.detach`) and trip
-        // `ProbeSlot`'s Drop tripwire in every build — the discard *is* the enforcement.
+        // response or by an anchor's loss). Mirrors `refuse`'s descent-purge pattern. A missed disarm
+        // is not silently tolerated: the armed slot would reach `release_descent_prefix_claim`'s
+        // state discard (or `profiles.detach`) and trip `ProbeSlot`'s Drop tripwire in every build
+        // — the discard *is* the enforcement.
         self.cancel_owner_probe(profile_id, out);
 
         // Reap is the only "done with this owner forever" edge; drop its `DispatchLedger` high-water

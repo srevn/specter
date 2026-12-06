@@ -948,7 +948,7 @@ pub enum Baseline {
     /// Never read: the watch attached over a tree that was there. Its first view is the baseline
     /// ([`Profile::install_dir_current`]), so a view implies a baseline.
     Unset,
-    /// The anchor was seen to appear ([`Profile::appeared`]): all its view holds is new.
+    /// The anchor was seen to appear ([`Profile::note_appeared`]): all its view holds is new.
     Absent,
     /// The tree the last Ok run, or pin, left.
     Snapshot(TreeSnapshot),
@@ -1153,7 +1153,7 @@ pub struct Profile {
     /// the engine never consults for the anchor's own kind in any post-attach path.
     anchor: AnchorClassification,
     /// What the view is measured against; it outlives the anchor's loss, which takes the view.
-    /// Written by the installs (a first view pins it), [`Self::appeared`] and
+    /// Written by the installs (a first view pins it), [`Self::note_appeared`] and
     /// [`Self::rebase_baseline`].
     baseline: Baseline,
     /// Burst state machine. Module-private; the variant payloads carry every burst invariant by
@@ -1316,7 +1316,7 @@ impl Profile {
 
     /// The anchor was seen to appear: a baseline never set is absence, so all the anchor holds is
     /// new. Any other stands: an anchor that returns is measured against what it left.
-    pub fn appeared(&mut self) {
+    pub fn note_appeared(&mut self) {
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Absent;
         }
@@ -2585,7 +2585,7 @@ mod tests {
         let r = tree.ensure_root("anchor", ResourceRole::User);
         let base = Path::new("/anchor");
         let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.appeared();
+        p.note_appeared();
         assert_eq!(p.baseline(), &Baseline::Absent);
         p.install_dir_current(listing([("a", file(1, 10)), ("b", file(1, 11))]));
         assert_eq!(p.baseline(), &Baseline::Absent, "a view over absence is no first read");
@@ -2600,7 +2600,7 @@ mod tests {
         p.rebase_baseline(base);
         assert_eq!(p.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
 
-        p.appeared();
+        p.note_appeared();
         assert!(matches!(p.baseline(), Baseline::Snapshot(_)), "a tree stands");
     }
 

@@ -302,10 +302,10 @@ impl Engine {
                 let carriers = self.classify_event_carriers(resource);
                 self.depart(resource, &carriers, now, out);
                 for viewer in self.viewers(resource) {
-                    self.departed(viewer, viewer.told_by(asker), resource, now, out);
+                    self.depart_view(viewer, viewer.told_by(asker), resource, now, out);
                 }
             }
-            WatchOutcome::Failed(failure) => self.refused(resource, failure, out),
+            WatchOutcome::Failed(failure) => self.refuse(resource, failure, out),
         }
     }
 
@@ -339,9 +339,9 @@ impl Engine {
                     EntryStat::Dir(_) => Noted::Listing,
                     EntryStat::File { .. } => Noted::File,
                 };
-                self.unread(viewer.profile(), resource, noted, said, now, out);
+                self.note_finding(viewer.profile(), resource, noted, said, now, out);
             }
-            Some(Against::Other) => self.departed(viewer, said, resource, now, out),
+            Some(Against::Other) => self.depart_view(viewer, said, resource, now, out),
         }
     }
 
@@ -377,7 +377,7 @@ impl Engine {
     /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
     /// the Profile's mask: the Profile asked for this watch, and a view that is not the disk with
     /// nothing stepped for it is the claim's own falsifier.
-    fn unread(
+    fn note_finding(
         &mut self, pid: ProfileId, resource: ResourceId, noted: fn(Arc<Path>) -> Noted, said: Said,
         now: Instant, out: &mut StepOutput,
     ) {
@@ -390,7 +390,7 @@ impl Engine {
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
     /// none: an anchor departs ([`Self::depart_anchor`]), and an entry is noted gone, as `said`,
     /// which a walk reads at the listing that held it ([`specter_core::Named::chains`]).
-    fn departed(
+    fn depart_view(
         &mut self, viewer: Viewer, said: Said, resource: ResourceId, now: Instant,
         out: &mut StepOutput,
     ) {
@@ -398,7 +398,7 @@ impl Engine {
             Viewer::Anchor(pid) => {
                 self.depart_anchor(pid, out);
             }
-            Viewer::Entry(pid) => self.unread(pid, resource, Noted::Gone, said, now, out),
+            Viewer::Entry(pid) => self.note_finding(pid, resource, Noted::Gone, said, now, out),
         }
     }
 
@@ -410,7 +410,7 @@ impl Engine {
     /// A slot let go since its op was emitted — by the step that emitted it, or by an answer stepped
     /// before this one in the same forward — is a no-op beside the `WatchOpRejected` diagnostic:
     /// its claims left with their flags, so the slot names none.
-    fn refused(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
+    fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         out.diagnostics.push(Diagnostic::WatchOpRejected { resource, failure });
 
         // The slot's claims name who leans on it, a claim's key being written with its owner's flag.
@@ -502,7 +502,7 @@ mod tests {
         e.profiles().get(pid).expect("the watch's Profile").state().label()
     }
 
-    fn unread(out: &StepOutput) -> Vec<(ProfileId, ResourceId)> {
+    fn not_as_read(out: &StepOutput) -> Vec<(ProfileId, ResourceId)> {
         out.diagnostics
             .iter()
             .filter_map(|d| match d {
@@ -561,11 +561,11 @@ mod tests {
             |stat| watch_response(d, Some(ContribKey::Descendant(pid)), WatchOutcome::Kept(stat));
 
         let as_read = e.step(kept(dir(2, 0)), at);
-        assert_eq!(unread(&as_read), []);
+        assert_eq!(not_as_read(&as_read), []);
         assert_eq!(label(&e, pid), StateLabel::Idle);
 
         let moved = e.step(kept(dir(2, 1)), at);
-        assert_eq!(unread(&moved), [(pid, d)]);
+        assert_eq!(not_as_read(&moved), [(pid, d)]);
         assert_eq!(label(&e, pid), StateLabel::Batching);
 
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
@@ -611,7 +611,7 @@ mod tests {
             e.descent_state(inner).map(DescentState::witness),
             Some(DescentWitness::Appeared)
         );
-        assert_eq!(unread(&out), [(outer, w)]);
+        assert_eq!(not_as_read(&out), [(outer, w)]);
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the outer burst walks");
         assert_eq!(walked.as_path(), Path::new("/p"), "the listing that held w");
         let _ = e.cancel_all_in_flight_probes();
@@ -641,10 +641,10 @@ mod tests {
         let placed = |stat| watch_response(f, None, WatchOutcome::Placed(stat));
 
         let as_read = e.step(placed(file(7, 0)), now);
-        assert_eq!(unread(&as_read), []);
+        assert_eq!(not_as_read(&as_read), []);
 
         let moved = e.step(placed(file(7, 1)), now);
-        assert_eq!(unread(&moved), [(pid, f)]);
+        assert_eq!(not_as_read(&moved), [(pid, f)]);
         assert_eq!(label(&e, pid), StateLabel::Batching);
 
         let _ = e.step(placed(file(8, 0)), now);
@@ -836,7 +836,7 @@ mod tests {
 
         let out = e.step(watch_response(d, None, WatchOutcome::Vanished), at);
 
-        assert_eq!(unread(&out), [(pid, d)]);
+        assert_eq!(not_as_read(&out), [(pid, d)]);
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
         let _ = e.cancel_all_in_flight_probes();

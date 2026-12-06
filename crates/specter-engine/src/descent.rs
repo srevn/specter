@@ -1996,7 +1996,7 @@ mod tests {
         let _ = e.cancel_all_in_flight_probes();
     }
 
-    /// `refused` purge transitions Pending → Idle.
+    /// `refuse` purge transitions Pending → Idle.
     #[test]
     fn a_refused_prefix_watch_clears_the_pending_state() {
         use specter_core::ProfileState;
@@ -2026,7 +2026,7 @@ mod tests {
     // `release_descent_prefix_claim`.
     // ───────────────────────────────────────────────────────────────────────
 
-    /// `refused` descent purge: cancel-then-release ordering disarms the descent slot and emits
+    /// `refuse` descent purge: cancel-then-release ordering disarms the descent slot and emits
     /// exactly one `ProbeOp::Cancel`. The Profile transitions Pending → Idle in the same step.
     #[test]
     fn a_refused_prefix_watch_cancels_the_descents_walk() {

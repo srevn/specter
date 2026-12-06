@@ -264,7 +264,7 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
         WireState::Pending { awaits, under, unwatchable } => {
             reason(out, format_args!("waiting for {awaits} under {under}"));
             if let Some(kind) = unwatchable {
-                continued(out, format_args!("{} holds the name", unwatchable_kind(*kind)));
+                continued_line(out, format_args!("{} holds the name", unwatchable_kind(*kind)));
             }
         }
         // The window governs a read due by its close; a read held past it, or a burst no window
@@ -322,7 +322,7 @@ fn reason(out: &mut String, text: impl Display) {
 }
 
 /// A line under the one before it, in the value column.
-fn continued(out: &mut String, text: impl Display) {
+fn continued_line(out: &mut String, text: impl Display) {
     let _ = writeln!(out, "{:LABEL_WIDTH$}{text}", "");
 }
 
@@ -330,8 +330,8 @@ fn continued(out: &mut String, text: impl Display) {
 /// its window, and the directories it had cause to read and could not.
 fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
     match burst.deadline_in_ms {
-        0 => continued(out, "deadline reached"),
-        ms => continued(out, format_args!("deadline in {}", measured(ms))),
+        0 => continued_line(out, "deadline reached"),
+        ms => continued_line(out, format_args!("deadline in {}", measured(ms))),
     }
     if let Some(opened) = &burst.opened {
         let what = match (opened.opened_by, &opened.opened_path) {
@@ -342,7 +342,7 @@ fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
         };
         let _ = writeln!(out, "{}{what}", label_cell(sty, "last"));
         if let Some(path) = &opened.opened_path {
-            continued(out, path);
+            continued_line(out, path);
         }
     }
     if let [first, rest @ ..] = &burst.unread.first[..] {
@@ -354,10 +354,10 @@ fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
 /// Each of `paths` on a line of its own in the value column, then how many more there are.
 fn path_lines(out: &mut String, paths: &[WirePath], unnamed: usize) {
     for path in paths {
-        continued(out, path);
+        continued_line(out, path);
     }
     if unnamed > 0 {
-        continued(out, format_args!("and {unnamed} more"));
+        continued_line(out, format_args!("and {unnamed} more"));
     }
 }
 

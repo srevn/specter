@@ -66,7 +66,7 @@ impl Watches {
     }
 
     /// Note `wd`, which an add has just handed back.
-    pub(super) fn added(&mut self, wd: libc::c_int) {
+    pub(super) fn note_wd(&mut self, wd: libc::c_int) {
         self.highest_wd = self.highest_wd.max(wd);
     }
 

@@ -64,10 +64,10 @@ impl Engine {
     /// the helper's inner phase match. `finish_burst_to_idle` and [`Self::restart_or_finish`] are
     /// intentionally idempotent (a Profile with no burst finishes nothing) and bypass the gate, as
     /// do the single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
-    /// [`Self::discharge`], [`Self::walked`] and [`Self::unwalked`]: their callers — a referenced
-    /// timer's expiry, an overflow's snapshot, a probe response the gate routed, a conclusion —
-    /// already proved the state, so a routing diagnostic there would be spurious; they silently no-op
-    /// instead.
+    /// [`Self::discharge`], [`Self::note_walk_read`] and [`Self::note_walk_unread`]: their callers
+    /// — a referenced timer's expiry, an overflow's snapshot, a probe response the gate routed, a
+    /// conclusion — already proved the state, so a routing diagnostic there would be spurious; they
+    /// silently no-op instead.
     fn require(&self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput) -> bool {
         let Some(p) = self.profiles.get(profile_id) else {
             return false;
@@ -344,7 +344,7 @@ impl Engine {
     /// reopens at `now` where the commit asked, by `reopened` and at its entry. A look holds the
     /// burst's next read [`LOOK_REST`] times what it cost, from its answer; a closing read clears
     /// `unread`, so a directory that closes again is named again.
-    pub(crate) fn walked(
+    pub(crate) fn note_walk_read(
         &mut self, profile_id: ProfileId, reopened: Option<Reopened>, now: Instant,
     ) {
         let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
@@ -375,7 +375,7 @@ impl Engine {
     /// directory of `unread` that the burst's own did not hold joins it and is named
     /// ([`Diagnostic::QuiescenceUnreadable`]), and the next read waits a `settle`. A read that could
     /// not be taken asks for a read, not for quiet: the window stays as it was.
-    pub(crate) fn unwalked<'a>(
+    pub(crate) fn note_walk_unread<'a>(
         &mut self, profile_id: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
     ) {
@@ -1171,7 +1171,7 @@ mod tests {
         let _ = take_timers(&mut e);
 
         let answered = sent + SETTLE;
-        e.unwalked(pid, [&rp], answered, &mut out);
+        e.note_walk_unread(pid, [&rp], answered, &mut out);
         e.transition_to_batching(pid, &mut out);
 
         assert_eq!(
@@ -1330,18 +1330,18 @@ mod tests {
         e.start_standard_burst(pid, Noted::Listing(rp), now, &mut out);
         e.transition_to_verifying(pid, Reach::Close, now, &mut out);
         let _ = e.take_owner_probe(pid);
-        e.unwalked(pid, [&bp], now, &mut out);
+        e.note_walk_unread(pid, [&bp], now, &mut out);
         e.transition_to_batching(pid, &mut out);
 
         e.transition_to_verifying(pid, Reach::Look, now, &mut out);
         let _ = e.take_owner_probe(pid);
-        e.walked(pid, None, now);
+        e.note_walk_read(pid, None, now);
         assert_eq!(unread(&e), [Arc::clone(&bp)], "a look leaves it");
 
         e.transition_to_batching(pid, &mut out);
         e.transition_to_verifying(pid, Reach::Close, now, &mut out);
         let _ = e.take_owner_probe(pid);
-        e.walked(pid, None, now);
+        e.note_walk_read(pid, None, now);
         assert!(unread(&e).is_empty(), "a closing read that read clears it");
     }
 
@@ -2072,7 +2072,7 @@ mod tests {
             owed: std::iter::once(Arc::clone(&rp)).collect(),
             path: Some(Arc::clone(&rp)),
         };
-        e.walked(pid, Some(surprise), now);
+        e.note_walk_read(pid, Some(surprise), now);
         e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
         e.transition_to_batching(pid, &mut out);
 

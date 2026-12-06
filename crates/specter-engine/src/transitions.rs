@@ -984,7 +984,7 @@ impl Engine {
     ///
     /// **Pending / Parked exclusion.** `ProfileState::Pending` is defensive on the `FsEvent` route
     /// (`covering_profiles` filters Pending Profiles at the source) and vacuous on the probe-dispatch
-    /// routes (`profile_probe_gate` proves `Active(Verifying | Rebasing)`). `refused` reaches this
+    /// routes (`profile_probe_gate` proves `Active(Verifying | Rebasing)`). `refuse` reaches this
     /// through its wrapper after iterating the full registry, where the guard does load-bearing work:
     /// a Pending Profile holds no anchor (it is still descending toward one) — anchor-loss
     /// finalization does not apply to it, and its descent-prefix watch rejection is handled
@@ -1051,7 +1051,7 @@ impl Engine {
     /// Observed-loss terminal: [`Self::lose_anchor`], then re-enter pending descent at the anchor's
     /// recovery parent *inside the loss step itself* — witnessed, so what the anchor returns with
     /// is measured against the baseline the loss left, or, where it was never read, against absence
-    /// ([`specter_core::Profile::appeared`]).
+    /// ([`specter_core::Profile::note_appeared`]).
     ///
     /// "Anchor lost" and "anchor doesn't yet exist" are the same state: Resource identity is
     /// `(parent, segment)` and survives delete-and-recreate, so an observed loss re-enters the same
@@ -1086,7 +1086,7 @@ impl Engine {
     /// Unhealable-loss terminal: [`Self::lose_anchor`], then park. The wrapper for the loss routes
     /// where an immediate descent would tight-loop against a condition descent cannot fix — the three
     /// probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`ELOOP`/`EIO`: the anchor typically
-    /// never left disk, so probe → fail repeats) and `refused`'s anchor purge (the kernel refused
+    /// never left disk, so probe → fail repeats) and `refuse`'s anchor purge (the kernel refused
     /// the watch, so materialize → Watch → reject repeats).
     ///
     /// The park is the typed home of "anchorless, awaiting recovery or operator action": the Profile
@@ -1130,13 +1130,14 @@ impl Engine {
     }
 
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
-    /// reopened the window by `reopened`: the walk is [`Engine::walked`]; a closing read's verdict
-    /// follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
+    /// reopened the window by `reopened`: the burst notes it ([`Engine::note_walk_read`]); a closing
+    /// read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
+    /// ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
         &mut self, profile_id: ProfileId, reopened: Option<Reopened>, reach: Reach, sent: Instant,
         now: Instant, out: &mut StepOutput,
     ) {
-        self.walked(profile_id, reopened, now);
+        self.note_walk_read(profile_id, reopened, now);
         match reach {
             Reach::Look => self.rest_or_close(profile_id, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
@@ -1150,13 +1151,13 @@ impl Engine {
     }
 
     /// (pre-fire, unread) — the walk had cause to read `denied` and could not, so nothing is
-    /// committed: the walk is [`Engine::unwalked`]; a closing read's verdict follows
+    /// committed: the burst notes it ([`Engine::note_walk_unread`]); a closing read's verdict follows
     /// ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_unread(
         &mut self, profile_id: ProfileId, denied: NonEmptyPathSet, reach: Reach, sent: Instant,
         now: Instant, out: &mut StepOutput,
     ) {
-        self.unwalked(profile_id, denied.iter(), now, out);
+        self.note_walk_unread(profile_id, denied.iter(), now, out);
         match reach {
             Reach::Look => self.rest_or_close(profile_id, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
@@ -1227,12 +1228,12 @@ impl Engine {
     ///
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
-    /// the walk read ([`Self::walked`]), noted as one is ([`Self::note`]) and narrated by nothing:
-    /// the next walk reads the listing that held the root, one level up — a look, or the closing
-    /// read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root that goes
-    /// on vanishing climbs to the anchor in at most its depth. No claim is released. The Profile's
-    /// claim on the root holds its slot, so its path resolves; where it does not, the walk degrades
-    /// to the anchor's loss, whose descent ends.
+    /// the walk read ([`Self::note_walk_read`]), noted as one is ([`Self::note`]) and narrated by
+    /// nothing: the next walk reads the listing that held the root, one level up — a look, or the
+    /// closing read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root
+    /// that goes on vanishing climbs to the anchor in at most its depth. No claim is released. The
+    /// Profile's claim on the root holds its slot, so its path resolves; where it does not, the walk
+    /// degrades to the anchor's loss, whose descent ends.
     fn dispatch_pre_fire_vanished(
         &mut self, profile_id: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
@@ -1241,7 +1242,7 @@ impl Engine {
         };
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.walked(profile_id, None, now);
+                self.note_walk_read(profile_id, None, now);
                 self.note(profile_id, &Noted::Gone(root), Said::Own, now, out);
                 self.rest_or_close(profile_id, now, out);
             }
@@ -1269,8 +1270,8 @@ impl Engine {
     /// - [`ProbeFailure::Pressure`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
-    ///   ([`Self::unwalked`]): the burst reads again a `settle` on. A closing read's at a reached
-    ///   deadline abandons the burst ([`Engine::abandon_burst`]); a look's reads on
+    ///   ([`Self::note_walk_unread`]): the burst reads again a `settle` on. A closing read's at a
+    ///   reached deadline abandons the burst ([`Engine::abandon_burst`]); a look's reads on
     ///   ([`Self::rest_or_close`]).
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
@@ -1294,7 +1295,7 @@ impl Engine {
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile: profile_id, failure });
-                self.unwalked(profile_id, [], now, out);
+                self.note_walk_unread(profile_id, [], now, out);
                 match reach {
                     Reach::Close if self.deadline_reached(profile_id) => {
                         self.abandon_burst(profile_id, now, out);
@@ -1373,7 +1374,7 @@ impl Engine {
     ///   ([`Self::dispatch_rebase_unread`], naming the root).
     /// - [`ProbeFailure::Pressure`] — a rebase that read nothing for want of a resource:
     ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
-    ///   takes [`Engine::unwalked`].
+    ///   takes [`Engine::note_walk_unread`].
     fn dispatch_rebase_failed(
         &mut self, profile_id: ProfileId, target: ResourceId, failure: ProbeFailure, now: Instant,
         out: &mut StepOutput,
@@ -5827,7 +5828,7 @@ mod tests {
                 .expect("the view takes the answer");
             let entry: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/a"));
             let reopened = Reopened { by, owed: PathSet::new(), path: Some(Arc::clone(&entry)) };
-            e.walked(pid, Some(reopened), now);
+            e.note_walk_read(pid, Some(reopened), now);
             e.dispatch_pre_fire_verdict(pid, &ProofAuthority::Authoritative, now, now, &mut out);
 
             assert!(

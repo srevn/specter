@@ -5,8 +5,8 @@
 //! attachments and detachments, never Effects, so nothing here writes burst state or meets the
 //! Draining gate: the burst leaves through the ordinary silent seal. A template's lifecycle is here:
 //! what it mints comes and goes through [`Engine::reconcile_matches`] as the tree moves and
-//! [`Engine::reap_orphans`] when it leaves, and [`Engine::prefix_appeared`] closes its enumeration
-//! when its prefix was seen absent.
+//! [`Engine::reap_orphans`] when it leaves, and its enumeration is closed where its prefix was seen
+//! absent ([`Engine::close_enumerations`]).
 //!
 //! A pass reads the post-graft `current` once, beside the Tree and the baseline, into a [`MatchSet`]
 //! — the matches `T`, each at its slot — and holds it against each template's minted set `M`
@@ -204,7 +204,7 @@ impl Engine {
     /// precedes every reap, so no id a reap frees is reused by a mint of the same pass; every close
     /// follows the last mint, so each miss of a pass enters by the state its template came in with
     /// — nothing a mint runs closes an enumeration: the Profile a mint seeds holds no template for
-    /// [`Self::prefix_appeared`] to close.
+    /// [`Self::close_enumerations`] to close.
     ///
     /// A pass with no Dir `current` (a file, or absent) or no template (a zombie burst, whose
     /// templates' detach already took what they minted) reads nothing, makes no slot and closes no
@@ -339,7 +339,7 @@ impl Engine {
     /// The tail every anchor goes live through calls this for any appearance it witnessed
     /// ([`Self::seed_at_anchor`]); on a firing Profile it closes nothing, as [`Self::templates_at`]
     /// answers none there.
-    pub(crate) fn prefix_appeared(&mut self, discovery: ProfileId) {
+    pub(crate) fn close_enumerations(&mut self, discovery: ProfileId) {
         for template in self.templates_at(discovery) {
             self.subs.close_enumeration(template);
         }

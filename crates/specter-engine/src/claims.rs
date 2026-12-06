@@ -136,7 +136,7 @@ impl Engine {
     /// Idempotent (non-Pending ⇒ no-op); safe in any counter state.
     ///
     /// **Cancel-first contract.** Callers that may have an in-flight probe (e.g., `reap_profile`,
-    /// `refused` descent purge) MUST invoke [`Engine::cancel_owner_probe`] before this helper.
+    /// `refuse` descent purge) MUST invoke [`Engine::cancel_owner_probe`] before this helper.
     /// `ProbeSlot`'s Drop tripwire enforces this structurally: the park transition below drops the
     /// prior `Pending(DescentState)`, and an armed descent slot reaching that drop panics in every
     /// build — its orphaned correlation would otherwise stale-detect its own response. The discard
@@ -213,7 +213,7 @@ impl Engine {
     ///
     /// **Preserved — by design.**
     /// - `Profile.watch_root_parent` — the recovery channel. Releasing it here would close
-    ///   auto-recovery on anchor reappearance; only `reap_profile` and `refused`'s parent purge clear
+    ///   auto-recovery on anchor reappearance; only `reap_profile` and `refuse`'s parent purge clear
     ///   it.
     /// - The baseline ([`specter_core::Profile::baseline`]): the anchor's return is measured against
     ///   it.
@@ -495,7 +495,7 @@ mod tests {
     ///    `b.watch_demand == 1`.
     /// 2. `FsEvent` at `/a` ⇒ `start_standard_burst` ⇒ `Active(PreFire(Batching))`.
     /// 3. `FsEvent` at `/a/b` mid-Batching ⇒ `note` names `b`'s path in the burst.
-    /// 4. A refused watch op on the anchor ⇒ `refused` ⇒ `lose_anchor(P)` ⇒ `discard_anchor_state(P)`
+    /// 4. A refused watch op on the anchor ⇒ `refuse` ⇒ `lose_anchor(P)` ⇒ `discard_anchor_state(P)`
     ///    ⇒ `release_descendant_claim(P)` walks the snapshot ⇒ `release_watch(b)`: the last
     ///    contribution drains (emits `WatchOp::Unwatch { resource: b }`), then `try_reap` removes
     ///    the slot.
