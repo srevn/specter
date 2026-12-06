@@ -1404,8 +1404,8 @@ impl Profile {
     /// materialisation / the claims-ledger Idle reset — which discard the returned prior, relying
     /// only on its drop (the claims reset drops a disarmed `Pending` descent this way). The
     /// **transform** dual — compute `new` from the *consumed* prior, for the typed fire-boundary
-    /// moves — is [`Self::map_state`]. Preconditions live at the engine boundary (`require_idle` /
-    /// `require_active_pre_fire`), not here.
+    /// moves — is [`Self::map_state`]. Preconditions live at the engine boundary (its `require`
+    /// gate), not here.
     ///
     /// [`Self::materialize_anchor`] is the single documented bypass — a two-field atomic `Pending →
     /// (Idle, classified)` write; [`ProfileMap::materialize_anchor`] is its counter-reconciling

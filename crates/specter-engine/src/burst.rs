@@ -6,8 +6,9 @@ use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot,
     Named, NonEmptyPathSet, Noted, Opened, Owed, PathSet, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProofObligation, Reach, ReapTrigger,
-    Reopened, ResourceId, Run, StableReason, StepOutput, TimerKind, Tree, Unsettled,
+    PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProfileStateDiscriminant,
+    ProofObligation, Reach, ReapTrigger, Reopened, ResourceId, Run, StableReason, StepOutput,
+    TimerKind, Tree, Unsettled,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -45,108 +46,40 @@ impl<'a, I: Iterator<Item = &'a Arc<Path>>> Unwatched<I> {
 const LOOK_REST: u32 = 20;
 
 impl Engine {
-    /// Precondition gate for the Active(PreFire(_)) burst helpers. Returns `true` iff `profile_id`
-    /// is live AND in `Active(PreFire(_))`; on a state mismatch emits
+    /// Precondition gate for the phase writers. Returns `true` iff `profile_id` is live and in a
+    /// state `helper` may be called in ([`admits`]); on a state mismatch emits
     /// [`Diagnostic::InvalidBurstTransition`] and returns `false`. A stale `ProfileId` (no live slot)
     /// is a benign post-detach race and returns `false` silently — the diagnostic is reserved for
     /// genuine state-machine routing breaches.
     ///
-    /// **Why a single gate rather than ad-hoc match-and-return.** A `let ... else { return; }`
-    /// projection would silently drop a misrouted call. Routing the precondition through this gate
-    /// keeps the silent-return semantics on stale ids (the engine already handles slot reaping at
-    /// the dispatch level) while surfacing routing breaches as a typed diagnostic — operators see
-    /// the helper name + observed state and can map straight back to the caller.
+    /// **Why a gate rather than ad-hoc match-and-return.** A `let ... else { return; }` projection
+    /// would silently drop a misrouted call. Routing the precondition through this gate keeps the
+    /// silent-return semantics on stale ids (the engine already handles slot reaping at the dispatch
+    /// level) while surfacing routing breaches as a typed diagnostic — operators see the helper
+    /// name + observed state and can map straight back to the caller. A diagnostic rather than an
+    /// assert: it is visible in dev/CI and release builds alike, where a `debug_assert!` would panic
+    /// in dev/CI and silently misroute in release.
     ///
-    /// **Pairs with [`Self::require_active_post_fire`], [`Self::require_active`] and
-    /// [`Self::require_idle`]** — these four cover every phase writer with a typed entry
-    /// precondition. `finish_burst_to_idle` and [`Self::restart_or_finish`] are intentionally
-    /// idempotent (a Profile with no burst finishes nothing) and bypass the gate, as do the
-    /// single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
+    /// A gate stops at the burst's side of the fire: a phase-level mismatch within it is caught by
+    /// the helper's inner phase match. `finish_burst_to_idle` and [`Self::restart_or_finish`] are
+    /// intentionally idempotent (a Profile with no burst finishes nothing) and bypass the gate, as
+    /// do the single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
     /// [`Self::discharge`], [`Self::walked`] and [`Self::unwalked`]: their callers — a referenced
     /// timer's expiry, an overflow's snapshot, a probe response the gate routed, a conclusion —
     /// already proved the state, so a routing diagnostic there would be spurious; they silently no-op
     /// instead.
-    fn require_active_pre_fire(
-        &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
-    ) -> bool {
+    fn require(&self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput) -> bool {
         let Some(p) = self.profiles.get(profile_id) else {
             return false;
         };
-        if matches!(p.state(), ProfileState::Active(ActiveBurst::PreFire(_), _)) {
+        let observed = p.state().discriminant();
+        if admits(helper, observed) {
             return true;
         }
         out.diagnostics.push(Diagnostic::InvalidBurstTransition {
             profile: profile_id,
             helper,
-            observed: p.state().discriminant(),
-        });
-        false
-    }
-
-    /// Precondition gate for the Active(PostFire(_)) burst helpers. Mirrors
-    /// [`Self::require_active_pre_fire`] on the post-fire side of the type split. Callers further
-    /// narrow to a specific `PostFirePhase` before invoking, but the gate stops at the variant level
-    /// — narrower phase-level preconditions would duplicate the caller-side check without surfacing
-    /// additional routing breaches (a phase-level mismatch within `PostFire` is caught by the
-    /// helper's inner phase match instead).
-    fn require_active_post_fire(
-        &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
-    ) -> bool {
-        let Some(p) = self.profiles.get(profile_id) else {
-            return false;
-        };
-        if matches!(p.state(), ProfileState::Active(ActiveBurst::PostFire(_), _)) {
-            return true;
-        }
-        out.diagnostics.push(Diagnostic::InvalidBurstTransition {
-            profile: profile_id,
-            helper,
-            observed: p.state().discriminant(),
-        });
-        false
-    }
-
-    /// Precondition gate for the helpers that take a burst on either side of the fire
-    /// ([`Self::note`]). Mirrors [`Self::require_active_pre_fire`], and admits `Active(_)` whatever
-    /// its side.
-    fn require_active(
-        &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
-    ) -> bool {
-        let Some(p) = self.profiles.get(profile_id) else {
-            return false;
-        };
-        if matches!(p.state(), ProfileState::Active(_, _)) {
-            return true;
-        }
-        out.diagnostics.push(Diagnostic::InvalidBurstTransition {
-            profile: profile_id,
-            helper,
-            observed: p.state().discriminant(),
-        });
-        false
-    }
-
-    /// Precondition gate for the burst-construction helpers (`start_seed_burst`,
-    /// `start_standard_burst`). Both transition Idle → `Active(PreFire(_))`; calling either on a
-    /// non-Idle Profile is a routing breach. Stale ids return false silently — same policy as the
-    /// Active gates above.
-    ///
-    /// A non-Idle Profile here emits a diagnostic rather than asserting: the diagnostic is visible
-    /// in both dev/CI and release builds and survives via the usual `StepOutput.diagnostics`
-    /// plumbing, where a `debug_assert!` would panic in dev/CI and silently misroute in release.
-    fn require_idle(
-        &self, profile_id: ProfileId, helper: BurstHelper, out: &mut StepOutput,
-    ) -> bool {
-        let Some(p) = self.profiles.get(profile_id) else {
-            return false;
-        };
-        if matches!(p.state(), ProfileState::Idle) {
-            return true;
-        }
-        out.diagnostics.push(Diagnostic::InvalidBurstTransition {
-            profile: profile_id,
-            helper,
-            observed: p.state().discriminant(),
+            observed,
         });
         false
     }
@@ -179,12 +112,12 @@ impl Engine {
         &mut self, profile_id: ProfileId, trigger: Option<Noted>, now: Instant,
         out: &mut StepOutput,
     ) {
-        if !self.require_idle(profile_id, BurstHelper::StartSeedBurst, out) {
+        if !self.require(profile_id, BurstHelper::StartSeedBurst, out) {
             return;
         }
         // Every legitimate Idle entry holds the anchor claim: `seed_at_anchor` installs it before
         // seeding, and a burst-end Idle never released it. An anchorless Profile is `Parked` (which
-        // `require_idle` rejected above), so a claim-less Profile here is a consumer that re-derived
+        // `require` rejected above), so a claim-less Profile here is a consumer that re-derived
         // "which Idle?" wrongly — the next forgotten consumer trips in CI instead of fabricating a
         // baseline.
         debug_assert!(
@@ -258,7 +191,7 @@ impl Engine {
     pub(crate) fn start_standard_burst(
         &mut self, profile_id: ProfileId, trigger: Noted, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require_idle(profile_id, BurstHelper::StartStandardBurst, out) {
+        if !self.require(profile_id, BurstHelper::StartStandardBurst, out) {
             return;
         }
         // Re-borrow for captures; the precondition has already confirmed the Profile is live + Idle.
@@ -324,7 +257,7 @@ impl Engine {
         &mut self, profile_id: ProfileId, noted: &Noted, said: Said, now: Instant,
         out: &mut StepOutput,
     ) -> Driven {
-        if !self.require_active(profile_id, BurstHelper::Note, out) {
+        if !self.require(profile_id, BurstHelper::Note, out) {
             return Driven::Dropped;
         }
         if let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
@@ -354,7 +287,7 @@ impl Engine {
         };
         let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut)
         else {
-            unreachable!("note: Profile {profile_id:?} not Active after require_active proved it");
+            unreachable!("note: Profile {profile_id:?} not Active after require proved it");
         };
         pre.named.note(noted.clone());
         pre.opened =
@@ -382,7 +315,7 @@ impl Engine {
     /// No walk is in flight when it is called: a `Verifying` slot reaching the phase overwrite armed
     /// would orphan its correlation.
     pub(crate) fn transition_to_batching(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToBatching, out) {
+        if !self.require(profile_id, BurstHelper::TransitionToBatching, out) {
             return;
         }
         debug_assert!(
@@ -503,7 +436,7 @@ impl Engine {
     pub(crate) fn reseed_burst(
         &mut self, profile_id: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::ReseedBurst, out) {
+        if !self.require(profile_id, BurstHelper::ReseedBurst, out) {
             return;
         }
         let _ = self.take_owner_probe(profile_id);
@@ -542,7 +475,7 @@ impl Engine {
     pub(crate) fn transition_to_verifying(
         &mut self, profile_id: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToVerifying, out) {
+        if !self.require(profile_id, BurstHelper::TransitionToVerifying, out) {
             return;
         }
         // No probe may already be in flight — the construct-armed slot below would orphan its
@@ -555,9 +488,9 @@ impl Engine {
              profile = {profile_id:?})",
         );
 
-        // The read is *loud*: `require_active_pre_fire` proved `Active(PreFire)` and nothing mutates
-        // profile state between the gate and here, so a `None` is a broken state machine, not a
-        // silent no-probe wedge.
+        // The read is *loud*: `require` proved `Active(PreFire)` and nothing mutates profile state
+        // between the gate and here, so a `None` is a broken state machine, not a silent no-probe
+        // wedge.
         let tree = &self.tree;
         let Some((target, obligation)) = self.profiles.get(profile_id).and_then(|p| {
             let pre = p.pre_fire_burst()?;
@@ -578,7 +511,7 @@ impl Engine {
         }) else {
             unreachable!(
                 "transition_to_verifying: Profile {profile_id:?} not \
-                 Active(PreFire) after require_active_pre_fire proved it"
+                 Active(PreFire) after require proved it"
             );
         };
 
@@ -592,7 +525,7 @@ impl Engine {
         else {
             unreachable!(
                 "transition_to_verifying: Profile {profile_id:?} not \
-                 Active(PreFire) after require_active_pre_fire proved it"
+                 Active(PreFire) after require proved it"
             );
         };
         // One write: the read it is, the armed slot, what the walk covers and reads, and its send
@@ -663,7 +596,7 @@ impl Engine {
     /// `Verifying`. The unit `Draining` has no `ProbeSlot::Drop` tripwire like its slot-bearing
     /// peers; the `debug_assert!` is the symmetric backstop.
     pub(crate) fn transition_to_draining(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToDraining, out) {
+        if !self.require(profile_id, BurstHelper::TransitionToDraining, out) {
             return;
         }
         if let Some(pre) = self.profiles.get_mut(profile_id).and_then(Profile::pre_fire_burst_mut) {
@@ -689,7 +622,7 @@ impl Engine {
     pub(crate) fn transition_to_awaiting(
         &mut self, profile_id: ProfileId, run: Run, out: &mut StepOutput,
     ) {
-        if !self.require_active_pre_fire(profile_id, BurstHelper::TransitionToAwaiting, out) {
+        if !self.require(profile_id, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
         // Typed fire move PreFire → PostFire. `into_post_fire` consumes the pre-fire burst by value,
@@ -735,7 +668,7 @@ impl Engine {
         &mut self, profile_id: ProfileId, target: ResourceId, obligation: ProofObligation,
         now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require_active_post_fire(profile_id, BurstHelper::TransitionToRebasing, out) {
+        if !self.require(profile_id, BurstHelper::TransitionToRebasing, out) {
             return;
         }
         debug_assert!(
@@ -747,14 +680,14 @@ impl Engine {
 
         let correlation = self.mint_probe_correlation();
 
-        // Loud arm. `require_active_post_fire` proved `Active(PostFire)`, so `post_fire_burst_mut`
-        // resolving `None` means the state machine broke between the gate and the arm — loud crash,
-        // not a silent no-probe wedge (co-required with the choke's read-back).
+        // Loud arm. `require` proved `Active(PostFire)`, so `post_fire_burst_mut` resolving `None`
+        // means the state machine broke between the gate and the arm — loud crash, not a silent
+        // no-probe wedge (co-required with the choke's read-back).
         let Some(post) = self.profiles.get_mut(profile_id).and_then(Profile::post_fire_burst_mut)
         else {
             unreachable!(
                 "transition_to_rebasing: Profile {profile_id:?} not \
-                 Active(PostFire) after require_active_post_fire proved it"
+                 Active(PostFire) after require proved it"
             );
         };
         // One write: the armed slot, the walk's root, what it reads and when it was sent ship as a
@@ -968,6 +901,32 @@ impl Engine {
             p.park_burst_evidence();
         }
         self.restart_or_finish(profile_id, now, out);
+    }
+}
+
+/// Whether `helper` may be called on a Profile whose state is `observed`: a burst is born of a
+/// Profile at rest, noted on either side of its fire, written before it by every pre-fire writer,
+/// and rebased past it. Total over [`BurstHelper`], so a writer has its precondition from the commit
+/// that adds it.
+const fn admits(helper: BurstHelper, observed: ProfileStateDiscriminant) -> bool {
+    match helper {
+        BurstHelper::StartSeedBurst | BurstHelper::StartStandardBurst => {
+            matches!(observed, ProfileStateDiscriminant::Idle)
+        }
+        BurstHelper::Note => matches!(
+            observed,
+            ProfileStateDiscriminant::ActivePreFire | ProfileStateDiscriminant::ActivePostFire
+        ),
+        BurstHelper::ReseedBurst
+        | BurstHelper::TransitionToBatching
+        | BurstHelper::TransitionToVerifying
+        | BurstHelper::TransitionToDraining
+        | BurstHelper::TransitionToAwaiting => {
+            matches!(observed, ProfileStateDiscriminant::ActivePreFire)
+        }
+        BurstHelper::TransitionToRebasing => {
+            matches!(observed, ProfileStateDiscriminant::ActivePostFire)
+        }
     }
 }
 
