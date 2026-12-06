@@ -351,12 +351,12 @@ impl<W: FsWatcher> EngineDriver<W> {
         let subs = self.engine.subs();
         let (code, error) = match subs.find_by_name(name) {
             None => (WireErrorCode::UnknownSub, format!("no watch named {name}")),
-            Some(sid) => {
+            Some(id) => {
                 let sub = subs
-                    .get(sid)
+                    .get(id)
                     .expect("by_name resolves to live SubId — registry lockstep invariant");
                 let Some(template) = sub.minted_by() else {
-                    return Some(sid);
+                    return Some(id);
                 };
                 let watch = &subs
                     .get(template)
@@ -406,11 +406,11 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
             return ControlFlow::Continue(());
         }
-        let Some(sid) = self.admit_watch(token, &name) else {
+        let Some(sub) = self.admit_watch(token, &name) else {
             return ControlFlow::Continue(());
         };
         self.disabled_runtime.insert(name);
-        let outcome = self.step(Input::DetachSub(sid), now);
+        let outcome = self.step(Input::DetachSub(sub), now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
     }

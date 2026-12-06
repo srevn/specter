@@ -138,7 +138,7 @@ pub(in crate::driver) enum ConnRole {
     /// `filter` scopes the stream to a watch when set (the `wait <name>` use case); `missed`
     /// accumulates dropped-due-to-backpressure diags for the next `Missed` marker emission.
     Sub {
-        /// `Some(sid)` ⇒ deliver only the lines a stream filtered on `sid` takes
+        /// `Some(sub)` ⇒ deliver only the lines a stream filtered on `sub` takes
         /// ([`DiagSub::reaches`]): a watch's stream, `wait`'s. `None` ⇒ unfiltered (`tail`). Resolved
         /// server-side at Subscribe time so a typo never reaches the fan-out path.
         filter: Option<SubId>,

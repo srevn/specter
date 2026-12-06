@@ -39,8 +39,8 @@ pub(crate) fn list(
 ) -> ListResponse {
     let mut rows: BTreeMap<String, ListRow> = BTreeMap::new();
 
-    for (sid, sub) in engine.subs().iter() {
-        rows.insert(sub.name.to_string(), project_attached(sid, sub, engine, ds));
+    for (id, sub) in engine.subs().iter() {
+        rows.insert(sub.name.to_string(), project_attached(id, sub, engine, ds));
     }
 
     for name in disabled_runtime {
@@ -62,7 +62,7 @@ pub(crate) fn list(
 /// missing Profile or unresolved anchor is an engine invariant breach. The projection surfaces the
 /// partial row (`state: None` / `anchor: None`) rather than panicking — the breach is
 /// operator-visible, not hidden behind a crash.
-fn project_attached(sid: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) -> ListRow {
+fn project_attached(id: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) -> ListRow {
     let profile = engine.profiles().get(sub.profile());
     let state = profile.map(|p| WireStateLabel::from(p.state().label()));
     let anchor =
@@ -83,7 +83,7 @@ fn project_attached(sid: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) ->
         settle_ms: Some(millis(sub.settle())),
         reaction: Some(WireReactionKind::from(sub.reaction())),
         disabled: None,
-        sub: Some(WireId::from(sid)),
+        sub: Some(WireId::from(id)),
         profile: Some(WireId::from(sub.profile())),
         minted_by: sub.minted_by().map(WireId::from),
     }

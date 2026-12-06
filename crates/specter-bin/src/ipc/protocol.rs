@@ -294,20 +294,20 @@ impl std::fmt::Display for WireErrorCode {
 pub(crate) struct WireId(pub(crate) u64);
 
 impl From<SubId> for WireId {
-    fn from(k: SubId) -> Self {
-        Self(k.as_u64())
+    fn from(sub: SubId) -> Self {
+        Self(sub.as_u64())
     }
 }
 
 impl From<ProfileId> for WireId {
-    fn from(k: ProfileId) -> Self {
-        Self(k.as_u64())
+    fn from(profile: ProfileId) -> Self {
+        Self(profile.as_u64())
     }
 }
 
 impl From<ResourceId> for WireId {
-    fn from(k: ResourceId) -> Self {
-        Self(k.as_u64())
+    fn from(resource: ResourceId) -> Self {
+        Self(resource.as_u64())
     }
 }
 

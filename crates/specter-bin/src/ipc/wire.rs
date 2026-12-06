@@ -1214,7 +1214,9 @@ pub(crate) enum WireOverflowScope {
 impl From<OverflowScope> for WireOverflowScope {
     fn from(s: OverflowScope) -> Self {
         match s {
-            OverflowScope::Resource(r) => Self::Resource { resource: WireId::from(r) },
+            OverflowScope::Resource(resource) => {
+                Self::Resource { resource: WireId::from(resource) }
+            }
             OverflowScope::Global => Self::Global,
         }
     }

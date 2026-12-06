@@ -2299,8 +2299,8 @@ actions   = [{{ exec = ["true"] }}]
         rig.actuator_side.effects_rx.try_iter().collect()
     }
 
-    fn label(rig: &TestRig, pid: ProfileId) -> StateLabel {
-        rig.driver.engine.profiles().get(pid).expect("the watch's Profile").state().label()
+    fn label(rig: &TestRig, profile: ProfileId) -> StateLabel {
+        rig.driver.engine.profiles().get(profile).expect("the watch's Profile").state().label()
     }
 
     /// Every Effect of a step reaches the wire, in the step's order, however many: a per-file fire

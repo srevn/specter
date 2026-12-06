@@ -40,12 +40,12 @@ pub(crate) fn show(
     engine: &Engine, ds: &DriverState, disabled_runtime: &BTreeSet<CompactString>, config: &Config,
     name: &str, now: Instant,
 ) -> ShowResponse {
-    if let Some(sid) = engine.subs().find_by_name(name) {
+    if let Some(id) = engine.subs().find_by_name(name) {
         let sub = engine
             .subs()
-            .get(sid)
+            .get(id)
             .expect("by_name resolves to live SubId — registry lockstep invariant");
-        return ShowResponse::Active(Box::new(project_details(sid, sub, engine, ds, now)));
+        return ShowResponse::Active(Box::new(project_details(id, sub, engine, ds, now)));
     }
 
     if disabled_runtime.contains(name) {
@@ -68,7 +68,7 @@ pub(crate) fn show(
 /// every other concurrent session during incidents. The engine's own panic discipline (the
 /// `ProbeSlot` tripwire, the registry `debug_assert!`s) catches the breach loudly engine-side.
 fn project_details(
-    sid: SubId, sub: &Sub, engine: &Engine, ds: &DriverState, now: Instant,
+    id: SubId, sub: &Sub, engine: &Engine, ds: &DriverState, now: Instant,
 ) -> SubDetails {
     let profile = engine.profiles().get(sub.profile());
     let state = profile.and_then(|p| project_state(engine, sub.profile(), p, now));
@@ -94,13 +94,13 @@ fn project_details(
             minted_scope: WireEffectScope::from(spec.params().spawn.scope()),
             minted_events: WireClassSet(spec.identity().events()),
             minted_program: program::render(spec.params().spawn.program()),
-            minted_live: engine.subs().minted(sid).len(),
-            minted_absorbing: minted_absorbing(engine, sid, ds, now),
+            minted_live: engine.subs().minted(id).len(),
+            minted_absorbing: minted_absorbing(engine, id, ds, now),
         },
     };
     SubDetails {
         name: sub.name.to_string(),
-        sub: WireId::from(sid),
+        sub: WireId::from(id),
         profile: WireId::from(sub.profile()),
         state,
         anchor,
@@ -171,10 +171,10 @@ fn left_unread(owed: &Owed) -> Option<WireOwed> {
     }
 }
 
-/// What `pre`, `id`'s burst before its run, holds, at `now`: its window, the `settle` it opens for,
-/// its deadline and the directories it could not read.
+/// What `pre`, `profile`'s burst before its run, holds, at `now`: its window, the `settle` it opens
+/// for, its deadline and the directories it could not read.
 fn wire_burst(
-    engine: &Engine, id: ProfileId, pre: &PreFireBurst, settle: Duration, now: Instant,
+    engine: &Engine, profile: ProfileId, pre: &PreFireBurst, settle: Duration, now: Instant,
 ) -> WireBurst {
     WireBurst {
         opened: pre.opened.as_ref().map(|opened| WireOpened {
@@ -184,18 +184,18 @@ fn wire_burst(
         }),
         window_ms: millis(settle),
         deadline_in_ms: engine
-            .burst_deadline(id)
+            .burst_deadline(profile)
             .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
         unread: WireSome::new(pre.unread.iter(), WirePath::from),
     }
 }
 
-/// The watches that hold `id`'s run back ([`Engine::holders`]), by name: each holder's Subs, or,
-/// where its last Sub left while its run's commands still run, the run's, removed. One that left
+/// The watches that hold `profile`'s run back ([`Engine::holders`]), by name: each holder's Subs,
+/// or, where its last Sub left while its run's commands still run, the run's, removed. One that left
 /// while it reads after its run is named by no one: it holds for that read alone.
-fn held_by(engine: &Engine, id: ProfileId) -> WireSome<WireHolder> {
+fn held_by(engine: &Engine, profile: ProfileId) -> WireSome<WireHolder> {
     let (subs, profiles) = (engine.subs(), engine.profiles());
-    let names = engine.holders(id).flat_map(|holder| {
+    let names = engine.holders(profile).flat_map(|holder| {
         let held = subs.at(holder);
         let removed = profiles
             .get(holder)
@@ -213,10 +213,10 @@ fn held_by(engine: &Engine, id: ProfileId) -> WireSome<WireHolder> {
     WireSome::new(names, std::convert::identity)
 }
 
-/// What no kernel watch speaks for on `id`'s tree ([`Engine::unwatched`]): the classes no event
+/// What no kernel watch speaks for on `profile`'s tree ([`Engine::unwatched`]): the classes no event
 /// announces, and the entries that hold no kernel watch, counted, the first few named.
-fn unwatched(engine: &Engine, id: ProfileId) -> WireUnwatched {
-    let Unwatched { unannounced, entries } = engine.unwatched(id);
+fn unwatched(engine: &Engine, profile: ProfileId) -> WireUnwatched {
+    let Unwatched { unannounced, entries } = engine.unwatched(profile);
     WireUnwatched {
         unannounced: WireClassSet(unannounced),
         entries: WireSome::new(entries, WirePath::from),
@@ -233,7 +233,7 @@ fn minted_absorbing(
         engine
             .subs()
             .firing_profiles(template)
-            .filter_map(|p| engine.profiles().get(p)?.absorb_window_if_live(now))
+            .filter_map(|profile| engine.profiles().get(profile)?.absorb_window_if_live(now))
     };
     let last = live().max_by_key(|w| w.expiry)?;
     Some(WireMintedAbsorbing { armed: live().count(), last: wire_window(ds, last) })
