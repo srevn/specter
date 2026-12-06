@@ -14,11 +14,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// What a Profile's view holds that no kernel watch speaks for ([`Engine::unwatched`]): the classes
-/// in which no watch speaks for any of its entries, and the entries whose own watch the Tree holds
-/// unbound.
+/// What a Profile's view holds that no kernel watch speaks for ([`Engine::unwatched_entries`]): the
+/// classes no watch speaks for at any entry, and the entries whose own watch the Tree holds unbound.
 #[derive(Debug)]
-pub struct Unwatched<I> {
+pub struct UnwatchedEntries<I> {
     /// The classes of the shape's proof the mask leaves unannounced ([`Profile::unannounced`]).
     pub unannounced: ClassSet,
     /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
@@ -27,7 +26,7 @@ pub struct Unwatched<I> {
     pub entries: I,
 }
 
-impl<'a, I: Iterator<Item = &'a Arc<Path>>> Unwatched<I> {
+impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
     /// What a read takes of it: the whole subtree where the mask leaves a class unannounced, which
     /// holds every entry, so the entries are never scanned there; each entry's path otherwise.
     pub(crate) fn into_scope(self) -> PathScope {
@@ -463,8 +462,8 @@ impl Engine {
     /// **What it reads.** A look, the listings it takes of what the burst was told and those that
     /// held what left ([`PreFireBurst::look`]); a closing read, everything the burst was told since
     /// its last walk, all it owes, and what no watch speaks for ([`PreFireBurst::closing_read`],
-    /// [`Self::unwatched`]): one value, built once, from which the walk's root and its obligation
-    /// follow ([`walk`]). The walk covers what it takes of `named`
+    /// [`Self::unwatched_entries`]): one value, built once, from which the walk's root and its
+    /// obligation follow ([`walk`]). The walk covers what it takes of `named`
     /// ([`specter_core::EntryNotes::take`]), and what is noted while it runs is named again
     /// ([`Self::note`]).
     pub(crate) fn transition_to_verifying(
@@ -491,7 +490,7 @@ impl Engine {
             let pre = p.pre_fire_burst()?;
             let read = match reach {
                 Reach::Look => pre.look(),
-                Reach::Close => pre.closing_read(|| self.unwatched(profile).into_scope()),
+                Reach::Close => pre.closing_read(|| self.unwatched_entries(profile).into_scope()),
             };
             // A burst names something at its birth or owes the whole subtree, and what it owes only
             // grows: a read of nothing is a should-never, which degrades to the whole subtree.
@@ -541,11 +540,11 @@ impl Engine {
     /// it, and the closing read at its end. A rebase reads it too: no event names what such an entry
     /// did while the command ran.
     #[must_use]
-    pub fn unwatched(
+    pub fn unwatched_entries(
         &self, profile: ProfileId,
-    ) -> Unwatched<impl Iterator<Item = &Arc<Path>> + '_> {
+    ) -> UnwatchedEntries<impl Iterator<Item = &Arc<Path>> + '_> {
         let key = ContribKey::Descendant(profile);
-        Unwatched {
+        UnwatchedEntries {
             unannounced: self.profiles.get(profile).map_or(ClassSet::EMPTY, Profile::unannounced),
             entries: self.tree.unbound().filter_map(move |resource| {
                 let slot = self.tree.get(resource)?;
@@ -568,7 +567,7 @@ impl Engine {
                  completion"
             );
         };
-        walk(p, post.rebase(|| self.unwatched(profile).into_scope()), &self.tree)
+        walk(p, post.rebase(|| self.unwatched_entries(profile).into_scope()), &self.tree)
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests

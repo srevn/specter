@@ -14,7 +14,7 @@ use specter_core::{
     AbsorbWindow, ActiveBurst, ClassSet, PathScope, PostFirePhase, PreFireBurst, PreFirePhase,
     Profile, ProfileId, ProfileState, Reaction, Sub, SubId, SubParams,
 };
-use specter_engine::{Engine, Unwatched};
+use specter_engine::{Engine, UnwatchedEntries};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{
@@ -22,8 +22,8 @@ use crate::ipc::protocol::{
 };
 use crate::ipc::wire::{
     WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder,
-    WireMintedAbsorbing, WirePath, WirePathScope, WireSome, WireUnwatchableKind, WireUnwatched,
-    WireWindowOpening, WireWindowTrigger,
+    WireMintedAbsorbing, WirePath, WirePathScope, WireSome, WireUnwatchableKind,
+    WireUnwatchedEntries, WireWindowOpening, WireWindowTrigger,
 };
 
 use super::{millis, program, project_last_run, project_wall};
@@ -213,11 +213,11 @@ fn held_by(engine: &Engine, profile: ProfileId) -> WireSome<WireHolder> {
     WireSome::new(names, std::convert::identity)
 }
 
-/// What no kernel watch speaks for on `profile`'s tree ([`Engine::unwatched`]): the classes no event
-/// announces, and the entries that hold no kernel watch, counted, the first few named.
-fn unwatched(engine: &Engine, profile: ProfileId) -> WireUnwatched {
-    let Unwatched { unannounced, entries } = engine.unwatched(profile);
-    WireUnwatched {
+/// What no kernel watch speaks for on `profile`'s tree ([`Engine::unwatched_entries`]): the classes
+/// no event announces, and the entries that hold no kernel watch, counted, the first few named.
+fn unwatched(engine: &Engine, profile: ProfileId) -> WireUnwatchedEntries {
+    let UnwatchedEntries { unannounced, entries } = engine.unwatched_entries(profile);
+    WireUnwatchedEntries {
         unannounced: WireClassSet(unannounced),
         entries: WireSome::new(entries, WirePath::from),
     }
@@ -253,7 +253,7 @@ mod tests {
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireFailures, WireHolder,
         WireLastRun, WirePath, WirePathScope, WireSome, WireTermination, WireUnwatchableKind,
-        WireUnwatched, WireWindowOpening, WireWindowTrigger,
+        WireUnwatchedEntries, WireWindowOpening, WireWindowTrigger,
     };
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
@@ -572,7 +572,7 @@ mod tests {
             other => panic!("expected {name} active, got {other:?}"),
         };
         let max_settle_ms = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
-        let holds_none = |unannounced, entry| WireUnwatched {
+        let holds_none = |unannounced, entry| WireUnwatchedEntries {
             unannounced: WireClassSet(unannounced),
             entries: WireSome { count: 1, first: vec![path(entry)] },
         };

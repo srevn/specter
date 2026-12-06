@@ -461,7 +461,7 @@ mod tests {
     use crate::ipc::wire::{
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
         WireHolder, WireLastRun, WireMintedAbsorbing, WirePath, WirePathScope, WireSome,
-        WireTermination, WireTime, WireUnwatchableKind, WireUnwatched, WireWindowOpening,
+        WireTermination, WireTime, WireUnwatchableKind, WireUnwatchedEntries, WireWindowOpening,
         WireWindowTrigger,
     };
     use specter_core::ClassSet;
@@ -492,7 +492,7 @@ mod tests {
                 scope: WireEffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
                 events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
-                unwatched: WireUnwatched {
+                unwatched: WireUnwatchedEntries {
                     unannounced: WireClassSet(ClassSet::EMPTY),
                     entries: WireSome { count: 0, first: vec![] },
                 },
@@ -842,7 +842,7 @@ mod tests {
                 scope: WireEffectScope::SubtreeRoot,
                 max_settle_ms,
                 events: WireClassSet(events),
-                unwatched: WireUnwatched {
+                unwatched: WireUnwatchedEntries {
                     unannounced: WireClassSet(unannounced),
                     entries: WireSome { count, first: first.iter().map(|p| path(p)).collect() },
                 },

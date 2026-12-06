@@ -86,7 +86,7 @@
 //! All four shared single-value derivations — `${specter.path}` / `SPECTER_PATH`, `${specter.anchor}`
 //! / `SPECTER_ANCHOR`, `${specter.parent}` / `SPECTER_PARENT`, and `${specter.time}` / `SPECTER_TIME`
 //! — are rendered exactly once at the top of [`resolve_stage`] and threaded through both
-//! `substitute_argv` and `build_env` as a [`Derived<'a>`] bundle whose `Cow<'a, str>` fields
+//! `substitute_argv` and `build_env` as a [`DerivedValues<'a>`] bundle whose `Cow<'a, str>` fields
 //! propagate the input borrow: Subtree fires (where `target_path` and `anchor_path` already live as
 //! `&'a Path`) emit `Cow::Borrowed` on the UTF-8 fast path, so `SPECTER_PATH`, `SPECTER_ANCHOR`,
 //! and `SPECTER_PARENT` cost zero allocations. `PerFile` fires (`target_path = anchor.join(segment)`,
@@ -153,7 +153,7 @@ impl std::error::Error for ResolveError {}
 /// `effect.anchor_path` directly on the UTF-8 fast path. The unified `Cow<'a, str>` shape lets
 /// [`build_env`] move each field into `EnvVar<'a>::value` regardless of which arm is present, so
 /// the downstream env surface neither knows nor cares which fire shape produced the bytes.
-struct Derived<'a> {
+struct DerivedValues<'a> {
     /// `${specter.path}` / `SPECTER_PATH`.
     path_lossy: Cow<'a, str>,
     /// `${specter.anchor}` / `SPECTER_ANCHOR`.
@@ -187,7 +187,7 @@ pub(crate) fn resolve_stage<'a>(
     // pair is rendered together so the input `Cow<'a, Path>`'s borrow arm dispatches once — see
     // [`render_target_paths`].
     let (path_lossy, parent_lossy) = render_target_paths(effect.target_path());
-    let derived = Derived {
+    let derived = DerivedValues {
         path_lossy,
         anchor_lossy: effect.anchor_path.to_string_lossy(),
         parent_lossy,
@@ -300,7 +300,7 @@ const SUBSTITUTE_SCRATCH_CAPACITY: usize = 64;
 /// slot pushed to `out` is a `clone` of scratch's current content (exact-size allocation, no
 /// over-reserved trailing capacity).
 fn substitute_argv(
-    exec: &ExecAction, effect: &Effect, derived: &Derived<'_>, diff: Option<&Diff>,
+    exec: &ExecAction, effect: &Effect, derived: &DerivedValues<'_>, diff: Option<&Diff>,
     env_snapshot: &EnvSnapshot,
 ) -> Result<Vec<String>, ResolveError> {
     let template = exec.argv();
@@ -321,7 +321,7 @@ fn substitute_argv(
 /// for the next call. The multi-value arm allocates a fresh slot per emitted entry — the shared
 /// scratch prefix and the per-entry suffix are sized exactly so no growth pass is needed.
 fn substitute_one(
-    arg: &ArgTemplate, effect: &Effect, derived: &Derived<'_>, diff: Option<&Diff>,
+    arg: &ArgTemplate, effect: &Effect, derived: &DerivedValues<'_>, diff: Option<&Diff>,
     env_snapshot: &EnvSnapshot, out: &mut Vec<String>, scratch: &mut String,
 ) -> Result<(), ResolveError> {
     scratch.clear();
@@ -540,9 +540,10 @@ const SPECTER_ENV_BASE_COUNT: usize = 15;
 /// string), or when `derived`'s path-derived fields fall through `PerFile`'s Owned arm. Keys are
 /// always `&'static str`.
 fn build_env<'a>(
-    effect: &'a Effect, derived: Derived<'a>, diff: Option<&Diff>, diff_path: Option<&'a Path>,
+    effect: &'a Effect, derived: DerivedValues<'a>, diff: Option<&Diff>,
+    diff_path: Option<&'a Path>,
 ) -> Vec<EnvVar<'a>> {
-    let Derived { path_lossy, anchor_lossy, parent_lossy, time_str } = derived;
+    let DerivedValues { path_lossy, anchor_lossy, parent_lossy, time_str } = derived;
     // `event_kind` derives from the fire shape — Subtree/PerFile agree with the originating Sub's
     // EffectScope by construction, so there is no second source-of-truth to consult.
     let event_kind: &'static str = match effect.target {

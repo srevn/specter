@@ -1,6 +1,6 @@
 //! The pool's state: a slot a Sub, the Subs waiting their turn, and the permits.
 //!
-//! All mutations happen on the controller thread. Each step's wait thread reports a [`Reaped`]
+//! All mutations happen on the controller thread. Each step's wait thread reports a [`ReapedStep`]
 //! through the state's `reap_tx`; the controller's run pulls it off its receiver and routes it to
 //! [`ActuatorState::on_reap`].
 //!
@@ -8,7 +8,7 @@
 //! whose step runs and, behind it, the Effects that wait. A Sub whose slot runs nothing has an Effect
 //! waiting, and waits in `ready_queue` for a permit; a plan's end sends its Sub to the queue's back,
 //! so Subs take turns where permits are short. The pool coalesces nothing: every Effect it is handed
-//! becomes a plan, and every plan is answered ([`Unanswered`]).
+//! becomes a plan, and every plan is answered ([`UnansweredEffect`]).
 //!
 //! # Programs, cursors, and accounting
 //!
@@ -69,7 +69,7 @@ enum SpawnFailureCause {
 
 /// A step of a plan ended: the pool's own message, from the step's wait thread to the controller.
 /// It names the step's Sub, whose slot runs one plan at a time.
-pub(super) struct Reaped {
+pub(super) struct ReapedStep {
     sub: SubId,
     outcome: EffectOutcome,
 }
@@ -82,7 +82,7 @@ struct Plan {
     cursor: u32,
     diff: Option<DiffTmpFile>,
     permit: Permit,
-    unanswered: Unanswered,
+    unanswered: UnansweredEffect,
 }
 
 impl Plan {
@@ -102,16 +102,16 @@ impl Plan {
 /// a debug build and logs at `error` in a release one, where a panic would take the controller, and
 /// every command, down with it.
 #[must_use]
-struct Unanswered(CorrelationId);
+struct UnansweredEffect(CorrelationId);
 
-impl Unanswered {
+impl UnansweredEffect {
     /// Consumes the token without its tripwire.
     const fn disarm(self) {
         std::mem::forget(self);
     }
 }
 
-impl Drop for Unanswered {
+impl Drop for UnansweredEffect {
     fn drop(&mut self) {
         // A second panic while one unwinds aborts the process and hides the first.
         if std::thread::panicking() {
@@ -123,7 +123,7 @@ impl Drop for Unanswered {
 }
 
 /// A plan whose step is running, and the step.
-struct Running {
+struct RunningPlan {
     step: Arc<Step>,
     plan: Plan,
 }
@@ -131,7 +131,7 @@ struct Running {
 /// A Sub's slot: the plan whose step runs, if any, and behind it the Effects that wait, oldest first.
 /// A Sub's plans run one at a time because its slot holds one.
 struct Slot {
-    running: Option<Running>,
+    running: Option<RunningPlan>,
     pending: VecDeque<Effect>,
 }
 
@@ -142,7 +142,7 @@ pub(crate) struct ActuatorState<'a> {
     actuator: &'a SubprocessActuator,
     spawner: &'a dyn Spawner,
     engine: &'a dyn EffectCompleteSender,
-    reap_tx: Sender<Reaped>,
+    reap_tx: Sender<ReapedStep>,
     slots: BTreeMap<SubId, Slot>,
     /// The Subs whose slot runs nothing and has an Effect waiting, in the order their turns came.
     ready_queue: VecDeque<SubId>,
@@ -152,7 +152,7 @@ pub(crate) struct ActuatorState<'a> {
 impl<'a> ActuatorState<'a> {
     pub(super) fn new(
         actuator: &'a SubprocessActuator, spawner: &'a dyn Spawner,
-        engine: &'a dyn EffectCompleteSender, reap_tx: Sender<Reaped>,
+        engine: &'a dyn EffectCompleteSender, reap_tx: Sender<ReapedStep>,
     ) -> Self {
         Self {
             actuator,
@@ -198,7 +198,7 @@ impl<'a> ActuatorState<'a> {
     /// A reap with no plan running in its slot names nothing: the wait thread of every step is its
     /// one reporter, so it would mean a reap delivered twice, a controller breach. It is logged and
     /// dropped, and changes nothing.
-    pub(super) fn on_reap(&mut self, Reaped { sub, outcome }: Reaped) {
+    pub(super) fn on_reap(&mut self, ReapedStep { sub, outcome }: ReapedStep) {
         match self.take_running(sub) {
             Some(plan) => {
                 if let Some(next) = self.advance(plan, outcome) {
@@ -214,7 +214,7 @@ impl<'a> ActuatorState<'a> {
     /// re-queue, no follow-on pump — and removes its slot, the Effects waiting there with it, so
     /// phase 3's SIGKILL fan-out won't re-signal an already-reaped step. A reap with no plan running
     /// is logged and dropped, as in [`Self::on_reap`].
-    pub(super) fn on_reap_drop(&mut self, Reaped { sub, outcome }: Reaped) {
+    pub(super) fn on_reap_drop(&mut self, ReapedStep { sub, outcome }: ReapedStep) {
         tracing::trace!(%sub, ?outcome, "reap drop");
         let Some(plan) = self.take_running(sub) else {
             tracing::error!(%sub, ?outcome, "a reap names no running plan; dropped");
@@ -239,7 +239,7 @@ impl<'a> ActuatorState<'a> {
                         .slots
                         .get_mut(&plan.effect.sub)
                         .expect("a plan's slot outlives the plan");
-                    slot.running = Some(Running { step, plan });
+                    slot.running = Some(RunningPlan { step, plan });
                     return;
                 }
                 Err(cause) => tracing::warn!(
@@ -340,7 +340,7 @@ impl<'a> ActuatorState<'a> {
             .ok()
         });
         self.spawn(Plan {
-            unanswered: Unanswered(effect.correlation),
+            unanswered: UnansweredEffect(effect.correlation),
             effect,
             cursor: 0,
             diff,
@@ -350,7 +350,7 @@ impl<'a> ActuatorState<'a> {
 
     /// Spawns `plan`'s step at its cursor and starts the wait thread that reports its end. The caller
     /// installs the plan as its slot's running one before the controller next reads its reap
-    /// receiver, so the thread's `Reaped` cannot arrive first. A step that cannot start leaves
+    /// receiver, so the thread's `ReapedStep` cannot arrive first. A step that cannot start leaves
     /// nothing running.
     ///
     /// Every stage of the op ([`SpawnBody::stages`](specter_core::program::SpawnBody::stages); an
@@ -469,7 +469,7 @@ impl Drop for ActuatorState<'_> {
     /// abandoned: its engine sink ends with the state.
     fn drop(&mut self) {
         for slot in self.slots.values_mut() {
-            let Some(Running { step, plan }) = slot.running.take() else {
+            let Some(RunningPlan { step, plan }) = slot.running.take() else {
                 continue;
             };
             for stage in &step.stages {
@@ -491,16 +491,16 @@ impl Drop for ActuatorState<'_> {
 /// panics, and the catch here holds what is left outside those, a pipe's fold, whose stops call into
 /// the child. The thread holds nothing of the plan: the plan, its diff file with it, stays on the
 /// controller, which ends it, so a panic caught here cannot unlink the file early.
-fn wait_step(step: &Step, sub: SubId, reap_tx: &Sender<Reaped>) {
+fn wait_step(step: &Step, sub: SubId, reap_tx: &Sender<ReapedStep>) {
     let file = step.file.as_ref().map(display);
     let outcome =
         std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(step))).unwrap_or_else(|_| {
             tracing::error!(watch = %step.watch, file, step = step.index, "wait panicked");
             EffectOutcome::Failed(Termination::Internal)
         });
-    if let Err(e) = reap_tx.send(Reaped { sub, outcome }) {
+    if let Err(e) = reap_tx.send(ReapedStep { sub, outcome }) {
         // The controller has shut down ahead of us (post-shutdown orphan: the run's reap receiver
-        // dropped with it; the wait thread is the only `Reaped` writer). The reap is no longer
+        // dropped with it; the wait thread is the only `ReapedStep` writer). The reap is no longer
         // interesting — emit at `debug!` so a future refactor that splits the controller /
         // reap-channel lifetime is observable in operator logs instead of silently swallowed.
         tracing::debug!(
@@ -518,7 +518,7 @@ mod tests {
     //! The state machine driven through its handlers, against the testkit spawner: what each handler
     //! leaves in the slots and the queue, which the controller harness in `pool.rs` cannot see.
     use super::super::SubprocessActuator;
-    use super::{ActuatorState, Reaped};
+    use super::{ActuatorState, ReapedStep};
     use crate::testkit::{
         EngineIn, MockSpawner, SignalRecord, actuator, per_file_effect, steps_program,
     };
@@ -551,7 +551,7 @@ mod tests {
         }
 
         /// A state over the rig, and the receiver its wait threads report on.
-        fn state(&self) -> (ActuatorState<'_>, Receiver<Reaped>) {
+        fn state(&self) -> (ActuatorState<'_>, Receiver<ReapedStep>) {
             let (reap_tx, reap_rx) = bounded(64);
             (ActuatorState::new(&self.actuator, &self.spawner, &self.engine, reap_tx), reap_rx)
         }
@@ -562,7 +562,9 @@ mod tests {
         }
 
         /// Ends process `pid` with `outcome`, and returns the report its step's wait thread sends.
-        fn reap(&self, reaped: &Receiver<Reaped>, pid: u32, outcome: EffectOutcome) -> Reaped {
+        fn reap(
+            &self, reaped: &Receiver<ReapedStep>, pid: u32, outcome: EffectOutcome,
+        ) -> ReapedStep {
             self.spawner.complete(pid, outcome).expect("a spawned pid");
             reaped.recv_timeout(Duration::from_secs(5)).expect("the step's wait thread reports")
         }
@@ -606,7 +608,7 @@ mod tests {
         state.on_submit(live);
         state.on_submit(queued); // its turn waits for the one permit
 
-        state.on_reap(Reaped { sub: queued_sub, outcome: EffectOutcome::Ok });
+        state.on_reap(ReapedStep { sub: queued_sub, outcome: EffectOutcome::Ok });
 
         assert!(rig.completions.try_recv().is_err(), "nothing is sent");
         assert!(state.slots[&live_sub].running.is_some(), "the live plan runs on");
@@ -809,7 +811,7 @@ mod tests {
     // ---------- a plan dropped ----------
 
     /// A plan dropped while its state lives, outside `finish`, would leave its run waiting for good:
-    /// its `Unanswered` makes the drop loud.
+    /// its `UnansweredEffect` makes the drop loud.
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "dropped before it ended")]

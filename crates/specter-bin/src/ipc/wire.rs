@@ -2384,10 +2384,11 @@ pub(crate) struct WireBurst {
     pub(crate) unread: WireSome<WirePath>,
 }
 
-/// What no kernel watch speaks for on a watch's tree ([`specter_engine::Unwatched`]): the classes
-/// of change no event announces at any of its entries, and the entries that hold no kernel watch.
+/// What no kernel watch speaks for on a watch's tree ([`specter_engine::UnwatchedEntries`]): the
+/// classes of change no event announces at any of its entries, and the entries that hold no kernel
+/// watch.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireUnwatched {
+pub(crate) struct WireUnwatchedEntries {
     pub(crate) unannounced: WireClassSet,
     #[serde(flatten)]
     pub(crate) entries: WireSome<WirePath>,

@@ -647,7 +647,7 @@ impl Sub {
 ///   every `removed`/`modified` name to an id through [`Self::find_by_name`] (O(log N)).
 /// - `by_template` holds each template's minted set ([`Self::minted`]), keyed on the `minted_by`
 ///   every minted Sub carries. An entry leaves with its last member, or with its template, whose
-///   removal hands the members back ([`Removed::orphans`]).
+///   removal hands the members back ([`RemovedSub::orphans`]).
 ///
 /// A duplicate name is loud in dev — `insert`'s `debug_assert!` — and unreachable in correct
 /// operation: the validator (static side) and the discovery reconcile's dedup (dynamic side) prevent
@@ -669,7 +669,7 @@ pub struct SubRegistry {
 /// What [`SubRegistry::remove`] took out: the Sub, and what it minted.
 #[derive(Debug)]
 #[must_use = "a removed template hands back the Subs it minted; the caller owes their detach"]
-pub struct Removed {
+pub struct RemovedSub {
     pub sub: Sub,
     /// The Subs that name `sub` their template ([`Sub::minted_by`]), in id order — still registered,
     /// their template gone. Empty for any Sub that minted nothing.
@@ -702,10 +702,10 @@ impl SubRegistry {
     }
 
     /// Remove a Sub by id and clear it from every index; `None` for a stale id. A template leaves
-    /// with its minted set: the members stay registered and come back as [`Removed::orphans`], whose
-    /// detach the caller owes.
+    /// with its minted set: the members stay registered and come back as [`RemovedSub::orphans`],
+    /// whose detach the caller owes.
     #[must_use]
-    pub fn remove(&mut self, id: SubId) -> Option<Removed> {
+    pub fn remove(&mut self, id: SubId) -> Option<RemovedSub> {
         let sub = self.subs.remove(id)?;
         if let Some(v) = self.by_profile.get_mut(&sub.profile) {
             v.retain(|other| *other != id);
@@ -726,7 +726,7 @@ impl SubRegistry {
             }
         }
         let orphans = self.by_template.remove(&id).unwrap_or_default();
-        Some(Removed { sub, orphans })
+        Some(RemovedSub { sub, orphans })
     }
 
     #[must_use]

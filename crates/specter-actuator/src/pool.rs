@@ -26,7 +26,7 @@ use crate::spawner::Spawner;
 use crossbeam::channel::{Receiver, Sender};
 use nix::sys::resource::{RLIM_INFINITY, rlim_t};
 use specter_core::Effect;
-use state::{ActuatorState, Reaped};
+use state::{ActuatorState, ReapedStep};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -73,12 +73,12 @@ pub struct RunWiring {
 
 /// Build the reap back-channel sized to the resolved concurrency.
 ///
-/// One slot per running step: every wait thread sends exactly one [`Reaped`] in its lifetime
+/// One slot per running step: every wait thread sends exactly one [`ReapedStep`] in its lifetime
 /// (`state::wait_step`), and the step's plan holds one of the cap's permits until the controller
 /// takes that report: no more reports wait than the channel holds, so a wait thread's send never
 /// waits on the controller.
-fn reap_channel(resolved: NonZeroUsize) -> (Sender<Reaped>, Receiver<Reaped>) {
-    crossbeam::channel::bounded::<Reaped>(resolved.get())
+fn reap_channel(resolved: NonZeroUsize) -> (Sender<ReapedStep>, Receiver<ReapedStep>) {
+    crossbeam::channel::bounded::<ReapedStep>(resolved.get())
 }
 
 /// The actuator's controller, one per process, blocking in [`Self::run`] for the bin's lifetime.
@@ -189,7 +189,7 @@ impl SubprocessActuator {
     }
 
     fn shutdown(
-        &self, state: &mut ActuatorState<'_>, reap_rx: &Receiver<Reaped>, hard: bool,
+        &self, state: &mut ActuatorState<'_>, reap_rx: &Receiver<ReapedStep>, hard: bool,
         hard_shutdown_rx: &Receiver<()>, hard_shutdown_done_tx: &Sender<()>,
     ) {
         // Phase 1: SIGTERM all running.

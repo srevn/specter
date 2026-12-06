@@ -67,7 +67,7 @@ struct Match {
 /// A match no watch can anchor ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept as its
 /// directory's path and its name: it may have no slot, and the two are joined only for the line a
 /// template makes once.
-struct Unsupported {
+struct UnsupportedMatch {
     dir: Arc<Path>,
     name: CompactString,
     kind: UnwatchableKind,
@@ -83,7 +83,7 @@ struct MatchSet {
     /// The slots of the chain directories the snapshot holds denied, where the Tree holds one.
     denied: SmallVec<[ResourceId; 2]>,
     /// The first match no watch can anchor, in path order.
-    unsupported: Option<Unsupported>,
+    unsupported: Option<UnsupportedMatch>,
 }
 
 impl MatchSet {
@@ -116,7 +116,7 @@ impl MatchSet {
                         self.matched.push(Match { resource, kind, branch });
                     }
                     Err(kind) => {
-                        self.unsupported.get_or_insert_with(|| Unsupported {
+                        self.unsupported.get_or_insert_with(|| UnsupportedMatch {
                             dir: tree.path_of(resource).expect("the walk stands on live slots"),
                             name: name.clone(),
                             kind,

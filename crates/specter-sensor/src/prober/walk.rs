@@ -41,13 +41,13 @@ pub const WALK_DESCRIPTORS: usize = 1;
 
 /// What a walk can say of one directory it reached. `T` is what a listing carries: a level's own
 /// entries, or the finished snapshot.
-enum Reached<T> {
+enum ReachedDir<T> {
     Listed(T),
     Gone,
     Denied { errno: i32 },
 }
 
-impl Reached<Arc<DirSnapshot>> {
+impl ReachedDir<Arc<DirSnapshot>> {
     /// What the parent's listing holds for the child directory of identity `fs_id`: nothing, once
     /// it is gone.
     fn into_dir_child(self, fs_id: FsIdentity) -> Option<DirChild> {
@@ -124,11 +124,11 @@ impl WalkContext<'_> {
     /// error. `read` is the path the read named: the level, or one of its children.
     fn level_fault(
         &self, read: &Path, e: &io::Error, prior: PriorDir<'_>,
-    ) -> Result<Reached<Level>, ProbeFailure> {
+    ) -> Result<ReachedDir<Level>, ProbeFailure> {
         let anchor = self.anchor_path;
         if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) {
             tracing::trace!(?anchor, ?read, ?e, "probe_subtree: the level is gone");
-            return Ok(Reached::Gone);
+            return Ok(ReachedDir::Gone);
         }
         match ProbeFailure::from_io(e) {
             failure @ ProbeFailure::Pressure { .. } => {
@@ -141,7 +141,7 @@ impl WalkContext<'_> {
                 } else {
                     tracing::debug!(?anchor, ?read, ?e, "probe_subtree: the level is denied");
                 }
-                Ok(Reached::Denied { errno })
+                Ok(ReachedDir::Denied { errno })
             }
         }
     }
@@ -183,15 +183,15 @@ pub(super) fn probe_subtree(
     let prior = PriorDir::root(prior, root_meta.fs_id());
     let mut denied = BTreeSet::new();
     let reached = match ctx.mtime_skip(target_path, root_meta, prior) {
-        Some(listing) => Ok(Reached::Listed(Arc::clone(listing))),
+        Some(listing) => Ok(ReachedDir::Listed(Arc::clone(listing))),
         None => read_dir(&ctx, target_path, root_meta, prior, &mut denied),
     };
     match reached {
-        Ok(Reached::Listed(snapshot)) => {
+        Ok(ReachedDir::Listed(snapshot)) => {
             ProbeOutcome::SubtreeProven { snapshot, authority: ProofAuthority::certify(denied) }
         }
-        Ok(Reached::Gone) => ProbeOutcome::Vanished,
-        Ok(Reached::Denied { errno }) => ProbeOutcome::Failed(ProbeFailure::Denied { errno }),
+        Ok(ReachedDir::Gone) => ProbeOutcome::Vanished,
+        Ok(ReachedDir::Denied { errno }) => ProbeOutcome::Failed(ProbeFailure::Denied { errno }),
         Err(failure) => ProbeOutcome::Failed(failure),
     }
 }
@@ -223,20 +223,20 @@ pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
 fn read_dir(
     ctx: &WalkContext<'_>, path: &Path, stamp: DirMeta, prior: PriorDir<'_>,
     denied: &mut BTreeSet<Arc<Path>>,
-) -> Result<Reached<Arc<DirSnapshot>>, ProbeFailure> {
+) -> Result<ReachedDir<Arc<DirSnapshot>>, ProbeFailure> {
     Ok(match read_level(ctx, path, prior)? {
         // The level is known whole before any child is entered, so whatever a child answers can no
         // longer deny the level, and everything `denied` names is an entry of the snapshot.
-        Reached::Listed(Level { mut entries, subdirs }) => {
+        ReachedDir::Listed(Level { mut entries, subdirs }) => {
             for sub in subdirs {
                 if let Some(child) = enter(ctx, &sub, prior, denied)? {
                     entries.insert(sub.name, ChildEntry::Dir(child));
                 }
             }
-            Reached::Listed(Arc::new(DirSnapshot::new(stamp, ctx.captured_with, entries)))
+            ReachedDir::Listed(Arc::new(DirSnapshot::new(stamp, ctx.captured_with, entries)))
         }
-        Reached::Gone => Reached::Gone,
-        Reached::Denied { errno } => stand_in(path, prior, errno, denied),
+        ReachedDir::Gone => ReachedDir::Gone,
+        ReachedDir::Denied { errno } => stand_in(path, prior, errno, denied),
     })
 }
 
@@ -245,17 +245,17 @@ fn read_dir(
 /// snapshot already holds it denied.
 fn stand_in(
     path: &Path, prior: PriorDir<'_>, errno: i32, denied: &mut BTreeSet<Arc<Path>>,
-) -> Reached<Arc<DirSnapshot>> {
+) -> ReachedDir<Arc<DirSnapshot>> {
     match prior {
         PriorDir::Listed(listing) => {
             denied.insert(Arc::from(path));
-            Reached::Listed(Arc::clone(listing))
+            ReachedDir::Listed(Arc::clone(listing))
         }
         // The earlier snapshot already holds it denied.
-        PriorDir::Denied => Reached::Denied { errno },
+        PriorDir::Denied => ReachedDir::Denied { errno },
         PriorDir::Unseen => {
             denied.insert(Arc::from(path));
-            Reached::Denied { errno }
+            ReachedDir::Denied { errno }
         }
     }
 }
@@ -291,7 +291,7 @@ fn enter(
 /// no other directory. The directory is closed once its listing is read.
 fn read_level(
     ctx: &WalkContext<'_>, path: &Path, prior: PriorDir<'_>,
-) -> Result<Reached<Level>, ProbeFailure> {
+) -> Result<ReachedDir<Level>, ProbeFailure> {
     let children = match uninterrupted(|| listing(path)) {
         Ok(children) => children,
         Err(e) => return ctx.level_fault(path, &e, prior),
@@ -350,7 +350,7 @@ fn read_level(
             level.entries.insert(name, ChildEntry::Dir(boundary));
         }
     }
-    Ok(Reached::Listed(level))
+    Ok(ReachedDir::Listed(level))
 }
 
 /// The paths the directory at `path` lists, read whole — its open and every entry — as one read that
@@ -373,7 +373,7 @@ mod tests {
     //! The walks read real `tempfile::TempDir` fixtures — no mocking the filesystem.
 
     use super::{
-        Reached, WalkContext, enter, probe_anchor_file, probe_descent, probe_subtree, read_level,
+        ReachedDir, WalkContext, enter, probe_anchor_file, probe_descent, probe_subtree, read_level,
     };
     use compact_str::CompactString;
     use specter_core::{
@@ -412,7 +412,7 @@ mod tests {
         let config = ScanConfig::from(SubtreeScan::builder().build());
         let obligation = ProofObligation::WholeSubtree;
         let ctx = reading(tmp.path(), &config, &obligation);
-        let Ok(Reached::Listed(level)) = read_level(&ctx, tmp.path(), PriorDir::Unseen) else {
+        let Ok(ReachedDir::Listed(level)) = read_level(&ctx, tmp.path(), PriorDir::Unseen) else {
             panic!("the level reads");
         };
 
@@ -443,7 +443,8 @@ mod tests {
             panic!("the first walk reads");
         };
         let ctx = reading(tmp.path(), &config, &obligation);
-        let Ok(Reached::Listed(level)) = read_level(&ctx, tmp.path(), PriorDir::Listed(&earlier))
+        let Ok(ReachedDir::Listed(level)) =
+            read_level(&ctx, tmp.path(), PriorDir::Listed(&earlier))
         else {
             panic!("the level reads");
         };
@@ -493,9 +494,9 @@ mod tests {
         let denied = read(&locked);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(matches!(missing, Ok(Reached::Gone)));
-        assert!(matches!(not_a_dir, Ok(Reached::Gone)));
-        assert!(matches!(denied, Ok(Reached::Denied { errno: libc::EACCES })));
+        assert!(matches!(missing, Ok(ReachedDir::Gone)));
+        assert!(matches!(not_a_dir, Ok(ReachedDir::Gone)));
+        assert!(matches!(denied, Ok(ReachedDir::Denied { errno: libc::EACCES })));
     }
 
     /// Mounts cannot be built in a unit test, so the cross-device pin is the predicate composition:

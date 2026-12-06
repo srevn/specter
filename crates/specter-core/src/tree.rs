@@ -110,7 +110,7 @@ impl TreePath {
 
 /// Why a claimed slot's watch is not taken to be on the object under its name.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Unbound {
+enum UnboundReason {
     /// The watched object left its name — a departure note, an ask that found nothing there — or an
     /// overflow lost word of it ([`Tree::reask`]): the commit that still shows the entry asks again.
     Departed,
@@ -136,7 +136,7 @@ pub struct Tree {
     roots: Vec<ResourceId>,
     /// The claimed slots whose watch is not taken to be on the object under their name, by why. A
     /// claimed slot absent from it is bound; a slot no claim holds is never in it.
-    unbound: BTreeMap<ResourceId, Unbound>,
+    unbound: BTreeMap<ResourceId, UnboundReason>,
 }
 
 impl Tree {
@@ -389,14 +389,14 @@ impl Tree {
     /// would not watch.
     pub fn depart(&mut self, id: ResourceId) {
         if self.nodes.get(id).is_some_and(Resource::is_claimed) {
-            self.unbound.entry(id).or_insert(Unbound::Departed);
+            self.unbound.entry(id).or_insert(UnboundReason::Departed);
         }
     }
 
     /// The sensor refused `id`'s watch: the slot is unbound by it, a departed one included.
     pub fn refuse(&mut self, id: ResourceId) {
         if self.nodes.get(id).is_some_and(Resource::is_claimed) {
-            self.unbound.insert(id, Unbound::Refused);
+            self.unbound.insert(id, UnboundReason::Refused);
         }
     }
 
@@ -412,7 +412,7 @@ impl Tree {
             .get(id)
             .filter(|slot| slot.is_claimed() && !self.unbound.contains_key(&id))?;
         if slot.contributions.keys().all(|key| key.reads_first()) {
-            self.unbound.insert(id, Unbound::Departed);
+            self.unbound.insert(id, UnboundReason::Departed);
             return None;
         }
         Some(slot.events_union())
@@ -421,7 +421,7 @@ impl Tree {
     /// The claimed slots whose object left its name, or an overflow lost word of it
     /// ([`Self::reask`]), and that no ask has bound since.
     pub fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.unbound.iter().filter_map(|(&id, &why)| (why == Unbound::Departed).then_some(id))
+        self.unbound.iter().filter_map(|(&id, &why)| (why == UnboundReason::Departed).then_some(id))
     }
 
     /// The claimed slots whose watch is not taken to be on the object under their name, whatever

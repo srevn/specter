@@ -68,7 +68,7 @@ pub use snapshot::{
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintEntry, MintNarration, MintSpec, MintState, Reaction,
-    Removed, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
+    RemovedSub, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
     SubRegistry, SubRegistryDiff,
 };
 pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, StaleIdError, Tree, TreePath};

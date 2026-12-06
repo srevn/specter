@@ -34,7 +34,7 @@ use super::framing::InfallibleSerialize;
 use super::wire::{
     WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder, WireLastRun,
     WireMintedAbsorbing, WirePath, WirePathScope, WireReactionKind, WireReloadTrigger, WireSome,
-    WireStateLabel, WireTime, WireUnwatchableKind, WireUnwatched,
+    WireStateLabel, WireTime, WireUnwatchableKind, WireUnwatchedEntries,
 };
 use std::num::NonZeroU32;
 
@@ -640,7 +640,7 @@ pub(crate) enum WireReaction {
         /// The Profile's mask: the classes of change that wake the watch.
         events: WireClassSet,
         /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it.
-        unwatched: WireUnwatched,
+        unwatched: WireUnwatchedEntries,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
         /// (`specter-bin`'s `ipc::project::program`); this field pins only the shape.
         program: Vec<String>,
@@ -702,7 +702,7 @@ mod tests {
         WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
         WireHolder, WireLastRun, WireMintedAbsorbing, WirePath, WirePathScope, WireReactionKind,
         WireReloadTrigger, WireSome, WireStateLabel, WireTermination, WireTime,
-        WireUnwatchableKind, WireUnwatched, WireWindowOpening, WireWindowTrigger,
+        WireUnwatchableKind, WireUnwatchedEntries, WireWindowOpening, WireWindowTrigger,
     };
     use compact_str::CompactString;
     use serde::Deserialize;
@@ -1044,7 +1044,7 @@ mod tests {
             scope: WireEffectScope::SubtreeRoot,
             max_settle_ms: 3_600_000,
             events: WireClassSet(ClassSet::STRUCTURE),
-            unwatched: WireUnwatched {
+            unwatched: WireUnwatchedEntries {
                 unannounced: WireClassSet(ClassSet::CONTENT),
                 entries: WireSome { count: 181, first: refused.to_vec() },
             },
@@ -1090,7 +1090,7 @@ mod tests {
             back.reaction,
             WireReaction::Spawn {
                 fire_count: 3,
-                unwatched: WireUnwatched { entries: WireSome { count: 181, .. }, .. },
+                unwatched: WireUnwatchedEntries { entries: WireSome { count: 181, .. }, .. },
                 ..
             }
         ));
@@ -1429,8 +1429,8 @@ mod tests {
 
     /// What no kernel watch speaks for where the mask announces both classes and every entry holds
     /// one: nothing.
-    fn nothing_unwatched() -> WireUnwatched {
-        WireUnwatched {
+    fn nothing_unwatched() -> WireUnwatchedEntries {
+        WireUnwatchedEntries {
             unannounced: WireClassSet(ClassSet::EMPTY),
             entries: WireSome { count: 0, first: vec![] },
         }
