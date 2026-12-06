@@ -369,60 +369,63 @@ mod tests {
     /// line to its template. A regression here is a `wait <name>` bug.
     #[test]
     fn diag_sub_pairs_each_line_with_its_template() {
-        let (s, t, p) = (key(1), key(2), key(0xAA));
+        let (sub, template, profile) = (key(1), key(2), key(0xAA));
         let about = |sub, minted_by| Some(DiagSub { sub, minted_by });
-        let held = SubRef { id: s, name: CompactString::const_new("t@/srv/a"), minted_by: Some(t) };
+        let held = SubRef {
+            id: sub,
+            name: CompactString::const_new("t@/srv/a"),
+            minted_by: Some(template),
+        };
         for line in [
-            Diagnostic::SubAttached { sub: held.clone(), profile: p },
+            Diagnostic::SubAttached { sub: held.clone(), profile },
             Diagnostic::SubFired {
                 sub: held.clone(),
-                profile: p,
+                profile,
                 count: NonZeroU32::MIN,
                 forced: None,
             },
             Diagnostic::RunFailed {
                 sub: held.clone(),
-                profile: p,
+                profile,
                 commands: NonZeroU32::MIN,
                 failures: Failures { count: NonZeroU32::MIN, last: Termination::Exit(1) },
             },
             Diagnostic::SubDetached {
                 sub: held.clone(),
-                profile: p,
+                profile,
                 reason: DetachReason::TemplateDetached,
             },
             Diagnostic::SubRebound { sub: held.clone() },
             Diagnostic::EffectCompleteUnawaited {
                 sub: held,
-                profile: p,
+                profile,
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             },
         ] {
-            assert_eq!(diag_sub(&line), about(s, Some(t)), "{line:?}");
+            assert_eq!(diag_sub(&line), about(sub, Some(template)), "{line:?}");
         }
         // A Sub the engine no longer holds names no template.
         for gone in [
-            Diagnostic::DetachUnknownSub { sub: s },
-            Diagnostic::RebindUnknownSub { sub: s },
+            Diagnostic::DetachUnknownSub { sub },
+            Diagnostic::RebindUnknownSub { sub },
             Diagnostic::EffectCompleteForUnknownSub {
-                sub: s,
+                sub,
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             },
         ] {
-            assert_eq!(diag_sub(&gone), about(s, None), "{gone:?}");
+            assert_eq!(diag_sub(&gone), about(sub, None), "{gone:?}");
         }
         let path: Arc<Path> = Arc::from(Path::new("/srv/a"));
         assert_eq!(
-            diag_sub(&Diagnostic::DiscoverySubReaped {
-                template: t,
-                sub: s,
-                path: Arc::clone(&path),
-            }),
-            about(s, Some(t)),
+            diag_sub(&Diagnostic::DiscoverySubReaped { template, sub, path: Arc::clone(&path) }),
+            about(sub, Some(template)),
         );
-        assert_eq!(diag_sub(&Diagnostic::DiscoveryDenied { template: t, path }), about(t, None));
+        assert_eq!(
+            diag_sub(&Diagnostic::DiscoveryDenied { template, path }),
+            about(template, None)
+        );
     }
 
     /// Profile-keyed and metadata-only variants project to `None` — they reach unfiltered
@@ -430,19 +433,19 @@ mod tests {
     /// in the wrong arm.
     #[test]
     fn diag_sub_profile_keyed_returns_none() {
-        let p = key(0xAA);
+        let profile = key(0xAA);
         assert_eq!(
             diag_sub(&Diagnostic::ProfileReaped {
-                profile: p,
+                profile,
                 via: specter_core::ReapTrigger::Immediate,
             }),
             None
         );
-        assert_eq!(diag_sub(&Diagnostic::ReapPendingCancelled { profile: p }), None);
-        assert_eq!(diag_sub(&Diagnostic::ProbeVanished { profile: p }), None);
+        assert_eq!(diag_sub(&Diagnostic::ReapPendingCancelled { profile }), None);
+        assert_eq!(diag_sub(&Diagnostic::ProbeVanished { profile }), None);
         assert_eq!(
             diag_sub(&Diagnostic::StaleProbeResponse {
-                owner: p,
+                owner: profile,
                 correlation: ProbeCorrelation::from(7),
             }),
             None

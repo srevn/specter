@@ -15,10 +15,10 @@ use tempfile::TempDir;
 fn cancel_without_prior_submit_is_noop() {
     let (tx, _rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
+    let profile = key(1);
 
     // No panic; subsequent submits unaffected.
-    prober.cancel(p);
+    prober.cancel(profile);
 
     let _ = prober.shutdown();
 }
@@ -31,9 +31,9 @@ fn cancel_after_completion_is_noop() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
+    let profile = key(1);
 
-    prober.submit(anchor_request(p, path, 1));
+    prober.submit(anchor_request(profile, path, 1));
     let resp = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {
         Input::ProbeResponse(r) => r,
         other => panic!("unexpected: {other:?}"),
@@ -41,7 +41,7 @@ fn cancel_after_completion_is_noop() {
     assert!(matches!(resp.outcome, ProbeOutcome::AnchorOk(_)));
 
     // Cancel after completion: no panic; no spurious second response.
-    prober.cancel(p);
+    prober.cancel(profile);
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
 
     let _ = prober.shutdown();
@@ -55,11 +55,11 @@ fn resubmit_after_cancel_runs_with_new_correlation() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
+    let profile = key(1);
 
-    prober.submit(anchor_request(p, path.clone(), 1));
-    prober.cancel(p);
-    prober.submit(anchor_request(p, path, 2));
+    prober.submit(anchor_request(profile, path.clone(), 1));
+    prober.cancel(profile);
+    prober.submit(anchor_request(profile, path, 2));
 
     // c1 may or may not arrive (race). c2 must arrive.
     let mut got_c2 = false;

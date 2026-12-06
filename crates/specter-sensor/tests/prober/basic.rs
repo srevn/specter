@@ -45,11 +45,11 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
 
-    let p = key(1);
-    prober.submit(anchor_request(p, path, 1));
+    let profile = key(1);
+    prober.submit(anchor_request(profile, path, 1));
 
     let resp = recv_response(&rx);
-    assert_eq!(resp.owner, p);
+    assert_eq!(resp.owner, profile);
     assert_eq!(resp.correlation, ProbeCorrelation::from(1));
     let ProbeOutcome::AnchorOk(leaf) = resp.outcome else {
         panic!("expected AnchorOk, got {:?}", resp.outcome);
@@ -70,8 +70,8 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
 
-    let p = key(1);
-    prober.submit(subtree_request(p, tmp.path().to_path_buf(), 7));
+    let profile = key(1);
+    prober.submit(subtree_request(profile, tmp.path().to_path_buf(), 7));
 
     let resp = recv_response(&rx);
     assert_eq!(resp.correlation, ProbeCorrelation::from(7));
@@ -94,8 +94,8 @@ fn anchor_file_missing_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
-    prober.submit(anchor_request(p, path, 1));
+    let profile = key(1);
+    prober.submit(anchor_request(profile, path, 1));
 
     let resp = recv_response(&rx);
     assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
@@ -110,8 +110,8 @@ fn subtree_missing_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
-    prober.submit(subtree_request(p, path, 1));
+    let profile = key(1);
+    prober.submit(subtree_request(profile, path, 1));
 
     let resp = recv_response(&rx);
     assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
@@ -125,8 +125,8 @@ fn anchor_file_on_directory_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
-    prober.submit(anchor_request(p, tmp.path().to_path_buf(), 1));
+    let profile = key(1);
+    prober.submit(anchor_request(profile, tmp.path().to_path_buf(), 1));
 
     let resp = recv_response(&rx);
     assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
@@ -142,8 +142,8 @@ fn subtree_on_file_yields_vanished() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
-    prober.submit(subtree_request(p, path, 1));
+    let profile = key(1);
+    prober.submit(subtree_request(profile, path, 1));
 
     let resp = recv_response(&rx);
     assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
@@ -159,12 +159,12 @@ fn correlation_is_echoed_unchanged() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
-    prober.submit(anchor_request(p, path, 99));
+    let profile = key(1);
+    prober.submit(anchor_request(profile, path, 99));
 
     let resp = recv_response(&rx);
     assert_eq!(resp.correlation, ProbeCorrelation::from(99));
-    assert_eq!(resp.owner, p);
+    assert_eq!(resp.owner, profile);
 
     let _ = prober.shutdown();
 }

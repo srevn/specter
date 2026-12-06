@@ -42,15 +42,15 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
         std::fs::write(&path, format!("v{cycle}")).unwrap();
         let evs = drain_for(&mut w, Duration::from_millis(200));
 
-        for (r, event) in &evs {
+        for (resource, event) in &evs {
             assert_ne!(
-                *r, old_resource,
+                *resource, old_resource,
                 "cycle {cycle}: event {event:?} attributed to unwatched old_resource"
             );
         }
         assert!(
-            evs.iter().any(|(r, e)| {
-                *r == new_resource
+            evs.iter().any(|(resource, e)| {
+                *resource == new_resource
                     && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
             }),
             "cycle {cycle}: post-rewatch write must deliver a content change to new_resource; got {evs:?}"
@@ -96,7 +96,7 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     // change. The `IN_IGNORED` for old_resource's wd will also be in the queue, and ends its release.
     let evs = drain_for(&mut w, Duration::from_millis(200));
     assert!(
-        evs.iter().all(|(r, _)| *r != old_resource),
+        evs.iter().all(|(resource, _)| *resource != old_resource),
         "no event should reference unwatched old_resource; got {evs:?}"
     );
     // We don't assert `evs is empty` — the kernel may also surface a late event from the post-rewatch
@@ -105,12 +105,13 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
 
     // Trigger a guaranteed event on the live new_resource and verify attribution.
     std::fs::write(&path, "fresh-event").unwrap();
-    let evs = drain_until(&mut w, |(r, e)| {
-        *r == new_resource && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+    let evs = drain_until(&mut w, |(resource, e)| {
+        *resource == new_resource
+            && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
     })
     .expect("fresh write on new_resource must deliver a content change");
-    for (r, _) in evs {
-        assert_ne!(r, old_resource, "post-rewatch fresh write fired on old_resource");
+    for (resource, _) in evs {
+        assert_ne!(resource, old_resource, "post-rewatch fresh write fired on old_resource");
     }
 
     drop(w);

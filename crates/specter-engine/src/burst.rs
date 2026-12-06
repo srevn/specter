@@ -1969,21 +1969,21 @@ mod tests {
         for read in [PathScope::Paths(path_set(&["/parentdir/main.rs"])), PathScope::Whole] {
             assert!(matches!(
                 walk(file, read, &e.tree),
-                Some((r, ProofObligation::WholeSubtree)) if r == file_anchor,
+                Some((resource, ProofObligation::WholeSubtree)) if resource == file_anchor,
             ));
         }
 
         let (mut e, profile, root, _a, _b) = engine_with_two_children();
         assert!(matches!(
             walk(e.profiles.get(profile).unwrap(), PathScope::Whole, &e.tree),
-            Some((r, ProofObligation::WholeSubtree)) if r == root,
+            Some((resource, ProofObligation::WholeSubtree)) if resource == root,
         ));
         let _ = e.profiles.get_mut(profile).unwrap().take_view();
         let paths = PathScope::Paths(path_set(&["/root/a"]));
         assert!(
             matches!(
                 walk(e.profiles.get(profile).unwrap(), paths, &e.tree),
-                Some((r, ProofObligation::WholeSubtree)) if r == root,
+                Some((resource, ProofObligation::WholeSubtree)) if resource == root,
             ),
             "over no view",
         );

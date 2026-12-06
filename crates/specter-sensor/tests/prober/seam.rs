@@ -48,7 +48,7 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-    let p = key(1);
+    let profile = key(1);
     let scan_config = Arc::new(ScanConfig::from(SubtreeScan::builder().build()));
     let target: Arc<Path> = Arc::from(root.to_path_buf());
 
@@ -56,7 +56,7 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     // Seed's: anchor-rooted, WholeSubtree-obligated. Only the view varies — the Seed's read has none;
     // each later read carries the one the answer before it committed.
     let whole = |corr: u64, prior: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
-        owner: p,
+        owner: profile,
         correlation: ProbeCorrelation::from(corr),
         target_path: Arc::clone(&target),
         anchor_path: Arc::clone(&target),

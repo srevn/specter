@@ -370,15 +370,15 @@ pub fn pre_place_dir(e: &mut Engine, segments: &[&str]) -> ResourceId {
     comps.push(FS_ROOT_SEGMENT);
     comps.extend_from_slice(segments);
     let leaf = e.tree_mut().ensure_path(&comps, ResourceRole::User).expect("non-empty fixture");
-    let mut cur = None;
+    let mut current = None;
     for comp in &comps {
-        let id = e.tree().find(cur, comp);
+        let id = e.tree().find(current, comp);
         if *comp != FS_ROOT_SEGMENT
             && let Some(id) = id
         {
             e.tree_mut().set_kind(id, ResourceKind::Dir);
         }
-        cur = id;
+        current = id;
     }
     leaf
 }

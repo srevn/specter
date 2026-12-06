@@ -159,24 +159,25 @@ fn rename_after_detach_yields_fresh_id() {
     let mut profiles = ProfileMap::new();
     let parent = tree.ensure_root("/dir", ResourceRole::User);
 
-    let id_old = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
+    let old_resource =
+        tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
     let profile = profiles.attach(
         &mut tree,
-        Profile::new(id_old, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(old_resource, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
     );
 
     // Rename: engine detaches the Profile, then try_reaps the slot.
     profiles.detach(&mut tree, profile);
-    assert!(tree.try_reap(id_old), "post-detach reap must succeed");
+    assert!(tree.try_reap(old_resource), "post-detach reap must succeed");
     assert!(tree.get(parent).is_none(), "cascade reaped the now-orphaned parent");
 
     // Re-ensure the path (the engine's own re-attach flow). The fresh `/dir` slot gets a new id;
     // the renamed `bar.c` under it likewise.
     let parent_fresh = tree.ensure_root("/dir", ResourceRole::User);
-    let id_new =
+    let new_resource =
         tree.ensure_child(parent_fresh, "bar.c", ResourceRole::User).expect("test live parent");
     assert_ne!(parent, parent_fresh, "parent slot was reaped and re-minted");
-    assert_ne!(id_old, id_new, "renamed slot yields fresh id");
+    assert_ne!(old_resource, new_resource, "renamed slot yields fresh id");
 }
 
 #[test]
@@ -195,7 +196,6 @@ fn recreate_at_anchored_slot_keeps_id() {
     assert!(!tree.try_reap(id), "Profile-anchored slot must not reap");
 
     // Same (parent, segment) returns the same id.
-    let id_again =
-        tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
-    assert_eq!(id, id_again, "anchored slot reused on re-ensure");
+    let reused = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
+    assert_eq!(id, reused, "anchored slot reused on re-ensure");
 }

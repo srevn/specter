@@ -597,9 +597,9 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     assert!(resp_out.effects().is_empty(), "a fresh Seed's first read pins: no Effect");
     assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
     assert!(
-        e.subs().at(profile).iter().all(|&s| e
+        e.subs().at(profile).iter().all(|&sub| e
             .subs()
-            .get(s)
+            .get(sub)
             .and_then(Sub::fire_history)
             .is_none_or(|h| h.fire_count == 0)),
         "fresh Seed leaves all Subs unfired",

@@ -53,7 +53,7 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
     tree.set_kind(lib_rs, ResourceKind::File);
     tree.set_kind(lib_c, ResourceKind::File);
 
-    let p = profiles.attach(
+    let id = profiles.attach(
         &mut tree,
         Profile::new(
             root,
@@ -67,7 +67,7 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
             None,
         ),
     );
-    let profile = profiles.get(p).unwrap();
+    let profile = profiles.get(id).unwrap();
 
     assert!(covers(profile, src, &tree, &mut PathBuf::new()), "Dir bypasses pattern");
     assert!(covers(profile, lib_rs, &tree, &mut PathBuf::new()), "matching File covered");

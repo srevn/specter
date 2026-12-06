@@ -1658,14 +1658,14 @@ mod tests {
     /// does for the leaf, and is fine for tests that don't rely on the role distinction.
     fn ensure_chain(tree: &mut Tree, segments: &[&str]) -> Vec<ResourceId> {
         let mut ids = Vec::with_capacity(segments.len());
-        let mut cur: Option<ResourceId> = None;
+        let mut current: Option<ResourceId> = None;
         for s in segments {
-            let id = match cur {
+            let id = match current {
                 None => tree.ensure_root(s, ResourceRole::User),
                 Some(p) => tree.ensure_child(p, s, ResourceRole::User).expect("test live parent"),
             };
             ids.push(id);
-            cur = Some(id);
+            current = Some(id);
         }
         ids
     }
@@ -2241,10 +2241,10 @@ mod tests {
         // Descend into z_leaf (a Leaf entry) — chain anchor → z_leaf — and ask for a child *of*
         // z_leaf, which is impossible in tree terms. Synthesise a tree id under z_leaf to drive the
         // path.
-        let z_leaf_id =
+        let z_leaf =
             tree.ensure_child(anchor, "z_leaf", ResourceRole::User).expect("test live parent");
         let inside_leaf =
-            tree.ensure_child(z_leaf_id, "inside", ResourceRole::User).expect("test live parent");
+            tree.ensure_child(z_leaf, "inside", ResourceRole::User).expect("test live parent");
         assert!(
             snap.subtree_at(anchor, inside_leaf, &tree).is_none(),
             "chain through Leaf must yield None",
@@ -2374,9 +2374,9 @@ mod tests {
 
         // Build a sibling "top_sib" under anchor, and "mid_sib" under a, to assert spine-rebuild
         // preserves both.
-        let _top_sib_id =
+        let _top_sib =
             tree.ensure_child(anchor, "top_sib", ResourceRole::User).expect("test live parent");
-        let _mid_sib_id =
+        let _mid_sib =
             tree.ensure_child(a, "mid_sib", ResourceRole::User).expect("test live parent");
         let top_sib = make_dir(meta(91, 91, 0), 0, BTreeMap::new());
         let mid_sib = make_dir(meta(92, 92, 0), 0, BTreeMap::new());
@@ -3887,7 +3887,7 @@ mod tests {
             let mut siblings: Vec<Arc<DirSnapshot>> = Vec::new();
             for i in 0..sibling_count {
                 let sib_name = format!("sib_{i}");
-                let _sib_id = tree
+                let _sib = tree
                     .ensure_child(anchor, &sib_name, ResourceRole::User)
                     .expect("test live parent");
                 let sib = make_dir(meta(50 + i as u64, 50 + i as u64, 0), 0, BTreeMap::new());

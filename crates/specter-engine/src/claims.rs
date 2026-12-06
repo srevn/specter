@@ -476,9 +476,9 @@ mod tests {
             seed_to_idle(&mut e, profile, &dir_snap_nested(&[("nested", covered_at(1, &[]))]), t0);
 
         // Confirm the child slot is materialised + watched.
-        let nested_id = e.tree().find(Some(anchor), "nested").expect("child slot");
+        let nested = e.tree().find(Some(anchor), "nested").expect("child slot");
         assert!(
-            e.tree().get(nested_id).is_some_and(|r| r.watch_demand() >= 1),
+            e.tree().get(nested).is_some_and(|r| r.watch_demand() >= 1),
             "child watch_demand bumped by graft",
         );
 
@@ -487,7 +487,7 @@ mod tests {
 
         // Child's contribution from this Profile released; the slot may even have been reaped if no
         // other claimers remain. Either way, its watch_demand drops to 0.
-        let child_demand = e.tree().get(nested_id).map_or(0, specter_core::Resource::watch_demand);
+        let child_demand = e.tree().get(nested).map_or(0, specter_core::Resource::watch_demand);
         assert_eq!(child_demand, 0, "descendant contribution released after discard_anchor_state");
         let _ = sub;
     }
@@ -527,9 +527,9 @@ mod tests {
         // Seed-Ok response materialises descendant /a/b as a Dir.
         let seeded = dir_snap_nested(&[("b", covered_at(7, &[]))]);
         let _ = seed_to_idle(&mut e, profile, &seeded, t0);
-        let b_id = e.tree().find(Some(anchor), "b").expect("b materialised");
+        let b = e.tree().find(Some(anchor), "b").expect("b materialised");
         assert_eq!(
-            e.tree().get(b_id).unwrap().watch_demand(),
+            e.tree().get(b).unwrap().watch_demand(),
             1,
             "descendant b carries P's STRUCTURE contribution",
         );
@@ -543,7 +543,7 @@ mod tests {
         // FsEvent at the descendant mid-Batching: `note` names `b` in the burst, which its next read
         // reads; assert it concretely.
         e.step(
-            Input::FsEvent { resource: b_id, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+            Input::FsEvent { resource: b, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
         {
@@ -558,7 +558,7 @@ mod tests {
                 matches!(pre.phase, specter_core::PreFirePhase::Batching { .. }),
                 "descendant event keeps the burst Batching",
             );
-            let b_path = e.tree().path_of(b_id).expect("b path resolves");
+            let b_path = e.tree().path_of(b).expect("b path resolves");
             assert!(
                 pre.named.chains().contains(&b_path),
                 "the burst is told b's path, a chain its closing read reads",
@@ -571,14 +571,14 @@ mod tests {
         let purge_out = e.step(refused(anchor, PRESSURE), Instant::now());
 
         // Clean reap: the single-contributor descendant slot is gone.
-        assert!(e.tree().get(b_id).is_none(), "descendant b reaped after delete_child + try_reap");
+        assert!(e.tree().get(b).is_none(), "descendant b reaped after delete_child + try_reap");
 
         // The kernel-watch protocol stays balanced: exactly one Unwatch(b), no other op references
         // the reaped descendant.
         let unwatch_b = purge_out
             .watch_ops
             .iter()
-            .filter(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == b_id))
+            .filter(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == b))
             .count();
         assert_eq!(
             unwatch_b, 1,

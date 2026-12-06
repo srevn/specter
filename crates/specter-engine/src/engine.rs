@@ -1482,9 +1482,9 @@ mod tests {
         // Install a Dir snapshot on Profile::view so the descendant release has a snapshot to take,
         // as a walk's commit would. One child leaf gives `release_descendant_claim` a non-trivial
         // diff to apply.
-        let child_id =
+        let child =
             e.tree.ensure_child(anchor, "child", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(child_id, ResourceKind::File);
+        e.tree.set_kind(child, ResourceKind::File);
         let mut entries: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
         entries.insert(
             CompactString::from("child"),

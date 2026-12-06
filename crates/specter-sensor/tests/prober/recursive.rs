@@ -20,11 +20,11 @@ fn segments(
     prober: &WorkerProber, rx: &crossbeam::channel::Receiver<Input>, anchor: PathBuf,
     cfg: ScanConfig,
 ) -> BTreeSet<String> {
-    let p = key(1);
+    let profile = key(1);
     let target_path: Arc<Path> = Arc::from(anchor);
     let anchor_path = Arc::clone(&target_path);
     prober.submit(ProbeRequest::Subtree {
-        owner: p,
+        owner: profile,
         correlation: ProbeCorrelation::from(1),
         target_path,
         anchor_path,

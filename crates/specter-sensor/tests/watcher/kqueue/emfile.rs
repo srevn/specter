@@ -72,8 +72,8 @@ fn a_watcher_keeps_to_its_share() {
     fs::set_permissions(path("locked"), Permissions::from_mode(0o000)).unwrap();
     let mut w = KqueueWatcher::new(3).unwrap();
     let [ra, rb, rc, rd] = [key(1), key(2), key(3), key(4)];
-    for (r, name) in [(ra, "a"), (rb, "b"), (rc, "c")] {
-        let placed = w.watch(r, &path(name), ClassSet::CONTENT);
+    for (resource, name) in [(ra, "a"), (rb, "b"), (rc, "c")] {
+        let placed = w.watch(resource, &path(name), ClassSet::CONTENT);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "{name}: {placed:?}");
     }
 

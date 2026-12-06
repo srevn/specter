@@ -45,12 +45,15 @@ fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order()
         std::fs::write(&b, "y").unwrap();
         let out = drain_for(&mut w, Duration::from_millis(300));
         assert!(
-            out.iter().any(|(r, e)| {
-                *r == rb && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+            out.iter().any(|(resource, e)| {
+                *resource == rb && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
             }),
             "release first: {release_first}; {out:?}"
         );
-        assert!(out.iter().all(|(r, _)| *r != ra), "release first: {release_first}; {out:?}");
+        assert!(
+            out.iter().all(|(resource, _)| *resource != ra),
+            "release first: {release_first}; {out:?}"
+        );
     }
 }
 
@@ -125,8 +128,8 @@ fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
     let out = drain_for(&mut w, Duration::from_millis(300));
     assert!(
-        out.iter().any(|(r, e)| {
-            *r == ra && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
+        out.iter().any(|(resource, e)| {
+            *resource == ra && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
         }),
         "{out:?}"
     );

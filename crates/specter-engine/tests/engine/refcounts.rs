@@ -33,25 +33,25 @@ fn subs_at_len_is_the_sole_derived_count_across_attach_detach() {
         .0
     };
 
-    let s1 = attach(&mut e, "A");
-    let profile = e.subs().get(s1).expect("Sub A live").profile();
+    let sub1 = attach(&mut e, "A");
+    let profile = e.subs().get(sub1).expect("Sub A live").profile();
     assert_eq!(e.subs().at(profile).len(), 1, "one Sub attached");
 
-    let s2 = attach(&mut e, "B");
-    let s3 = attach(&mut e, "C");
+    let sub2 = attach(&mut e, "B");
+    let sub3 = attach(&mut e, "C");
     assert_eq!(
-        e.subs().get(s2).unwrap().profile(),
+        e.subs().get(sub2).unwrap().profile(),
         profile,
         "B shares the Profile (same config_hash)"
     );
-    assert_eq!(e.subs().get(s3).unwrap().profile(), profile, "C shares the Profile");
+    assert_eq!(e.subs().get(sub3).unwrap().profile(), profile, "C shares the Profile");
     assert_eq!(e.subs().at(profile).len(), 3, "count tracks three live Subs");
 
     // Detach the middle Sub: derived count drops to 2, A and C survive.
-    e.step(Input::DetachSub(s2), now);
+    e.step(Input::DetachSub(sub2), now);
     assert_eq!(e.subs().at(profile).len(), 2, "count derives the live set, not a mirror");
-    assert!(e.subs().get(s2).is_none(), "B gone from the registry");
-    for s in [s1, s3] {
+    assert!(e.subs().get(sub2).is_none(), "B gone from the registry");
+    for s in [sub1, sub3] {
         assert_eq!(
             e.subs().get(s).unwrap().profile(),
             profile,
@@ -60,13 +60,13 @@ fn subs_at_len_is_the_sole_derived_count_across_attach_detach() {
     }
 
     // Re-attach pushes the derived count back up — symmetric.
-    let s4 = attach(&mut e, "D");
-    assert_eq!(e.subs().get(s4).unwrap().profile(), profile, "D shares the Profile");
+    let sub4 = attach(&mut e, "D");
+    assert_eq!(e.subs().get(sub4).unwrap().profile(), profile, "D shares the Profile");
     assert_eq!(e.subs().at(profile).len(), 3, "count climbs back to three");
 
     // Drain to empty. Each detach derives the next count from the registry alone; the last one leaves
     // zero.
-    for (sub, expected) in [(s1, 2), (s3, 1), (s4, 0)] {
+    for (sub, expected) in [(sub1, 2), (sub3, 1), (sub4, 0)] {
         e.step(Input::DetachSub(sub), now);
         assert_eq!(
             e.subs().at(profile).len(),

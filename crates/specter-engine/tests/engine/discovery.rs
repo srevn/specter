@@ -1288,9 +1288,12 @@ fn second_template_shares_profile_and_walk_mints_per_template() {
     let m1 = minted_subs_of(&e, sub1);
     let m2 = minted_subs_of(&e, sub2);
     assert_eq!((m1.len(), m2.len()), (1, 1));
-    let p1 = profile_of(&e, *m1.values().next().unwrap());
-    let p2 = profile_of(&e, *m2.values().next().unwrap());
-    assert_eq!(p1, p2, "identical minted identity ⇒ the two minted Subs share one minted Profile");
+    let minted_profile1 = profile_of(&e, *m1.values().next().unwrap());
+    let minted_profile2 = profile_of(&e, *m2.values().next().unwrap());
+    assert_eq!(
+        minted_profile1, minted_profile2,
+        "identical minted identity ⇒ the two minted Subs share one minted Profile"
+    );
     let _ = e.cancel_all_probes();
 }
 

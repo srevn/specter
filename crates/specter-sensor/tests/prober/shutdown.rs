@@ -30,8 +30,8 @@ fn shutdown_after_completed_probe_returns_ok() {
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), nz(2)).unwrap();
-    let p = key(1);
-    prober.submit(anchor_request(p, path, 1));
+    let profile = key(1);
+    prober.submit(anchor_request(profile, path, 1));
     let _ = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     let results = prober.shutdown();
     assert_eq!(results.len(), 2);
@@ -49,8 +49,8 @@ fn drop_without_shutdown_terminates_workers_via_channel_disconnect() {
     let (tx, rx) = unbounded::<Input>();
     {
         let prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
-        let p = key(1);
-        prober.submit(anchor_request(p, path, 1));
+        let profile = key(1);
+        prober.submit(anchor_request(profile, path, 1));
         // Wait for response before dropping — workers process the pending probe before the queue
         // Sender drop reaches them.
         let _ = rx.recv_timeout(Duration::from_secs(2)).expect("response");

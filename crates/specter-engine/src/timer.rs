@@ -158,15 +158,15 @@ mod tests {
         // — confirms profile-tier tie-break.
         let mut h = TimerHeap::default();
         let when = Instant::now();
-        let p_high = key(0xdead_beef);
-        let p_low = key(0x0001);
-        let id_first = h.schedule(when, p_high, TimerKind::Settle);
-        let id_second = h.schedule(when, p_low, TimerKind::Settle);
+        let high_profile = key(0xdead_beef);
+        let low_profile = key(0x0001);
+        let id_first = h.schedule(when, high_profile, TimerKind::Settle);
+        let id_second = h.schedule(when, low_profile, TimerKind::Settle);
         let first = h.pop_top().unwrap();
         let second = h.pop_top().unwrap();
-        assert_eq!(first.profile, p_low);
+        assert_eq!(first.profile, low_profile);
         assert_eq!(first.id, id_second);
-        assert_eq!(second.profile, p_high);
+        assert_eq!(second.profile, high_profile);
         assert_eq!(second.id, id_first);
     }
 
@@ -178,9 +178,9 @@ mod tests {
         // ever change.
         let mut h = TimerHeap::default();
         let when = Instant::now();
-        let p = key(1);
-        let id_a = h.schedule(when, p, TimerKind::Settle);
-        let id_b = h.schedule(when, p, TimerKind::Settle);
+        let profile = key(1);
+        let id_a = h.schedule(when, profile, TimerKind::Settle);
+        let id_b = h.schedule(when, profile, TimerKind::Settle);
         let first = h.pop_top().unwrap().id;
         let second = h.pop_top().unwrap().id;
         let (smaller, larger) = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };

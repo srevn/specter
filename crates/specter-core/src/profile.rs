@@ -2395,11 +2395,11 @@ mod tests {
         let resource1 = tree.ensure_root("a", ResourceRole::User);
         let resource2 = tree.ensure_root("b", ResourceRole::User);
 
-        let p1 =
+        let profile_a =
             profiles.attach(&mut tree, mk_profile(resource1, cfg(), MAX_SETTLE, NO_EVENTS, None));
-        let p2 =
+        let profile_b =
             profiles.attach(&mut tree, mk_profile(resource2, cfg(), MAX_SETTLE, NO_EVENTS, None));
-        assert_ne!(p1, p2);
+        assert_ne!(profile_a, profile_b);
         assert_eq!(profiles.len(), 2);
     }
 

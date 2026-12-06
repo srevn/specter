@@ -73,12 +73,12 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
 
     // Resource was materialized.
-    let file_id = e.tree().find(Some(root), "file.txt").expect("file slot");
+    let file = e.tree().find(Some(root), "file.txt").expect("file slot");
 
     // The seed response emits a Watch op for the per-file FD.
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
         WatchOp::Watch { resource, events, .. } => {
-            *resource == file_id && *events == ClassSet::DEFAULT_SUBTREE_ROOT
+            *resource == file && *events == ClassSet::DEFAULT_SUBTREE_ROOT
         }
         WatchOp::Unwatch { .. } => false,
     });
@@ -117,9 +117,9 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
 
-    let file_id = e.tree().find(Some(root), "file.txt").expect("file slot");
+    let file = e.tree().find(Some(root), "file.txt").expect("file slot");
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
-        WatchOp::Watch { resource, .. } => *resource == file_id,
+        WatchOp::Watch { resource, .. } => *resource == file,
         WatchOp::Unwatch { .. } => false,
     });
     assert!(!saw_per_file_watch, "STRUCTURE-only Profile must not emit per-file Watch ops");

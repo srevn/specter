@@ -430,12 +430,11 @@ mod tests {
         // PerStableFile Profile (has_per_file_fds=true): covered Leaf carries a Watch contribution;
         // delete should release it (symmetric to create).
         let (mut tree, _, root, profile) = anchor(true);
-        let leaf_id =
-            tree.ensure_child(root, "a.rs", ResourceRole::User).expect("test live parent");
-        tree.set_kind(leaf_id, ResourceKind::File);
+        let leaf = tree.ensure_child(root, "a.rs", ResourceRole::User).expect("test live parent");
+        tree.set_kind(leaf, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
-            leaf_id,
+            leaf,
             specter_core::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
@@ -478,12 +477,12 @@ mod tests {
                 None,
             ),
         );
-        let leaf_id =
+        let leaf =
             tree.ensure_child(resource, "current", ResourceRole::User).expect("test live parent");
-        tree.set_kind(leaf_id, ResourceKind::File);
+        tree.set_kind(leaf, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
-            leaf_id,
+            leaf,
             specter_core::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
@@ -491,7 +490,7 @@ mod tests {
 
         // The re-stamp: another Profile observed an atomic File→Dir replace at the same path and
         // grafted first.
-        tree.set_kind(leaf_id, ResourceKind::Dir);
+        tree.set_kind(leaf, ResourceKind::Dir);
 
         let diff = Diff {
             deleted: smallvec![EntryRef {
@@ -521,11 +520,11 @@ mod tests {
         // Net: one Unwatch + one Watch.
         let (mut tree, profiles, root, profile) = anchor(false);
         // Pre-materialise the prior Dir slot with the matching mask.
-        let foo_id = tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
-        tree.set_kind(foo_id, ResourceKind::Dir);
+        let foo = tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
+        tree.set_kind(foo, ResourceKind::Dir);
         crate::watch::claim_watch(
             &mut tree,
-            foo_id,
+            foo,
             specter_core::ContribKey::Descendant(profile),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
@@ -818,10 +817,10 @@ mod tests {
         // Graft must emit Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view
         // unchanged so the anchor-rooted invariant on `Profile::view` is preserved.
         let (mut tree, mut profiles, root, profile) = anchor(false);
-        let a_id = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
-        tree.set_kind(a_id, ResourceKind::Dir);
-        let b_id = tree.ensure_child(a_id, "b", ResourceRole::User).expect("test live parent");
-        tree.set_kind(b_id, ResourceKind::Dir);
+        let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
+        tree.set_kind(a, ResourceKind::Dir);
+        let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
+        tree.set_kind(b, ResourceKind::Dir);
 
         let prior_current = dir_snap(100, vec![("a", dir_uncovered(2))]);
         profiles.get_mut(profile).unwrap().install_view_dir(Arc::clone(&prior_current));
@@ -829,7 +828,7 @@ mod tests {
         let response = dir_snap(200, vec![]);
 
         let mut out = StepOutput::default();
-        let commit = graft(profile, b_id, &response, &mut tree, &mut profiles, &mut out);
+        let commit = graft(profile, b, &response, &mut tree, &mut profiles, &mut out);
         assert!(commit.is_none(), "a splice that cannot reach its target applies nothing");
 
         let has_diag = out.diagnostics.iter().any(|d| {
@@ -840,7 +839,7 @@ mod tests {
                     target,
                     cause: specter_core::SpliceFailureCause::IntermediateUncovered,
                 }
-                if *p == profile && *target == b_id
+                if *p == profile && *target == b
             )
         });
         assert!(
@@ -886,12 +885,12 @@ mod tests {
 
         // Pre-materialise the prior File slot at `(root, "foo")` with a watch contribution matching
         // the per-file Profile's mask.
-        let prior_foo_id =
+        let prior_foo =
             tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
-        tree.set_kind(prior_foo_id, ResourceKind::File);
+        tree.set_kind(prior_foo, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
-            prior_foo_id,
+            prior_foo,
             specter_core::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
@@ -932,24 +931,24 @@ mod tests {
 
         // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.find(root, "foo")`
         //    should now resolve to a NEW slot with a different id (generation increment).
-        let new_foo_id = tree
+        let new_foo = tree
             .find(Some(root), "foo")
             .expect("graft must materialise a Tree slot at the post-graft target");
         assert_ne!(
-            new_foo_id, prior_foo_id,
+            new_foo, prior_foo,
             "kind-flip must reap the prior slot and allocate a fresh-generation one",
         );
-        assert!(tree.get(prior_foo_id).is_none(), "prior File slot must be reaped after kind flip");
+        assert!(tree.get(prior_foo).is_none(), "prior File slot must be reaped after kind flip");
 
         // 2. New slot's kind is Dir.
         let kind = tree
-            .get(new_foo_id)
+            .get(new_foo)
             .and_then(specter_core::Resource::kind)
             .expect("post-graft slot must have a recorded kind");
         assert_eq!(kind, ResourceKind::Dir, "new slot must be re-typed to Dir");
 
         // 3. New slot carries the Profile's descendant contribution.
-        let has_contribution = tree.get(new_foo_id).is_some_and(specter_core::Resource::is_claimed);
+        let has_contribution = tree.get(new_foo).is_some_and(specter_core::Resource::is_claimed);
         assert!(
             has_contribution,
             "new Dir slot must carry the Profile's descendant contribution \
@@ -960,15 +959,15 @@ mod tests {
         let watched_new_slot = out
             .watch_ops
             .iter()
-            .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == new_foo_id));
+            .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == new_foo));
         assert!(watched_new_slot, "out.watch_ops must contain a Watch op at the new Dir slot");
 
         // 5. The descendant `nested.rs` was materialised under the new Dir slot. Per-file Profile ⇒
         //    covered Leaf carries a watch contribution too.
-        let nested_id = tree
-            .find(Some(new_foo_id), "nested.rs")
+        let nested = tree
+            .find(Some(new_foo), "nested.rs")
             .expect("descendant `nested.rs` must be materialised");
-        let nested_watched = tree.get(nested_id).is_some_and(specter_core::Resource::is_claimed);
+        let nested_watched = tree.get(nested).is_some_and(specter_core::Resource::is_claimed);
         assert!(
             nested_watched,
             "covered descendant of the new Dir must carry its own watch \

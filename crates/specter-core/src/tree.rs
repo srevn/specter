@@ -573,10 +573,10 @@ mod tests {
     #[test]
     fn ensure_root_is_idempotent_on_segment() {
         let mut tree = Tree::new();
-        let id1 = tree.ensure_root("alpha", ResourceRole::User);
-        let id2 = tree.ensure_root("alpha", ResourceRole::DescentScaffold);
-        assert_eq!(id1, id2);
-        assert!(matches!(tree.get(id1).unwrap().role, ResourceRole::User));
+        let resource1 = tree.ensure_root("alpha", ResourceRole::User);
+        let resource2 = tree.ensure_root("alpha", ResourceRole::DescentScaffold);
+        assert_eq!(resource1, resource2);
+        assert!(matches!(tree.get(resource1).unwrap().role, ResourceRole::User));
         assert_eq!(tree.roots().len(), 1);
     }
 
@@ -592,22 +592,23 @@ mod tests {
     #[test]
     fn ensure_root_after_reap_mints_fresh_slot() {
         let mut tree = Tree::new();
-        let id1 = tree.ensure_root("gamma", ResourceRole::User);
-        assert!(tree.try_reap(id1));
-        let id2 = tree.ensure_root("gamma", ResourceRole::User);
-        assert_ne!(id1, id2);
+        let resource1 = tree.ensure_root("gamma", ResourceRole::User);
+        assert!(tree.try_reap(resource1));
+        let resource2 = tree.ensure_root("gamma", ResourceRole::User);
+        assert_ne!(resource1, resource2);
     }
 
     #[test]
     fn ensure_child_creates_and_is_idempotent() {
         let mut tree = Tree::new();
         let parent = tree.ensure_root("/p", ResourceRole::User);
-        let id1 = tree.ensure_child(parent, "child", ResourceRole::User).expect("parent is live");
-        let id2 = tree
+        let resource1 =
+            tree.ensure_child(parent, "child", ResourceRole::User).expect("parent is live");
+        let resource2 = tree
             .ensure_child(parent, "child", ResourceRole::DescentScaffold)
             .expect("parent is live");
-        assert_eq!(id1, id2);
-        assert!(matches!(tree.get(id1).unwrap().role, ResourceRole::User));
+        assert_eq!(resource1, resource2);
+        assert!(matches!(tree.get(resource1).unwrap().role, ResourceRole::User));
     }
 
     #[test]
@@ -827,9 +828,9 @@ mod tests {
         #[test]
         fn prop_ensure_idempotent(seg in any_segment(), role_a in any_role(), role_b in any_role()) {
             let mut tree = Tree::new();
-            let id1 = tree.ensure_root(&seg, role_a);
-            let id2 = tree.ensure_root(&seg, role_b);
-            prop_assert_eq!(id1, id2);
+            let resource1 = tree.ensure_root(&seg, role_a);
+            let resource2 = tree.ensure_root(&seg, role_b);
+            prop_assert_eq!(resource1, resource2);
             prop_assert_eq!(tree.len(), 1);
         }
 
@@ -861,10 +862,10 @@ mod tests {
             let mut tree = Tree::new();
             let parent = tree.ensure_root("p", ResourceRole::User);
             let _sibling = tree.ensure_child(parent, "sibling", ResourceRole::User).expect("test live parent");
-            let id_old = tree.ensure_child(parent, &s_old, ResourceRole::User).expect("test live parent");
-            prop_assert!(tree.try_reap(id_old));
-            let id_new = tree.ensure_child(parent, &s_new, ResourceRole::User).expect("test live parent");
-            prop_assert_ne!(id_old, id_new);
+            let old_resource = tree.ensure_child(parent, &s_old, ResourceRole::User).expect("test live parent");
+            prop_assert!(tree.try_reap(old_resource));
+            let new_resource = tree.ensure_child(parent, &s_new, ResourceRole::User).expect("test live parent");
+            prop_assert_ne!(old_resource, new_resource);
         }
 
         #[test]

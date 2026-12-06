@@ -231,8 +231,8 @@ mod tests {
     fn a_watch_that_goes_takes_what_its_records_said_with_it() {
         let [placed, let_go, taken, kept, asker] = [key(1), key(2), key(3), key(4), key(5)];
         let mut watches = Watches::default();
-        for (r, wd) in [(placed, 1), (let_go, 2), (taken, 3), (kept, 4)] {
-            watches.place(r, entry(wd));
+        for (resource, wd) in [(placed, 1), (let_go, 2), (taken, 3), (kept, 4)] {
+            watches.place(resource, entry(wd));
             watches.gather(wd, libc::IN_MODIFY);
         }
         assert_eq!(watches.place(placed, entry(5)), Some(1));
@@ -241,7 +241,9 @@ mod tests {
         watches.gather(5, libc::IN_ATTRIB);
 
         let mut told = Vec::new();
-        watches.take_notes(|r, mask, entry| told.push((r, mask, entry.map(|entry| entry.wd))));
+        watches.take_notes(|resource, mask, entry| {
+            told.push((resource, mask, entry.map(|entry| entry.wd)));
+        });
         assert_eq!(told, [(placed, libc::IN_ATTRIB, Some(5)), (kept, libc::IN_MODIFY, Some(4))]);
     }
 

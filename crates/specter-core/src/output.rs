@@ -245,13 +245,13 @@ mod tests {
     /// `probe_ops`).
     #[test]
     fn probe_ops_iterate_in_owner_order_without_a_sort() {
-        let p1 = key(1);
-        let p2 = key(2);
+        let profile1 = key(1);
+        let profile2 = key(2);
         let mut out = StepOutput::default();
-        out.push_probe_op(ProbeOp::Cancel { owner: p2 });
+        out.push_probe_op(ProbeOp::Cancel { owner: profile2 });
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
-                owner: p1,
+                owner: profile1,
                 correlation: ProbeCorrelation::from(7),
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
@@ -260,7 +260,7 @@ mod tests {
         let owners = |o: &StepOutput| -> Vec<ProfileId> {
             o.probe_ops().iter().map(ProbeOp::owner).collect()
         };
-        let expected = vec![p1, p2];
+        let expected = vec![profile1, profile2];
         // Owner-ordered by construction, before any seal.
         assert_eq!(owners(&out), expected);
         out.sort_for_emission();
@@ -273,21 +273,21 @@ mod tests {
     /// violation is unrepresentable, not asserted-against.
     #[test]
     fn push_probe_op_replaces_prior_op_for_same_owner() {
-        let p = key(1);
+        let profile = key(1);
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
-                owner: p,
+                owner: profile,
                 correlation: ProbeCorrelation::from(7),
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
         });
-        out.push_probe_op(ProbeOp::Cancel { owner: p });
+        out.push_probe_op(ProbeOp::Cancel { owner: profile });
 
         assert_eq!(out.probe_ops().len(), 1);
         let only = out.probe_ops().iter().next().expect("one op for p");
         assert!(
-            matches!(only, ProbeOp::Cancel { owner } if *owner == p),
+            matches!(only, ProbeOp::Cancel { owner } if *owner == profile),
             "the later Cancel must replace the earlier Probe (last-writer-wins)",
         );
     }
@@ -296,13 +296,13 @@ mod tests {
     /// not a single slot — the per-owner replace must not collapse different owners.
     #[test]
     fn push_probe_op_keeps_distinct_owners() {
-        let p1 = key(1);
-        let p2 = key(2);
+        let profile1 = key(1);
+        let profile2 = key(2);
         let mut out = StepOutput::default();
-        out.push_probe_op(ProbeOp::Cancel { owner: p2 });
+        out.push_probe_op(ProbeOp::Cancel { owner: profile2 });
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
-                owner: p1,
+                owner: profile1,
                 correlation: ProbeCorrelation::from(7),
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
@@ -310,19 +310,19 @@ mod tests {
 
         assert_eq!(out.probe_ops().len(), 2);
         let owners: Vec<ProfileId> = out.probe_ops().iter().map(ProbeOp::owner).collect();
-        assert_eq!(owners, vec![p1, p2]);
+        assert_eq!(owners, vec![profile1, profile2]);
     }
 
     /// A later step's output follows this one's: its watch ops after these on a slot, its op for an
     /// owner in the place of this one's, its diagnostics after these.
     #[test]
     fn extend_takes_a_later_steps_output_in_after_this_ones() {
-        let (resource1, resource2, p) = (key(1), key(2), key(1));
+        let (resource1, resource2, profile) = (key(1), key(2), key(1));
         let mut out = StepOutput::default();
         out.watch_ops.push(WatchOp::Unwatch { resource: resource2 });
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
-                owner: p,
+                owner: profile,
                 correlation: ProbeCorrelation::from(7),
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
@@ -336,7 +336,7 @@ mod tests {
             events: ClassSet::EMPTY,
         });
         later.watch_ops.push(WatchOp::Unwatch { resource: resource1 });
-        later.push_probe_op(ProbeOp::Cancel { owner: p });
+        later.push_probe_op(ProbeOp::Cancel { owner: profile });
         later.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: resource1 });
 
         out.extend([later]);
@@ -352,7 +352,7 @@ mod tests {
             "resource2's ops in their steps' order"
         );
         let probe_ops: Vec<&ProbeOp> = out.probe_ops().iter().collect();
-        assert!(matches!(probe_ops.as_slice(), [ProbeOp::Cancel { owner }] if *owner == p));
+        assert!(matches!(probe_ops.as_slice(), [ProbeOp::Cancel { owner }] if *owner == profile));
         let unwatched: Vec<ResourceId> = out
             .diagnostics
             .iter()
@@ -373,18 +373,18 @@ mod tests {
     fn sort_for_emission_orders_effects_by_sub_then_target() {
         let sub_a = key(2);
         let sub_b = key(5);
-        let prof = key(7);
+        let profile = key(7);
         let lo_resource = key(1);
         let hi_resource = key(9);
         // Push out of order: (sub_b, hi), (sub_a, hi), (sub_a, lo).
         let mut out = StepOutput::default();
-        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile: prof }, hi_resource));
+        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile }, hi_resource));
         out.push_effect(effect(
-            EffectKey::PerFile { sub: sub_a, profile: prof, resource: hi_resource },
+            EffectKey::PerFile { sub: sub_a, profile, resource: hi_resource },
             hi_resource,
         ));
         out.push_effect(effect(
-            EffectKey::PerFile { sub: sub_a, profile: prof, resource: lo_resource },
+            EffectKey::PerFile { sub: sub_a, profile, resource: lo_resource },
             lo_resource,
         ));
 

@@ -62,8 +62,9 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
     // unlink, so the parent dir's mtime stays put.
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    drain_until(&mut w, |(r, e)| {
-        *r == file_resource && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+    drain_until(&mut w, |(resource, e)| {
+        *resource == file_resource
+            && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
     })
     .expect("per-file FD must fire a content change on in-place edit");
 
@@ -101,7 +102,8 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     // assumption (APFS/HFS+ doesn't bump parent mtime on in-place writes) is violated and the
     // rationale needs revisiting.
     assert!(
-        !out.iter().any(|(r, e)| *r == dir_resource && changed_in(*e, ClassSet::STRUCTURE)),
+        !out.iter()
+            .any(|(resource, e)| *resource == dir_resource && changed_in(*e, ClassSet::STRUCTURE)),
         "design assumption: in-place edit does not bump parent dir mtime → \
          dir's STRUCTURE watch must stay silent; got {out:?}",
     );

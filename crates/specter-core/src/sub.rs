@@ -1059,12 +1059,12 @@ mod tests {
         let mut reg = SubRegistry::new();
         let profile = ProfileId::default();
 
-        let s1 = reg.insert(declared(profile, "a"));
-        let s2 = reg.insert(declared(profile, "b"));
+        let sub1 = reg.insert(declared(profile, "a"));
+        let sub2 = reg.insert(declared(profile, "b"));
 
         let mut got = reg.at(profile).to_vec();
         got.sort();
-        let mut expected = vec![s1, s2];
+        let mut expected = vec![sub1, sub2];
         expected.sort();
         assert_eq!(got, expected);
     }
@@ -1143,13 +1143,13 @@ mod tests {
     fn by_name_indexes_declared_and_minted_subs() {
         let mut reg = SubRegistry::new();
         let profile = ProfileId::default();
-        let declared_id = reg.insert(declared(profile, "foo"));
-        let minted_id = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
+        let declared = reg.insert(declared(profile, "foo"));
+        let minted = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
 
-        assert_eq!(reg.find_by_name("foo"), Some(declared_id), "a declared name resolves");
+        assert_eq!(reg.find_by_name("foo"), Some(declared), "a declared name resolves");
         assert_eq!(
             reg.find_by_name("p@/tmp/x"),
-            Some(minted_id),
+            Some(minted),
             "a synthesised minted name resolves",
         );
         assert!(reg.find_by_name("nope").is_none(), "absent name yields None");
@@ -1161,10 +1161,10 @@ mod tests {
     fn remove_clears_by_name_for_minted_sub() {
         let mut reg = SubRegistry::new();
         let profile = ProfileId::default();
-        let minted_id = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
-        assert_eq!(reg.find_by_name("p@/tmp/x"), Some(minted_id));
+        let minted = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
+        assert_eq!(reg.find_by_name("p@/tmp/x"), Some(minted));
 
-        let _ = reg.remove(minted_id).expect("minted removed");
+        let _ = reg.remove(minted).expect("minted removed");
         assert!(
             reg.find_by_name("p@/tmp/x").is_none(),
             "the minted Sub's by_name entry dropped on remove",

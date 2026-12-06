@@ -154,7 +154,7 @@ fn a_record_whose_look_fails_keeps_its_word() {
     for dir in [&chmodded, &moved] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    drawn.sort_by_key(|&(r, _)| r != chmodded_resource);
+    drawn.sort_by_key(|&(resource, _)| resource != chmodded_resource);
     assert_eq!(
         drawn,
         [

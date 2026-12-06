@@ -35,8 +35,10 @@ fn watch_dir_observes_structure_changed_on_create() {
 
     std::fs::write(tmp.path().join("foo.c"), "x").unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == dir_resource && changed_in(*e, ClassSet::STRUCTURE))
-        .expect("expected a structure change on dir");
+    drain_until(&mut w, |(resource, e)| {
+        *resource == dir_resource && changed_in(*e, ClassSet::STRUCTURE)
+    })
+    .expect("expected a structure change on dir");
 
     drop(w);
 }
@@ -54,8 +56,10 @@ fn watch_file_observes_content_changed_on_write() {
 
     std::fs::write(&path, "updated more bytes here").unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == file_resource && changed_in(*e, ClassSet::CONTENT))
-        .expect("expected a content change on file");
+    drain_until(&mut w, |(resource, e)| {
+        *resource == file_resource && changed_in(*e, ClassSet::CONTENT)
+    })
+    .expect("expected a content change on file");
 
     drop(w);
 }
@@ -74,8 +78,10 @@ fn watch_file_observes_removed_on_unlink() {
 
     std::fs::remove_file(&path).unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == file_resource && *e == FsEvent::Gone(Departure::Removed))
-        .expect("expected Removed on file");
+    drain_until(&mut w, |(resource, e)| {
+        *resource == file_resource && *e == FsEvent::Gone(Departure::Removed)
+    })
+    .expect("expected Removed on file");
 
     drop(w);
 }
@@ -95,8 +101,10 @@ fn watch_file_observes_renamed_on_rename() {
 
     std::fs::rename(&src, &dst).unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == file_resource && *e == FsEvent::Gone(Departure::Renamed))
-        .expect("expected Renamed on file");
+    drain_until(&mut w, |(resource, e)| {
+        *resource == file_resource && *e == FsEvent::Gone(Departure::Renamed)
+    })
+    .expect("expected Renamed on file");
 
     drop(w);
 }
@@ -116,8 +124,10 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     perms.set_mode(0o600);
     std::fs::set_permissions(&path, perms).unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == file_resource && changed_in(*e, ClassSet::METADATA))
-        .expect("expected a metadata change on file");
+    drain_until(&mut w, |(resource, e)| {
+        *resource == file_resource && changed_in(*e, ClassSet::METADATA)
+    })
+    .expect("expected a metadata change on file");
 
     drop(w);
 }
