@@ -130,11 +130,8 @@ fn run_the_corpus(events: ClassSet, column: usize) {
     let wrong: Vec<_> = cases
         .iter()
         .filter_map(|&(op, _, _, resource, expected)| {
-            let got: Vec<FsEvent> = drawn
-                .iter()
-                .filter(|(slot, _)| *slot == resource)
-                .map(|&(_, event)| event)
-                .collect();
+            let got: Vec<FsEvent> =
+                drawn.iter().filter(|(r, _)| *r == resource).map(|&(_, event)| event).collect();
             (got != Vec::from_iter(expected)).then_some((op, expected, got))
         })
         .collect();

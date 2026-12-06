@@ -878,8 +878,8 @@ mod tests {
             for seg in &segments {
                 let id = match parent {
                     None => tree.ensure_root(seg, ResourceRole::User),
-                    Some(p) => tree
-                        .ensure_child(p, seg, ResourceRole::User)
+                    Some(parent) => tree
+                        .ensure_child(parent, seg, ResourceRole::User)
                         .expect("test live parent"),
                 };
                 parent = Some(id);

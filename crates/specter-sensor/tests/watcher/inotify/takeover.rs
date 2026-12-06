@@ -27,31 +27,32 @@ fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order()
         let (a, b) = (path(&tmp, "a"), path(&tmp, "b"));
         std::fs::write(&a, "x").unwrap();
         let mut w = InotifyWatcher::new().unwrap();
-        let (ra, rb) = (key(1), key(2));
-        assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+        let (resource_a, resource_b) = (key(1), key(2));
+        assert!(matches!(w.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
         std::fs::rename(&a, &b).unwrap();
         let _ = drain_for(&mut w, Duration::from_millis(100));
 
         if release_first {
-            w.unwatch(ra);
+            w.unwatch(resource_a);
         }
-        let asked = w.watch(rb, &b, ClassSet::CONTENT);
+        let asked = w.watch(resource_b, &b, ClassSet::CONTENT);
         assert!(
             matches!(asked, WatchOutcome::Placed(_)),
             "release first: {release_first}; {asked:?}"
         );
-        w.unwatch(ra);
+        w.unwatch(resource_a);
 
         std::fs::write(&b, "y").unwrap();
         let out = drain_for(&mut w, Duration::from_millis(300));
         assert!(
             out.iter().any(|(resource, e)| {
-                *resource == rb && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+                *resource == resource_b
+                    && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
             }),
             "release first: {release_first}; {out:?}"
         );
         assert!(
-            out.iter().all(|(resource, _)| *resource != ra),
+            out.iter().all(|(resource, _)| *resource != resource_a),
             "release first: {release_first}; {out:?}"
         );
     }
@@ -67,17 +68,17 @@ fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
     std::fs::write(&a, "x").unwrap();
     std::fs::write(&b, "y").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let (ra, rb) = (key(1), key(2));
-    assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
-    assert!(matches!(w.watch(rb, &b, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    let (resource_a, resource_b) = (key(1), key(2));
+    assert!(matches!(w.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    assert!(matches!(w.watch(resource_b, &b, ClassSet::CONTENT), WatchOutcome::Placed(_)));
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     std::fs::rename(&a, &b).unwrap();
-    let asked = w.watch(rb, &b, ClassSet::CONTENT);
+    let asked = w.watch(resource_b, &b, ClassSet::CONTENT);
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
 
     let out = drain_for(&mut w, Duration::from_millis(300));
-    assert_eq!(out, [(ra, FsEvent::Gone(Departure::Renamed))]);
+    assert_eq!(out, [(resource_a, FsEvent::Gone(Departure::Renamed))]);
 }
 
 /// A takeover where nothing is queued, the inode's name left above its watch by an ancestor's rename,
@@ -89,12 +90,12 @@ fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
     let (a, b) = (path(&tmp, "p/a"), path(&tmp, "q/a"));
     std::fs::write(&a, "x").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let (ra, rb) = (key(1), key(2));
-    assert!(matches!(w.watch(ra, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    let (resource_a, resource_b) = (key(1), key(2));
+    assert!(matches!(w.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
     std::fs::rename(tmp.path().join("p"), tmp.path().join("q")).unwrap();
     assert!(!w.owes(), "nothing is owed before the takeover");
 
-    let asked = w.watch(rb, &b, ClassSet::CONTENT);
+    let asked = w.watch(resource_b, &b, ClassSet::CONTENT);
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
     assert!(w.owes(), "the takeover owes the old slot its departure");
     let mut drained = Vec::new();
@@ -102,7 +103,8 @@ fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
     assert!(
         matches!(
             &drained[..],
-            [WatcherEvent::Fs { resource, event: FsEvent::Gone(Departure::Renamed) }] if *resource == ra
+            [WatcherEvent::Fs { resource, event: FsEvent::Gone(Departure::Renamed) }]
+                if *resource == resource_a
         ),
         "{drained:?}"
     );
@@ -118,18 +120,19 @@ fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
     std::fs::write(&a, "x").unwrap();
     std::fs::hard_link(&a, &b).unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let (ra, rb) = (key(1), key(2));
+    let (resource_a, resource_b) = (key(1), key(2));
     let both = ClassSet::CONTENT | ClassSet::METADATA;
-    assert!(matches!(w.watch(ra, &a, both), WatchOutcome::Placed(_)));
+    assert!(matches!(w.watch(resource_a, &a, both), WatchOutcome::Placed(_)));
     let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST });
-    assert_eq!(w.watch(rb, &b, ClassSet::CONTENT), refused);
+    assert_eq!(w.watch(resource_b, &b, ClassSet::CONTENT), refused);
     assert_eq!(w.count(), WatchCount { held: 1, share: None }, "one watch, and no share kept");
 
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
     let out = drain_for(&mut w, Duration::from_millis(300));
     assert!(
         out.iter().any(|(resource, e)| {
-            *resource == ra && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
+            *resource == resource_a
+                && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
         }),
         "{out:?}"
     );

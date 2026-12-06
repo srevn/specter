@@ -71,8 +71,8 @@ fn a_watcher_keeps_to_its_share() {
     // Its open fails `EACCES`: only a refusal made before any open answers `Pressure` for it.
     fs::set_permissions(path("locked"), Permissions::from_mode(0o000)).unwrap();
     let mut w = KqueueWatcher::new(3).unwrap();
-    let [ra, rb, rc, rd] = [key(1), key(2), key(3), key(4)];
-    for (resource, name) in [(ra, "a"), (rb, "b"), (rc, "c")] {
+    let [resource_a, resource_b, resource_c, resource_d] = [key(1), key(2), key(3), key(4)];
+    for (resource, name) in [(resource_a, "a"), (resource_b, "b"), (resource_c, "c")] {
         let placed = w.watch(resource, &path(name), ClassSet::CONTENT);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "{name}: {placed:?}");
     }
@@ -80,20 +80,20 @@ fn a_watcher_keeps_to_its_share() {
     let held = |held| WatchCount { held, share: Some(3) };
     assert_eq!(w.count(), held(3));
 
-    let refused = w.watch(rd, &path("locked"), ClassSet::CONTENT);
+    let refused = w.watch(resource_d, &path("locked"), ClassSet::CONTENT);
     let past_its_share = WatchOutcome::Failed(WatchFailure::Pressure { errno: libc::EMFILE });
     assert_eq!(refused, past_its_share, "a new slot at the share is refused unopened");
     assert_eq!(w.count(), held(3), "a refused slot holds nothing");
-    let kept = w.watch(ra, &path("a"), ClassSet::CONTENT | ClassSet::METADATA);
+    let kept = w.watch(resource_a, &path("a"), ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(kept, WatchOutcome::Kept(_)), "a moved mask at the share: {kept:?}");
     fs::rename(path("replacement"), path("b")).unwrap();
-    let rebound = w.watch(rb, &path("b"), ClassSet::CONTENT);
+    let rebound = w.watch(resource_b, &path("b"), ClassSet::CONTENT);
     assert!(matches!(rebound, WatchOutcome::Placed(_)), "a rebind at the share: {rebound:?}");
 
     assert_eq!(w.count(), held(3), "a rebind holds one descriptor once it stands");
 
-    w.unwatch(rc);
+    w.unwatch(resource_c);
     assert_eq!(w.count(), held(2));
-    let placed = w.watch(rd, &path("e"), ClassSet::CONTENT);
+    let placed = w.watch(resource_d, &path("e"), ClassSet::CONTENT);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "room after an unwatch: {placed:?}");
 }

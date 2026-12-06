@@ -1090,13 +1090,13 @@ mod tests {
 
         let mut iter_keys: Vec<SubId> = reg
             .iter()
-            .map(|(k, s)| {
+            .map(|(id, sub)| {
                 assert_eq!(
-                    reg.get(k).expect("iter key resolves via get").name,
-                    s.name,
-                    "get(k) returns the same entry iter yielded",
+                    reg.get(id).expect("iter key resolves via get").name,
+                    sub.name,
+                    "get(id) returns the same entry iter yielded",
                 );
-                k
+                id
             })
             .collect();
         iter_keys.sort();

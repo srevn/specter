@@ -571,12 +571,13 @@ mod tests {
         let mut tree = Tree::new();
         let (root, profile) =
             anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("*.rs")));
-        let rs = tree.ensure_child(root, "lib.rs", ResourceRole::User).expect("test live parent");
-        mark(&mut tree, rs, ResourceKind::File);
-        let c = tree.ensure_child(root, "lib.c", ResourceRole::User).expect("test live parent");
-        mark(&mut tree, c, ResourceKind::File);
-        assert!(covers(&profile, rs, &tree, &mut PathBuf::new()));
-        assert!(!covers(&profile, c, &tree, &mut PathBuf::new()));
+        let lib_rs =
+            tree.ensure_child(root, "lib.rs", ResourceRole::User).expect("test live parent");
+        mark(&mut tree, lib_rs, ResourceKind::File);
+        let lib_c = tree.ensure_child(root, "lib.c", ResourceRole::User).expect("test live parent");
+        mark(&mut tree, lib_c, ResourceKind::File);
+        assert!(covers(&profile, lib_rs, &tree, &mut PathBuf::new()));
+        assert!(!covers(&profile, lib_c, &tree, &mut PathBuf::new()));
     }
 
     #[test]
@@ -833,10 +834,14 @@ mod tests {
         let (root, profile) =
             anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
         assert_eq!(classify(&profile, root, &tree, &mut PathBuf::new()), CoverageClass::Interior);
-        let f = tree.ensure_root("log.txt", ResourceRole::User);
-        mark(&mut tree, f, ResourceKind::File);
-        let fp = profile_at(f, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert_eq!(classify(&fp, f, &tree, &mut PathBuf::new()), CoverageClass::Interior);
+        let file = tree.ensure_root("log.txt", ResourceRole::User);
+        mark(&mut tree, file, ResourceKind::File);
+        let file_profile =
+            profile_at(file, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
+        assert_eq!(
+            classify(&file_profile, file, &tree, &mut PathBuf::new()),
+            CoverageClass::Interior
+        );
     }
 
     #[test]

@@ -2694,8 +2694,9 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, cfg_path);
         let expected_socket = rig.socket_path.clone();
         let watched: Arc<Path> = Arc::from(tmp.path());
-        let slot = key(1);
-        let placed = rig.driver.reactor.watcher_mut().watch(slot, &watched, ClassSet::STRUCTURE);
+        let resource = key(1);
+        let placed =
+            rig.driver.reactor.watcher_mut().watch(resource, &watched, ClassSet::STRUCTURE);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "fixture: the watcher holds one watch");
         let mut client = ipc_connect(&rig);
 

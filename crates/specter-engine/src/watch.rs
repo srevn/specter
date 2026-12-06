@@ -661,14 +661,14 @@ mod tests {
         let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), now);
         let _ = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 7)), now);
         assert_eq!(label(&e, profile), StateLabel::Idle);
-        let f = e.profiles().get(profile).expect("the watch's Profile").resource();
-        let placed = |stat| watch_response(f, None, WatchOutcome::Placed(stat));
+        let anchor = e.profiles().get(profile).expect("the watch's Profile").resource();
+        let placed = |stat| watch_response(anchor, None, WatchOutcome::Placed(stat));
 
         let as_read = e.step(placed(file(7, 0)), now);
         assert_eq!(not_as_read(&as_read), []);
 
         let moved = e.step(placed(file(7, 1)), now);
-        assert_eq!(not_as_read(&moved), [(profile, f)]);
+        assert_eq!(not_as_read(&moved), [(profile, anchor)]);
         assert_eq!(label(&e, profile), StateLabel::Batching);
 
         let _ = e.step(placed(file(8, 0)), now);

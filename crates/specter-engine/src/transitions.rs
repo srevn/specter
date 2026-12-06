@@ -4569,7 +4569,7 @@ mod tests {
         );
         let f = ["d", "e", "f"]
             .into_iter()
-            .fold(w, |slot, name| e.tree.find(Some(slot), name).expect("the view lists d/e/f"));
+            .fold(w, |parent, name| e.tree.find(Some(parent), name).expect("the view lists d/e/f"));
         let _ =
             e.step(Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
         let walking = at + SETTLE * 2;

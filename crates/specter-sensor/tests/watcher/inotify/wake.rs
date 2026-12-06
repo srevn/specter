@@ -107,8 +107,8 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
         let tmp = TempDir::new().unwrap();
         let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
         let mut w = InotifyWatcher::new().unwrap();
-        let (ra, rb) = (key(1), key(2));
-        for (r, path) in [(ra, &a), (rb, &b)] {
+        let (resource_a, resource_b) = (key(1), key(2));
+        for (r, path) in [(resource_a, &a), (resource_b, &b)] {
             fs::write(path, "x").unwrap();
             let outcome = w.watch(r, &Arc::from(path.as_path()), ClassSet::CONTENT);
             assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch ok: {outcome:?}");
@@ -119,9 +119,9 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
         assert!(!w.owes(), "a record no read took is the kernel's");
         std::thread::sleep(InotifyWatcher::PACE);
         if let_go {
-            w.unwatch(rb);
+            w.unwatch(resource_b);
         } else {
-            let outcome = w.watch(rb, &Arc::from(b.as_path()), ClassSet::CONTENT);
+            let outcome = w.watch(resource_b, &Arc::from(b.as_path()), ClassSet::CONTENT);
             assert!(matches!(outcome, WatchOutcome::Kept(_)), "b kept: {outcome:?}");
             assert!(!queued(&w, Duration::ZERO), "the ask a pace after it read the record");
         }
@@ -133,7 +133,7 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
             matches!(
                 buf.as_slice(),
                 [WatcherEvent::Fs { resource, event: FsEvent::Changed(classes) }]
-                    if *resource == ra && classes.contains(ClassSet::CONTENT)
+                    if *resource == resource_a && classes.contains(ClassSet::CONTENT)
             ),
             "a's write, handed over: {buf:?}"
         );

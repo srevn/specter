@@ -1662,7 +1662,9 @@ mod tests {
         for s in segments {
             let id = match current {
                 None => tree.ensure_root(s, ResourceRole::User),
-                Some(p) => tree.ensure_child(p, s, ResourceRole::User).expect("test live parent"),
+                Some(parent) => {
+                    tree.ensure_child(parent, s, ResourceRole::User).expect("test live parent")
+                }
             };
             ids.push(id);
             current = Some(id);

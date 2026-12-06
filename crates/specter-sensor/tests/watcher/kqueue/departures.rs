@@ -91,11 +91,8 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
     let wrong: Vec<_> = watched
         .iter()
         .filter_map(|&(case, _, resource, expected)| {
-            let got: Vec<FsEvent> = drawn
-                .iter()
-                .filter(|(slot, _)| *slot == resource)
-                .map(|&(_, event)| event)
-                .collect();
+            let got: Vec<FsEvent> =
+                drawn.iter().filter(|(r, _)| *r == resource).map(|&(_, event)| event).collect();
             (got != Vec::from_iter(expected)).then_some((case, expected, got))
         })
         .collect();

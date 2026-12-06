@@ -282,10 +282,10 @@ fn minted_entries(out: &StepOutput) -> Vec<(String, MintEntry)> {
 
 /// The Sub `sub` minted at the slot `segments` names under `srv`.
 fn minted_under(e: &Engine, sub: SubId, srv: ResourceId, segments: &[&str]) -> SubId {
-    let slot = segments.iter().fold(srv, |parent, segment| {
+    let resource = segments.iter().fold(srv, |parent, segment| {
         e.tree().find(Some(parent), segment).expect("minted slot live")
     });
-    minted_subs_of(e, sub)[&slot]
+    minted_subs_of(e, sub)[&resource]
 }
 
 /// A branch that opens mints cold. The baseline holds `b` and `d` as directories the walk was denied;
@@ -485,14 +485,14 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
             _ => None,
         })
         .collect();
-    let (lo, hi) = (first.min(second), first.max(second));
+    let (lower, higher) = (first.min(second), first.max(second));
     assert_eq!(
         named,
         [
-            (lo, "/srv/x".to_string()),
-            (lo, "/srv/y".to_string()),
-            (hi, "/srv/x".to_string()),
-            (hi, "/srv/y".to_string()),
+            (lower, "/srv/x".to_string()),
+            (lower, "/srv/y".to_string()),
+            (higher, "/srv/x".to_string()),
+            (higher, "/srv/y".to_string()),
         ],
         "once, at the ceiling, in (template, path) order",
     );
@@ -1238,7 +1238,8 @@ fn detach_discovery_template_cascades_to_minted_subs() {
     );
     settle_minted_seeds(&mut e, sub, now);
     let minted = minted_subs_of(&e, sub);
-    let minted_pids: Vec<ProfileId> = minted.values().map(|&m| profile_of(&e, m)).collect();
+    let minted_profiles: Vec<ProfileId> =
+        minted.values().map(|&minted_sub| profile_of(&e, minted_sub)).collect();
 
     let out = e.step(Input::DetachSub(sub), now + Duration::from_millis(10));
     assert!(
@@ -1263,7 +1264,7 @@ fn detach_discovery_template_cascades_to_minted_subs() {
         assert!(e.subs().get(minted_sub).is_none());
     }
     assert!(e.profiles().get(profile).is_none(), "discovery Profile reaped");
-    for minted_profile in minted_pids {
+    for minted_profile in minted_profiles {
         assert!(e.profiles().get(minted_profile).is_none(), "minted Profile reaped");
     }
     assert_eq!(e.subs().iter().count(), 0, "registry fully unwound");
