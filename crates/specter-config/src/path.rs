@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug)]
 pub(crate) enum PathError {
     /// Input failed `Path::is_absolute()`. Pre-normalisation rejects without touching the filesystem.
-    NotAbsolute,
+    NonAbsolute,
     /// Input's `OsStr` is empty. Pre-normalisation rejects before any further structural check.
     Empty,
     /// Input contains a `..` component (anywhere — leading, middle, or trailing). Pre-normalisation
@@ -35,7 +35,7 @@ pub(crate) enum PathError {
 impl fmt::Display for PathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotAbsolute => write!(f, "path is not absolute"),
+            Self::NonAbsolute => write!(f, "path is not absolute"),
             Self::Empty => write!(f, "path is empty"),
             Self::ContainsParentDir => write!(f, "path contains `..` component"),
             Self::Inaccessible { at, source } => {
@@ -89,7 +89,7 @@ fn normalize_structure(input: &Path) -> Result<(), PathError> {
         return Err(PathError::Empty);
     }
     if !input.is_absolute() {
-        return Err(PathError::NotAbsolute);
+        return Err(PathError::NonAbsolute);
     }
     for c in input.components() {
         match c {
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn relative_path_rejected() {
         let err = canonicalize_lenient(Path::new("relative/path")).unwrap_err();
-        assert!(matches!(err, PathError::NotAbsolute));
+        assert!(matches!(err, PathError::NonAbsolute));
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn tilde_path_rejected_as_non_absolute() {
         let err = canonicalize_lenient(Path::new("~/foo")).unwrap_err();
-        assert!(matches!(err, PathError::NotAbsolute));
+        assert!(matches!(err, PathError::NonAbsolute));
     }
 
     #[test]

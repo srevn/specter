@@ -31,25 +31,21 @@ use std::sync::Arc;
 /// engine-lifecycle.
 pub const FS_ROOT_SEGMENT: &str = "/";
 
-/// Reason an absolute-path attach request was rejected during [`Tree::parse_attach_path`].
-///
-/// The engine maps each variant to [`crate::Diagnostic::AttachPathInvalid`] with the matching
-/// [`Self::hint`] string so operators see the same actionable message regardless of which caller
-/// (static config, hot reload, fuzz harness) produced the malformed path.
+/// Why [`Tree::parse_attach_path`] refused a path.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum AttachPathError {
-    /// `is_absolute() == false`. The bin's `canonicalize_lenient` already filters this for static
-    /// config, but hot-reload diff applies and direct test fixtures can bypass the bin's discipline.
-    NotAbsolute,
+    /// The path is not absolute ([`Path::is_absolute`]), an empty one included.
+    NonAbsolute,
     /// At least one path segment is not valid UTF-8. The Tree's segment store is `&str`-keyed;
     /// non-UTF-8 segments are unrepresentable.
     NonUtf8,
-    /// A `Component::Normal` payload was the empty string. Defensive against hand-constructed
-    /// `PathBuf`s — `PathBuf` itself normalises repeated separators.
+    /// A `Component::Normal` payload that is the empty string, which [`Path::components`] never
+    /// yields: no path reaches it.
     EmptyComponent,
-    /// `.` or `..` component. Caller must canonicalise before attach; the Tree's `(parent, segment)`
-    /// identity model has no notion of dot navigation.
-    Relative,
+    /// A `..` component, which the Tree's `(parent, segment)` identity cannot navigate: a caller
+    /// canonicalises before it attaches. A `.` is never one: [`Path::components`] drops each `.` of
+    /// an absolute path, so `/a/./b` parses as `/a/b`.
+    NonCanonical,
     /// `Component::Prefix(_)` — a Windows path prefix (e.g. `C:`), which `Path::components` yields
     /// only on Windows: no target the workspace builds reaches it.
     WindowsPrefix,
@@ -61,10 +57,10 @@ impl AttachPathError {
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::NotAbsolute => "path must be absolute (engine requires fully-qualified paths)",
+            Self::NonAbsolute => "path must be absolute (engine requires fully-qualified paths)",
             Self::NonUtf8 => "non-UTF-8 path segment (engine requires UTF-8)",
             Self::EmptyComponent => "empty path segment",
-            Self::Relative => "non-canonical attach path (`.`/`..`); canonicalize before attach",
+            Self::NonCanonical => "non-canonical attach path (`..`); canonicalize before attach",
             Self::WindowsPrefix => "Windows path prefix not supported",
         }
     }
@@ -150,25 +146,13 @@ impl Tree {
     /// absolute attach; [`Tree::path_of`] reconstructs an absolute path on the way back out
     /// (`PathBuf::push("/")` resets to absolute).
     ///
-    /// Rejection categories (each maps to a distinct [`AttachPathError`] variant — see
-    /// [`AttachPathError::hint`]):
-    /// - non-absolute paths;
-    /// - paths containing non-UTF-8 bytes;
-    /// - relative components (`.` / `..`);
-    /// - Windows path prefixes;
-    /// - empty path segments (defense-in-depth against hand-constructed `PathBuf`s — `PathBuf` itself
-    ///   normalises double separators).
-    ///
     /// **Why on [`Tree`].** The validated invariants — non-empty, root-anchored, segment shape —
     /// are Tree-shape invariants, not engine-lifecycle invariants. The parser lives next to the type
     /// that consumes the result (`Tree::ensure_child`, `Tree::find`) so a future core-side path
     /// constructor can produce `TreePath`s without borrowing engine code.
-    ///
-    /// **Post-condition.** On `Ok`, `path.segments()` is non-empty and `path.segments()[0] ==
-    /// FS_ROOT_SEGMENT`; downstream callers rely on both invariants without re-checking.
     pub fn parse_attach_path(path: &Path) -> Result<TreePath, AttachPathError> {
         if !path.is_absolute() {
-            return Err(AttachPathError::NotAbsolute);
+            return Err(AttachPathError::NonAbsolute);
         }
 
         // Single upfront UTF-8 check on the whole path. On Unix, `Path::to_str` returns `Some` iff
@@ -190,7 +174,7 @@ impl Tree {
                     segments.push(CompactString::from(name));
                 }
                 Component::CurDir | Component::ParentDir => {
-                    return Err(AttachPathError::Relative);
+                    return Err(AttachPathError::NonCanonical);
                 }
                 Component::Prefix(_) => {
                     return Err(AttachPathError::WindowsPrefix);
@@ -1185,19 +1169,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_attach_path_empty_is_not_absolute() {
-        // An empty `Path` is non-absolute on Unix; the gate fires before any component-level work —
-        // the diagnostic's hint is "absolute" rather than "empty". `EmptyComponent` is reserved for
-        // the hand-constructed paths where `Component::Normal` carries an empty `OsStr`.
-        assert_eq!(Tree::parse_attach_path(Path::new("")), Err(AttachPathError::NotAbsolute));
+    fn parse_attach_path_empty_is_non_absolute() {
+        assert_eq!(Tree::parse_attach_path(Path::new("")), Err(AttachPathError::NonAbsolute));
     }
 
     #[test]
-    fn parse_attach_path_relative_segments_rejected() {
-        assert_eq!(Tree::parse_attach_path(Path::new("foo")), Err(AttachPathError::NotAbsolute));
+    fn parse_attach_path_relative_is_non_absolute() {
+        assert_eq!(Tree::parse_attach_path(Path::new("foo")), Err(AttachPathError::NonAbsolute));
         assert_eq!(
             Tree::parse_attach_path(Path::new("foo/bar")),
-            Err(AttachPathError::NotAbsolute),
+            Err(AttachPathError::NonAbsolute),
         );
     }
 
@@ -1205,7 +1186,7 @@ mod tests {
     fn parse_attach_path_parent_dir_rejected() {
         assert_eq!(
             Tree::parse_attach_path(Path::new("/var/../log")),
-            Err(AttachPathError::Relative),
+            Err(AttachPathError::NonCanonical),
         );
     }
 
@@ -1224,14 +1205,10 @@ mod tests {
     }
 
     #[test]
-    fn attach_path_error_hint_matches_pre_refactor_strings() {
-        // The hint strings are operator-visible (driver logs them and the engine forwards them via
-        // `Diagnostic::AttachPathInvalid.hint`). Pinning the exact substrings keeps the bin's grep
-        // / dashboard matchers stable across the move from engine::decompose_attach_path to
-        // Tree::parse_attach_path.
+    fn each_attach_path_hint_names_its_condition() {
         assert!(
-            AttachPathError::NotAbsolute.hint().contains("absolute"),
-            "NotAbsolute hint must include 'absolute'",
+            AttachPathError::NonAbsolute.hint().contains("absolute"),
+            "NonAbsolute hint must include 'absolute'",
         );
         assert!(
             AttachPathError::NonUtf8.hint().contains("non-UTF-8"),
@@ -1242,8 +1219,8 @@ mod tests {
             "EmptyComponent hint must include 'empty'",
         );
         assert!(
-            AttachPathError::Relative.hint().contains("non-canonical"),
-            "Relative hint must include 'non-canonical'",
+            AttachPathError::NonCanonical.hint().contains("non-canonical"),
+            "NonCanonical hint must include 'non-canonical'",
         );
         assert!(
             AttachPathError::WindowsPrefix.hint().contains("Windows"),

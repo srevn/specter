@@ -254,7 +254,7 @@ impl Resolution {
 pub(crate) enum ResolveError {
     /// A relative override. `AF_UNIX` needs an absolute path, and a relative one would silently
     /// depend on the daemon's CWD.
-    Relative { source: SocketSource, path: PathBuf },
+    NonAbsolute { source: SocketSource, path: PathBuf },
     /// An override whose byte length, plus the bind-time staging suffix, would overflow `sun_path`.
     TooLong { source: SocketSource, path: PathBuf, len: usize, limit: usize },
 }
@@ -262,7 +262,7 @@ pub(crate) enum ResolveError {
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Relative { source, path } => write!(
+            Self::NonAbsolute { source, path } => write!(
                 f,
                 "the socket path ({}) is not absolute: {} — AF_UNIX requires an absolute path",
                 source.label(),
@@ -377,7 +377,7 @@ const fn candidate(source: SocketSource, path: PathBuf) -> SocketCandidate {
 /// also fits when `bind_socket_atomic` stages it.
 fn validate(path: &Path, source: SocketSource) -> Result<SocketCandidate, ResolveError> {
     if !path.is_absolute() {
-        return Err(ResolveError::Relative { source, path: path.to_owned() });
+        return Err(ResolveError::NonAbsolute { source, path: path.to_owned() });
     }
     let len = path.as_os_str().as_bytes().len();
     if len > MAX_SOCKET_PATH_LEN {
@@ -451,12 +451,12 @@ mod tests {
     #[test]
     fn resolve_relative_override_is_hard_error() {
         let cli_err = resolve(Some(Path::new("relative/x.sock")), env_of(&[])).unwrap_err();
-        assert!(matches!(cli_err, ResolveError::Relative { source: SocketSource::Cli, .. }));
+        assert!(matches!(cli_err, ResolveError::NonAbsolute { source: SocketSource::Cli, .. }));
         let msg = cli_err.to_string();
         assert!(msg.contains("--socket") && msg.contains("absolute"), "got: {msg}");
 
         let env_err = resolve(None, env_of(&[("SPECTER_SOCK", "rel/x.sock")])).unwrap_err();
-        assert!(matches!(env_err, ResolveError::Relative { source: SocketSource::Env, .. }));
+        assert!(matches!(env_err, ResolveError::NonAbsolute { source: SocketSource::Env, .. }));
     }
 
     /// The length check reserves the bind-time staging suffix: a path at exactly the limit resolves,

@@ -333,10 +333,10 @@ pub enum Diagnostic {
         resource: ResourceId,
         failure: WatchFailure,
     },
-    /// A path-based attach request carried a malformed path — empty, containing `.` / `..`, or a
-    /// Windows prefix. The engine drops the attach; no Sub is registered. `path` is the offending
-    /// request and `hint` the rejection reason, so an operator submitting a hot-reload batch can
-    /// identify the bad entry without re-scanning the config.
+    /// A path-based attach request carried a path [`crate::Tree::parse_attach_path`] refuses. The
+    /// engine drops the attach; no Sub is registered. `path` is the offending request and `hint`
+    /// the refusal's [`crate::AttachPathError::hint`], so an operator submitting a hot-reload batch
+    /// can identify the bad entry without re-scanning the config.
     AttachPathInvalid { path: Arc<Path>, hint: &'static str },
     /// A resource-anchored attach request named a [`ResourceId`] with no live Tree slot (reaped,
     /// never-existed, or a default sentinel). The engine drops the attach and surfaces the offending

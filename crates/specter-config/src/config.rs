@@ -876,11 +876,11 @@ fn validate_scope(idx: usize, raw_scope: Option<&str>) -> Result<EffectScope, Va
 /// own arm so operators can triage "permissions" from "typo in `..`" from "no such file" without
 /// inspecting the error detail string. No `is_absolute()` prefilter is needed —
 /// `canonicalize_lenient` enforces the rule itself and routes the failure through
-/// `PathError::NotAbsolute` here.
+/// [`PathError::NonAbsolute`] here.
 fn validate_static_path(idx: usize, raw_path: &str) -> Result<PathBuf, ValidationIssue> {
     canonicalize_lenient(Path::new(raw_path)).map_err(|e| {
         let (kind, detail) = match &e {
-            PathError::NotAbsolute => {
+            PathError::NonAbsolute => {
                 (IssueKind::NonAbsolute, format!("path `{raw_path}` must be absolute"))
             }
             PathError::Empty => (IssueKind::EmptyPath, "path must not be empty".to_owned()),
@@ -982,7 +982,7 @@ fn dynamic_prefix_issue(
         ),
         // Unreachable after `PatternSpec::parse` (which rejected non-absolute / empty / `..`
         // prefixes); surface the real fault rather than fabricate a kind, loud in debug.
-        PathError::NotAbsolute | PathError::Empty | PathError::ContainsParentDir => {
+        PathError::NonAbsolute | PathError::Empty | PathError::ContainsParentDir => {
             debug_assert!(false, "canonicalize fault unreachable after parse: {err:?}");
             (
                 IssueKind::PathInaccessible,
