@@ -81,7 +81,7 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     let names: Vec<&str> = arc.entries().keys().map(compact_str::CompactString::as_str).collect();
     assert!(names.contains(&"a.c"));
     assert!(names.contains(&"sub"));
-    let sub_arc = arc.lookup_covered_dir("sub").expect("recursive subtree present");
+    let sub_arc = arc.find_covered_dir("sub").expect("recursive subtree present");
     assert!(sub_arc.entries().contains_key("b.c"));
 
     let _ = prober.shutdown();

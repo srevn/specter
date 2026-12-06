@@ -2,7 +2,7 @@
 //! of the run said as it starts and kept as it ends, and pins where it starts no run.
 
 use crate::Engine;
-use crate::graft::{ensure_descendant, lookup_descendant};
+use crate::graft::{ensure_descendant, find_descendant};
 use crate::path::empty_path;
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -254,7 +254,7 @@ fn stable_file_targets<'a>(
         .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
         .filter_map(move |entry| {
             let segment = entry.segment.as_str();
-            lookup_descendant(tree, anchor, segment)
+            find_descendant(tree, anchor, segment)
                 .or_else(|| ensure_descendant(tree, anchor, segment, entry.kind))
                 .map(|resource| (resource, &entry.segment))
         })

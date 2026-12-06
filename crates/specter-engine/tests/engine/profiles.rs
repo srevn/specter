@@ -184,7 +184,10 @@ fn parent_stays_gated_across_child_run_restart() {
     // (probe-first): the WholeSubtree rebase probe is minted in this very step. No finish, no sweep
     // — the child stays Active(PostFire(Rebasing)) while it reads, so the parent stays gated.
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(
+            &child_effect,
+            specter_core::EffectOutcome::Ok,
+        )),
         child_parked_at,
     );
     let rebase_corr = e
@@ -473,7 +476,10 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // takes the reconfirm read. No panic (the old `dirty_descendants underflow` debug_assert is
     // gone), no strand.
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion::of(&child_effect, specter_core::EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(
+            &child_effect,
+            specter_core::EffectOutcome::Ok,
+        )),
         child_parked_at,
     );
     let reconfirm = step_reconfirm(&mut e, pid_parent, child_parked_at);

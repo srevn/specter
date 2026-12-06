@@ -38,7 +38,7 @@ pub enum BurstFinish {
     ReturnToIdle,
     /// The burst's last Sub left while it ran: the burst runs to its end, so the Draining sweep at
     /// its finish runs before the Profile leaves the map, and the Profile is then reaped, unless a
-    /// Sub joins first ([`ProfileState::clear_active_reap`]). `settle` is the departed Sub's: the
+    /// Sub joins first ([`ProfileState::clear_deferred_reap`]). `settle` is the departed Sub's: the
     /// floor the burst's windows open for, with no Sub on the Profile to fold one from.
     Reap { settle: Duration },
 }
@@ -53,7 +53,7 @@ pub enum BurstFinish {
 ///   or the anchor contribution (Idle / materialized).
 /// - [`Self::DeferToBurstEnd`]: the Profile is [`ProfileState::Active`] — a burst is in flight whose
 ///   burst-end Draining-sweep reconfirm must run before reap. The caller flips [`BurstFinish::Reap`]
-///   (via [`ProfileState::mark_active_for_reap`]) so `finish_burst_to_idle` routes through
+///   (via [`ProfileState::mark_deferred_reap`]) so `finish_burst_to_idle` routes through
 ///   `reap_profile` once the burst converges.
 ///
 /// Lives in core (not in the engine) because the classification is a projection over [`ProfileState`]
@@ -133,7 +133,7 @@ pub enum ProfileState {
     Pending(DescentState),
     /// Stability burst in flight, with a post-burst directive. See [`BurstFinish`] for the
     /// directive's semantics; the default ([`BurstFinish::ReturnToIdle`]) is set at burst-launch
-    /// and the engine flips to [`BurstFinish::Reap`] via [`Self::mark_active_for_reap`] when the
+    /// and the engine flips to [`BurstFinish::Reap`] via [`Self::mark_deferred_reap`] when the
     /// Profile loses its last Sub mid-burst.
     Active(ActiveBurst, BurstFinish),
 }
@@ -201,7 +201,7 @@ impl ProfileState {
 
     /// Classify the reap path when a Profile's last Sub detaches. Called by `detach_sub` once no
     /// Subs remain on the Profile — the result chooses between immediate `reap_profile` and
-    /// deferred-to-burst-end via [`Self::mark_active_for_reap`].
+    /// deferred-to-burst-end via [`Self::mark_deferred_reap`].
     ///
     /// Lives on [`ProfileState`] because the choice is a pure projection over the variant — the
     /// engine has no other input that influences the decision.
@@ -219,7 +219,7 @@ impl ProfileState {
     /// Returns `true` iff the state was [`Self::Active`]: the caller has established that it is (via
     /// [`Self::detach_lifecycle`]), and the `bool` lets it `debug_assert!` against a routing breach.
     #[must_use]
-    pub const fn mark_active_for_reap(&mut self, settle: Duration) -> bool {
+    pub const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
         if let Self::Active(_, finish) = self {
             *finish = BurstFinish::Reap { settle };
             true
@@ -233,7 +233,7 @@ impl ProfileState {
     /// Returns `true` iff a zombie was revived, so a revival alone narrates
     /// [`crate::Diagnostic::ReapPendingCancelled`]; a normal join, Idle and Pending are `false`.
     #[must_use]
-    pub const fn clear_active_reap(&mut self) -> bool {
+    pub const fn clear_deferred_reap(&mut self) -> bool {
         if let Self::Active(_, finish @ BurstFinish::Reap { .. }) = self {
             *finish = BurstFinish::ReturnToIdle;
             true
@@ -1771,24 +1771,24 @@ impl Profile {
 
     /// Disarm this Profile's in-flight probe and return its prior correlation — thin delegator to
     /// [`ProfileState::take_probe`], joining the in-place state-mutator family beside
-    /// [`Self::descent_state_mut`] / [`Self::mark_active_for_reap`].
+    /// [`Self::descent_state_mut`] / [`Self::mark_deferred_reap`].
     #[must_use]
     pub const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         self.state.take_probe()
     }
 
     /// Mark the Active burst its last Sub left, `settle` being that Sub's. `true` iff the mark landed
-    /// (Active). Delegates to [`ProfileState::mark_active_for_reap`].
+    /// (Active). Delegates to [`ProfileState::mark_deferred_reap`].
     #[must_use]
-    pub const fn mark_active_for_reap(&mut self, settle: Duration) -> bool {
-        self.state.mark_active_for_reap(settle)
+    pub const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
+        self.state.mark_deferred_reap(settle)
     }
 
     /// Revive a zombie burst (`Reap → ReturnToIdle`). `true` iff a zombie was revived. Delegates to
-    /// [`ProfileState::clear_active_reap`].
+    /// [`ProfileState::clear_deferred_reap`].
     #[must_use]
-    pub const fn clear_active_reap(&mut self) -> bool {
-        self.state.clear_active_reap()
+    pub const fn clear_deferred_reap(&mut self) -> bool {
+        self.state.clear_deferred_reap()
     }
 
     /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
@@ -3615,17 +3615,17 @@ mod tests {
 
         // mark/clear_active_for_reap delegate the bool semantics; the mark carries the floor.
         let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        assert!(!q.mark_active_for_reap(SETTLE), "Idle cannot be marked");
-        assert!(!q.clear_active_reap(), "Idle has nothing to clear");
+        assert!(!q.mark_deferred_reap(SETTLE), "Idle cannot be marked");
+        assert!(!q.clear_deferred_reap(), "Idle has nothing to clear");
         q.transition_state(active_prefire());
-        assert!(q.mark_active_for_reap(SETTLE), "Active flips to Reap");
+        assert!(q.mark_deferred_reap(SETTLE), "Active flips to Reap");
         assert_eq!(
             q.state().burst_finish(),
             Some(BurstFinish::Reap { settle: SETTLE }),
             "the zombie carries its departed Sub's settle",
         );
-        assert!(q.clear_active_reap(), "zombie revived");
-        assert!(!q.clear_active_reap(), "nothing left to clear");
+        assert!(q.clear_deferred_reap(), "zombie revived");
+        assert!(!q.clear_deferred_reap(), "nothing left to clear");
     }
 
     #[test]

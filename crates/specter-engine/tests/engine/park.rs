@@ -486,7 +486,7 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
     );
 
     // The next delivered event runs the debug recount tripwire against the maintained count.
-    let src = e.tree().lookup(Some(watch), "src").expect("materialized");
+    let src = e.tree().find(Some(watch), "src").expect("materialized");
     let _ = e.step(
         Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) },
         t0 + SETTLE * 2,

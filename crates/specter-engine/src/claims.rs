@@ -470,7 +470,7 @@ mod tests {
         let _ = seed_to_idle(&mut e, pid, &dir_snap_nested(&[("nested", covered_at(1, &[]))]), t0);
 
         // Confirm the child slot is materialised + watched.
-        let nested_id = e.tree().lookup(Some(anchor), "nested").expect("child slot");
+        let nested_id = e.tree().find(Some(anchor), "nested").expect("child slot");
         assert!(
             e.tree().get(nested_id).is_some_and(|r| r.watch_demand() >= 1),
             "child watch_demand bumped by graft",
@@ -521,7 +521,7 @@ mod tests {
         // Seed-Ok response materialises descendant /a/b as a Dir.
         let seeded = dir_snap_nested(&[("b", covered_at(7, &[]))]);
         let _ = seed_to_idle(&mut e, pid, &seeded, t0);
-        let b_id = e.tree().lookup(Some(anchor), "b").expect("b materialised");
+        let b_id = e.tree().find(Some(anchor), "b").expect("b materialised");
         assert_eq!(
             e.tree().get(b_id).unwrap().watch_demand(),
             1,

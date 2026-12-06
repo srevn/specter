@@ -38,7 +38,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
     let seed_settled = seed_to_idle(&mut e, pid, &snap, now);
-    let file = e.tree().lookup(Some(r), "a.rs").expect("the Seed's commit watches a.rs");
+    let file = e.tree().find(Some(r), "a.rs").expect("the Seed's commit watches a.rs");
 
     // Storm: 8 modify events on `a.rs` at 100 ms intervals, rebased past the Seed-establishment
     // window so the Profile is Idle when it begins.

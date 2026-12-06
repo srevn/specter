@@ -128,7 +128,7 @@ pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant) {
         conclude_with(&mut engine, profile, || proven(Arc::clone(&grown)), seeded);
     let effect = out.effects().first().expect("the file runs the watch");
     let ended = at + Duration::from_secs(1);
-    let _ = engine.step(Input::EffectComplete(EffectCompletion::of(effect, outcome)), ended);
+    let _ = engine.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)), ended);
     (engine, config, ended)
 }
 

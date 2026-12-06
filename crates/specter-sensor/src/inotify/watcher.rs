@@ -104,7 +104,7 @@ impl InotifyWatcher {
         &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
-        let kind = Kind::of(bind::stat(&file)?.0);
+        let kind = Kind::from_stat(bind::stat(&file)?.0);
         let mask = install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
         tracing::debug!(

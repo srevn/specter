@@ -140,7 +140,7 @@ impl MatchSet {
                     self.resolve_level(tree, slot, sub, before, branch, depth - 1);
                 }
                 ChildEntry::Dir(DirChild::Denied(_)) => {
-                    self.denied.extend(tree.lookup(Some(slot), name));
+                    self.denied.extend(tree.find(Some(slot), name));
                 }
                 // The walker lists neither above a terminus.
                 ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {}
@@ -387,7 +387,7 @@ mod tests {
 
         let set = MatchSet::resolve(&mut tree, srv, &now, PriorDir::Unseen, 1);
 
-        let at = |name| tree.lookup(Some(srv), name).expect("resolved");
+        let at = |name| tree.find(Some(srv), name).expect("resolved");
         assert_eq!(
             set.matched,
             [
@@ -401,7 +401,7 @@ mod tests {
             (Path::new("/srv"), "c", UnwatchableKind::Special),
         );
         assert_eq!(
-            (tree.lookup(Some(srv), "c"), tree.lookup(Some(srv), "d")),
+            (tree.find(Some(srv), "c"), tree.find(Some(srv), "d")),
             (None, None),
             "no slot is made for a match no watch can anchor",
         );
@@ -443,7 +443,7 @@ mod tests {
                 ),
             ),
         ]);
-        assert_eq!(tree.lookup(Some(srv), "x"), None, "premise: no slot for x");
+        assert_eq!(tree.find(Some(srv), "x"), None, "premise: no slot for x");
 
         let set = MatchSet::resolve(
             &mut tree,
@@ -453,8 +453,7 @@ mod tests {
             3,
         );
 
-        let at =
-            |path: &[&str]| path.iter().try_fold(srv, |dir, name| tree.lookup(Some(dir), name));
+        let at = |path: &[&str]| path.iter().try_fold(srv, |dir, name| tree.find(Some(dir), name));
         let slot = |path: &[&str]| at(path).expect("resolved");
         let matched = |path: &[&str], kind, branch| Match { slot: slot(path), kind, branch };
         assert_eq!(

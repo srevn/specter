@@ -449,7 +449,7 @@ impl World {
             EffectOutcome::Ok | EffectOutcome::Failed(_) => "",
         };
         let what = format!("{sub} #{k} exits {}{file}{stopped}", variant(&outcome));
-        self.step(&what, Input::EffectComplete(EffectCompletion::of(&effect, outcome)));
+        self.step(&what, Input::EffectComplete(EffectCompletion::new(&effect, outcome)));
     }
 
     fn attach(&mut self, watch: &Watch) {
@@ -720,10 +720,10 @@ impl World {
             who: tracked.name.clone(),
             label: profile.state().label(),
             walking,
-            view: Side::of(view.as_ref(), disk.as_ref()),
+            view: Side::new(view.as_ref(), disk.as_ref()),
             reference: match profile.baseline() {
                 Baseline::Absent => Side::Absent,
-                Baseline::Snapshot(_) | Baseline::Unset => Side::of(reference, disk.as_ref()),
+                Baseline::Snapshot(_) | Baseline::Unset => Side::new(reference, disk.as_ref()),
             },
             disk: disk.as_ref().map(answer::tree),
         }

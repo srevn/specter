@@ -37,7 +37,7 @@ impl Held {
     /// read from `meta`.
     pub(crate) fn new(path: Arc<Path>, stat: EntryStat, meta: &Metadata, events: ClassSet) -> Self {
         let on = match stat {
-            EntryStat::File { .. } => On::File(Seen::of(meta)),
+            EntryStat::File { .. } => On::File(Seen::from_metadata(meta)),
             EntryStat::Dir(_) => On::Dir,
         };
         Self { path, id: stat.fs_id(), events, on }
@@ -82,7 +82,7 @@ impl Held {
     pub(crate) fn classes(
         &mut self, said: Said, look: impl FnOnce() -> Option<Metadata>,
     ) -> ClassSet {
-        self.judge(said, || look().map(|meta| Seen::of(&meta)))
+        self.judge(said, || look().map(|meta| Seen::from_metadata(&meta)))
     }
 
     fn judge(&mut self, said: Said, look: impl FnOnce() -> Option<Seen>) -> ClassSet {
@@ -129,7 +129,7 @@ enum Moved {
 }
 
 impl Seen {
-    fn of(meta: &Metadata) -> Self {
+    fn from_metadata(meta: &Metadata) -> Self {
         Self {
             stamp: Stamp::from_metadata(meta),
             ctime: (meta.ctime(), meta.ctime_nsec()),

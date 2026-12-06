@@ -35,7 +35,7 @@ pub(crate) enum Over {
 impl Over {
     /// What a commit made over `prior`, the view at its walk's root, finds: the view, or, where there
     /// is none, the Profile's first read or a return to its baseline.
-    pub(crate) fn of(prior: Option<TreeSnapshot>, baseline: &Baseline) -> Self {
+    pub(crate) fn new(prior: Option<TreeSnapshot>, baseline: &Baseline) -> Self {
         match (prior, baseline) {
             (Some(prior), _) => Self::View(prior),
             (None, Baseline::Unset) => Self::Nothing,
@@ -99,14 +99,14 @@ pub(crate) fn ensure_descendant(
 /// case would cascade into [`release_deleted`] releasing and reaping at the anchor itself — risking
 /// anchor reap from a malformed diff entry. The `peek` short-circuit removes that hazard at the entry
 /// gate.
-pub(crate) fn lookup_descendant(
+pub(crate) fn find_descendant(
     tree: &Tree, anchor: ResourceId, rel_path: &str,
 ) -> Option<ResourceId> {
     let mut comps = rel_path.split('/').filter(|s| !s.is_empty()).peekable();
     comps.peek()?;
     let mut cur = anchor;
     for comp in comps {
-        cur = tree.lookup(Some(cur), comp)?;
+        cur = tree.find(Some(cur), comp)?;
     }
     Some(cur)
 }
@@ -153,7 +153,7 @@ pub(crate) fn release_deleted(
     // nothing more: the cascade reaps a parent its last child let go in any order.
     let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in deleted.rev() {
-        if let Some(resource) = lookup_descendant(tree, base, entry.segment.as_str()) {
+        if let Some(resource) = find_descendant(tree, base, entry.segment.as_str()) {
             release_watch(tree, resource, key, out);
             tree.try_reap(resource);
         }
@@ -252,14 +252,14 @@ pub(crate) fn graft(
     release_deleted(&diff, profile_id, target, tree, out);
     claim_created(&diff, profile, profile_id, target, answer, tree, out);
     claim_departed(profile_id, target, tree, out);
-    let over = Over::of(at_target.map(TreeSnapshot::Dir), baseline);
+    let over = Over::new(at_target.map(TreeSnapshot::Dir), baseline);
     profiles.get_mut(profile_id)?.install_dir_current(view);
     Some(Committed { diff, over, answer: TreeSnapshot::Dir(Arc::clone(answer)) })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Over, claim_created, graft, lookup_descendant, release_deleted};
+    use super::{Over, claim_created, find_descendant, graft, release_deleted};
     use crate::testkit::MAX_SETTLE;
     use compact_str::CompactString;
     use smallvec::smallvec;
@@ -351,8 +351,8 @@ mod tests {
         let mut out = StepOutput::default();
         claim_created(&diff, profiles.get(pid).unwrap(), pid, root, &response, &mut tree, &mut out);
         assert_eq!(count_watch(&out), 1, "one Watch for the Dir creation");
-        assert!(tree.lookup(Some(root), "a.rs").is_some());
-        assert!(tree.lookup(Some(root), "sub").is_some());
+        assert!(tree.find(Some(root), "a.rs").is_some());
+        assert!(tree.find(Some(root), "sub").is_some());
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
             &mut tree,
             &mut out,
         );
-        assert_eq!(tree.lookup(Some(root), "f"), Some(f), "the other claim keeps the slot");
+        assert_eq!(tree.find(Some(root), "f"), Some(f), "the other claim keeps the slot");
         assert_eq!(tree.get(f).and_then(specter_core::Resource::kind), None);
     }
 
@@ -663,7 +663,7 @@ mod tests {
         else {
             panic!("one watch given back, one taken: {:?}", second.watch_ops);
         };
-        assert_eq!((released, watched), (file, tree.lookup(Some(root), "r").expect("a slot")));
+        assert_eq!((released, watched), (file, tree.find(Some(root), "r").expect("a slot")));
     }
 
     // ---------------------------------------------------------------------------
@@ -711,7 +711,7 @@ mod tests {
                 WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
             })
             .collect();
-        let slot = |anchor, name| tree.lookup(Some(anchor), name).expect("a slot the answer lists");
+        let slot = |anchor, name| tree.find(Some(anchor), name).expect("a slot the answer lists");
         assert_eq!(
             watched,
             [
@@ -756,7 +756,7 @@ mod tests {
         let mut seeded = StepOutput::default();
         graft(pid, root, &view, &mut tree, &mut profiles, &mut seeded)
             .expect("the splice reaches the root");
-        let slot = |rel| lookup_descendant(&tree, root, rel).expect("a slot the view holds");
+        let slot = |rel| find_descendant(&tree, root, rel).expect("a slot the view holds");
         let [target, below, refused, theirs, elsewhere] =
             ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
                 .map(slot);
@@ -795,8 +795,8 @@ mod tests {
         // at root with entry "a" stored as `DirChild::Uncovered(_)` (engine never observed below
         // "a"). A probe response arrives for target `b`. Splice navigates the tree chain anchor→a→b
         // successfully but cannot navigate the *snapshot*'s coverage path —
-        // `prior.lookup_covered_dir("a")` returns `None` because "a" is `Uncovered`, not `Covered`
-        // — so splice returns CrossedUncovered. Graft must emit Diagnostic::SpliceCrossedUncovered,
+        // `prior.find_covered_dir("a")` returns `None` because "a" is `Uncovered`, not `Covered` —
+        // so splice returns CrossedUncovered. Graft must emit Diagnostic::SpliceCrossedUncovered,
         // apply no diff, AND keep the prior `current` unchanged so the anchor-rooted invariant on
         // `Profile.current` is preserved.
         let (mut tree, mut profiles, root, pid) = anchor(false);
@@ -912,10 +912,10 @@ mod tests {
         graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
 
-        // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.lookup(root, "foo")`
+        // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.find(root, "foo")`
         //    should now resolve to a NEW slot with a different id (generation increment).
         let new_foo_id = tree
-            .lookup(Some(root), "foo")
+            .find(Some(root), "foo")
             .expect("graft must materialise a Tree slot at the post-graft target");
         assert_ne!(
             new_foo_id, prior_foo_id,
@@ -948,7 +948,7 @@ mod tests {
         // 5. The descendant `nested.rs` was materialised under the new Dir slot. Per-file Profile ⇒
         //    covered Leaf carries a watch contribution too.
         let nested_id = tree
-            .lookup(Some(new_foo_id), "nested.rs")
+            .find(Some(new_foo_id), "nested.rs")
             .expect("descendant `nested.rs` must be materialised");
         let nested_watched = tree.get(nested_id).is_some_and(specter_core::Resource::is_claimed);
         assert!(

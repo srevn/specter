@@ -391,12 +391,14 @@ impl Engine {
 
     /// The zombie arm of [`Self::join_profile`]: the deferred-reap detach flipped the Active burst's
     /// finish directive to [`BurstFinish::Reap`], and the join flips it back
-    /// ([`ProfileState::clear_active_reap`] — `true` by construction of [`Join::Zombie`], which the
-    /// `debug_assert!` pins against a routing breach), narrating
+    /// ([`ProfileState::clear_deferred_reap`] — `true` by construction of [`Join::Zombie`], which
+    /// the `debug_assert!` pins against a routing breach), narrating
     /// [`Diagnostic::ReapPendingCancelled`]. A second join in the same step finds it live.
     fn revive_zombie(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
-        let cleared =
-            self.profiles.get_mut(profile_id).is_some_and(specter_core::Profile::clear_active_reap);
+        let cleared = self
+            .profiles
+            .get_mut(profile_id)
+            .is_some_and(specter_core::Profile::clear_deferred_reap);
         debug_assert!(
             cleared,
             "revive_zombie: Join::Zombie must clear an active Reap directive \
@@ -536,10 +538,8 @@ impl Engine {
                 // The burst runs on with no Sub to fold a floor from: it keeps the one this Sub set,
                 // the last of the Profile's.
                 let settle = removed.sub.settle();
-                let marked = self
-                    .profiles
-                    .get_mut(profile_id)
-                    .is_some_and(|p| p.mark_active_for_reap(settle));
+                let marked =
+                    self.profiles.get_mut(profile_id).is_some_and(|p| p.mark_deferred_reap(settle));
                 debug_assert!(
                     marked,
                     "detach_sub: DetachLifecycle::DeferToBurstEnd requires \
@@ -1302,7 +1302,7 @@ mod tests {
         //   - reuse A's Profile (same ProfileId),
         //   - leave the anchor's watch_demand at 1 (no double-bump),
         //   - emit no spurious Watch op for the anchor,
-        //   - flip the directive back to `BurstFinish::ReturnToIdle` via `clear_active_reap`,
+        //   - flip the directive back to `BurstFinish::ReturnToIdle` via `clear_deferred_reap`,
         //   - keep `anchor_claim` Held,
         //   - emit `Diagnostic::ReapPendingCancelled`,
         //   - open the burst's next window for B's settle, not the floor A left the zombie.

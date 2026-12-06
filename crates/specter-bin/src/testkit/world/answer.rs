@@ -93,7 +93,7 @@ pub(super) enum Side {
 
 impl Side {
     /// `snapshot` against the fresh read `disk`, where the anchor still holds something.
-    pub(super) fn of(snapshot: Option<&TreeSnapshot>, disk: Option<&TreeSnapshot>) -> Self {
+    pub(super) fn new(snapshot: Option<&TreeSnapshot>, disk: Option<&TreeSnapshot>) -> Self {
         match (snapshot, disk) {
             (None, _) => Self::Unset,
             (Some(s), Some(d)) if s.hash() == d.hash() => Self::Disk,

@@ -19,7 +19,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// The kind of the entry `stat` describes.
-    pub(crate) const fn of(stat: EntryStat) -> Self {
+    pub(crate) const fn from_stat(stat: EntryStat) -> Self {
         match stat {
             EntryStat::File { .. } => Self::File,
             EntryStat::Dir(_) => Self::Dir,
@@ -97,7 +97,8 @@ pub(crate) fn placed(
     file: &File, path: &Path, kind: Kind,
 ) -> Result<(EntryStat, Metadata), WatchOutcome> {
     let (stat, meta) = stat(file)?;
-    if Kind::of(stat) == kind && named(path, stat.fs_id()).map_err(|e| failed(&e))?.is_some() {
+    if Kind::from_stat(stat) == kind && named(path, stat.fs_id()).map_err(|e| failed(&e))?.is_some()
+    {
         Ok((stat, meta))
     } else {
         Err(WatchOutcome::Vanished)

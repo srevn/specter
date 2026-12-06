@@ -172,7 +172,7 @@ impl Engine {
                     |at| self.timers.schedule(at, profile_id, TimerKind::Settle),
                 ))),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
-                // `mark_active_for_reap`.
+                // `mark_deferred_reap`.
                 BurstFinish::ReturnToIdle,
             ),
         );
@@ -232,7 +232,7 @@ impl Engine {
                     |at| self.timers.schedule(at, profile_id, TimerKind::Settle),
                 ))),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
-                // `mark_active_for_reap`.
+                // `mark_deferred_reap`.
                 BurstFinish::ReturnToIdle,
             ),
         );
@@ -950,10 +950,10 @@ fn listed_ancestor(
         let Some(segment) = component.as_os_str().to_str() else {
             break;
         };
-        let Some(next_frame) = frame.lookup_covered_dir(segment) else {
+        let Some(next_frame) = frame.find_covered_dir(segment) else {
             break;
         };
-        let Some(next_slot) = tree.lookup(Some(slot), segment) else {
+        let Some(next_slot) = tree.find(Some(slot), segment) else {
             break;
         };
         (slot, frame) = (next_slot, next_frame);

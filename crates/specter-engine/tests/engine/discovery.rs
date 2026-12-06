@@ -82,8 +82,8 @@ fn settle_minted(e: &mut Engine, mid: SubId, kind: Option<EntryKind>, mut at: In
             let out = e
                 .step(Input::ProbeResponse(ProbeResponse { owner: pid, correlation, outcome }), at);
             for eff in out.effects().iter() {
-                let _ =
-                    e.step(Input::EffectComplete(EffectCompletion::of(eff, EffectOutcome::Ok)), at);
+                let _ = e
+                    .step(Input::EffectComplete(EffectCompletion::new(eff, EffectOutcome::Ok)), at);
             }
         } else {
             at += SETTLE * 2;
@@ -273,7 +273,7 @@ fn minted_entries(out: &StepOutput) -> Vec<(String, MintEntry)> {
 /// The Sub `sid` minted at the slot `segments` names under `srv`.
 fn minted_under(e: &Engine, sid: SubId, srv: ResourceId, segments: &[&str]) -> SubId {
     let slot = segments.iter().fold(srv, |parent, segment| {
-        e.tree().lookup(Some(parent), segment).expect("minted slot live")
+        e.tree().find(Some(parent), segment).expect("minted slot live")
     });
     minted_subs_of(e, sid)[&slot]
 }
@@ -626,8 +626,8 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
     let _ = answer_probe(&mut e, pid, proven(Arc::clone(&chain)), now);
     settle_minted_seeds(&mut e, sid, now);
-    let a = e.tree().lookup(Some(srv), "a").expect("chain dir slot");
-    let log = e.tree().lookup(Some(a), "log").expect("terminus slot");
+    let a = e.tree().find(Some(srv), "a").expect("chain dir slot");
+    let log = e.tree().find(Some(a), "log").expect("terminus slot");
     let mid = *minted_subs_of(&e, sid).values().next().expect("one mint");
     let minted_pid = pid_of(&e, mid);
 
@@ -682,8 +682,8 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
     let _ = answer_probe(&mut e, pid, proven(Arc::clone(&chain)), now);
     settle_minted_seeds(&mut e, sid, now);
-    let a = e.tree().lookup(Some(srv), "a").expect("chain dir slot");
-    let log = e.tree().lookup(Some(a), "log").expect("terminus slot");
+    let a = e.tree().find(Some(srv), "a").expect("chain dir slot");
+    let log = e.tree().find(Some(a), "log").expect("terminus slot");
     let mid = *minted_subs_of(&e, sid).values().next().expect("one mint");
     let minted_pid = pid_of(&e, mid);
 
@@ -799,13 +799,13 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     );
     let a = e
         .tree()
-        .lookup(Some(srv), "a")
+        .find(Some(srv), "a")
         .expect("chain dir slot (reconciler-watched, independent of minting)");
     // The post-graft reconciler's diff bookkeeping holds a slot for every created entry — the skip's
     // claim lives at the registry: nothing anchors there.
     let skipped = e
         .tree()
-        .lookup(Some(a), "current")
+        .find(Some(a), "current")
         .expect("reconciler bookkeeping slot for the skipped entry");
     assert!(
         e.profiles().iter().all(|(_, p)| p.resource() != skipped),
@@ -964,7 +964,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
         "the Pending minted Profile reaped from the removal pass",
     );
     assert!(
-        e.tree().lookup(Some(data), "x.log").is_none(),
+        e.tree().find(Some(data), "x.log").is_none(),
         "the graft's refused try-reap resolves in the same step once the removal pass \
          drops the minted back-ref — no orphan slot",
     );
@@ -1179,7 +1179,7 @@ fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
     settle_minted_seeds(&mut e, sid, now);
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
     let minted_pid = pid_of(&e, mid);
-    let x = e.tree().lookup(Some(data), "x").expect("the match's slot");
+    let x = e.tree().find(Some(data), "x").expect("the match's slot");
 
     let t1 = now + Duration::from_millis(10);
     let grown = dir_snap(&[("f", EntryKind::File, 7)]);
@@ -1195,7 +1195,7 @@ fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
         fired.diagnostics,
     );
     let effect = &fired.effects()[0];
-    let completion = || Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok));
+    let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     let _ = e.step(completion(), t2);
     let late = e.step(completion(), t2);
     assert!(
@@ -1302,7 +1302,7 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
     flat.scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let (beta, _, _) = attach_request(&mut e, flat, t1);
     let _ = e.step(Input::DetachSub(alpha), t1);
-    assert_eq!(e.tree().lookup(Some(data), "a"), None, "premise: the reap took the slot");
+    assert_eq!(e.tree().find(Some(data), "a"), None, "premise: the reap took the slot");
 
     let out = answer_probe(&mut e, pid, proven(listing), t1);
     let narrated: Vec<ResourceKind> = out
@@ -1391,7 +1391,7 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
     let _ = answer_probe(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let old_mid = *minted_subs_of(&e, sid).values().next().expect("minted");
-    let x = e.tree().lookup(Some(data), "x").expect("terminus slot");
+    let x = e.tree().find(Some(data), "x").expect("terminus slot");
 
     // rm -rf bottom-up: terminus first (the minted Profile re-enters descent at its
     // watch_root_parent), then the anchor (same uniform loss path for the discovery Profile;
@@ -1511,7 +1511,7 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
     let _ = answer_probe(&mut e, disc_pid, proven(Arc::clone(&chain)), now);
     settle_minted_seeds(&mut e, sid, now);
-    let a = e.tree().lookup(Some(srv), "a").expect("chain dir slot");
+    let a = e.tree().find(Some(srv), "a").expect("chain dir slot");
 
     // Premise — without this the pin pins nothing: the discovery Profile holds a descendant-FD
     // contribution at `a` (the chain dir the reconciler watched on its behalf) while its anchor
@@ -1575,7 +1575,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_profile() {
         "the template's own Profile is never armed",
     );
 
-    let a = e.tree().lookup(Some(data), "a").expect("the match's slot");
+    let a = e.tree().find(Some(data), "a").expect("the match's slot");
     let a_pid = pid_of(&e, minted_subs_of(&e, sid)[&a]);
     let (folded, _) =
         burst_and_respond(&mut e, a_pid, a, &dir_snap(&[("f", EntryKind::File, 7)]), t1);
@@ -1691,8 +1691,8 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let chain = dir_snap_nested(&[("a", covered(dir_snap_nested(&[("log", uncovered(10))])))]);
     let _ = answer_probe(&mut e, disc_pid, proven(Arc::clone(&chain)), seed_done);
     settle_minted_seeds(&mut e, tpl_sid, seed_done);
-    let a = e.tree().lookup(Some(apps), "a").expect("chain dir");
-    let log = e.tree().lookup(Some(a), "log").expect("minted anchor");
+    let a = e.tree().find(Some(apps), "a").expect("chain dir");
+    let log = e.tree().find(Some(a), "log").expect("minted anchor");
 
     // One event at the minted anchor opens all three bursts, each with a look at once. Answer the
     // outer's look, then its closing read, while the minted look is still in flight.
@@ -1733,7 +1733,7 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
     let _ = answer_probe(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let mid = *minted_subs_of(&e, sid).values().next().expect("minted");
-    let x = e.tree().lookup(Some(data), "x").expect("terminus slot");
+    let x = e.tree().find(Some(data), "x").expect("terminus slot");
 
     // Join the minted Profile with a static Sub of the identical identity (what `discovery_req` mints
     // under: recursive Subtree, EMPTY mask, MAX_SETTLE).
@@ -1972,7 +1972,7 @@ fn a_prefix_found_at_once_enumerates_cold() {
         "absent anchor ⇒ Pending descent",
     );
     let root =
-        e.tree().lookup(None, FS_ROOT_SEGMENT).expect("FS root bootstrapped by the pending attach");
+        e.tree().find(None, FS_ROOT_SEGMENT).expect("FS root bootstrapped by the pending attach");
 
     // A change at the prefix's parent while the attach-time probe is in flight; the probe then finds
     // the prefix present, never having seen it absent.
@@ -2240,7 +2240,7 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     let _ = answer_probe(&mut e, pid, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     settle_minted_seeds(&mut e, sid, now);
     let old_mid = *minted_subs_of(&e, sid).values().next().expect("minted");
-    let x = e.tree().lookup(Some(c), "x").expect("terminus slot");
+    let x = e.tree().find(Some(c), "x").expect("terminus slot");
 
     // rm -rf /a, bottom-up: both anchors go terminal and both Profiles re-enter their own recovery
     // descents (the minted Sub stays attached throughout — reconcile is its removal authority, and
@@ -2303,8 +2303,8 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
     let mut at = now;
     for cycle in 0..3u64 {
         at += Duration::from_millis(10);
-        let anchor = e.tree().lookup(Some(root), "data").expect("anchor slot live this cycle");
-        let x = e.tree().lookup(Some(anchor), "x").expect("terminus slot");
+        let anchor = e.tree().find(Some(root), "data").expect("anchor slot live this cycle");
+        let x = e.tree().find(Some(anchor), "x").expect("terminus slot");
         let _ =
             e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, at);
         let _ = e.step(
@@ -2339,7 +2339,7 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
             root_demand,
             "cycle {cycle}: parent-edge demand invariant",
         );
-        let anchor = e.tree().lookup(Some(root), "data").expect("anchor live");
+        let anchor = e.tree().find(Some(root), "data").expect("anchor live");
         assert_eq!(
             e.tree().get(anchor).unwrap().watch_demand(),
             anchor_demand,

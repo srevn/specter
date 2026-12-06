@@ -285,7 +285,7 @@ impl<'a> ActuatorState<'a> {
         // then an event of the run, not one after it.
         drop(diff);
         // A closed sink means the engine is gone; the run sees it through its own exits and stops.
-        let _ = self.engine.send(EffectCompletion::of(&effect, outcome));
+        let _ = self.engine.send(EffectCompletion::new(&effect, outcome));
         unanswered.disarm();
         drop(permit);
     }

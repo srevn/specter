@@ -336,7 +336,7 @@ fn read_level(
         }
         let name = CompactString::new(name);
         if !meta.is_dir() {
-            let inherit = prior.listing().and_then(|listing| listing.lookup_leaf(&name));
+            let inherit = prior.listing().and_then(|listing| listing.find_leaf(&name));
             let leaf = LeafEntry::from_metadata_or_inherit(&meta, inherit);
             level.entries.insert(name, ChildEntry::Leaf(leaf));
         } else if ctx.should_recurse(depth, meta.dev()) {
@@ -913,7 +913,7 @@ mod tests {
             panic!("expected SubtreeProven");
         };
         let a_sub = arc
-            .lookup_covered_dir("a")
+            .find_covered_dir("a")
             .expect("a must be Covered — its depth-1 gate `0+1 < 2` is true");
         let ChildEntry::Dir(dc) = a_sub.entries().get("b").expect("b entry") else {
             panic!("b must be a Dir entry");
@@ -1048,8 +1048,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
-        let prior_sub_arc =
-            Arc::clone(prior.lookup_covered_dir("sub").expect("sub subtree present"));
+        let prior_sub_arc = Arc::clone(prior.find_covered_dir("sub").expect("sub subtree present"));
         let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
         let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
             panic!("re-probe failed");
@@ -1057,7 +1056,7 @@ mod tests {
         // Top is the prior Arc (mtime matched) ⇒ ptr_eq.
         assert!(Arc::ptr_eq(&prior, &top));
         // The child subtree is shared transitively (it lives inside `top`).
-        let new_sub_arc = Arc::clone(top.lookup_covered_dir("sub").expect("sub subtree present"));
+        let new_sub_arc = Arc::clone(top.find_covered_dir("sub").expect("sub subtree present"));
         assert!(Arc::ptr_eq(&prior_sub_arc, &new_sub_arc));
     }
 
@@ -1141,7 +1140,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
-        let prior_dir_c_arc = Arc::clone(prior.lookup_covered_dir("dir_c").unwrap());
+        let prior_dir_c_arc = Arc::clone(prior.find_covered_dir("dir_c").unwrap());
         let mut obligation = BTreeSet::new();
         obligation.insert(Arc::from(tmp.path().join("dir_a").join("dir_b")));
         let second =
@@ -1151,7 +1150,7 @@ mod tests {
         };
         // dir_c was untouched and not under a chain path; the recursion should mtime-skip and reuse
         // the prior Arc.
-        let new_dir_c_arc = Arc::clone(top.lookup_covered_dir("dir_c").unwrap());
+        let new_dir_c_arc = Arc::clone(top.find_covered_dir("dir_c").unwrap());
         assert!(Arc::ptr_eq(&prior_dir_c_arc, &new_dir_c_arc));
     }
 
@@ -1274,7 +1273,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: real, .. } = first else {
             panic!("first probe failed");
         };
-        let real_sub = Arc::clone(real.lookup_covered_dir("sub").unwrap());
+        let real_sub = Arc::clone(real.find_covered_dir("sub").unwrap());
         let prior_leaf_hash = match real_sub.entries().get("file.c").unwrap() {
             ChildEntry::Leaf(l) => l.leaf_hash(),
             ChildEntry::Dir(_) => panic!(),
@@ -1300,7 +1299,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: top, .. } = result else {
             panic!("re-probe failed");
         };
-        let new_sub = top.lookup_covered_dir("sub").unwrap().as_ref();
+        let new_sub = top.find_covered_dir("sub").unwrap().as_ref();
         let fresh = match new_sub.entries().get("file.c").unwrap() {
             ChildEntry::Leaf(l) => l,
             ChildEntry::Dir(_) => panic!(),
@@ -1753,8 +1752,8 @@ mod tests {
         let (snapshot, authority) = proven(walk);
 
         assert!(Arc::ptr_eq(
-            prior.lookup_covered_dir("r").unwrap(),
-            snapshot.lookup_covered_dir("r").expect("the earlier listing stands"),
+            prior.find_covered_dir("r").unwrap(),
+            snapshot.find_covered_dir("r").expect("the earlier listing stands"),
         ));
         assert_eq!(named(&authority), [r.as_path()]);
     }
@@ -1770,7 +1769,7 @@ mod tests {
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
         let (real, _) = proven(psub(tmp.path(), &cfg));
         // The same directory listed at another moment: its identity, an older `lstat`.
-        let real_d = real.lookup_covered_dir("d").unwrap();
+        let real_d = real.find_covered_dir("d").unwrap();
         let moved_d = Arc::new(DirSnapshot::new(
             DirMeta::synthetic(std::time::UNIX_EPOCH, real_d.root_meta().fs_id()),
             real_d.captured_with(),
@@ -1791,7 +1790,7 @@ mod tests {
 
         assert!(Arc::ptr_eq(
             &moved_d,
-            snapshot.lookup_covered_dir("d").expect("the earlier listing stands"),
+            snapshot.find_covered_dir("d").expect("the earlier listing stands"),
         ));
         assert_eq!(named(&authority), [d.as_path()]);
     }
@@ -1831,7 +1830,7 @@ mod tests {
         std::fs::create_dir(&d).unwrap();
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
         let (prior, _) = proven(psub(tmp.path(), &cfg));
-        let old_id = prior.lookup_covered_dir("d").unwrap().root_meta().fs_id();
+        let old_id = prior.find_covered_dir("d").unwrap().root_meta().fs_id();
         // The replacement exists beside the old directory before it takes the name, so the two cannot
         // share an inode.
         let staged = tmp.path().join("d.new");
@@ -1940,12 +1939,12 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot, .. } = outcome else {
             panic!("expected SubtreeProven, got {outcome:?}");
         };
-        let app1 = snapshot.lookup_covered_dir("app1").expect("chain dir is Covered");
+        let app1 = snapshot.find_covered_dir("app1").expect("chain dir is Covered");
         assert!(
             matches!(app1.entries().get("log"), Some(ChildEntry::Dir(DirChild::Uncovered(_)))),
             "a dir terminus is Uncovered — membership observed, content never read",
         );
-        let app2 = snapshot.lookup_covered_dir("app2").expect("chain dir is Covered");
+        let app2 = snapshot.find_covered_dir("app2").expect("chain dir is Covered");
         assert!(
             matches!(app2.entries().get("log"), Some(ChildEntry::Leaf(_))),
             "a file terminus is an ordinary Leaf",
@@ -1989,7 +1988,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
-        let prior_app1 = Arc::clone(prior.lookup_covered_dir("app1").expect("chain dir present"));
+        let prior_app1 = Arc::clone(prior.find_covered_dir("app1").expect("chain dir present"));
 
         let mut chain = BTreeSet::new();
         chain.insert(Arc::from(tmp.path().join("absent")));
@@ -2002,7 +2001,7 @@ mod tests {
             !Arc::ptr_eq(&prior, &top),
             "the obligation runs through the root frame — it must re-enumerate",
         );
-        let new_app1 = Arc::clone(top.lookup_covered_dir("app1").expect("chain dir present"));
+        let new_app1 = Arc::clone(top.find_covered_dir("app1").expect("chain dir present"));
         assert!(
             Arc::ptr_eq(&prior_app1, &new_app1),
             "the unchanged off-obligation chain dir re-uses its prior frame",

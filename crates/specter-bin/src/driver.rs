@@ -2479,7 +2479,7 @@ actions   = [{{ exec = ["true"] }}]
             &dir_snap(&[("f", EntryKind::File, 7)]),
             now,
         );
-        let f = engine.tree().lookup(Some(w), "f").expect("the inner watch's read holds f");
+        let f = engine.tree().find(Some(w), "f").expect("the inner watch's read holds f");
         let (_, outer) = attach(
             engine,
             "outer",

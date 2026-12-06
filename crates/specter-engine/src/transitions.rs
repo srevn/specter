@@ -551,7 +551,7 @@ impl Engine {
                 let p = self.profiles.get_mut(profile_id)?;
                 let prior = p.current_file().cloned();
                 let diff = diff_leaf(prior.as_ref(), &leaf);
-                let over = Over::of(prior.map(TreeSnapshot::File), p.baseline());
+                let over = Over::new(prior.map(TreeSnapshot::File), p.baseline());
                 p.install_file_current(leaf.clone());
                 claim_departed(profile_id, target, &mut self.tree, out);
                 Some(Committed { diff, over, answer: TreeSnapshot::File(leaf) })
@@ -2379,7 +2379,7 @@ mod tests {
         let out = respond(&mut e, t1, Arc::clone(&read), ProofAuthority::Authoritative);
         assert!(out.effects().is_empty(), "a first sample concludes nothing");
         assert_eq!(current_hash(&e, pid), Some(read.dir_hash()), "the answer is the view");
-        let d = e.tree.lookup(Some(anchor), "d").expect("the commit makes the directory's slot");
+        let d = e.tree.find(Some(anchor), "d").expect("the commit makes the directory's slot");
         assert!(
             out.watch_ops
                 .iter()
@@ -3497,7 +3497,7 @@ mod tests {
         assert!(matches!(post.absorbed, Owed::Whole), "the run absorbs it: {:?}", post.absorbed);
         assert!(post.residual.is_empty(), "the residual owes nothing for it: {:?}", post.residual);
         let out = e.step(
-            Input::EffectComplete(EffectCompletion::of(
+            Input::EffectComplete(EffectCompletion::new(
                 &stable_out.effects()[0],
                 EffectOutcome::Ok,
             )),
@@ -3768,7 +3768,7 @@ mod tests {
             Instant::now(),
         );
         let [viewed, departed, refused] = ["viewed", "departed", "refused"]
-            .map(|name| e.tree.lookup(Some(w), name).expect("listed"));
+            .map(|name| e.tree.find(Some(w), name).expect("listed"));
         let parent = e.tree.parent(w).expect("w's parent, which its Profile claims");
         let gone = FsEvent::Gone(Departure::Removed);
         let _ = e.step(Input::FsEvent { resource: departed, event: gone }, at);
@@ -4416,7 +4416,7 @@ mod tests {
         );
 
         let _ = e.step(
-            Input::EffectComplete(EffectCompletion::of(&out.effects()[0], EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(&out.effects()[0], EffectOutcome::Ok)),
             now,
         );
         assert_eq!(
@@ -4525,7 +4525,7 @@ mod tests {
         );
         let f = ["d", "e", "f"]
             .into_iter()
-            .fold(w, |slot, name| e.tree.lookup(Some(slot), name).expect("the view lists d/e/f"));
+            .fold(w, |slot, name| e.tree.find(Some(slot), name).expect("the view lists d/e/f"));
         let _ =
             e.step(Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
         let walking = at + SETTLE * 2;
@@ -5033,7 +5033,7 @@ mod tests {
         // Resource under root and bumps its watch_demand (per-file FD) because the Profile carries
         // CONTENT in its events_union.
         let descendant =
-            e.tree.lookup(Some(root), "a.rs").expect("standard burst's reconcile created a.rs");
+            e.tree.find(Some(root), "a.rs").expect("standard burst's reconcile created a.rs");
         assert!(
             e.tree.get(descendant).is_some_and(|r| r.watch_demand() > 0),
             "per-file FD must be wired up for the descendant — otherwise \
@@ -5065,7 +5065,7 @@ mod tests {
         // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the rebase
         // probe in the same step.
         let rebase_out = e.step(
-            Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
 
@@ -5106,7 +5106,7 @@ mod tests {
         let effect = &stable_out.effects()[0];
 
         let out = e.step(
-            Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
 
@@ -5125,11 +5125,11 @@ mod tests {
         let now = Instant::now();
         let stable_out = drive_to_first_effect(&mut e, pid, root, now);
         let effect = &stable_out.effects()[0];
-        let refused = e.tree.lookup(Some(root), "a.rs").expect("the fire's view holds a.rs");
+        let refused = e.tree.find(Some(root), "a.rs").expect("the fire's view holds a.rs");
         e.tree.refuse(refused);
 
         let out = e.step(
-            Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
 
@@ -5190,7 +5190,7 @@ mod tests {
         );
 
         let out = e.step(
-            Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             reached + SETTLE,
         );
 
@@ -5210,7 +5210,7 @@ mod tests {
         let (mut e, pid, sid, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
         let fired = drive_to_first_effect(&mut e, pid, root, now);
-        let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let moved = specter_core::EntryStat::File {
             fs_id: FsIdentity::synthetic(1, 0),
             stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
@@ -5224,7 +5224,7 @@ mod tests {
 
         let done_at = now + SETTLE * 2 + Duration::from_millis(1);
         let out = e.step(
-            Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             done_at,
         );
 
@@ -5248,7 +5248,7 @@ mod tests {
         let (mut e, pid, _sid, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
         let fired = drive_to_first_effect(&mut e, pid, root, now);
-        let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let (anchor, file) = (e.tree.path_of(root).unwrap(), e.tree.path_of(a).unwrap());
         let found = |inode, size| {
             let stat = specter_core::EntryStat::File {
@@ -5272,7 +5272,7 @@ mod tests {
 
         // While its rebase reads: another object under the name, read at the listing that held it.
         let _ = e.step(
-            Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
         let _ = e.step(found(2, 0), now + SETTLE * 3);
@@ -5344,7 +5344,7 @@ mod tests {
     fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_what_its_run_absorbed() {
         let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
         let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-        let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let moved = specter_core::EntryStat::File {
             fs_id: FsIdentity::synthetic(1, 0),
             stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
@@ -5424,7 +5424,7 @@ mod tests {
     ) -> (Engine, specter_core::ProfileId, std::sync::Arc<std::path::Path>, StepOutput) {
         let (mut e, pid, _sid, root, now) = engine_with_attached_sub();
         let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-        let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let said_at = now + SETTLE * 3 + Duration::from_millis(1);
         let _ = e.step(
             Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
@@ -5520,15 +5520,15 @@ mod tests {
         };
         let _ = read(&mut e, now + SETTLE);
         let fired = read(&mut e, now + SETTLE * 2);
-        let d = e.tree.lookup(Some(root), "d").expect("the fire's commit claims d");
-        let f = e.tree.lookup(Some(d), "f").expect("the fire's commit claims d/f");
+        let d = e.tree.find(Some(root), "d").expect("the fire's commit claims d");
+        let f = e.tree.find(Some(d), "f").expect("the fire's commit claims d/f");
         let _ = e.step(
             Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) },
             now + SETTLE * 2,
         );
         let sent = now + SETTLE * 3;
         let out = e.step(
-            Input::EffectComplete(EffectCompletion::of(&fired.effects()[0], EffectOutcome::Ok)),
+            Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             sent,
         );
         let (d, f) = (e.tree.path_of(d).unwrap(), e.tree.path_of(f).unwrap());
@@ -5614,7 +5614,7 @@ mod tests {
     fn a_zombies_unread_rebase_ends_in_the_reap() {
         let (mut e, pid, sid, root, now) = engine_with_attached_sub();
         let rebase_corr = drive_to_rebasing(&mut e, pid, root, now);
-        let a = e.tree.lookup(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let said_at = now + SETTLE * 3 + Duration::from_millis(1);
         let _ = e.step(
             Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
@@ -5672,7 +5672,7 @@ mod tests {
         );
         let effect = &fired.out.effects()[0];
         let after_fire = fired.at + Duration::from_millis(1);
-        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), after_fire);
+        e.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), after_fire);
 
         // The command left the tree other than the fire read it.
         let written = dir_snap(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
@@ -6212,7 +6212,7 @@ mod tests {
 
         // The descendant the fire created — an event on it after the exit is the residual's.
         let child =
-            e.tree.lookup(Some(root), "a.rs").expect("the standard burst's reconcile created a.rs");
+            e.tree.find(Some(root), "a.rs").expect("the standard burst's reconcile created a.rs");
 
         // The command wrote its tree, so its completion sends the rebase (probe in flight).
         let rebasing_at = now + SETTLE * 2;
@@ -6504,7 +6504,7 @@ mod tests {
                 }
                 Action::EffectComplete => {
                     let completion = match &last.effect {
-                        Some(effect) => EffectCompletion::of(effect, EffectOutcome::Ok),
+                        Some(effect) => EffectCompletion::new(effect, EffectOutcome::Ok),
                         // Nothing fired yet: a completion no run awaits.
                         None => EffectCompletion {
                             key: EffectKey::Subtree { sub: sid, profile: pid },

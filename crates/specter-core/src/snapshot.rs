@@ -193,7 +193,7 @@ impl LeafEntry {
     /// `Metadata` field reads are not syscalls — consistent with `core`'s no-I/O discipline.
     #[must_use]
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
-        Self::from_parts(LeafBody::of(meta), FsIdentity::from_metadata(meta))
+        Self::from_parts(LeafBody::from_metadata(meta), FsIdentity::from_metadata(meta))
     }
 
     /// As [`LeafEntry::from_metadata`], but answers `baseline` itself where it holds what this
@@ -202,7 +202,7 @@ impl LeafEntry {
     /// fields fold. Same non-directory precondition as [`LeafEntry::from_metadata`].
     #[must_use]
     pub fn from_metadata_or_inherit(meta: &std::fs::Metadata, baseline: Option<&Self>) -> Self {
-        let body = LeafBody::of(meta);
+        let body = LeafBody::from_metadata(meta);
         let fs_id = FsIdentity::from_metadata(meta);
         match baseline {
             Some(baseline) if baseline.body == body && baseline.fs_id == fs_id => baseline.clone(),
@@ -258,7 +258,7 @@ impl LeafBody {
     }
 
     /// What one `lstat` says a leaf is.
-    fn of(meta: &std::fs::Metadata) -> Self {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
         let file_type = meta.file_type();
         Self::new(
             entry_kind_from_flags(file_type.is_file(), file_type.is_symlink()),
@@ -625,7 +625,7 @@ impl DirSnapshot {
     /// `from_metadata_or_inherit`, not here — this primitive returns the raw reference; callers
     /// compose the gate.
     #[must_use]
-    pub fn lookup_leaf(&self, name: &str) -> Option<&LeafEntry> {
+    pub fn find_leaf(&self, name: &str) -> Option<&LeafEntry> {
         match self.entries.get(name)? {
             ChildEntry::Leaf(l) => Some(l),
             ChildEntry::Dir(_) => None,
@@ -639,7 +639,7 @@ impl DirSnapshot {
     /// It matches by name alone: a walk that must know the listing is of this very directory goes
     /// through [`PriorDir`], which matches identity too.
     #[must_use]
-    pub fn lookup_covered_dir(&self, name: &str) -> Option<&Arc<Self>> {
+    pub fn find_covered_dir(&self, name: &str) -> Option<&Arc<Self>> {
         match self.entries.get(name)? {
             ChildEntry::Dir(DirChild::Covered(s)) => Some(s),
             ChildEntry::Dir(DirChild::Uncovered(_) | DirChild::Denied(_)) | ChildEntry::Leaf(_) => {
@@ -656,7 +656,7 @@ impl DirSnapshot {
         let mut name = segments.next()?;
         let mut listing = self;
         for next in segments {
-            listing = listing.lookup_covered_dir(name)?;
+            listing = listing.find_covered_dir(name)?;
             name = next;
         }
         Some((listing, listing.entries.get(name)?))
@@ -834,11 +834,11 @@ pub fn subtree_at_dir(
 
     // Descend from `root` by following segment names. `chain[0] == anchor` matches `root` already,
     // so we start at `chain[1]`. Any non-covered intermediate (Leaf, Uncovered / Denied Dir, or
-    // missing entry) yields None via `lookup_covered_dir`'s unified gate.
+    // missing entry) yields None via `find_covered_dir`'s unified gate.
     let mut current: Arc<DirSnapshot> = Arc::clone(root);
     for &id in chain.iter().skip(1) {
         let name = tree.name(id)?;
-        let next = current.lookup_covered_dir(name)?;
+        let next = current.find_covered_dir(name)?;
         current = Arc::clone(next);
     }
     Some(current)
@@ -973,7 +973,7 @@ fn splice_dir_prior(
 /// can't proceed at this level. The two failure modes:
 /// - [`SpliceFailureCause::SlotReapedMidGraft`] — `tree.name(next_id)` returned `None` for an
 ///   interior segment; the slot's generation moved between burst start and graft commit.
-/// - [`SpliceFailureCause::IntermediateUncovered`] — the prior snapshot's `lookup_covered_dir(name)`
+/// - [`SpliceFailureCause::IntermediateUncovered`] — the prior snapshot's `find_covered_dir(name)`
 ///   returned `None` (entry is absent, a `Leaf`, or a `DirChild::Uncovered` / `DirChild::Denied`).
 ///
 /// The typed error threads through the recursive call via `?`, so deeper failures surface at the
@@ -998,21 +998,20 @@ fn splice_dir(
     // interior segment. We don't synthesise empty intermediates — that would lie to `dir_hash`.
     // Surface as IntermediateUncovered; the engine keeps its prior view and converges on the next
     // probe.
-    let pc: Arc<DirSnapshot> = Arc::clone(
-        prior.lookup_covered_dir(name).ok_or(SpliceFailureCause::IntermediateUncovered)?,
-    );
+    let pc: Arc<DirSnapshot> =
+        Arc::clone(prior.find_covered_dir(name).ok_or(SpliceFailureCause::IntermediateUncovered)?);
     let new_child = splice_dir(&pc, deeper, replacement, tree)?;
     if Arc::ptr_eq(&new_child, &pc) {
         return Ok(Arc::clone(prior));
     }
 
-    // `prior.lookup_covered_dir(name)` above proved the key exists, so we mutate the cloned entry
-    // in place — `BTreeMap::insert(K, V)` would drop a fresh `CompactString::new(name)` on the floor
+    // `prior.find_covered_dir(name)` above proved the key exists, so we mutate the cloned entry in
+    // place — `BTreeMap::insert(K, V)` would drop a fresh `CompactString::new(name)` on the floor
     // here (insert updates the value but never the key when the key was already present in the map).
     let mut new_entries = prior.entries.clone();
     *new_entries.get_mut(name).expect(
         "entry at `name` is present in `new_entries` because the prior \
-         `lookup_covered_dir(name)` resolution succeeded above",
+         `find_covered_dir(name)` resolution succeeded above",
     ) = ChildEntry::Dir(DirChild::Covered(new_child));
     // Preserve prior's `captured_with` on the rebuilt parent: it is conceptually "still the same
     // observation as prior, with one child subtree spliced in", and `captured_with` is constant
@@ -2007,68 +2006,68 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // DirSnapshot::lookup_leaf
+    // DirSnapshot::find_leaf
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn lookup_leaf_returns_leaf_when_present() {
+    fn find_leaf_returns_leaf_when_present() {
         let mut entries = BTreeMap::new();
         let l = leaf(EntryKind::File, 10, 1, 7, 0);
         let h = l.leaf_hash();
         entries.insert(name("a.c"), ChildEntry::Leaf(l));
         let d = make_dir(meta(1, 100, 1), 0, entries);
-        let got = d.lookup_leaf("a.c").expect("a.c present");
+        let got = d.find_leaf("a.c").expect("a.c present");
         assert_eq!(got.leaf_hash(), h);
     }
 
     #[test]
-    fn lookup_leaf_returns_none_when_missing() {
+    fn find_leaf_returns_none_when_missing() {
         let d = make_dir(meta(1, 100, 1), 0, BTreeMap::new());
-        assert!(d.lookup_leaf("missing").is_none());
+        assert!(d.find_leaf("missing").is_none());
     }
 
     #[test]
-    fn lookup_leaf_returns_none_for_dir_entry() {
+    fn find_leaf_returns_none_for_dir_entry() {
         let mut entries = BTreeMap::new();
         entries.insert(name("a"), dir(7, 0, None));
         let d = make_dir(meta(1, 100, 1), 0, entries);
-        assert!(d.lookup_leaf("a").is_none());
+        assert!(d.find_leaf("a").is_none());
     }
 
     // ---------------------------------------------------------------------------
-    // DirSnapshot::lookup_covered_dir
+    // DirSnapshot::find_covered_dir
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn lookup_covered_dir_returns_inner_arc_when_covered() {
+    fn find_covered_dir_returns_inner_arc_when_covered() {
         let inner = make_dir(meta(2, 200, 1), 0, BTreeMap::new());
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), dir(200, 1, Some(Arc::clone(&inner))));
         let parent = make_dir(meta(1, 100, 1), 0, entries);
-        let got = parent.lookup_covered_dir("d").expect("covered dir present");
+        let got = parent.find_covered_dir("d").expect("covered dir present");
         assert!(Arc::ptr_eq(got, &inner));
     }
 
     #[test]
-    fn lookup_covered_dir_returns_none_when_missing() {
+    fn find_covered_dir_returns_none_when_missing() {
         let parent = make_dir(meta(1, 100, 1), 0, BTreeMap::new());
-        assert!(parent.lookup_covered_dir("missing").is_none());
+        assert!(parent.find_covered_dir("missing").is_none());
     }
 
     #[test]
-    fn lookup_covered_dir_returns_none_for_uncovered_dir() {
+    fn find_covered_dir_returns_none_for_uncovered_dir() {
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), dir(200, 1, None));
         let parent = make_dir(meta(1, 100, 1), 0, entries);
-        assert!(parent.lookup_covered_dir("d").is_none());
+        assert!(parent.find_covered_dir("d").is_none());
     }
 
     #[test]
-    fn lookup_covered_dir_returns_none_for_leaf_entry() {
+    fn find_covered_dir_returns_none_for_leaf_entry() {
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)));
         let parent = make_dir(meta(1, 100, 1), 0, entries);
-        assert!(parent.lookup_covered_dir("d").is_none());
+        assert!(parent.find_covered_dir("d").is_none());
     }
 
     // ---------------------------------------------------------------------------
@@ -2555,7 +2554,7 @@ mod tests {
         let got = keeping(&view, Some(&earlier), &kept(&["d"]), Path::new("/w"))
             .expect("the view stands");
         assert_eq!(
-            got.lookup_covered_dir("d").expect("`d` is listed").entries(),
+            got.find_covered_dir("d").expect("`d` is listed").entries(),
             listing(2, [("a", file(2, 10)), ("gone", file(1, 12)), ("swapped", file(1, 13))])
                 .entries(),
             "one object keeps the view's content; a name the earlier tree lacks goes, \
@@ -2573,7 +2572,7 @@ mod tests {
         for earlier in [listing(1, []), made_again] {
             let got = keeping(&view, Some(&earlier), &kept(&["d/a"]), Path::new("/w"))
                 .expect("the view stands");
-            let d = got.lookup_covered_dir("d").expect("`d` is the view's");
+            let d = got.find_covered_dir("d").expect("`d` is the view's");
             assert_eq!(d.root_meta().fs_id(), FsIdentity::synthetic(2, 0));
             assert_eq!(d.entries(), listing(2, [("b", file(1, 11))]).entries(), "`a` alone goes");
         }
@@ -2619,8 +2618,8 @@ mod tests {
         }
         let got = keeping(&view, Some(&earlier), &kept(&["y"]), base).expect("the view stands");
         assert!(!Arc::ptr_eq(&got, &view));
-        assert!(Arc::ptr_eq(got.lookup_covered_dir("x").expect("`x` is listed"), &x));
-        assert!(Arc::ptr_eq(got.lookup_covered_dir("z").expect("`z` is listed"), &z));
+        assert!(Arc::ptr_eq(got.find_covered_dir("x").expect("`x` is listed"), &x));
+        assert!(Arc::ptr_eq(got.find_covered_dir("z").expect("`z` is listed"), &z));
     }
 
     #[test]

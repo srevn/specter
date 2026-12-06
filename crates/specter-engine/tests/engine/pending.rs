@@ -47,8 +47,8 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // Initial pending state: intermediate scaffold in place; anchor already has role=User ("role =
     // User for the anchor, role = DescentScaffold for everything else"). Pending status lives on
     // `Profile.state == ProfileState::Pending(_)`, not on the anchor's role.
-    let log = e.tree().lookup(Some(var), "log").expect("log scaffold");
-    let myapp = e.tree().lookup(Some(log), "myapp").expect("anchor slot");
+    let log = e.tree().find(Some(var), "log").expect("log scaffold");
+    let myapp = e.tree().find(Some(log), "myapp").expect("anchor slot");
     assert!(matches!(e.tree().get(log).unwrap().role, ResourceRole::DescentScaffold));
     assert!(
         matches!(e.tree().get(myapp).unwrap().role, ResourceRole::User),
@@ -349,7 +349,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     // descent's fresh probe at /watch/a is immediately in flight.
     let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
     assert!(out.effects().is_empty());
-    let a = e.tree().lookup(Some(parent), "a").expect("descent advanced into /watch/a");
+    let a = e.tree().find(Some(parent), "a").expect("descent advanced into /watch/a");
     assert!(e.pending_probe_for(pid).is_some());
 
     // More sibling churn, now at the advanced prefix — same drop, same silence.

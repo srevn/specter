@@ -91,7 +91,7 @@ impl KqueueWatcher {
         &mut self, r: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let found = look(path)?;
-        let kind = Kind::of(found);
+        let kind = Kind::from_stat(found);
         let fflags = translate::class_set_to_fflags(events, kind);
         if let Some(entry) = self.by_resource.get_mut(r)
             && entry.held.id() == found.fs_id()

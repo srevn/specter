@@ -161,7 +161,7 @@ impl Tree {
     ///
     /// **Why on [`Tree`].** The validated invariants — non-empty, root-anchored, segment shape —
     /// are Tree-shape invariants, not engine-lifecycle invariants. The parser lives next to the type
-    /// that consumes the result (`Tree::ensure_child`, `Tree::lookup`) so a future core-side path
+    /// that consumes the result (`Tree::ensure_child`, `Tree::find`) so a future core-side path
     /// constructor can produce `TreePath`s without borrowing engine code.
     ///
     /// **Post-condition.** On `Ok`, `path.segments()` is non-empty and `path.segments()[0] ==
@@ -326,7 +326,7 @@ impl Tree {
     /// created, or created and since reaped. The lookup is allocation-free: `segment: &str` keys
     /// the `BTreeMap<CompactString, _>` directly via `CompactString: Borrow<str>`.
     #[must_use]
-    pub fn lookup(&self, parent: Option<ResourceId>, segment: &str) -> Option<ResourceId> {
+    pub fn find(&self, parent: Option<ResourceId>, segment: &str) -> Option<ResourceId> {
         match parent {
             Some(p) => self.nodes.get(p)?.children.get(segment).copied(),
             None => self.find_root(segment),
@@ -847,11 +847,11 @@ mod tests {
         }
 
         #[test]
-        fn prop_lookup_round_trip(seg in any_segment()) {
+        fn prop_find_round_trip(seg in any_segment()) {
             let mut tree = Tree::new();
-            prop_assert!(tree.lookup(None, &seg).is_none());
+            prop_assert!(tree.find(None, &seg).is_none());
             let id = tree.ensure_root(&seg, ResourceRole::User);
-            prop_assert_eq!(tree.lookup(None, &seg), Some(id));
+            prop_assert_eq!(tree.find(None, &seg), Some(id));
         }
 
         #[test]
@@ -860,7 +860,7 @@ mod tests {
             let id = tree.ensure_root(&seg, ResourceRole::User);
             prop_assert!(tree.try_reap(id));
             prop_assert!(tree.get(id).is_none());
-            prop_assert!(tree.lookup(None, &seg).is_none());
+            prop_assert!(tree.find(None, &seg).is_none());
             prop_assert!(tree.is_empty());
         }
 
@@ -940,7 +940,7 @@ mod tests {
             prop_assert_eq!(tree.get(parent).unwrap().children().len(), segs.len());
 
             for seg in &segs {
-                let id = tree.lookup(Some(parent), seg).expect("just created");
+                let id = tree.find(Some(parent), seg).expect("just created");
                 prop_assert!(tree.try_reap(id));
             }
 
@@ -983,8 +983,8 @@ mod tests {
         let mut tree = Tree::new();
         let leaf =
             tree.ensure_path(&["a", "b", "c"], ResourceRole::User).expect("non-empty fixture");
-        let a = tree.lookup(None, "a").unwrap();
-        let b = tree.lookup(Some(a), "b").unwrap();
+        let a = tree.find(None, "a").unwrap();
+        let b = tree.find(Some(a), "b").unwrap();
         assert!(matches!(tree.get(a).unwrap().role, ResourceRole::DescentScaffold));
         assert!(matches!(tree.get(b).unwrap().role, ResourceRole::DescentScaffold));
 
@@ -1087,7 +1087,7 @@ mod tests {
         let mut tree = Tree::new();
         let _a = tree.ensure_root("a", ResourceRole::User);
         let leaf = tree.ensure_path(&["a", "b"], ResourceRole::User).expect("non-empty fixture");
-        let a = tree.lookup(None, "a").unwrap();
+        let a = tree.find(None, "a").unwrap();
         assert!(matches!(tree.get(a).unwrap().role, ResourceRole::User));
         assert!(matches!(tree.get(leaf).unwrap().role, ResourceRole::User));
     }

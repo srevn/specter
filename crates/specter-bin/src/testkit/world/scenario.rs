@@ -160,16 +160,16 @@ impl Watch {
     /// A watch at `path`, named for it; `settle` 1 s and `max_settle` 8 s.
     #[must_use]
     pub fn at(path: &str) -> Self {
-        Self::of(Target::Path(path.into()), path)
+        Self::new(Target::Path(path.into()), path)
     }
 
     /// A dynamic watch: one Sub minted per match of `glob`, named for it.
     #[must_use]
     pub fn pattern(glob: &str) -> Self {
-        Self::of(Target::Pattern(glob.into()), glob)
+        Self::new(Target::Pattern(glob.into()), glob)
     }
 
-    fn of(target: Target, name: &str) -> Self {
+    fn new(target: Target, name: &str) -> Self {
         Self {
             name: name.into(),
             target,

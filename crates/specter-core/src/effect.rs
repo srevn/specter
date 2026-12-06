@@ -37,7 +37,7 @@ pub struct Effect {
     /// The Profile's anchor resource (frozen `Profile.resource`). Not derivable from [`Effect::key`]
     /// — `EffectKey::Subtree` does not carry it — so it is an irreducible identity scalar.
     pub anchor: ResourceId,
-    /// The Effect's name, which its completion echoes ([`EffectCompletion::of`]) for the
+    /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the
     /// [`crate::Run`] that emitted it to count. The actuator reads it only for the
     /// `SPECTER_CORRELATION` env, the diff tmp file's name and its tracing keys.
     pub correlation: CorrelationId,
@@ -234,7 +234,7 @@ pub enum Termination {
 }
 
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
-/// Effect's plan ends ([`Self::of`]), consumed by the engine via [`crate::Input::EffectComplete`].
+/// Effect's plan ends ([`Self::new`]), consumed by the engine via [`crate::Input::EffectComplete`].
 ///
 /// `key` routes it to its Profile, and `correlation` tells which Effect it completes
 /// ([`crate::Run`]).
@@ -248,7 +248,7 @@ pub struct EffectCompletion {
 impl EffectCompletion {
     /// The completion of `effect`, which ended with `outcome`.
     #[must_use]
-    pub const fn of(effect: &Effect, outcome: EffectOutcome) -> Self {
+    pub const fn new(effect: &Effect, outcome: EffectOutcome) -> Self {
         Self { key: effect.key(), correlation: effect.correlation, outcome }
     }
 }

@@ -161,7 +161,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
 
     // The run left nothing to read: its last completion ends the burst, and no rebase is sent.
     let done = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
         seed_done + Duration::from_millis(20),
     );
     assert!(done.probe_ops().is_empty(), "the idempotent command's run takes no read");
@@ -287,8 +287,8 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, the WholeSubtree probe
     // already in flight in this step's output, sent at the completion.
     let rebasing_at = seed_done + Duration::from_millis(20);
-    let rearm_out =
-        e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), rebasing_at);
+    let rearm_out = e
+        .step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), rebasing_at);
     match e.profiles().get(pid).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(post), BurstFinish::ReturnToIdle) => assert!(
             matches!(post.phase, PostFirePhase::Rebasing { sent, .. } if sent == rebasing_at),
@@ -399,7 +399,7 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     ));
 
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
         seed_done + Duration::from_millis(20),
     );
     let _ =
@@ -491,7 +491,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
 
     let late = e.step(
-        Input::EffectComplete(EffectCompletion::of(earlier, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(earlier, EffectOutcome::Ok)),
         fired_at + Duration::from_millis(1),
     );
     assert!(
@@ -513,7 +513,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     );
 
     let _ = e.step(
-        Input::EffectComplete(EffectCompletion::of(own, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)),
         fired_at + Duration::from_millis(2),
     );
     assert!(
@@ -601,7 +601,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     // First completion: Failed → outstanding=1, the run's end not yet the Sub's.
     let failed = Termination::Exit(1);
     let first_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect_a, EffectOutcome::Failed(failed))),
+        Input::EffectComplete(EffectCompletion::new(effect_a, EffectOutcome::Failed(failed))),
         seed_done + Duration::from_millis(20),
     );
     assert!(
@@ -620,7 +620,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     // the rebase probe already in flight in this step's output.
     let second_complete_at = seed_done + Duration::from_millis(30);
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect_b, EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)),
         second_complete_at,
     );
     let failures = Failures { count: NonZeroU32::MIN, last: failed };
@@ -683,7 +683,7 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
 
     let first_at = seed_done + Duration::from_millis(20);
     let ended = EffectOutcome::Failed(Termination::Exit(3));
-    let first = e.step(Input::EffectComplete(EffectCompletion::of(effect_a, ended)), first_at);
+    let first = e.step(Input::EffectComplete(EffectCompletion::new(effect_a, ended)), first_at);
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit(3) };
     let a_end = RunEnd { commands: NonZeroU32::MIN, failures: Some(failures) };
     let a_ref = SubRef { id: a, name: "a".into(), minted_by: None };
@@ -700,7 +700,7 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
 
     let last_at = first_at + Duration::from_millis(10);
     let last =
-        e.step(Input::EffectComplete(EffectCompletion::of(effect_b, EffectOutcome::Ok)), last_at);
+        e.step(Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)), last_at);
     assert!(
         !last.diagnostics.iter().any(|d| matches!(d, Diagnostic::RunFailed { .. })),
         "b's commands all exited Ok: its run says nothing",
@@ -746,7 +746,7 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
     // EffectComplete, stopped → LastReached + BurstFinish::Reap → finish_burst_to_idle → reap.
     let stopped = EffectOutcome::Failed(Termination::Stopped);
     let reap_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(effect, stopped)),
+        Input::EffectComplete(EffectCompletion::new(effect, stopped)),
         seed_done + Duration::from_millis(20),
     );
     let ends: Vec<&Diagnostic> = reap_out
@@ -1085,7 +1085,7 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
     // rebase probe in this step's output.
     let effect_complete_at = seed_done + Duration::from_millis(20);
     let rebase_out = e.step(
-        Input::EffectComplete(EffectCompletion::of(&stable_out.effects()[0], EffectOutcome::Ok)),
+        Input::EffectComplete(EffectCompletion::new(&stable_out.effects()[0], EffectOutcome::Ok)),
         effect_complete_at,
     );
     let rebase_corr = first_probe_correlation(&rebase_out)

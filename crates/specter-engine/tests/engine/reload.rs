@@ -653,7 +653,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     let _ = answer_probe(&mut e, discovery, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
     let minted = e.subs().minted(template).next().expect("one match");
     let profile = pid_of(&e, minted);
-    let x = e.tree().lookup(Some(srv), "x").expect("the match's slot");
+    let x = e.tree().find(Some(srv), "x").expect("the match's slot");
     let operator = SubAttachRequest {
         events: ClassSet::DEFAULT_SUBTREE_ROOT,
         params: SubParams {

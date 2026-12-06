@@ -73,7 +73,7 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
 
     // Resource was materialized.
-    let file_id = e.tree().lookup(Some(root), "file.txt").expect("file slot");
+    let file_id = e.tree().find(Some(root), "file.txt").expect("file slot");
 
     // The seed response emits a Watch op for the per-file FD.
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
@@ -117,7 +117,7 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
 
-    let file_id = e.tree().lookup(Some(root), "file.txt").expect("file slot");
+    let file_id = e.tree().find(Some(root), "file.txt").expect("file slot");
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
         WatchOp::Watch { resource, .. } => *resource == file_id,
         WatchOp::Unwatch { .. } => false,
@@ -508,7 +508,7 @@ fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
                 pid
             },
         );
-        let f = e.tree().lookup(Some(root), "f").expect("the file's slot, the two Profiles' own");
+        let f = e.tree().find(Some(root), "f").expect("the file's slot, the two Profiles' own");
         let out = e.step(Input::FsEvent { resource: f, event }, t0 + SETTLE);
         profiles.map(|pid| {
             let dropped = out.diagnostics.iter().any(
@@ -553,7 +553,7 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
     );
     let seed = dir_snap(&[("sub", EntryKind::Dir, 10)]);
     let outer_seeded = seed_to_idle(&mut e, outer, &seed, now);
-    let sub = e.tree().lookup(Some(x), "sub").expect("boundary slot staged by the seed graft");
+    let sub = e.tree().find(Some(x), "sub").expect("boundary slot staged by the seed graft");
 
     let (_inner_sid, inner) = attach(
         &mut e,
@@ -608,7 +608,7 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
     );
     let seed = dir_snap(&[("sub", EntryKind::Dir, 10)]);
     let seeded_at = seed_to_idle(&mut e, pid, &seed, now);
-    let sub = e.tree().lookup(Some(x), "sub").expect("slot materialized by the seed graft");
+    let sub = e.tree().find(Some(x), "sub").expect("slot materialized by the seed graft");
     assert_eq!(
         e.tree().get(sub).unwrap().watch_demand(),
         0,
@@ -891,8 +891,7 @@ fn setup_with_surviving_child(
     let snap = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(e, pid, &snap, t0);
 
-    let child =
-        e.tree().lookup(Some(root), "subdir").expect("Dir child materialized by Seed graft");
+    let child = e.tree().find(Some(root), "subdir").expect("Dir child materialized by Seed graft");
     assert!(
         e.tree().get(child).unwrap().watch_demand() >= 1,
         "covered Dir child carries watch_demand",
@@ -1183,7 +1182,7 @@ fn release_descendant_claim_idle_detach_reaps_covered_leaf() {
     // Seed with one File leaf — has_per_file_fds=true ⇒ leaf gets FD.
     let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let _ = seed_to_idle(&mut e, pid, &snap, t0);
-    let leaf = e.tree().lookup(Some(root), "a.rs").expect("leaf seeded");
+    let leaf = e.tree().find(Some(root), "a.rs").expect("leaf seeded");
     assert!(e.tree().get(leaf).unwrap().watch_demand() >= 1);
 
     let out = e.step(Input::DetachSub(sid), Instant::now());
@@ -1377,7 +1376,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
 
-    let subdir = e.tree().lookup(Some(root), "subdir").expect("subdir seeded");
+    let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
     assert_eq!(
         e.tree().get(subdir).unwrap().watch_demand(),
         2,
@@ -1461,7 +1460,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
 
-    let subdir = e.tree().lookup(Some(root), "subdir").expect("subdir seeded");
+    let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
     assert_eq!(e.tree().get(subdir).unwrap().watch_demand(), 2);
     assert_eq!(
         e.tree().get(subdir).unwrap().events_union(),

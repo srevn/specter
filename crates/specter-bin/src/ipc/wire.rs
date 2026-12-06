@@ -2337,7 +2337,7 @@ impl<T> WireSome<T> {
 
     /// `items`, counted, the first [`Self::FIRST`] of them named by `name`: the rest are only
     /// counted, so naming costs no more for a million than for three.
-    pub(crate) fn of<U>(items: impl IntoIterator<Item = U>, name: impl FnMut(U) -> T) -> Self {
+    pub(crate) fn new<U>(items: impl IntoIterator<Item = U>, name: impl FnMut(U) -> T) -> Self {
         let mut items = items.into_iter();
         let first: Vec<T> = items.by_ref().take(Self::FIRST).map(name).collect();
         Self { count: first.len() + items.count(), first }
@@ -3011,10 +3011,10 @@ mod tests {
     /// So many are counted, and the first three named: the rest are counted unnamed.
     #[test]
     fn some_names_the_first_three_of_what_it_counts() {
-        let five = WireSome::of(1..=5, |n: u32| n * 10);
+        let five = WireSome::new(1..=5, |n: u32| n * 10);
         assert_eq!(five, WireSome { count: 5, first: vec![10, 20, 30] });
         assert_eq!(five.unnamed(), 2);
-        assert_eq!(WireSome::of(1..=2, |n: u32| n).unnamed(), 0);
+        assert_eq!(WireSome::new(1..=2, |n: u32| n).unnamed(), 0);
     }
 
     #[test]

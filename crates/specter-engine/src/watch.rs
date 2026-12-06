@@ -556,7 +556,7 @@ mod tests {
             &dir_snap_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
-        let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
+        let d = e.tree().find(Some(w), "d").expect("the read holds d");
         let kept =
             |stat| watch_response(d, Some(ContribKey::Descendant(pid)), WatchOutcome::Kept(stat));
 
@@ -832,7 +832,7 @@ mod tests {
             &dir_snap_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
-        let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
+        let d = e.tree().find(Some(w), "d").expect("the read holds d");
 
         let out = e.step(watch_response(d, None, WatchOutcome::Vanished), at);
 
@@ -858,7 +858,7 @@ mod tests {
             &dir_snap_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
-        let d = e.tree().lookup(Some(w), "d").expect("the read holds d");
+        let d = e.tree().find(Some(w), "d").expect("the read holds d");
 
         let _ =
             e.step(Input::FsEvent { resource: d, event: FsEvent::Gone(Departure::Removed) }, at);

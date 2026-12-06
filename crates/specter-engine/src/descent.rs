@@ -125,23 +125,23 @@ impl crate::Engine {
     /// the remaining components as the descent path.
     ///
     /// "Deepest disk-observed ancestor" is the deepest `i` for which every prefix slot
-    /// `lookup(path.segments()[..=j])` (`j <= i`) reports
-    /// [`specter_core::Resource::is_disk_observed`] — classified by a real observation, or watched
-    /// by a live claimant. **Tree-side existence is not enough**: `ensure_path` (below, and at every
-    /// prior attach) eagerly mints the whole path — anchor included — as `DescentScaffold` slots,
-    /// and a parked Profile's leftover chain is a run of such never-observed scaffolds that exist
-    /// in the Tree without existing on disk. Counting those as pre-existing would short-circuit the
-    /// descent and emit kernel `Watch`es for disk-absent paths plus a doomed cold Seed; the
-    /// disk-honest predicate descends instead. The FS-root (index 0) is observed by axiom — the
-    /// kernel always `lstat`s `/` — so `i >= 0` for every absolute attach. Role plays no part in
-    /// this decision: a `User` peer anchor or a `WatchRootParent` counts only when it carries a real
-    /// observation or watch; a never-observed scaffold never does.
+    /// `find(path.segments()[..=j])` (`j <= i`) reports [`specter_core::Resource::is_disk_observed`]
+    /// — classified by a real observation, or watched by a live claimant. **Tree-side existence is
+    /// not enough**: `ensure_path` (below, and at every prior attach) eagerly mints the whole path
+    /// — anchor included — as `DescentScaffold` slots, and a parked Profile's leftover chain is a
+    /// run of such never-observed scaffolds that exist in the Tree without existing on disk. Counting
+    /// those as pre-existing would short-circuit the descent and emit kernel `Watch`es for
+    /// disk-absent paths plus a doomed cold Seed; the disk-honest predicate descends instead. The
+    /// FS-root (index 0) is observed by axiom — the kernel always `lstat`s `/` — so `i >= 0` for
+    /// every absolute attach. Role plays no part in this decision: a `User` peer anchor or a
+    /// `WatchRootParent` counts only when it carries a real observation or watch; a never-observed
+    /// scaffold never does.
     ///
     /// **Pre-conditions are now type-enforced.** [`TreePath`]'s type invariants (non-empty;
     /// `segments()[0] == FS_ROOT_SEGMENT`) make the prior `debug_assert!` and release-mode
     /// degradation branch structurally impossible.
     pub(crate) fn materialize_path_or_pending(&mut self, path: &TreePath) -> MaterializeResult {
-        // Borrow segments as `&[&str]` once for the Tree-side helpers (`lookup`, `ensure_path`,
+        // Borrow segments as `&[&str]` once for the Tree-side helpers (`find`, `ensure_path`,
         // `resolve_components`) which all key on `&str`. One small allocation bounded by path depth.
         let components: Vec<&str> = path.segments().iter().map(CompactString::as_str).collect();
 
@@ -166,7 +166,7 @@ impl crate::Engine {
         let mut pre_existed: Vec<bool> = Vec::with_capacity(components.len());
         let mut cur_lookup: Option<ResourceId> = None;
         for (i, comp) in components.iter().enumerate() {
-            let id = self.tree.lookup(cur_lookup, comp);
+            let id = self.tree.find(cur_lookup, comp);
             let observed = i == 0
                 || id
                     .and_then(|rid| self.tree.get(rid))
@@ -232,7 +232,7 @@ impl crate::Engine {
     pub(crate) fn resolve_components(&self, components: &[&str]) -> Option<ResourceId> {
         let mut cur: Option<ResourceId> = None;
         for comp in components {
-            cur = Some(self.tree.lookup(cur, comp)?);
+            cur = Some(self.tree.find(cur, comp)?);
         }
         cur
     }
@@ -500,7 +500,7 @@ impl crate::Engine {
 
         // Materialize the next segment as a Tree slot. Look it up first; if absent, ensure as
         // DescentScaffold (the terminal arms may promote it to User via `promote_scaffold`).
-        let new_resource = match self.tree.lookup(Some(prefix), &next_segment) {
+        let new_resource = match self.tree.find(Some(prefix), &next_segment) {
             Some(r) => r,
             None => self
                 .tree
@@ -964,10 +964,10 @@ mod tests {
 
     /// Resolve `/foo` after the helper's `ensure_path` placed it under the synthetic FS-root.
     /// Centralises the two-step lookup so individual tests stay readable.
-    fn lookup_foo(e: &Engine) -> ResourceId {
+    fn find_foo(e: &Engine) -> ResourceId {
         let root =
-            e.tree().lookup(None, FS_ROOT_SEGMENT).expect("FS-root bootstrapped by ensure_path");
-        e.tree().lookup(Some(root), "foo").expect("/foo exists")
+            e.tree().find(None, FS_ROOT_SEGMENT).expect("FS-root bootstrapped by ensure_path");
+        e.tree().find(Some(root), "foo").expect("/foo exists")
     }
 
     #[test]
@@ -981,7 +981,7 @@ mod tests {
         );
 
         // Inject a probe response showing `bar` now exists.
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Anchor materialized: descent state cleared; a Seed reads at its birth — a probe is emitted
@@ -999,7 +999,7 @@ mod tests {
             "a Seed reads at its birth (materialization)",
         );
         // The terminus says the anchor live, and that an attach found it there.
-        let bar = e.tree().lookup(Some(foo), "bar").expect("bar materialized");
+        let bar = e.tree().find(Some(foo), "bar").expect("bar materialized");
         assert!(
             out.diagnostics.contains(&Diagnostic::PendingPathMaterialized {
                 profile: pid,
@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn terminus_hands_the_parent_slot_over_without_a_watch_op() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         assert!(
@@ -1077,7 +1077,7 @@ mod tests {
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("baz")],
         );
-        let _bar = e.tree().lookup(Some(foo), "bar").expect("bar materialized");
+        let _bar = e.tree().find(Some(foo), "bar").expect("bar materialized");
         let corr2 = e.pending_probe_for(pid).expect("fresh probe");
         assert_ne!(corr1, corr2, "fresh correlation per descent step");
 
@@ -1124,7 +1124,7 @@ mod tests {
             Instant::now(),
         );
         let _ = answer(&mut e, EntryKind::Dir);
-        let mid = e.tree().lookup(Some(foo), "mid").expect("the directory the descent entered");
+        let mid = e.tree().find(Some(foo), "mid").expect("the directory the descent entered");
         assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(mid));
         let _ = e.cancel_all_in_flight_probes();
     }
@@ -1140,8 +1140,8 @@ mod tests {
             (EntryKind::Special, UnwatchableKind::Special),
         ] {
             let (mut e, _sid, pid) = setup_pending_one_level();
-            let foo = lookup_foo(&e);
-            let bar = e.tree().lookup(Some(foo), "bar").expect("the anchor's slot");
+            let foo = find_foo(&e);
+            let bar = e.tree().find(Some(foo), "bar").expect("the anchor's slot");
             let found = answer_probe(&mut e, pid, segment_observed(Some(kind)), Instant::now());
             assert_eq!(
                 found.diagnostics[..],
@@ -1239,7 +1239,7 @@ mod tests {
         let (mut e, _sid, pid) = setup_pending_one_level();
 
         // The awaited `bar` segment is absent under a healthy prefix.
-        let _foo = lookup_foo(&e);
+        let _foo = find_foo(&e);
         let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
 
         // Still pending; no new probe.
@@ -1255,7 +1255,7 @@ mod tests {
     fn descent_event_at_prefix_emits_fresh_probe() {
         let (mut e, _sid, pid) = setup_pending_one_level();
         // Drain the in-flight probe with the awaited segment still absent.
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
         // No probe in flight now.
         assert!(e.pending_probe_for(pid).is_none());
@@ -1278,7 +1278,7 @@ mod tests {
     #[test]
     fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let root = e.tree().parent(foo).expect("foo hangs under the FS root");
         let at_foo = e.pending_probe_for(pid).expect("the descent walks at foo");
 
@@ -1313,7 +1313,7 @@ mod tests {
         // probe is in flight from setup
         assert!(e.pending_probe_for(pid).is_some());
 
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let out = e.step(
             Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
@@ -1331,7 +1331,7 @@ mod tests {
     #[test]
     fn descent_failed_with_latched_signal_reprobes_exactly_once() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let corr1 = e.pending_probe_for(pid).expect("first probe in flight");
 
         // A prefix event races the in-flight probe — latched, not dropped (no new probe emitted).
@@ -1386,7 +1386,7 @@ mod tests {
     #[test]
     fn descent_signal_bearing_pressure_failure_retries_then_exhausts() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         let mut corr = e.pending_probe_for(pid).expect("entry probe in flight");
 
         // A prefix event races the entry probe → latches the re-probe-owed debt. The entry probe is
@@ -1542,8 +1542,8 @@ mod tests {
     #[test]
     fn descent_anchor_kind_set_from_entry() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
-        let bar = e.tree().lookup(Some(foo), "bar").expect("scaffold exists");
+        let foo = find_foo(&e);
+        let bar = e.tree().find(Some(foo), "bar").expect("scaffold exists");
 
         // Inject as a Dir.
         let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
@@ -1571,7 +1571,7 @@ mod tests {
         // Inject as a regular File. This pins the `Profile.kind` cache so a File-anchored
         // materialisation can never re-introduce the descendant-observation dispatch path by an
         // unprobed-anchor accident.
-        let _foo = lookup_foo(&e);
+        let _foo = find_foo(&e);
         let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), Instant::now());
 
         assert_eq!(
@@ -1602,8 +1602,8 @@ mod tests {
         );
 
         // Tree contains the synthetic FS-root and the `tmp` scaffold.
-        let root = e.tree().lookup(None, "/").expect("FS-root bootstrapped");
-        let tmp = e.tree().lookup(Some(root), "tmp").expect("anchor scaffold installed under /");
+        let root = e.tree().find(None, "/").expect("FS-root bootstrapped");
+        let tmp = e.tree().find(Some(root), "tmp").expect("anchor scaffold installed under /");
 
         // Profile registered; descent in flight at the FS-root.
         let descent = e.descent_state(pid).expect("absolute attach against empty Tree is pending");
@@ -1654,11 +1654,11 @@ mod tests {
         let _ = e.step(Input::AttachSub(req1), Instant::now());
         let _ = e.step(Input::AttachSub(req2), Instant::now());
 
-        let root = e.tree().lookup(None, "/").expect("single FS-root");
+        let root = e.tree().find(None, "/").expect("single FS-root");
         assert_eq!(e.tree().roots().len(), 1, "exactly one tree root");
         // Both children attach under the same FS-root.
-        assert!(e.tree().lookup(Some(root), "foo").is_some());
-        assert!(e.tree().lookup(Some(root), "bar").is_some());
+        assert!(e.tree().find(Some(root), "foo").is_some());
+        assert!(e.tree().find(Some(root), "bar").is_some());
         // FS-root carries one contribution from each pending descent.
         assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
         let _ = e.cancel_all_in_flight_probes();
@@ -1679,7 +1679,7 @@ mod tests {
             Instant::now(),
         );
 
-        let root = e.tree().lookup(None, "/").unwrap();
+        let root = e.tree().find(None, "/").unwrap();
         let descent = e.descent_state(pid).unwrap();
         assert_eq!(descent.current_prefix(), root);
         assert_eq!(
@@ -1733,7 +1733,7 @@ mod tests {
     #[test]
     fn descent_materialization_sets_anchor_claim_held() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let _foo = lookup_foo(&e);
+        let _foo = find_foo(&e);
         let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
         assert_eq!(
             e.profiles().get(pid).unwrap().anchor_claim(),
@@ -1750,8 +1750,8 @@ mod tests {
     #[test]
     fn reap_pending_profile_releases_only_descent_prefix() {
         let (mut e, sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
-        let bar = e.tree().lookup(Some(foo), "bar").expect("anchor scaffold");
+        let foo = find_foo(&e);
+        let bar = e.tree().find(Some(foo), "bar").expect("anchor scaffold");
 
         // Pre-conditions: descent contributes to `foo`, anchor `bar` is unbumped.
         assert_eq!(e.tree().get(foo).unwrap().watch_demand(), 1);
@@ -1887,7 +1887,7 @@ mod tests {
         let (mut e, _sid, pid) = setup_pending_one_level();
         // Initially Pending.
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
-        let _foo = lookup_foo(&e);
+        let _foo = find_foo(&e);
         let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
         // After anchor materialization: Pending → Idle, then start_seed_burst transitions Idle →
         // Active(Seed). The post-step state is Active.
@@ -1952,7 +1952,7 @@ mod tests {
     #[test]
     fn detach_sub_pending_profile_reaps_immediately() {
         let (mut e, sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         // Pre-condition: Pending; descent contributes +1 to /foo.
         assert!(e.descent_state(pid).is_some());
         assert_eq!(e.tree().get(foo).unwrap().watch_demand(), 1);
@@ -1985,7 +1985,7 @@ mod tests {
     #[test]
     fn on_probe_response_routes_descent_via_state_match() {
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let _foo = lookup_foo(&e);
+        let _foo = find_foo(&e);
         let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
         // Descent route fired: Pending → Idle → Active(Seed). The Profile is no longer Pending.
         assert!(e.descent_state(pid).is_none(), "descent route ran");
@@ -2001,7 +2001,7 @@ mod tests {
     fn a_refused_prefix_watch_clears_the_pending_state() {
         use specter_core::ProfileState;
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
         let _ = e.step(refused(foo, PRESSURE), Instant::now());
@@ -2032,7 +2032,7 @@ mod tests {
     fn a_refused_prefix_watch_cancels_the_descents_walk() {
         use specter_core::ProfileState;
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
         assert!(e.pending_probe_for(pid).is_some(), "descent probe in flight after attach");
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
 
@@ -2071,13 +2071,13 @@ mod tests {
         //   3. Drive the Seed verify to Vanished — the loss step releases the anchor contribution
         //      and re-enters descent at foo with [bar] as remaining, all within the dispatch.
         let (mut e, _sid, pid) = setup_pending_one_level();
-        let foo = lookup_foo(&e);
+        let foo = find_foo(&e);
 
         // Step 1+2: Drive descent to materialization. The probe response with `bar` as a Dir entry
         // materializes the anchor.
         let t_mat = Instant::now();
         let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t_mat);
-        let _bar = e.tree().lookup(Some(foo), "bar").unwrap();
+        let _bar = e.tree().find(Some(foo), "bar").unwrap();
         // Post-materialization: Profile is Active(Seed Verifying); bar carries events_union; foo
         // carries STRUCTURE from watch_root_parent.
         assert_eq!(

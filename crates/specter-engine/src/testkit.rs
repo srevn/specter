@@ -342,7 +342,7 @@ pub fn complete_effect_to_rebasing(e: &mut Engine, effect: &Effect, at: Instant)
     };
     let _ =
         e.step(Input::FsEvent { resource: effect.anchor, event: FsEvent::Changed(written) }, at);
-    e.step(Input::EffectComplete(EffectCompletion::of(effect, EffectOutcome::Ok)), at)
+    e.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), at)
 }
 
 /// Ensure a `User`-roled `Dir` root named `name`, returning its id.
@@ -369,7 +369,7 @@ pub fn pre_place_dir(e: &mut Engine, segments: &[&str]) -> ResourceId {
     let leaf = e.tree_mut().ensure_path(&comps, ResourceRole::User).expect("non-empty fixture");
     let mut cur = None;
     for comp in &comps {
-        let id = e.tree().lookup(cur, comp);
+        let id = e.tree().find(cur, comp);
         if *comp != FS_ROOT_SEGMENT
             && let Some(id) = id
         {

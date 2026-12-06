@@ -222,7 +222,8 @@ fn parse_specter_name(name: &str) -> Result<Placeholder, TemplateError> {
             return Err(TemplateError::InvalidPlaceholderChar { name: name.to_owned(), ch });
         }
     }
-    catalog_lookup(name).ok_or_else(|| TemplateError::UnknownPlaceholder { name: name.to_owned() })
+    find_placeholder(name)
+        .ok_or_else(|| TemplateError::UnknownPlaceholder { name: name.to_owned() })
 }
 
 /// Parse an `${env.…}` body: split on `:-` to separate `<NAME>` from an optional literal default,
@@ -293,7 +294,7 @@ fn validate_env_default(d: &str) -> Result<(), TemplateError> {
 /// Resolve a syntactically valid lowercase name to a [`Placeholder`]. `None` means the name is
 /// well-formed but not in the catalog — surfaced as [`TemplateError::UnknownPlaceholder`] by the
 /// caller.
-const fn catalog_lookup(name: &str) -> Option<Placeholder> {
+const fn find_placeholder(name: &str) -> Option<Placeholder> {
     // `match` over `&str` lets the catalog stay one source of truth; the compiler folds it to a
     // hash-free dispatch.
     Some(match name.as_bytes() {

@@ -167,7 +167,7 @@ fn left_unread(owed: &Owed) -> Option<WireOwed> {
     match owed {
         Owed::Whole => Some(WireOwed::Whole),
         Owed::Paths(paths) => (!paths.is_empty())
-            .then(|| WireOwed::Paths { paths: WireSome::of(paths.iter(), WirePath::from) }),
+            .then(|| WireOwed::Paths { paths: WireSome::new(paths.iter(), WirePath::from) }),
     }
 }
 
@@ -186,7 +186,7 @@ fn wire_burst(
         deadline_in_ms: engine
             .burst_deadline(id)
             .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
-        unread: WireSome::of(pre.unread.iter(), WirePath::from),
+        unread: WireSome::new(pre.unread.iter(), WirePath::from),
     }
 }
 
@@ -210,7 +210,7 @@ fn held_by(engine: &Engine, id: ProfileId) -> WireSome<WireHolder> {
             .map(|sub| WireHolder::Watch(sub.name.clone()))
             .chain(removed.into_iter().flatten().map(|sub| WireHolder::Removed(sub.name.clone())))
     });
-    WireSome::of(names, std::convert::identity)
+    WireSome::new(names, std::convert::identity)
 }
 
 /// What no kernel watch speaks for on `id`'s tree ([`Engine::unwatched`]): the classes no event
@@ -219,7 +219,7 @@ fn unwatched(engine: &Engine, id: ProfileId) -> WireUnwatched {
     let Unwatched { unannounced, entries } = engine.unwatched(id);
     WireUnwatched {
         unannounced: WireClassSet(unannounced),
-        entries: WireSome::of(entries, WirePath::from),
+        entries: WireSome::new(entries, WirePath::from),
     }
 }
 
@@ -326,9 +326,9 @@ mod tests {
         );
 
         let anchor =
-            engine.tree().lookup(None, "/").and_then(|root| engine.tree().lookup(Some(root), "w"));
+            engine.tree().find(None, "/").and_then(|root| engine.tree().find(Some(root), "w"));
         let anchor = anchor.expect("the anchor's slot");
-        let a = engine.tree().lookup(Some(anchor), "a").expect("the file's slot");
+        let a = engine.tree().find(Some(anchor), "a").expect("the file's slot");
         let pid = pid_of(&engine, engine.subs().find_by_name("w").expect("w"));
         let t0 = rested + Duration::from_millis(10);
         let _ = engine
@@ -549,7 +549,7 @@ mod tests {
                 &seen,
                 now,
             );
-            let resource = engine.tree().lookup(Some(anchor), entry).expect("the seen entry");
+            let resource = engine.tree().find(Some(anchor), entry).expect("the seen entry");
             let _ = engine.step(
                 Input::WatchResponse(WatchResponse {
                     resource,

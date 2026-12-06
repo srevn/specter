@@ -369,7 +369,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
     let t0 =
         seed_to_idle_with(&mut e, pid, proven(dir_snap(&[("f.txt", EntryKind::File, 1)])), now);
     let child =
-        e.tree().lookup(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
+        e.tree().find(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
 
     // A change at the child opens a Standard burst whose closing read — and probe target — roots at
     // the child itself.
