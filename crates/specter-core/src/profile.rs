@@ -1067,8 +1067,8 @@ impl ProfileConfig {
 /// decomposition removes.
 #[derive(Debug)]
 struct TreeContributions {
-    /// "Do I owe `release_watch(resource, ContribKey::Anchor(pid))`?" — the anchor contribution flag.
-    /// The reap-time trichotomy (materialized / pending / purged) emerges from `(state,
+    /// "Do I owe `release_watch(resource, ContribKey::Anchor(profile))`?" — the anchor contribution
+    /// flag. The reap-time trichotomy (materialized / pending / purged) emerges from `(state,
     /// anchor_claim)`, so this stays orthogonal to the classification sum.
     anchor_claim: AnchorClaim,
     /// Cached parent Resource carrying this Profile's `ContribKey::WatchRootParent` STRUCTURE
@@ -2007,7 +2007,7 @@ impl ProfileMap {
             self.nonsteady = self.nonsteady.saturating_sub(1);
         }
         if let Some(v) = self.by_resource.get_mut(p.resource) {
-            v.retain(|(h, pid)| !(*pid == id && *h == p.config_hash()));
+            v.retain(|anchor| *anchor != (p.config_hash(), id));
         }
         if let Some(r) = tree.get_mut(p.resource) {
             r.remove_profile_anchor(p.config_hash(), id);
@@ -3001,9 +3001,9 @@ mod tests {
 
     use super::AnchorClaim;
 
-    fn pending(r: ResourceId) -> ProfileState {
+    fn pending(resource: ResourceId) -> ProfileState {
         ProfileState::Pending(DescentState::new(
-            r,
+            resource,
             DescentRemaining::from_vec(vec![CompactString::from("seg")]).expect("non-empty"),
             ProbeSlot::empty(),
             DescentEntry::Attach,

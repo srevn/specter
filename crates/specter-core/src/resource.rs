@@ -297,8 +297,8 @@ impl Resource {
         &self.profiles
     }
 
-    /// Register a `(config_hash, pid)` Profile anchor at this slot, keeping `Resource.profiles` in
-    /// lockstep with `ProfileMap.by_resource`. Idempotent: a `(config_hash, pid)` pair already
+    /// Register a `(config_hash, profile)` Profile anchor at this slot, keeping `Resource.profiles`
+    /// in lockstep with `ProfileMap.by_resource`. Idempotent: a `(config_hash, profile)` pair already
     /// present is left untouched and reports no edge. `ProfileMap::attach`'s upstream `debug_assert!`
     /// already rules out the double-attach path in production; the dedup check is cheap on the
     /// inline-cap-1 `SmallVec`.
@@ -306,27 +306,27 @@ impl Resource {
     /// Returns `true` iff this call traversed the empty → non-empty retention edge (the slot just
     /// gained its first Profile anchor), matching the contribution mutators' edge-reporting
     /// convention.
-    pub fn insert_profile_anchor(&mut self, config_hash: u64, pid: ProfileId) -> bool {
-        if self.profiles.iter().any(|(h, p)| *h == config_hash && *p == pid) {
+    pub fn insert_profile_anchor(&mut self, config_hash: u64, profile: ProfileId) -> bool {
+        if self.profiles.contains(&(config_hash, profile)) {
             return false;
         }
         let was_empty = self.profiles.is_empty();
-        self.profiles.push((config_hash, pid));
+        self.profiles.push((config_hash, profile));
         was_empty
     }
 
-    /// Drop the `(config_hash, pid)` Profile anchor at this slot, leaving every co-resident `(_,
+    /// Drop the `(config_hash, profile)` Profile anchor at this slot, leaving every co-resident `(_,
     /// _)` pair in place (filter, not clear). Idempotent: an absent pair, or an already-empty vector
     /// (a double detach), is a no-op that reports no edge.
     ///
     /// Returns `true` iff this call traversed the non-empty → empty retention edge (the slot just
     /// lost its last Profile anchor) — the symmetric inverse of [`Self::insert_profile_anchor`]'s
     /// empty → non-empty edge.
-    pub fn remove_profile_anchor(&mut self, config_hash: u64, pid: ProfileId) -> bool {
+    pub fn remove_profile_anchor(&mut self, config_hash: u64, profile: ProfileId) -> bool {
         if self.profiles.is_empty() {
             return false;
         }
-        self.profiles.retain(|(h, p)| !(*p == pid && *h == config_hash));
+        self.profiles.retain(|anchor| *anchor != (config_hash, profile));
         self.profiles.is_empty()
     }
 

@@ -340,30 +340,30 @@ impl Tree {
         self.roots
             .iter()
             .copied()
-            .find(|&r| self.nodes.get(r).is_some_and(|n| n.segment.as_str() == segment))
+            .find(|&id| self.nodes.get(id).is_some_and(|n| n.segment.as_str() == segment))
     }
 
-    /// `key` claims `r`'s watch with `mask`, in place of what it claimed there before. Returns the
+    /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns the
     /// union to ask the sensor for where an ask is owed — the slot held no claim or is unbound, the
     /// union moved, or `key` is a descendant's, whose entry a walk read before its watch, and has
     /// just arrived — and the slot is then bound, until its object leaves its name, the sensor
     /// refuses its watch, or an overflow loses word of it ([`Self::depart`], [`Self::refuse`],
-    /// [`Self::reask`]). A stale `r` owes nothing.
+    /// [`Self::reask`]). A stale `id` owes nothing.
     #[must_use]
-    pub fn claim(&mut self, r: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
-        let slot = self.nodes.get_mut(r)?;
+    pub fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
+        let slot = self.nodes.get_mut(id)?;
         // The union a bound watch was registered for: none where the slot held no claim or was
         // unbound, its mark going with this claim, which then asks.
         let held =
-            (self.unbound.remove(&r).is_none() && slot.is_claimed()).then(|| slot.events_union());
+            (self.unbound.remove(&id).is_none() && slot.is_claimed()).then(|| slot.events_union());
         let arrived = slot.contributions.insert(key, mask).is_none();
         let union = slot.events_union();
         (held != Some(union) || arrived && key.reads_first()).then_some(union)
     }
 
-    /// `key` lets go of `r`'s watch. A key `r` does not hold, or a stale `r`, owes nothing.
-    pub fn release(&mut self, r: ResourceId, key: ContribKey) -> Release {
-        let Some(slot) = self.nodes.get_mut(r) else {
+    /// `key` lets go of `id`'s watch. A key `id` does not hold, or a stale `id`, owes nothing.
+    pub fn release(&mut self, id: ResourceId, key: ContribKey) -> Release {
+        let Some(slot) = self.nodes.get_mut(id) else {
             return Release::Unchanged;
         };
         let held = slot.events_union();
@@ -371,46 +371,48 @@ impl Tree {
             return Release::Unchanged;
         }
         if !slot.is_claimed() {
-            self.unbound.remove(&r);
+            self.unbound.remove(&id);
             return Release::Emptied;
         }
         let union = slot.events_union();
         // An unbound slot is asked again by a claim that arrives, never by a narrowing: a refused
         // watch is not retried, and a departure's own releases would ask at a name holding nothing.
-        if union == held || self.unbound.contains_key(&r) {
+        if union == held || self.unbound.contains_key(&id) {
             Release::Unchanged
         } else {
             Release::Narrowed(union)
         }
     }
 
-    /// The object at `r` left its name: a bound slot is unbound by it. A refused slot stays refused:
+    /// The object at `id` left its name: a bound slot is unbound by it. A refused slot stays refused:
     /// its kept watch reporting the old object's departure says nothing of the object the sensor
     /// would not watch.
-    pub fn depart(&mut self, r: ResourceId) {
-        if self.nodes.get(r).is_some_and(Resource::is_claimed) {
-            self.unbound.entry(r).or_insert(Unbound::Departed);
+    pub fn depart(&mut self, id: ResourceId) {
+        if self.nodes.get(id).is_some_and(Resource::is_claimed) {
+            self.unbound.entry(id).or_insert(Unbound::Departed);
         }
     }
 
-    /// The sensor refused `r`'s watch: the slot is unbound by it, a departed one included.
-    pub fn refuse(&mut self, r: ResourceId) {
-        if self.nodes.get(r).is_some_and(Resource::is_claimed) {
-            self.unbound.insert(r, Unbound::Refused);
+    /// The sensor refused `id`'s watch: the slot is unbound by it, a departed one included.
+    pub fn refuse(&mut self, id: ResourceId) {
+        if self.nodes.get(id).is_some_and(Resource::is_claimed) {
+            self.unbound.insert(id, Unbound::Refused);
         }
     }
 
-    /// An overflow lost what `r`'s watch said, its object's departure maybe among it. Returns the
+    /// An overflow lost what `id`'s watch said, its object's departure maybe among it. Returns the
     /// union to ask the sensor for again, by no claim, where a claim on the bound slot reads its
     /// entry after its watch: no read asks for that watch again. A bound slot whose claims all read
     /// first is unbound instead, and the commit that still shows its entry asks again, after its
-    /// read. A stale or unbound `r` owes nothing.
+    /// read. A stale or unbound `id` owes nothing.
     #[must_use]
-    pub fn reask(&mut self, r: ResourceId) -> Option<ClassSet> {
-        let slot =
-            self.nodes.get(r).filter(|slot| slot.is_claimed() && !self.unbound.contains_key(&r))?;
+    pub fn reask(&mut self, id: ResourceId) -> Option<ClassSet> {
+        let slot = self
+            .nodes
+            .get(id)
+            .filter(|slot| slot.is_claimed() && !self.unbound.contains_key(&id))?;
         if slot.contributions.keys().all(|key| key.reads_first()) {
-            self.unbound.insert(r, Unbound::Departed);
+            self.unbound.insert(id, Unbound::Departed);
             return None;
         }
         Some(slot.events_union())
@@ -419,7 +421,7 @@ impl Tree {
     /// The claimed slots whose object left its name, or an overflow lost word of it
     /// ([`Self::reask`]), and that no ask has bound since.
     pub fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.unbound.iter().filter_map(|(&r, &why)| (why == Unbound::Departed).then_some(r))
+        self.unbound.iter().filter_map(|(&id, &why)| (why == Unbound::Departed).then_some(id))
     }
 
     /// The claimed slots whose watch is not taken to be on the object under their name, whatever
@@ -430,8 +432,8 @@ impl Tree {
 
     /// The claimed slots whose watch is taken to be on the object under their name.
     pub fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.nodes.iter().filter_map(|(r, slot)| {
-            (slot.is_claimed() && !self.unbound.contains_key(&r)).then_some(r)
+        self.nodes.iter().filter_map(|(id, slot)| {
+            (slot.is_claimed() && !self.unbound.contains_key(&id)).then_some(id)
         })
     }
 

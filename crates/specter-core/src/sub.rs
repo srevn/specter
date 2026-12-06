@@ -708,7 +708,7 @@ impl SubRegistry {
     pub fn remove(&mut self, id: SubId) -> Option<Removed> {
         let sub = self.subs.remove(id)?;
         if let Some(v) = self.by_profile.get_mut(&sub.profile) {
-            v.retain(|sid| *sid != id);
+            v.retain(|other| *other != id);
             if v.is_empty() {
                 self.by_profile.remove(&sub.profile);
             }
@@ -753,16 +753,16 @@ impl SubRegistry {
         self.at(profile)
             .iter()
             .copied()
-            .find(|&sid| self.subs.get(sid).is_some_and(|s| s.minted_by() == Some(template)))
+            .find(|&id| self.subs.get(id).is_some_and(|s| s.minted_by() == Some(template)))
     }
 
-    /// The Profiles `sub`'s watch fires on, in the minted Subs' id order: a firing Sub's own; for a
+    /// The Profiles `id`'s watch fires on, in the minted Subs' id order: a firing Sub's own; for a
     /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted sits
     /// on — one per Sub, by the mint dedup ([`Self::minted_at`]). Empty for a stale id.
-    pub fn firing_profiles(&self, sub: SubId) -> impl Iterator<Item = ProfileId> {
-        let own = self.subs.get(sub).filter(|s| !s.is_template());
+    pub fn firing_profiles(&self, id: SubId) -> impl Iterator<Item = ProfileId> {
+        let own = self.subs.get(id).filter(|s| !s.is_template());
         let minted = self
-            .minted(sub)
+            .minted(id)
             .map(|minted| self.subs.get(minted).expect("a minted set holds live Subs"));
         own.into_iter().chain(minted).map(Sub::profile)
     }
@@ -796,73 +796,72 @@ impl SubRegistry {
         self.by_name.get(name).copied()
     }
 
-    /// The `Spawn` arm's mutable run history for `sub`. Two misses, two loudnesses: a stale id is a
+    /// The `Spawn` arm's mutable run history for `id`. Two misses, two loudnesses: a stale id is a
     /// silent `None` (the history already died with the slotmap entry — a benign detach race), while
     /// a `Mint` hit is a **debug-loud** `None` (a run recorded on a template is a routing logic error
     /// — discovery fires attachments, never Effects). `edge` names the calling edge in the assert.
-    fn spawn_history_mut(&mut self, sub: SubId, edge: &str) -> Option<&mut FireHistory> {
-        match &mut self.subs.get_mut(sub)?.reaction {
+    fn spawn_history_mut(&mut self, id: SubId, edge: &str) -> Option<&mut FireHistory> {
+        match &mut self.subs.get_mut(id)?.reaction {
             Reaction::Spawn { history, .. } => Some(history),
             Reaction::Mint { .. } => {
                 debug_assert!(
                     false,
                     "{edge} reached a template — discovery fires attachments, never Effects \
-                     (sub = {sub:?})",
+                     (sub = {id:?})",
                 );
                 None
             }
         }
     }
 
-    /// The `Mint` arm's mutable state for `sub` — the shared body of the template edges, and the
-    /// dual of [`Self::spawn_history_mut`]: a stale id is a silent `None` (the template died with
-    /// its slotmap entry — a benign detach race), a `Spawn` hit a **debug-loud** `None` (a template's
+    /// The `Mint` arm's mutable state for `id` — the shared body of the template edges, and the dual
+    /// of [`Self::spawn_history_mut`]: a stale id is a silent `None` (the template died with its
+    /// slotmap entry — a benign detach race), a `Spawn` hit a **debug-loud** `None` (a template's
     /// state lives only on `Mint`). `edge` names the calling edge in the assert.
-    fn mint_state_mut(&mut self, sub: SubId, edge: &str) -> Option<&mut MintState> {
-        match &mut self.subs.get_mut(sub)?.reaction {
+    fn mint_state_mut(&mut self, id: SubId, edge: &str) -> Option<&mut MintState> {
+        match &mut self.subs.get_mut(id)?.reaction {
             Reaction::Mint { state, .. } => Some(state),
             Reaction::Spawn { .. } => {
                 debug_assert!(
                     false,
                     "{edge} reached a Spawn Sub — a template's state lives only on Mint \
-                     (sub = {sub:?})",
+                     (sub = {id:?})",
                 );
                 None
             }
         }
     }
 
-    /// Record `count` successful Effect emissions on `sub` at `now`. Bumps
-    /// [`FireHistory::fire_count`] by `count` (saturating) and writes
-    /// [`FireHistory::last_fired_at`] = `Some(now)`.
+    /// Record `count` successful Effect emissions on `id` at `now`. Bumps [`FireHistory::fire_count`]
+    /// by `count` (saturating) and writes [`FireHistory::last_fired_at`] = `Some(now)`.
     ///
     /// Called at most once per Sub per emission pass. `count` is `1` for a `SubtreeRoot` emission
     /// and the per-file count for a `PerStableFile` emission. A stale `SubId` is a silent no-op —
     /// the counter already died with the slotmap entry.
-    pub fn record_fired(&mut self, sub: SubId, count: NonZeroU32, now: Instant) {
-        if let Some(h) = self.spawn_history_mut(sub, "record_fired") {
+    pub fn record_fired(&mut self, id: SubId, count: NonZeroU32, now: Instant) {
+        if let Some(h) = self.spawn_history_mut(id, "record_fired") {
             h.fire_count = h.fire_count.saturating_add(u64::from(count.get()));
             h.last_fired_at = Some(now);
         }
     }
 
-    /// Record that `sub`'s run ended as `end` at `now`: [`FireHistory::last_run`]. A stale `SubId`
+    /// Record that `id`'s run ended as `end` at `now`: [`FireHistory::last_run`]. A stale `SubId`
     /// is a silent no-op, as at [`Self::record_fired`]: a Sub detached mid-run keeps no history.
-    pub fn record_ended(&mut self, sub: SubId, end: RunEnd, now: Instant) {
-        if let Some(h) = self.spawn_history_mut(sub, "record_ended") {
+    pub fn record_ended(&mut self, id: SubId, end: RunEnd, now: Instant) {
+        if let Some(h) = self.spawn_history_mut(id, "record_ended") {
             h.last_run = Some((now, end));
         }
     }
 
-    /// Replace `sub`'s params in place, and those of every Sub it minted — the `modified_params`
-    /// arm of hot-reload's [`SubRegistryDiff`] split. A template's edit reaches its minted set in
-    /// the one edge, so no Sub of the set runs params its template no longer holds.
+    /// Replace `id`'s params in place, and those of every Sub it minted — the `modified_params` arm
+    /// of hot-reload's [`SubRegistryDiff`] split. A template's edit reaches its minted set in the
+    /// one edge, so no Sub of the set runs params its template no longer holds.
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
     /// dedup's key outlives every rebind. Ids and Profile joins are invariants of a Sub's lifetime,
     /// and a request carries no provenance to change `minted_by` with; `name` is the key the caller
-    /// found `sub` by ([`Self::find_by_name`]), and params carry none. A Sub's run history records
+    /// found `id` by ([`Self::find_by_name`]), and params carry none. A Sub's run history records
     /// its runs under its operator-facing name, which a program swap leaves. A template's enumeration
     /// stands as it was, so a match that appears after the edit is still an appearance.
     ///
@@ -870,10 +869,10 @@ impl SubRegistry {
     /// each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived at
     /// [`SpawnSpec::new`], so there is no recompute here to forget.
     ///
-    /// Returns `sub`, rebound; `None` for a stale id.
+    /// Returns the Sub, rebound; `None` for a stale id.
     #[must_use]
-    pub fn rebind(&mut self, sub: SubId, params: SubParams) -> Option<&Sub> {
-        for &minted in self.by_template.get(&sub).into_iter().flatten() {
+    pub fn rebind(&mut self, id: SubId, params: SubParams) -> Option<&Sub> {
+        for &minted in self.by_template.get(&id).into_iter().flatten() {
             self.subs
                 .get_mut(minted)
                 .expect("a minted set holds live Subs")
@@ -881,7 +880,7 @@ impl SubRegistry {
                 .params_mut()
                 .clone_from(&params);
         }
-        let rebound = self.subs.get_mut(sub)?;
+        let rebound = self.subs.get_mut(id)?;
         *rebound.reaction.params_mut() = params;
         Some(rebound)
     }
@@ -894,8 +893,8 @@ impl SubRegistry {
     pub fn settle_floor(&self, profile: ProfileId) -> Option<Duration> {
         self.at(profile)
             .iter()
-            .map(|&sid| {
-                self.subs.get(sid).expect("by_profile and the slotmap move in lockstep").settle()
+            .map(|&id| {
+                self.subs.get(id).expect("by_profile and the slotmap move in lockstep").settle()
             })
             .min()
     }
