@@ -361,7 +361,7 @@ mod tests {
         let state = engine.profiles().get(pid).expect("the watch's Profile").state().label();
         assert_eq!(state, StateLabel::Parked);
         assert_eq!(watcher.answers.len(), 13, "y, x and `/` each found empty, once");
-        let _ = engine.cancel_all_in_flight_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// Every per-Sub [`Diagnostic`] variant projects to its Sub, a line about a Sub the engine holds

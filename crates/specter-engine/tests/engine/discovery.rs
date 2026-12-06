@@ -334,7 +334,7 @@ fn opened_branch_mints_cold_beside_appearances() {
     assert!(!opened(&["b", "log"]), "an enumeration's Seed is cold");
     assert!(opened(&["c", "log"]), "an appearance opens its Seed's window");
     assert!(opened(&["d", "log"]), "an appearance opens its Seed's window");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Removal is certified absence. `b` is replaced by a directory the walk is denied: beneath it the
@@ -443,7 +443,7 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
     assert_eq!(named(&look), 0, "a look's answer is not lowered");
     let close = answer_probe(&mut e, pid, denied_x(), now);
     assert_eq!(named(&close), 1, "the closing read's is, once");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A pattern goes on without the directories its walk was denied. Each walk names them; until the
@@ -519,7 +519,7 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
             "{name} is committed as a directory the walk was denied",
         );
     }
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// An overflow reseed keeps the baseline the ceiling committed, denied directories included. When
@@ -565,7 +565,7 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
             .any(|d| matches!(d, Diagnostic::DiscoveryDenied { .. })),
         "a pass over a committed denial is silent",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A storm of chain events inside one settle window coalesces into one window and one reconcile that
@@ -606,7 +606,7 @@ fn storm_coalesces_into_one_window_and_one_reconcile() {
     let out = answer_probe(&mut e, pid, proven(untar), drain_at);
     assert_eq!(minted_paths(&out).len(), 3, "one settle-debounced reconcile mints the whole batch");
     assert_eq!(minted_subs_of(&e, sid).len(), 3);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Terminus-internal churn cannot move the discovery proof object — the terminus is the chain's
@@ -759,7 +759,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
         "discovery Profile seals back to Idle",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A `Symlink` / `Special` chain terminus skips the mint wholesale — no Tree slot, no minted Sub,
@@ -852,7 +852,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
         e.subs().get(replaced).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "symlink → real-file replacement fires: a latched miss is a witnessed change",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A match degraded to a symlink has left the set: its directory's listing answers for the name,
@@ -899,7 +899,7 @@ fn a_match_degraded_to_a_symlink_reaps_its_sub_and_is_named() {
         [kept],
         "the match beside it keeps its Sub",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A vanished terminus reaps its minted Sub through the reconcile's removal pass
@@ -993,7 +993,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
         e.subs().get(new_mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "vanish → reap → reappear fires: a new drop owes a reaction",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// An ancestor directory rename produces **no terminal at the minted anchor** (the terminus inode
@@ -1063,7 +1063,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     );
     assert_eq!(minted_paths(&gone), [] as [(SubId, String); 0]);
     assert!(minted_subs_of(&e, sid).is_empty());
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// An atomic replace of a matched terminus is identical to static: the terminal re-enters descent
@@ -1161,7 +1161,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     let _ = complete_effect_to_rebasing(&mut e, effect, t4);
     let _ = answer_probe(&mut e, minted_pid, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
     assert!(matches!(e.profiles().get(minted_pid).unwrap().state(), ProfileState::Idle));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A minted Sub's per-file fire, and a completion of its Effect the engine no longer awaits, each
@@ -1280,7 +1280,7 @@ fn second_template_shares_profile_and_walk_mints_per_template() {
     let p1 = pid_of(&e, *m1.values().next().unwrap());
     let p2 = pid_of(&e, *m2.values().next().unwrap());
     assert_eq!(p1, p2, "identical minted identity ⇒ the two minted Subs share one minted Profile");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A mint founds its Profile kinded as the snapshot lists the match, even on a slot the Tree holds
@@ -1320,7 +1320,7 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
         Some(ResourceKind::Dir),
         "the Profile it founds is kinded",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A template with the same pattern joining the **Idle** discovery Profile must not starve until
@@ -1372,7 +1372,7 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
         "attach-over-existing pins silently — restart parity",
     );
     let _ = t2;
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Prefix `rm -rf` recovery: every Profile re-enters its own recovery descent (anchor loss is uniform
@@ -1425,7 +1425,7 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
     );
     let survivor = *minted_subs_of(&e, sid).values().next().expect("minted");
     assert_eq!(survivor, old_mid, "same Sub across the rm -rf window — identity preserved");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Overflow force-reseeds the discovery Profile (Idle and mid-burst arms); the reseed's reconcile
@@ -1490,7 +1490,7 @@ fn overflow_reseed_recovers_missed_mints() {
         e.subs().get(z_mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "a terminus that appeared inside the blind window fires on the reseed",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Overflow membership is **anchors-only**, gap-case direction: a Profile holding descendant-FD
@@ -1538,7 +1538,7 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
         e.pending_probe_for(minted_pid).is_some(),
         "the Profile anchored below the scope root reseeds",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// An absorb addressed to a template arms a window on each Profile it minted onto, one per match in
@@ -1585,7 +1585,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_profile() {
         "the fold is the match's own; got {:?}",
         folded.diagnostics,
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// At a reached `max_settle` deadline the walk in flight is the burst's last, and its answer still
@@ -1614,7 +1614,7 @@ fn forced_ceiling_reconciles_and_seals() {
         "the deadline's reconcile seals to Idle",
     );
     assert_eq!(minted_subs_of(&e, sid).len(), 1);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Draining-gate filter, exclusion direction: a mid-burst **discovery** descendant does not hold a
@@ -1661,7 +1661,7 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
         "a chain-shaped descendant burst never holds the gate",
     );
     assert!(!out.effects().is_empty(), "outer fires through — the filter, not the gate, decided");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Draining-gate filter, transitivity direction: a mid-burst **minted** descendant still drains the
@@ -1716,7 +1716,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
         "a minted descendant holds the outer Profile through the discovery hop",
     );
     assert!(out.effects().is_empty(), "deferred, not fired");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A static Sub joining the minted identity makes the minted Profile mixed; anchor loss is the same
@@ -1773,7 +1773,7 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
         mid,
         "the surviving Sub is the same Sub",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A file that appears where a file Profile of the minted identity is running its command is noted
@@ -1820,7 +1820,7 @@ fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
         "the appearance is a file changed: {:?}",
         out.diagnostics,
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// One reconcile minting past the fan-out threshold warns exactly once; the latch silences every
@@ -1855,7 +1855,7 @@ fn fanout_threshold_warns_exactly_once() {
     let (out2, _) = burst_and_respond(&mut e, pid, big, &huge, now + Duration::from_millis(10));
     assert_eq!(minted_paths(&out2), [] as [(SubId, String); 0]);
     assert_eq!(warns(&out2), 0, "the latch silences later reconciles");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A Sub kept beneath a denied directory is live, so it counts toward the fan-out: a pass that mints
@@ -1900,7 +1900,7 @@ fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
     );
     assert_eq!(minted_paths(&out).len(), 1, "one new match mints");
     assert!(warned(&out), "the kept thousand and the new one cross the threshold");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Two identically-driven engines produce identical mint narration and identical minted-Sub / anchor
@@ -1922,7 +1922,7 @@ fn identically_driven_engines_mint_identically() {
         let mints = minted_paths(&out);
         let m1 = minted_subs_of(&e, sid1);
         let m2 = minted_subs_of(&e, sid2);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
         (mints, m1, m2)
     };
     let (mints_a, a1, a2) = drive();
@@ -1955,7 +1955,7 @@ fn pending_prefix_descends_then_first_reconcile_mints() {
         e.subs().get(*minted_subs_of(&e, sid).values().next().unwrap()).unwrap().name,
         "disc@/data/x/m",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A prefix the descent finds at once enumerates cold, whatever its parent reported: an event there
@@ -2000,7 +2000,7 @@ fn a_prefix_found_at_once_enumerates_cold() {
         e.subs().get(mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
         "a first enumeration pins silently"
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A prefix the descent saw absent arrives with a match already in it (`mv staging/in /data/in`):
@@ -2055,7 +2055,7 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
             "the delivered match runs"
         );
     }
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A `/*` root pattern anchors the discovery Profile at the FS root itself: no `watch_root_parent`
@@ -2084,7 +2084,7 @@ fn root_pattern_installs_no_parent_edge() {
         e.subs().get(*minted_subs_of(&e, sid).values().next().unwrap()).unwrap().name,
         "disc@/x",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Detaching one of two same-pattern templates cascades only its own minted set: the sibling
@@ -2134,7 +2134,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
         "survivor reconcile is a dedup no-op — no re-mint for the detached template either",
     );
     assert_eq!(minted_subs_of(&e, sid2).len(), 1);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// The minted Sub's cold-Seed burst deadline derives from reconcile-time `now` — the instant the
@@ -2166,7 +2166,7 @@ fn minted_seed_burst_deadline_derives_from_reconcile_now() {
         .expect("minted Seed deadline due exactly at reconcile-now + max_settle");
     assert_eq!(entry.profile, minted_pid);
     assert_eq!(entry.kind, TimerKind::BurstDeadline);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A `Vanished` descent response releases only the descender's prefix claim: a discovery Profile
@@ -2223,7 +2223,7 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
         "descender rewound to the FS root and re-probed",
     );
     assert!(matches!(e.profiles().get(static_pid).unwrap().state(), ProfileState::Pending(_)));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// `rm -rf` above the anchor: recovery descent rewinds one level per `Vanished` response, the chain
@@ -2280,7 +2280,7 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     );
     let survivor = *minted_subs_of(&e, sid).values().next().expect("minted");
     assert_eq!(survivor, old_mid, "same Sub across the rm -rf cascade");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Three loss → recovery cycles leave every shared refcount where one cycle leaves it: the parent
@@ -2356,5 +2356,5 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
             "cycle {cycle}: parent edge points at the FS root",
         );
     }
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

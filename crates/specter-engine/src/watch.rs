@@ -570,7 +570,7 @@ mod tests {
 
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w/d"), "the moved directory, read itself");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A new registration vouches for no read before it: every view on its slot is compared. An
@@ -614,7 +614,7 @@ mod tests {
         assert_eq!(not_as_read(&out), [(outer, w)]);
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the outer burst walks");
         assert_eq!(walked.as_path(), Path::new("/p"), "the listing that held w");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An anchor's own read is compared as an entry's is: a file anchor bound as read draws nothing;
@@ -650,7 +650,7 @@ mod tests {
         let _ = e.step(placed(file(8, 0)), now);
         assert_eq!(label(&e, pid), StateLabel::Pending);
         assert_eq!(e.descent_state(pid).map(DescentState::witness), Some(DescentWitness::Appeared));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// On a new registration, what waits at the slot for a watch looks again: a park whose parent
@@ -705,7 +705,7 @@ mod tests {
             now,
         );
         assert_eq!(e.pending_probe_for(asker), None, "and no second walk is owed after it");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A descent asks for its prefix's watch as it enters; nothing there is the prefix's departure,
@@ -735,7 +735,7 @@ mod tests {
 
         assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(root));
         assert!(!out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileParked { .. })));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A departure unbinds its slot before what waits there acts: the descent that rewinds off it,
@@ -782,7 +782,7 @@ mod tests {
             "the last claim's release lets the watch go: {:?}",
             out.watch_ops
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An anchor whose own watch finds nothing at its name is lost, whether its Seed has read or
@@ -813,7 +813,7 @@ mod tests {
 
         assert_eq!(label(&e, pid), StateLabel::Pending);
         assert_eq!(e.descent_state(pid).map(DescentState::witness), Some(DescentWitness::Appeared));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A watched directory that a bind finds gone is noted gone, and read at the listing that held
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(not_as_read(&out), [(pid, d)]);
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A watched directory's own departure is read at the listing that held it, as a bind's finding
@@ -865,7 +865,7 @@ mod tests {
 
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     fn fresh() -> (Tree, ResourceId) {

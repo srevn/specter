@@ -363,18 +363,18 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// "drained, safe to tear down".
     #[must_use]
     fn begin_shutdown(&mut self) -> TickOutcome {
-        let out = self.engine.cancel_all_in_flight_probes();
-        // INVARIANT: cancel_all_in_flight_probes emits exclusively `ProbeOp::Cancel` ops (see
+        let out = self.engine.cancel_all_probes();
+        // INVARIANT: cancel_all_probes emits exclusively `ProbeOp::Cancel` ops (see
         // `engine::probe::cancel_owner_probe` — the disarm-then-`Cancel` choke this drain iterates
         // over). `watch_ops` and `effects` are therefore structurally empty: `forward` answers no
         // watch op, so the instant it is handed is never read, and sends nothing to the actuator,
         // so its `ControlFlow` is structurally `Continue`. The cancels dispatch through `forward`'s
         // probe arm directly to the prober (no channel, no shutdown race), so the discard is
-        // intentional. A future refactor adding non-probe ops to `cancel_all_in_flight_probes` must
-        // thread `Break` here.
+        // intentional. A future refactor adding non-probe ops to `cancel_all_probes` must thread
+        // `Break` here.
         debug_assert!(
             out.watch_ops.is_empty() && out.effects().is_empty(),
-            "cancel_all_in_flight_probes must emit only ProbeOp::Cancel",
+            "cancel_all_probes must emit only ProbeOp::Cancel",
         );
         let _ = self.forward(out, Instant::now());
         TickOutcome::Shutdown
@@ -2641,7 +2641,7 @@ enabled   = false
             rig.driver.disabled_runtime.insert(CompactString::const_new(name));
         }
 
-        rig.driver.prune_disabled_runtime_against_current_config();
+        rig.driver.prune_disabled_runtime();
 
         assert!(rig.driver.disabled_runtime.contains(&CompactString::const_new("kept_active")));
         assert!(

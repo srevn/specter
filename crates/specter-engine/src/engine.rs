@@ -188,11 +188,11 @@ impl Engine {
     ///    admits (`canonicalize_lenient`); the gate keeps the engine total for any other producer
     ///    of an [`Input`].
     /// 2. **Single FS-root.** Every validated [`specter_core::TreePath`] starts with
-    ///    [`specter_core::FS_ROOT_SEGMENT`]; `materialize_path_or_pending` lazily bootstraps a
-    ///    synthetic `/` slot (role `ResourceRole::DescentScaffold`) before the pre-existence walk
-    ///    so every Profile's rewind chain terminates at this shared slot. The FS-root invariant is
-    ///    documented here rather than enforced at the Tree type level — unit tests for lower-level
-    ///    Tree functions (`coverage`, `watch`) still construct multi-root trees outside of the attach
+    ///    [`specter_core::FS_ROOT_SEGMENT`]; `materialize_path` lazily bootstraps a synthetic `/`
+    ///    slot (role `ResourceRole::DescentScaffold`) before the pre-existence walk so every
+    ///    Profile's rewind chain terminates at this shared slot. The FS-root invariant is documented
+    ///    here rather than enforced at the Tree type level — unit tests for lower-level Tree
+    ///    functions (`coverage`, `watch`) still construct multi-root trees outside of the attach
     ///    pipeline.
     /// 3. **`Tree::path_of` reconstructs absolute paths.** `PathBuf::push("/")` resets the buffer
     ///    to absolute, so the Sensor's `WatchOp::Watch { path }` always carries an absolute path
@@ -347,7 +347,7 @@ impl Engine {
     ) -> Option<MaterializeResult> {
         Some(match self.admit_attach_target(target, out)? {
             AttachSite::Slot(slot) => MaterializeResult::Materialized(slot),
-            AttachSite::Path(path) => self.materialize_path_or_pending(&path),
+            AttachSite::Path(path) => self.materialize_path(&path),
         })
     }
 
@@ -1086,7 +1086,7 @@ mod tests {
         let due = e.pop_expired(held).expect("the deadline pops once due");
         assert_eq!((due.profile, due.kind), (pid, TimerKind::BurstDeadline));
         assert_eq!(e.next_deadline(), None, "the stale timer at its instant dropped too");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1374,7 +1374,7 @@ mod tests {
             Some(t + Duration::from_millis(200)),
             "the revived burst's window opens for B's settle",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1543,7 +1543,7 @@ mod tests {
         };
         // The attach-time Seed-Verifying probe is still armed; the release quartet never consumes
         // it. Drain before `e` drops.
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
         final_state
     }
 

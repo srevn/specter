@@ -169,7 +169,7 @@ fn two_subs_different_masks_fork_separate_profiles() {
         ClassSet::CONTENT | ClassSet::METADATA,
         "anchor's per-Resource union ORs both Profiles' contributions",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -228,7 +228,7 @@ fn profile_events_invariant_across_sub_attach_detach() {
 
     // The surviving Sub still belongs to that same Profile.
     assert_eq!(e.subs().get(sid_b).unwrap().profile(), pid_a);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Two watches on one file, of a `content` and a `metadata` mask, share its slot, whose watch
@@ -266,7 +266,7 @@ fn chmod_only_fires_metadata_profile_not_content_profile() {
         matches!(e.profiles().get(audit).unwrap().state(), ProfileState::Active(_, _)),
         "the metadata watch drives a burst",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -313,7 +313,7 @@ fn descent_prefix_contributes_structure_only() {
     // Profile's events_union still records the user's mask (drives mask on the eventual anchor
     // materialization).
     assert_eq!(e.profiles().get(pid).unwrap().events(), ClassSet::CONTENT);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -391,7 +391,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         e.tree().get(parent).unwrap().watch_demand() >= 1,
         "watch_root_parent contribution survives anchor terminal",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -715,7 +715,7 @@ fn second_profile_widens_mask_emits_fresh_watch() {
         2,
         "watch_demand bumped 1→2 on second attach (union changes drive Watch even off the 0↔1 edge)",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -772,7 +772,7 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
     // watch_root_parent kept; it is the descent prefix now.
     assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), Some(parent));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -1410,7 +1410,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
         ClassSet::CONTENT,
         "Q's contribution intact",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -1508,5 +1508,5 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     );
     // Q is alive — its descendant claim on subdir is intact.
     assert!(e.profiles().get(pid_q).is_some(), "Q survives P's graft");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

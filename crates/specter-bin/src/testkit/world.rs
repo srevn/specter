@@ -671,7 +671,7 @@ impl World {
             .map(|tracked| tracked.profile)
             .filter(|&profile| self.engine.pending_probe_for(profile).is_some())
             .collect();
-        let _ = self.engine.cancel_all_in_flight_probes();
+        let _ = self.engine.cancel_all_probes();
         let ends: Vec<End> = self
             .tracked
             .iter()

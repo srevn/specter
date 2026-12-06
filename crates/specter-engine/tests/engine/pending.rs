@@ -173,7 +173,7 @@ fn pending_path_witnessed_appearance_fires() {
     // And the watch is healthy thereafter: an in-place change fires as Standard.
     let anchor = e.profiles().get(pid).unwrap().resource();
     let _ = fire_standard_once(&mut e, sid, anchor, 2, t2 + SETTLE);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// The deadline falls while a witnessed appearance's Seed takes its read at its birth: that read is
@@ -304,7 +304,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         "the witnessed appearance fires once it settles — same outcome as the non-racing path",
     );
     assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Sibling churn at a descent prefix during an attach over an existing tree pins silently — zero
@@ -426,7 +426,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
         "the observed delete-then-recreate of the anchor's path fires once it settles",
     );
     assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
         Instant::now(),
     );
     assert!(probed(&out, pid), "FsEvent at prefix triggers fresh descent probe");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -557,7 +557,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
     );
     assert!(p.view().is_none());
     assert!(probed(&out, pid), "loss step emits the descent probe at watch_root_parent");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // Detach Pending Profile with in-flight descent probe
@@ -680,7 +680,7 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
         "anchor terminal event on Pending Profile lands in EventOnUnwatchedResource diagnostic; got {:?}",
         out.diagnostics,
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 // Behavioral parity: a single FsEvent at one Resource fans out to a Pending Profile (descent
@@ -817,5 +817,5 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // C: untouched. No probe; state still Idle.
     assert!(!probed(&out, pid_c), "C is unrelated to /root; no probe");
     assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

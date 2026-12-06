@@ -38,7 +38,7 @@ fn attach_sub_creates_watch_root_parent_contribution() {
         Some(root),
         "Profile caches its watch_root_parent",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn root_anchor_has_no_watch_root_parent() {
         Instant::now(),
     );
     assert!(e.profiles().get(pid).unwrap().watch_root_parent().is_none());
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn multiple_profiles_share_one_watch_root_parent() {
         2,
         "both Profiles contribute to /root's watch_demand",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -169,5 +169,5 @@ fn watch_root_parent_role_stays_user_when_already_user() {
     assert!(matches!(e.tree().get(root).unwrap().role, ResourceRole::User));
     // watch_demand has both contributions (root's own + inner's parent).
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

@@ -172,7 +172,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
         matches!(p_probe, ProbeRequest::Subtree { .. }),
         "freshly-observed Dir routes recovery through the Subtree probe; got {p_probe:?}",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
         matches!(p_probe, ProbeRequest::AnchorFile { .. }),
         "Dir→File recovery probes the freshly-observed File shape; got {p_probe:?}",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
         .find(|request| request.owner() == pid_p)
         .expect("P emits a recovery Seed probe");
     assert!(matches!(p_probe, ProbeRequest::Subtree { .. }));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A static file watch replaced atomically runs where its return differs from the baseline: the
@@ -314,7 +314,7 @@ fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
     let _ = complete_effect_to_rebasing(&mut e, &verdict.effects()[0], t1);
     let _ = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 2)), t1);
     assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Ordering race: the rename's parent STRUCTURE notification often *precedes* the anchor terminal.
@@ -352,7 +352,7 @@ fn parent_event_before_terminal_still_recovers_and_fires() {
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "recovery fires with no post-terminal parent event");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// `dispatch_pre_fire_vanished` (Standard route) at a descendant LCA while the anchor survives: an
@@ -395,7 +395,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
         "the interrupted change still fires after the one-hop recovery",
     );
     assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Save storm: N replace cycles inside one settle window debounce to exactly one fire — each terminal
@@ -435,7 +435,7 @@ fn replace_storm_within_settle_window_fires_once() {
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t);
     assert_eq!(out.effects().len(), 1, "the storm debounces to one fire");
     assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A repeated terminal during the recovery Seed's *Verifying* phase: the loss wrapper cancels the
@@ -492,7 +492,7 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "the last save fires exactly once");
     assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A non-atomic delete-then-write save: the witnessed descent finds the prefix but not the awaited
@@ -555,5 +555,5 @@ fn delete_then_write_parks_narrated_then_recovers() {
     let Verify { out, .. } =
         conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 2)), t2);
     assert_eq!(out.effects().len(), 1, "the delete-then-write save fires once recovered");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

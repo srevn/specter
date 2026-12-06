@@ -1646,7 +1646,7 @@ mod tests {
         let (mut e, _pid, _sid, r, _now) = engine_with_attached_sub();
         // After attach: anchor watch_demand=1, Profile is Active(Seed Verifying).
         assert_eq!(e.tree.get(r).unwrap().watch_demand(), 1);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// `Profile.kind` is the cached witness of the anchor's classification:
@@ -1662,7 +1662,7 @@ mod tests {
             Some(ResourceKind::Dir),
             "resource-based attach reads the classified anchor's kind into Profile.kind",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Resource-based attach against an `Unknown` slot leaves `Profile.kind = None` until the first
@@ -1937,7 +1937,7 @@ mod tests {
         // No fresh watch/probe emitted: existing Profile already has them.
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---- ProbeResponse dispatch ----
@@ -2027,7 +2027,7 @@ mod tests {
         assert!(stale);
         // State unchanged: still Active(Seed Verifying).
         assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Active(_, _)));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -2348,7 +2348,7 @@ mod tests {
             burst.opened,
             Some(Opened { at, by: Unsettled::Event, path: e.tree.path_of(root) })
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A walk that read all it was sent for is committed when it answers, before it is judged: the
@@ -2462,7 +2462,7 @@ mod tests {
             [Path::new("/anchor/a")],
             "named again after a full read"
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An answer is judged by the window its walk met between its send and its answer: an event
@@ -2561,7 +2561,7 @@ mod tests {
         );
         // Live channel untouched: the legitimate Seed probe is still in flight.
         assert!(e.pending_probe_for(pid).is_some(), "live channel untouched by stale response");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A change at the anchor is read against the Profile's mask like any other. A content-only watch
@@ -2884,7 +2884,7 @@ mod tests {
         ));
         let probes = probe_requests(&out).count();
         assert_eq!(probes, 1);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An external `FsEvent` on the burst's own anchor, arriving mid-Batching, is processed (not
@@ -3197,7 +3197,7 @@ mod tests {
             matches!(probe_requests(&attach_out).next(), Some(ProbeRequest::AnchorFile { .. })),
             "File-anchored Profile's Seed must emit ProbeRequest::AnchorFile at attach",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---- refused ----
@@ -3375,7 +3375,7 @@ mod tests {
                 .any(|d| matches!(d, Diagnostic::SensorOverflow { scope: OverflowScope::Global })),
             "Diagnostic::SensorOverflow{{Global}} emitted exactly once per overflow input",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and
@@ -3428,7 +3428,7 @@ mod tests {
             pre.phase,
         );
         assert!(probed(&out, pid), "one read and no Cancel; got {:?}", out.probe_ops());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Overflow over an armed verify slot disarms rather than drops it: overflow on a *genuinely
@@ -3474,7 +3474,7 @@ mod tests {
             burst.named.is_empty() && matches!(burst.owed, Owed::Whole),
             "the reseed is told nothing and owes the whole subtree",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Overflow while the command runs: the burst is past its conclusion, so the overflow keeps it,
@@ -3500,7 +3500,7 @@ mod tests {
             now + SETTLE * 4,
         );
         assert!(probe_requests(&out).next().is_some(), "and its rebase reads it");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Armed-slot overflow, Rebasing: the burst is past its conclusion, so the overflow keeps it —
@@ -3528,7 +3528,7 @@ mod tests {
         };
         assert!(matches!(post.phase, PostFirePhase::Rebasing { .. }));
         assert!(matches!(post.residual.owed, Owed::Whole), "the burst it restarts reads it whole");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A zombie's burst — its last Sub detached while its walk is in flight — is reseeded in place
@@ -3559,7 +3559,7 @@ mod tests {
             ),
             "the zombie is kept, to be reaped at its burst's end",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -3634,7 +3634,7 @@ mod tests {
             "the repay probe carries a fresh correlation that postdates the overflow",
         );
         assert!(probed(&out, pid), "the repay probe is emitted in the response-dispatch step");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -3683,7 +3683,7 @@ mod tests {
             "fresh descent probe at the current prefix /a",
         );
         assert!(e.pending_probe_for(pid).is_some(), "descent slot re-armed post-overflow");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -3737,7 +3737,7 @@ mod tests {
             matches!(e.profiles.get(pid_b).unwrap().state(), ProfileState::Idle),
             "Profile B (anchor at b, sibling of a) untouched",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An overflow asks again at once, by no claim, for each bound watch in its scope that no read
@@ -3793,7 +3793,7 @@ mod tests {
 
         let scoped = e.step(Input::SensorOverflow { scope: OverflowScope::Resource(w) }, reseed.at);
         assert_eq!(asked(&scoped), [(w, None)]);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// At an overflow the reseed's walk stands where the ask finds the anchor's watch kept; where
@@ -3832,7 +3832,7 @@ mod tests {
             Some(DescentWitness::Appeared)
         );
         assert!(e.pending_probe_for(pid).is_some_and(|walk| walk != reseed), "the descent walks");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// While its command runs, an anchor a bind finds another object at is the run's: the burst
@@ -3926,7 +3926,7 @@ mod tests {
         let p = e.profiles.get(pid).expect("profile alive until burst ends");
         assert!(matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })));
         assert!(e.subs.at(pid).is_empty(), "no Subs remain after detaching the sole Sub");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -4000,7 +4000,7 @@ mod tests {
         crate::testkit::drain_due(&mut e, t);
         let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -4022,7 +4022,7 @@ mod tests {
         crate::testkit::drain_due(&mut e, t);
         let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---- on_config_diff ----
@@ -4058,7 +4058,7 @@ mod tests {
             "ConfigDiff.added attaches the Sub and starts its Seed burst, reading at its birth",
         );
         assert_eq!(e.subs().len(), 1);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -4084,7 +4084,7 @@ mod tests {
         assert_eq!(e.subs().len(), 1);
         // Single sorted StepOutput; multiple watch_ops merged.
         assert!(!out.watch_ops.is_empty());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// The name-keyed shim resolves `removed` / `modified_*` against the engine's own registry:
@@ -4144,7 +4144,7 @@ mod tests {
             e.subs().find_by_name("ghost").is_none(),
             "the unknown `removed` name attached nothing",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---- PerStableFile emission ----
@@ -4419,7 +4419,7 @@ mod tests {
             e.profiles.get(pid).map(specter_core::Profile::baseline),
             Some(&Baseline::Snapshot(fired_on))
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -4475,7 +4475,7 @@ mod tests {
         // the flag still doesn't flip because the Profile's events mask is invariant.
         let _ = e.step(Input::DetachSub(sid), Instant::now());
         assert!(e.profiles.get(pid).unwrap().has_per_file_fds());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -4495,7 +4495,7 @@ mod tests {
             Instant::now(),
         );
         assert!(!e.profiles.get(pid).unwrap().has_per_file_fds());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---------- A walk whose root is below the anchor ----------
@@ -4554,7 +4554,7 @@ mod tests {
             assert_eq!(walked.as_deref(), Some(std::path::Path::new(listing)));
         }
         assert!(e.profiles.get(pid).is_some_and(|p| p.anchor_claim() == AnchorClaim::Held));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A walk whose root below the anchor may not be read could not read that directory: it is named
@@ -5089,7 +5089,7 @@ mod tests {
         };
         assert!(matches!(burst.phase, PostFirePhase::Rebasing { .. }));
         assert!(burst.residual.is_empty(), "nothing crosses to the burst the rebase restarts");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A run that left nothing to read ends at its last completion: no rebase is sent, and the watch
@@ -5144,7 +5144,7 @@ mod tests {
             }
             other => panic!("the rebase reads the entry's chain; got {other:?}"),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// What a fire left owed is read by its run's rebase, though the run absorbed nothing: a
@@ -5194,7 +5194,7 @@ mod tests {
             probe_requests(&out).next().is_some(),
             "the rebase is sent for what the residual owes",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A run that left nothing to read restarts at its last completion where its residual names
@@ -5273,7 +5273,7 @@ mod tests {
         );
         let _ = e.step(found(2, 0), now + SETTLE * 3);
         assert_eq!(absorbed(&e), [anchor, file]);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---------- the rebase: one read ----------
@@ -5410,7 +5410,7 @@ mod tests {
             "the next burst's closing read reads the parked chains; got {:?}",
             close.probe_ops(),
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Drive `a.rs`'s watch to a rebase, say a change at `a.rs` while it reads, and answer it with
@@ -5852,7 +5852,7 @@ mod tests {
     #[test]
     fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
         let (mut e, pid, _sid, anchor, now) = engine_with_attached_sub();
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
 
         let state = active_pre_fire_burst(
             &mut e,
@@ -6293,7 +6293,7 @@ mod tests {
             fire_count_before,
             "the fold did not fire — fire_count unchanged across the restart fold",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// `on_arm_absorb` window math, asserted via `Profile::absorb_window()` and the `AbsorbArmed`
@@ -6385,7 +6385,7 @@ mod tests {
                 .any(|d| matches!(d, Diagnostic::QuiescenceAbsorbed { .. })),
             "a chain verdict folds nothing",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ---------- Property tests ----------
@@ -6576,7 +6576,7 @@ mod tests {
                     sorted_p.sort();
                     prop_assert_eq!(probe_keys, sorted_p);
                 }
-                let _ = e.cancel_all_in_flight_probes();
+                let _ = e.cancel_all_probes();
             }
 
             /// At most one outstanding ProbeRequest per Profile. Track outstanding probes via
@@ -6643,7 +6643,7 @@ mod tests {
                          carries at most one in-flight probe",
                     );
                 }
-                let _ = e.cancel_all_in_flight_probes();
+                let _ = e.cancel_all_probes();
             }
 
             /// `prop_seed_burst_without_activity_emits_no_effects`: from a fresh attach with **no
@@ -6700,7 +6700,7 @@ mod tests {
                         ));
                     }
                 }
-                let _ = e.cancel_all_in_flight_probes();
+                let _ = e.cancel_all_probes();
             }
 
             /// `prop_step_is_total` — for any input sequence on a fresh engine, no panic in release.
@@ -6715,7 +6715,7 @@ mod tests {
                     let _ = run_action(&mut e, sid, r, action, &mut t, &mut last);
                 }
                 prop_assert!(true);
-                let _ = e.cancel_all_in_flight_probes();
+                let _ = e.cancel_all_probes();
             }
         }
     }

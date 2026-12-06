@@ -1084,7 +1084,7 @@ mod tests {
 
         // Probe emitted at construction.
         assert_eq!(out.probe_ops().len(), 1);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1124,7 +1124,7 @@ mod tests {
 
         // Output: one Probe whose correlation matches.
         assert_eq!(first_probe_correlation(&out), Some(correlation));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Central invariant: a Verifying burst's probe correlation lives on the state-resident
@@ -1152,7 +1152,7 @@ mod tests {
             Some(projected),
             "the Verifying slot carries the in-flight correlation",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A walk that could not read rests a `settle` from its answer, though its window closed earlier:
@@ -1212,7 +1212,7 @@ mod tests {
         let mut out = StepOutput::default();
         e.note(pid, &Noted::Listing(Arc::clone(&ap)), Said::Event, t0 + cost, &mut out);
         assert_eq!(e.next_deadline(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A look leaves the files to the closing read, which is still told them: a write heard in `a`,
@@ -1245,7 +1245,7 @@ mod tests {
         let out = crate::testkit::answer_probe(&mut e, pid, proven(view(5)), t0 + SETTLE);
 
         assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A look is never the burst's last: one answered past the deadline, showing an entry for the
@@ -1275,7 +1275,7 @@ mod tests {
             ),
             "the deadline's closing read follows at once",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Nor is a look that could not read: answered unread, or failed for want of a resource, past
@@ -1311,7 +1311,7 @@ mod tests {
                 ),
                 "the deadline's closing read follows at once",
             );
-            let _ = e.cancel_all_in_flight_probes();
+            let _ = e.cancel_all_probes();
         }
     }
 
@@ -1370,9 +1370,9 @@ mod tests {
         );
 
         // Trips `finish_burst_to_idle`'s entry `debug_assert` that the probe slot is disarmed. The
-        // slot is never disarmed, so no `cancel_all_in_flight_probes` teardown is reachable (and
-        // unwinding through it would itself trip the ProbeSlot Drop tripwire) — `#[should_panic]`
-        // is the contract.
+        // slot is never disarmed, so no `cancel_all_probes` teardown is reachable (and unwinding
+        // through it would itself trip the ProbeSlot Drop tripwire) — `#[should_panic]` is the
+        // contract.
         e.finish_burst_to_idle(pid, &mut out);
     }
 
@@ -1473,7 +1473,7 @@ mod tests {
             matches!(final_phase, PreFirePhase::Verifying { .. }),
             "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1606,7 +1606,7 @@ mod tests {
              observed=ActivePreFire; got {:?}",
             out.diagnostics,
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1999,7 +1999,7 @@ mod tests {
             "Standard burst on a File-anchored Profile must emit ProbeRequest::AnchorFile \
              at the anchor's path",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -2029,7 +2029,7 @@ mod tests {
             }
             other => panic!("a Standard burst's closing read reads chains; got {other:?}"),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Begin a Standard burst at `pid` told `trigger`, take its closing read, and finish the burst:
@@ -2049,7 +2049,7 @@ mod tests {
             } => (Arc::clone(target_path), chains.iter().map(Arc::clone).collect()),
             other => panic!("a closing read over chains; got {other:?}"),
         };
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
         e.finish_burst_to_idle(pid, &mut out);
         read
     }
@@ -2094,7 +2094,7 @@ mod tests {
             }
             other => panic!("a closing read over chains; got {other:?}"),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// An entry on a slot the Tree holds unbound — a watch the sensor refused, or one that left with
@@ -2153,7 +2153,7 @@ mod tests {
                  got {other:?}",
             ),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -2185,7 +2185,7 @@ mod tests {
             }
             other => panic!("expected ProbeRequest::Subtree; got {other:?}"),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -2250,7 +2250,7 @@ mod tests {
             }
             other => panic!("Standard burst must emit ProbeRequest::Subtree; got {other:?}"),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -2281,6 +2281,6 @@ mod tests {
             }
             other => panic!("Standard burst must emit ProbeRequest::Subtree; got {other:?}"),
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 }

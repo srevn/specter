@@ -329,7 +329,7 @@ pub(crate) fn one_shot_unit(
 /// Locking stdout once and writing through [`Write::write_all`] + [`Write::flush`] is deliberate:
 /// `print!` / `println!` panic on a broken pipe (Rust ignores `SIGPIPE`), whereas the explicit
 /// write/flush surfaces it as an `io::Error` this maps to a clean exit.
-pub(crate) fn emit_human_or_json<T: Serialize>(
+pub(crate) fn try_render_response<T: Serialize>(
     client: &ClientArgs, verb: &'static str, output: OutputFormat, value: &T,
     render: impl FnOnce(&mut String, &T, Styler),
 ) -> Result<(), ExitCode> {
@@ -356,18 +356,18 @@ pub(crate) fn emit_human_or_json<T: Serialize>(
     }
 }
 
-/// [`emit_human_or_json`] for a verb whose successful render is always exit `0` — `status` and
+/// [`try_render_response`] for a verb whose successful render is always exit `0` — `status` and
 /// `list`. Collapses the `Ok → SUCCESS, Err → code` tail those two would otherwise restate; the
 /// broken-pipe and write-failure policy already lives in the core.
 ///
 /// `show` does not use this wrapper: its exit code derives from the response arm (`Unknown → 1`),
-/// so it calls [`emit_human_or_json`] directly and falls through to the arm match after a delivered
+/// so it calls [`try_render_response`] directly and falls through to the arm match after a delivered
 /// (or pipe-closed) render. Mirrors [`one_shot_unit`]'s relationship to [`round_trip`].
 pub(crate) fn render_response<T: Serialize>(
     client: &ClientArgs, verb: &'static str, output: OutputFormat, value: &T,
     render: impl FnOnce(&mut String, &T, Styler),
 ) -> ExitCode {
-    match emit_human_or_json(client, verb, output, value, render) {
+    match try_render_response(client, verb, output, value, render) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => code,
     }

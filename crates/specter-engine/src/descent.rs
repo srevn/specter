@@ -20,9 +20,9 @@
 //!   probes are unconstructable.
 //!
 //! **Three entries, one machine** ([`specter_core::DescentEntry`]). Descent is entered from:
-//! - **Attach time** (`materialize_path_or_pending` → Pending): the requested path has scaffold
-//!   segments — the anchor doesn't exist yet. Unwitnessed: no kernel signal stands behind the entry,
-//!   so an anchor the entry probe finds pins silently (restart-safe doctrine).
+//! - **Attach time** (`materialize_path` → Pending): the requested path has scaffold segments — the
+//!   anchor doesn't exist yet. Unwitnessed: no kernel signal stands behind the entry, so an anchor
+//!   the entry probe finds pins silently (restart-safe doctrine).
 //! - **Observed anchor loss** (`Engine::lose_anchor_to_descent`): the anchor-terminal event, a
 //!   probe-`Vanished` dispatch, or a kind-mismatched response re-enters descent at
 //!   `watch_root_parent` *inside the loss step itself* — "anchor lost" and "anchor doesn't yet exist"
@@ -91,18 +91,17 @@ use std::time::Instant;
 /// walk-policy concern, not the engine's. See [`specter_core::DescentState::signal_retries`].
 const SIGNAL_PROBE_RETRY_BUDGET: u8 = 3;
 
-/// Result of `Engine::materialize_path_or_pending`, and what an attach resolves its anchor to. Either
-/// the anchor is live (proceed with the normal immediate Seed-burst flow) or the deepest
-/// disk-observed prefix is an ancestor (descent registers; remaining components are tracked).
+/// Result of `Engine::materialize_path`, and what an attach resolves its anchor to. Either the anchor
+/// is live (proceed with the normal immediate Seed-burst flow) or the deepest disk-observed prefix
+/// is an ancestor (descent registers; remaining components are tracked).
 pub(crate) enum MaterializeResult {
     /// The anchor is live: every segment of its path is disk-observed and the leaf `User`-rooted,
     /// or it is a slot the caller holds ([`specter_core::SubAttachAnchor::Resource`]).
     Materialized(ResourceId),
     /// Descent is needed. The leaf `ResourceId` is the anchor's (currently `DescentScaffold`-roled)
     /// slot; the engine registers `DescentState` keyed by the Profile's id once it's been minted.
-    /// `remaining` is non-empty by [`DescentRemaining`]'s type invariant —
-    /// `materialize_path_or_pending` reaches this variant only when `prefix_idx + 1 <
-    /// components.len()`, guaranteeing `from_vec` succeeds.
+    /// `remaining` is non-empty by [`DescentRemaining`]'s type invariant — `materialize_path` reaches
+    /// this variant only when `prefix_idx + 1 < components.len()`, guaranteeing `from_vec` succeeds.
     Pending { anchor: ResourceId, prefix: ResourceId, remaining: DescentRemaining },
 }
 
@@ -140,7 +139,7 @@ impl crate::Engine {
     /// **Pre-conditions are now type-enforced.** [`TreePath`]'s type invariants (non-empty;
     /// `segments()[0] == FS_ROOT_SEGMENT`) make the prior `debug_assert!` and release-mode
     /// degradation branch structurally impossible.
-    pub(crate) fn materialize_path_or_pending(&mut self, path: &TreePath) -> MaterializeResult {
+    pub(crate) fn materialize_path(&mut self, path: &TreePath) -> MaterializeResult {
         // Borrow segments as `&[&str]` once for the Tree-side helpers (`find`, `ensure_path`,
         // `resolve_components`) which all key on `&str`. One small allocation bounded by path depth.
         let components: Vec<&str> = path.segments().iter().map(CompactString::as_str).collect();
@@ -174,10 +173,7 @@ impl crate::Engine {
             pre_existed.push(observed);
             cur_lookup = id;
         }
-        debug_assert!(
-            pre_existed[0],
-            "materialize_path_or_pending: FS-root is observed by axiom (index 0)",
-        );
+        debug_assert!(pre_existed[0], "materialize_path: FS-root is observed by axiom (index 0)");
 
         // Now do the walk. `ensure_path` creates non-leaf as `DescentScaffold`, leaf as `User`.
         let anchor = self
@@ -220,7 +216,7 @@ impl crate::Engine {
             // `from_vec` always succeeds here; `expect` documents the contract and gives a precise
             // panic message if a future refactor weakens the outer guard.
             let remaining = DescentRemaining::from_vec(remaining_vec).expect(
-                "materialize_path_or_pending: Pending branch with empty remaining is \
+                "materialize_path: Pending branch with empty remaining is \
                  structurally impossible (prefix_idx + 1 < components.len())",
             );
             MaterializeResult::Pending { anchor, prefix, remaining }
@@ -632,15 +628,15 @@ impl crate::Engine {
     /// next event" branch.
     ///
     /// **Branch reachability post-bootstrap.** With the unconditional FS-root bootstrap in
-    /// [`Self::materialize_path_or_pending`], every descent's rewind chain terminates at the FS-root
-    /// slot `/`. The kernel always `lstat`s `/` successfully on Unix, so a `Vanished` response from
-    /// a `/` probe is impossible — meaning the `None` arm below is structurally unreachable in
-    /// production. A cascade like `rm -rf /a/b/c/d` with anchor at `/d` rewinds through `/c`, `/b`,
-    /// `/a`, `/` and terminates on `/`'s `Ok` rather than reaching the arm; the descent stays Pending
-    /// at `/` waiting for the cascade's bottom segment to reappear, which makes cascading parent
-    /// destruction auto-recoverable. The arm is retained as defense-in-depth against kernel anomalies
-    /// (e.g., a chrooted environment where `/` is somehow inaccessible) and to keep the recursion
-    /// well-typed; tests must construct the state directly to exercise it.
+    /// [`Self::materialize_path`], every descent's rewind chain terminates at the FS-root slot `/`.
+    /// The kernel always `lstat`s `/` successfully on Unix, so a `Vanished` response from a `/` probe
+    /// is impossible — meaning the `None` arm below is structurally unreachable in production. A
+    /// cascade like `rm -rf /a/b/c/d` with anchor at `/d` rewinds through `/c`, `/b`, `/a`, `/` and
+    /// terminates on `/`'s `Ok` rather than reaching the arm; the descent stays Pending at `/`
+    /// waiting for the cascade's bottom segment to reappear, which makes cascading parent destruction
+    /// auto-recoverable. The arm is retained as defense-in-depth against kernel anomalies (e.g., a
+    /// chrooted environment where `/` is somehow inaccessible) and to keep the recursion well-typed;
+    /// tests must construct the state directly to exercise it.
     ///
     /// For an `N`-level cascade with a Profile anchored at the leaf, the engine emits up to `N`
     /// rewind cycles per Pending Profile (one Watch + one descent probe per cycle), an accepted cost.
@@ -1010,7 +1006,7 @@ mod tests {
             "descent terminus emits PendingPathMaterialized for the live anchor: {:?}",
             out.diagnostics,
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// At a descent's terminus the prefix is the anchor's parent, and the parent claim takes the
@@ -1039,7 +1035,7 @@ mod tests {
             vec![ContribKey::WatchRootParent(pid)],
             "the parent claim alone holds the slot",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1086,7 +1082,7 @@ mod tests {
 
         // Anchor materialized.
         assert!(e.descent_state(pid).is_none());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A path cannot run through a file: a segment that is no directory, and not the anchor, is one
@@ -1126,7 +1122,7 @@ mod tests {
         let _ = answer(&mut e, EntryKind::Dir);
         let mid = e.tree().find(Some(foo), "mid").expect("the directory the descent entered");
         assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(mid));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A descent ends only on what a watch is put on: a symlink or a special file at the anchor's
@@ -1185,7 +1181,7 @@ mod tests {
                     .is_some_and(|opened| opened.path == e.tree().path_of(bar)),
                 "{kind:?}: the file's appearance opens its Seed's window, at the anchor",
             );
-            let _ = e.cancel_all_in_flight_probes();
+            let _ = e.cancel_all_probes();
         }
     }
 
@@ -1231,7 +1227,7 @@ mod tests {
             assert_eq!(narrated, named, "{path}");
             assert_eq!(e.descent_state(pid).map(DescentState::unwatchable), Some(named), "{path}");
         }
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1269,7 +1265,7 @@ mod tests {
         // Fresh descent probe emitted.
         assert!(probed(&out, pid), "descent probe emitted on prefix event");
         assert!(e.pending_probe_for(pid).is_some());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// The removal of a waiting descent's prefix rewinds it in that step, as its probe's `Vanished`
@@ -1304,7 +1300,7 @@ mod tests {
             d,
             Diagnostic::PendingPathProbeVanished { profile, prefix } if *profile == pid && *prefix == foo
         )));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     #[test]
@@ -1321,7 +1317,7 @@ mod tests {
 
         // No new probe: the descent's is still in flight.
         assert!(!probed(&out, pid));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// A signal latched during a descent probe's flight is repaid exactly once, even when the probe
@@ -1551,7 +1547,7 @@ mod tests {
         let res = e.tree().get(bar).unwrap();
         assert_eq!(res.kind(), Some(ResourceKind::Dir));
         assert!(matches!(res.role, ResourceRole::User));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Companion to `descent_anchor_kind_set_from_entry`: descent materialisation must also cache
@@ -1579,7 +1575,7 @@ mod tests {
             Some(ResourceKind::File),
             "Profile.kind cached at descent materialisation matches the entry kind",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     // ===== absolute-path bootstrap & minimal descent probe =====
@@ -1641,7 +1637,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(probe_path, Some(Path::new("/")));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Two absolute attaches share the FS-root via the bootstrap's idempotence
@@ -1661,7 +1657,7 @@ mod tests {
         assert!(e.tree().find(Some(root), "bar").is_some());
         // FS-root carries one contribution from each pending descent.
         assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Deep absolute paths walk one segment at a time: the descent's `remaining_components` reflects
@@ -1690,7 +1686,7 @@ mod tests {
                 CompactString::from("myapp"),
             ],
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Descent probes ride a dedicated `ProbeRequest::Descent` variant — the engine ships `(profile,
@@ -1725,7 +1721,7 @@ mod tests {
              the typed variant is the structural guarantee that user filters \
              can't mask the next path segment",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Materialization at descent's anchor branch sets `Profile.anchor_claim = AnchorClaim::Held`
@@ -1740,7 +1736,7 @@ mod tests {
             AnchorClaim::Held,
             "anchor_claim set to Held on descent materialization",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Pending Profile reaped before descent advances:
@@ -1852,7 +1848,7 @@ mod tests {
             specter_core::ProfileState::Active(_, _)
         ));
         assert!(e.descent_state(pid).is_none());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// `Engine::descent_state` returns `Some(d)` for a Pending Profile, and the inner state matches
@@ -1866,7 +1862,7 @@ mod tests {
             vec![CompactString::from("bar")],
         );
         assert!(e.pending_probe_for(pid).is_some());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// `Engine::descent_state` returns `None` for an unknown `ProfileId`. No panic; defensive read.
@@ -1894,7 +1890,7 @@ mod tests {
         assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)));
         // descent_state agrees: no descent.
         assert!(e.descent_state(pid).is_none());
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// `reap_profile`'s trichotomy `debug_assert!` is reachable from the Pending lifecycle (descent
@@ -1993,7 +1989,7 @@ mod tests {
             e.profiles().get(pid).unwrap().state(),
             specter_core::ProfileState::Active(_, _)
         ));
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// `refuse` purge transitions Pending → Idle.
@@ -2120,7 +2116,7 @@ mod tests {
         );
         // ClassSet::STRUCTURE is correct for the descent contribution.
         let _ = ClassSet::STRUCTURE;
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 
     /// Cancel-first contract on `release_descent_prefix_claim`: invoked without a prior

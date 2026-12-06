@@ -246,7 +246,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         tracing::error!(%e, "ipc socket parent unusable; daemon refusing to start");
         return ExitCode::from(1);
     }
-    if let Err(e) = sockpath::check_stale_or_remove(&bind.path) {
+    if let Err(e) = sockpath::remove_stale_socket(&bind.path) {
         tracing::error!(
             ?e,
             source = bind.source.label(),

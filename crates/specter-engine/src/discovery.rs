@@ -505,6 +505,6 @@ mod tests {
             MintEntry::Enumerated,
             "an early-returned pass walked nothing — the enumeration stays open",
         );
-        let _ = e.cancel_all_in_flight_probes();
+        let _ = e.cancel_all_probes();
     }
 }

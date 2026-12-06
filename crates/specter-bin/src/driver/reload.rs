@@ -122,7 +122,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // TOML. The prune runs on every successful parse (both empty-diff and apply-diff branches
         // converge here) — an edit that removes a runtime-disabled entry must clear the override on
         // the same pulse, even when no other diff bits moved.
-        self.prune_disabled_runtime_against_current_config();
+        self.prune_disabled_runtime();
 
         // Cancel-first probe drain on `Break`, symmetric with `run_initial_attach`'s internal drain.
         // The apply-branch `engine.step` may have transitioned freshly-added Subs to Seed-Verifying
@@ -233,7 +233,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Sole production caller is [`Self::reload`] *after* [`crate::loader::Loader::rotate_apply`] —
     /// so `current_config` is the newly-applied state. `pub(super)` so the driver's own tests can
     /// exercise the helper directly without driving the full reload pipeline.
-    pub(super) fn prune_disabled_runtime_against_current_config(&mut self) {
+    pub(super) fn prune_disabled_runtime(&mut self) {
         self.disabled_runtime.retain(|name| {
             self.loader.current_config().watches.iter().any(|s| s.name.as_str() == name.as_str())
         });

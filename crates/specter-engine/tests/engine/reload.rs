@@ -44,7 +44,7 @@ fn config_diff_add_sub_to_existing_profile() {
     let new_probes = probe_requests(&out).count();
     assert_eq!(new_watches, 0, "no fresh Watch on existing Profile");
     assert_eq!(new_probes, 0, "no fresh Probe on existing Profile");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn config_diff_modified_identity_validate_failure_leaves_old_sub_in_place() {
         !out.watch_ops.iter().any(|op| matches!(op, WatchOp::Unwatch { .. })),
         "no Unwatch emitted — the detach didn't run",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
     let sid_b = e.subs().find_by_name("A").expect("A re-attached");
     assert_ne!(sid_b, sid_a, "fresh SubId minted on identity change");
     assert_eq!(e.subs().len(), 1, "exactly one Sub remains");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A `ConfigDiff` added bucket carrying a discovery template attaches it like any Sub: the cold Seed
@@ -429,7 +429,7 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
         minted.diagnostics,
     );
     assert_eq!(minted_subs_of(&e, sid).len(), 1);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// The added bucket with an absent literal prefix lands `Pending` with the descent probe in the same
@@ -449,7 +449,7 @@ fn config_diff_add_dynamic_with_missing_prefix_goes_pending() {
         "absent literal prefix ⇒ Pending descent",
     );
     assert!(probed(&out, pid), "descent probe rides the ConfigDiff step");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// `modified_identity` naming a template replaces it: the old template detaches under
@@ -501,7 +501,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     let _ = answer_probe(&mut e, new_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
     let new_minted = *minted_subs_of(&e, new_template).values().next().expect("re-minted");
     assert_ne!(new_minted, old_minted, "the re-mint is a fresh Sub, not a revival");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A removed dynamic name reaps the template under `ConfigDiffRemoved` and cascades its minted set
@@ -633,7 +633,7 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
         "a match after the edit is an appearance; got {:?}",
         out.diagnostics,
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A template's rebind reaches each Profile it minted onto: a Sub it minted, rebound apart by its
@@ -707,5 +707,5 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
         Some(now + SETTLE * 3),
         "the next window opens for the operator's Sub, the least once the minted Sub is restored",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

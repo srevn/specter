@@ -82,7 +82,7 @@ impl EngineGuard {
 
 impl Drop for EngineGuard {
     fn drop(&mut self) {
-        let _ = self.0.cancel_all_in_flight_probes();
+        let _ = self.0.cancel_all_probes();
     }
 }
 

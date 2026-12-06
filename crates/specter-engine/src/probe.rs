@@ -312,7 +312,7 @@ impl Engine {
     /// - **Dispatch** ([`Self::on_probe_response`]): record on [`DispatchLedger`] *after* this
     ///   consume and *before* the `dispatch_*` arm. The ledger's strictly-greater assert is the
     ///   cross-step witness that no correlation reaches a dispatch arm twice.
-    /// - **Abandon** ([`Self::cancel_owner_probe`], [`Self::cancel_all_in_flight_probes`], and
+    /// - **Abandon** ([`Self::cancel_owner_probe`], [`Self::cancel_all_probes`], and
     ///   [`Self::reseed_burst`], which disarms without a wire `Cancel`): MUST NOT record. The
     ///   ledger's contract is that `high_water[owner]` is the greatest correlation actually
     ///   *dispatched* for that owner; an abandon dispatches nothing, so recording it would advance
@@ -361,7 +361,7 @@ impl Engine {
     /// armed slot is enumerated exactly once. Output is [`StepOutput::sort_for_emission`]-sealed
     /// like every other `StepOutput`-returning entry point — `forward` assumes a resealed value.
     #[must_use]
-    pub fn cancel_all_in_flight_probes(&mut self) -> StepOutput {
+    pub fn cancel_all_probes(&mut self) -> StepOutput {
         let mut out = StepOutput::default();
         let owners: Vec<ProfileId> = self
             .profiles

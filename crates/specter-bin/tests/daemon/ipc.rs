@@ -163,14 +163,14 @@ fn status_round_trip() {
 // ---------- stale socket recovery ------------------------------------
 
 /// A pre-existing socket file at the bound path is recovered: the daemon connects-then-unlinks (no
-/// live peer holds it) and binds fresh. Tests the `sockpath::check_stale_or_remove` arm of the
-/// startup path.
+/// live peer holds it) and binds fresh. Tests the `sockpath::remove_stale_socket` arm of the startup
+/// path.
 #[test]
 fn stale_socket_recovery() {
     let sb = Sandbox::new();
     // Stage a regular file at the socket path so the daemon must recover from its presence. A regular
     // file is the easier stand-in for a true stale socket (both look like a present-but-unowned path
-    // to `check_stale_or_remove`).
+    // to `remove_stale_socket`).
     fs::write(&sb.socket, b"stale daemon footprint").expect("write orphan");
     assert!(sb.socket.exists());
 

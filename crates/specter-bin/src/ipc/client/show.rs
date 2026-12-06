@@ -37,7 +37,7 @@ pub(crate) fn run(args: &ShowArgs) -> ExitCode {
 /// [`Styler`](crate::ipc::render::style::Styler) resolves only on the `-o human` path — `-o json`
 /// bypasses color entirely.
 fn render_show(output: OutputFormat, show: &ShowResponse, client: &ClientArgs) -> ExitCode {
-    if let Err(code) = connect::emit_human_or_json(client, "show", output, show, show::render) {
+    if let Err(code) = connect::try_render_response(client, "show", output, show, show::render) {
         return code;
     }
     // Exit code derives from the response arm, not the output format — a delivered (or pipe-closed)

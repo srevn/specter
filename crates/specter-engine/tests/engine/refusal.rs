@@ -363,5 +363,5 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
         "the next claim to arrive asks: {:?}",
         attach.watch_ops,
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

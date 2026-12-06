@@ -404,7 +404,7 @@ fn step_output_is_sorted() {
 }
 
 #[test]
-fn cancel_all_in_flight_probes_returns_sealed_output() {
+fn cancel_all_probes_returns_sealed_output() {
     // Graceful-shutdown probe drain. Two Profiles in Verifying — one probe in flight each — exercise
     // the multi-owner cancel path; the returned `StepOutput` must carry only `ProbeOp::Cancel` ops,
     // in owner order, with `watch_ops` and `effects` empty (the live falsifier of `bin/driver.rs`'s
@@ -436,7 +436,7 @@ fn cancel_all_in_flight_probes_returns_sealed_output() {
     assert_seed_verifying(&e, pid1);
     assert_seed_verifying(&e, pid2);
 
-    let out = e.cancel_all_in_flight_probes();
+    let out = e.cancel_all_probes();
 
     assert!(out.watch_ops.is_empty(), "cancel_all emits no watch ops");
     assert!(out.effects().is_empty(), "cancel_all emits no effects");

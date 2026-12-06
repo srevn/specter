@@ -58,7 +58,7 @@ fn two_profiles_one_resource_share_watch_demand() {
     assert_eq!(watch_count_b, 0, "1→2 edge emits no Watch");
 
     assert_eq!(e.tree().get(r).unwrap().watch_demand(), 2);
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn parent_stays_gated_across_child_run_restart() {
         ),
         "the parent's due timer took its reconfirm read",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// The outer gate and the Effect read the deadline apart: a parent held in `Draining` by a running
@@ -343,7 +343,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     let effect = fired.out.effects().first().expect("the parent fires past the running child");
     assert!(!effect.forced, "its read met the window closed: the run is not forced");
     assert!(e.profiles().get(child).unwrap().holds_ancestors(), "the child is still running");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -495,7 +495,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         ),
         "parent is not stranded — released, its due timer took the read",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -652,7 +652,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
         ),
         "A is not stranded — the sweep released it, and its due timer took the read",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]
@@ -872,5 +872,5 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
         "the ancestor's view is kept across the overflow",
     );
 
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }

@@ -644,7 +644,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         probe_requests(&rebase_out).next().is_some(),
         "rebase probe emitted probe-first on the last EffectComplete"
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// Two watches of one tree each hold their share of its run: the first share to end is its Sub's to
@@ -708,7 +708,7 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
     let b_end = RunEnd { commands: NonZeroU32::MIN, failures: None };
     assert_eq!(last_run(&e, b), Some((last_at, b_end)));
     assert_eq!(last_run(&e, a), Some((first_at, a_end)), "the run's end leaves a's as it was");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 #[test]

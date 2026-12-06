@@ -112,7 +112,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         p.state().discriminant(),
     );
     assert_eq!(fired, 0, "a park exit is a descent, never an unanchored fire");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// An overflow on a watch-rejection park re-enters recovery descent — never the Idle arm's cold
@@ -168,7 +168,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
         p.state().discriminant(),
     );
     assert!(src_demand >= 1, "terminus re-installed the kernel watch");
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// The recovery channel survives an overflow whose recovery descent finds the anchor still absent:
@@ -216,7 +216,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
         probe_requests(&out).next().is_some(),
         "parent structure change re-probes the live descent",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A fresh attach joining a parked Profile re-arms recovery (`Join::Parked`) instead of silently
@@ -271,7 +271,7 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
         probe_requests(&join_out).next().is_some(),
         "the rejoin's recovery descent emits its entry probe",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A re-attach (different config) over a parked Profile's never-observed scaffold chain must classify
@@ -318,7 +318,7 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
     );
     // The disk-honest classification dropped C into a live recovery descent with an armed entry
     // probe; cancel it so the Engine's teardown doesn't trip `ProbeSlot`'s Drop tripwire.
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A signal-bearing repay that fails for want of a resource must not permanently drop the consumed
@@ -382,7 +382,7 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     );
     // The bounded re-latch left a fresh postdating probe armed; cancel it so the Engine's teardown
     // doesn't trip `ProbeSlot`'s Drop tripwire.
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// A claim-Held Idle Profile is never kidnapped into recovery descent. A pressure-forced Seed
@@ -491,7 +491,7 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
         Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) },
         t0 + SETTLE * 2,
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// `Join::Parked` re-arms recovery for a channel-bearing park: a probe-`Failed { Denied }` terminal
@@ -552,7 +552,7 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
         probe_requests(&join_out).next().is_some(),
         "descent entry probe emitted on the attach step",
     );
-    let _ = e.cancel_all_in_flight_probes();
+    let _ = e.cancel_all_probes();
 }
 
 /// An overflow gives a channel-less park exactly one recovery-descent attempt — re-deriving the

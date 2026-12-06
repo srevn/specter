@@ -606,9 +606,9 @@ pub struct DescentState {
 }
 
 impl DescentState {
-    /// Construct a fresh descent payload. Sole producer pattern used by `materialize_path_or_pending`
-    /// (Profile pending arm) and the recovery / rewind flows in `engine::descent` that re-enter
-    /// `Pending` after an anchor-terminal event.
+    /// Construct a fresh descent payload. Sole producer pattern used by `materialize_path` (Profile
+    /// pending arm) and the recovery / rewind flows in `engine::descent` that re-enter `Pending`
+    /// after an anchor-terminal event.
     ///
     /// Field-private; callers route through this constructor so the invariants on `current_prefix`
     /// (Watched, refcounted), `remaining_components` (non-empty by [`DescentRemaining`]'s own
@@ -840,10 +840,10 @@ pub struct DescentRemaining {
 
 impl DescentRemaining {
     /// Construct from a `Vec` in descent order. Returns `None` iff `v` is empty, preserving the
-    /// non-empty invariant. Sole intended producer is `materialize_path_or_pending`'s Pending branch,
-    /// where the `prefix_idx + 1 < components.len()` gate already guarantees non-empty; the `None`
-    /// arm is defense-in-depth against future callers. The one-time reverse into storage order is
-    /// O(depth) on the cold descent-registration path.
+    /// non-empty invariant. Sole intended producer is `materialize_path`'s Pending branch, where
+    /// the `prefix_idx + 1 < components.len()` gate already guarantees non-empty; the `None` arm is
+    /// defense-in-depth against future callers. The one-time reverse into storage order is O(depth)
+    /// on the cold descent-registration path.
     #[must_use]
     pub fn from_vec(v: Vec<CompactString>) -> Option<Self> {
         if v.is_empty() {

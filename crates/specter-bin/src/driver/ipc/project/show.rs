@@ -523,7 +523,7 @@ mod tests {
             },
             "its run holds the outer as it runs on",
         );
-        let _ = engine.cancel_all_in_flight_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A watch says what its mask wakes it for and what holds no kernel watch on its tree: on a mask

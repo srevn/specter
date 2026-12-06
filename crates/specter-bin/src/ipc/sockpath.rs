@@ -45,7 +45,7 @@ const SOCKET_MODE: u32 = 0o600;
 /// # Single-instance assumption
 ///
 /// `bind_socket_atomic` does NOT defend against two daemons starting within microseconds of each
-/// other against the same `path`. The caller's [`check_stale_or_remove`] → this fn's `bind` → `chmod`
+/// other against the same `path`. The caller's [`remove_stale_socket`] → this fn's `bind` → `chmod`
 /// → `rename` sequence has no kernel-level mutex; a parallel pair can both pass the staleness check,
 /// both bind at distinct staging names, and both rename onto `path`. The rename is atomic per POSIX,
 /// so one wins; the loser's [`UnlinkGuard`] (still armed against the well-known `path`) wipes the
@@ -169,11 +169,11 @@ impl std::error::Error for BindFailure {}
 /// Pre-bind check that the socket's parent directory exists and is a directory, yielding a
 /// source-attributed [`BindFailure`] (carrying actionable provisioning advice) when it is not.
 ///
-/// Runs BEFORE [`check_stale_or_remove`] so the dominant deployment failure — a system unit without
+/// Runs BEFORE [`remove_stale_socket`] so the dominant deployment failure — a system unit without
 /// its `RuntimeDirectory`, a bare container with no `/run/specter` — surfaces as actionable advice
 /// rather than the raw `ENOENT` [`bind_socket_atomic`] would otherwise emit: a missing parent makes
-/// `check_stale_or_remove`'s `symlink_metadata` return `NotFound`, which it reads as "absent,
-/// proceed", so the failure would reach `bind` unannotated.
+/// `remove_stale_socket`'s `symlink_metadata` return `NotFound`, which it reads as "absent, proceed",
+/// so the failure would reach `bind` unannotated.
 ///
 /// `fs::metadata` (not `symlink_metadata`) so a symlinked runtime dir resolves to its target — a
 /// dangling symlink reads as `Missing`, a symlink to a non-directory as `NotDir`.
@@ -220,7 +220,7 @@ pub(crate) fn precheck_bind_parent(candidate: &SocketCandidate) -> Result<(), Bi
 /// "live" includes "hung" — a foreign occupant that accepted the connection but never services it
 /// still `connect`s OK, reads as live (`AddrInUse`), and the new daemon correctly refuses rather
 /// than stealing a path another process holds.
-pub(crate) fn check_stale_or_remove(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_stale_socket(path: &Path) -> io::Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -315,8 +315,8 @@ impl Drop for UnlinkGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        SOCKET_MODE, STAGING_SUFFIX_MAX, bind_socket_atomic, check_stale_or_remove,
-        precheck_bind_parent, temp_sibling,
+        SOCKET_MODE, STAGING_SUFFIX_MAX, bind_socket_atomic, precheck_bind_parent,
+        remove_stale_socket, temp_sibling,
     };
     use crate::ipc::resolve::{SocketCandidate, SocketSource};
     use std::fs;
@@ -364,22 +364,22 @@ mod tests {
         assert!(!path.exists(), "consumed guard must remove the socket synchronously");
     }
 
-    /// `check_stale_or_remove` removes an orphan file at the socket path (the easier-to-construct
+    /// `remove_stale_socket` removes an orphan file at the socket path (the easier-to-construct
     /// stand-in for a stale unix socket — both surface as `ConnectionRefused` on connect), and the
     /// second call returns `Ok` even though the file is already gone. Idempotency is the load-bearing
     /// property: a daemon restarting against a path it just cleaned cannot fail on the stale check
     /// just because the recovery worked.
     #[test]
-    fn check_stale_or_remove_unlinks_orphan_file() {
+    fn remove_stale_socket_unlinks_orphan_file() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("specter.sock");
         fs::write(&path, b"stale daemon footprint").unwrap();
         assert!(path.exists());
 
-        check_stale_or_remove(&path).expect("first call must remove the orphan");
+        remove_stale_socket(&path).expect("first call must remove the orphan");
         assert!(!path.exists(), "orphan file must be unlinked");
 
-        check_stale_or_remove(&path).expect("second call must be a no-op on absent path");
+        remove_stale_socket(&path).expect("second call must be a no-op on absent path");
     }
 
     /// `temp_sibling` appends `.tmp.<pid>` to the full path string — the staging name preserves the
