@@ -581,19 +581,19 @@ mod tests {
 
     #[test]
     fn run_worker_panic_does_not_kill_loop() {
-        let pids = [key(1), key(2)];
+        let profiles = [key(1), key(2)];
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
         let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
-        seed(&expected, pids[0], 1);
-        seed(&expected, pids[1], 2);
+        seed(&expected, profiles[0], 1);
+        seed(&expected, profiles[1], 2);
 
-        in_tx.send(req_anchor(pids[0], 1)).unwrap();
-        in_tx.send(req_anchor(pids[1], 2)).unwrap();
+        in_tx.send(req_anchor(profiles[0], 1)).unwrap();
+        in_tx.send(req_anchor(profiles[1], 2)).unwrap();
         drop(in_tx);
 
-        let panic_for = pids[0];
+        let panic_for = profiles[0];
         let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |req| {
             assert!(req.owner() != panic_for, "simulated panic on first request");
             ProbeOutcome::Vanished
@@ -698,15 +698,15 @@ mod tests {
 
         // The helper recovers the inner state and hands back a usable guard; the caller writes
         // through it normally.
-        let pid = key(1);
+        let profile = key(1);
         {
             let mut guard = lock_expected(&map);
-            guard.insert(pid, ProbeCorrelation::from(42));
+            guard.insert(profile, ProbeCorrelation::from(42));
         }
 
         // A second call observes the post-poison write — the map is structurally consistent across
         // the recovery boundary. Lift the value out so the guard drops at end-of-statement.
-        let recovered = lock_expected(&map).get(&pid).copied();
+        let recovered = lock_expected(&map).get(&profile).copied();
         assert_eq!(recovered, Some(ProbeCorrelation::from(42)));
     }
 
@@ -831,12 +831,13 @@ mod tests {
 
         // Three sender threads × 5 submits each = 15 total, each for a Profile of its own, so each
         // request takes an expectation slot of its own.
-        let pids: Vec<ProfileId> = (1..=15).map(key).collect();
-        let pid_chunks: Vec<Vec<ProfileId>> = pids.chunks(5).map(<[ProfileId]>::to_vec).collect();
+        let profiles: Vec<ProfileId> = (1..=15).map(key).collect();
+        let profile_chunks: Vec<Vec<ProfileId>> =
+            profiles.chunks(5).map(<[ProfileId]>::to_vec).collect();
 
         let mut senders = Vec::new();
         let counter = Arc::new(Mutex::new(0u64));
-        for chunk in pid_chunks {
+        for chunk in profile_chunks {
             let prober = Arc::clone(&prober);
             let path = path.clone();
             let counter = Arc::clone(&counter);

@@ -82,7 +82,8 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
 /// `t0` is the moment the `FsEvent` fired. The walker advances time by large strides each iteration
 /// so backoff catches up.
 fn drive_standard_burst_to_stable(
-    e: &mut Engine, pid: specter_core::ProfileId, snap: &std::sync::Arc<DirSnapshot>, t0: Instant,
+    e: &mut Engine, profile: specter_core::ProfileId, snap: &std::sync::Arc<DirSnapshot>,
+    t0: Instant,
 ) -> StepOutput {
     let mut t = t0;
     for _ in 0..8 {
@@ -91,7 +92,7 @@ fn drive_standard_burst_to_stable(
         if let Some(c) = correlation {
             let out = e.step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation: c,
                     outcome: proven(std::sync::Arc::clone(snap)),
                 }),
@@ -125,13 +126,13 @@ fn golden_path_full_lifecycle() {
     // The whole spine: attach_sub → Seed → Idle → FsEvent → Standard → Effect → EffectComplete →
     // Seed → Idle. Each transition observable in the StepOutputs.
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
+    let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let t0 = now;
-    let (_sid, pid, attach_out) = attach_returning(
+    let (_sub, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         cfg_recursive(),
         DEFAULT_EVENTS,
         MAX_SETTLE,
@@ -146,20 +147,20 @@ fn golden_path_full_lifecycle() {
     // Seed quiescence proof → baseline = view = empty snapshot; → Idle. Never emits Effects (a first
     // read is the baseline).
     let snap_seed = dir_snap(&[]);
-    let _ = seed_to_idle(&mut e, pid, &snap_seed, t0);
+    let _ = seed_to_idle(&mut e, profile, &snap_seed, t0);
 
     // FsEvent on anchor → Standard Batching. The Seed consumed its settle window; keep instants
     // monotonic by opening the Standard burst strictly after.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
     let fs_out =
-        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+        e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     assert!(fs_out.effects().is_empty());
 
     // Drive the Standard burst to a stable verdict (its reads show `a.rs`, which the empty baseline
     // lacks; the burst stabilizes when the view matches the response). The walker advances time and
     // injects probe responses.
     let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let stable_out = drive_standard_burst_to_stable(&mut e, pid, &changed, t1);
+    let stable_out = drive_standard_burst_to_stable(&mut e, profile, &changed, t1);
     assert_eq!(stable_out.effects().len(), 1);
     assert!(!stable_out.effects()[0].forced);
 
@@ -168,9 +169,10 @@ fn golden_path_full_lifecycle() {
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
 
     // Post-fire rebase (idempotent — same snapshot) → Idle; baseline := view (the post-command tree).
-    let _ = answer_probe(&mut e, pid, proven(changed), t1 + SETTLE * 16 + Duration::from_millis(1));
+    let _ =
+        answer_probe(&mut e, profile, proven(changed), t1 + SETTLE * 16 + Duration::from_millis(1));
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "the idempotent command's rebase ends at Idle",
     );
 }
@@ -182,13 +184,13 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     // Standard burst. Its view equals the baseline the rebase just set, so it concludes without a
     // run: the burst finishes to Idle with no second Effect.
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
+    let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let t0 = now;
-    let (_sid, pid, attach_out) = attach_returning(
+    let (_sub, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         cfg_recursive(),
         DEFAULT_EVENTS,
         MAX_SETTLE,
@@ -199,33 +201,33 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     // empty baseline directly.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     let snap = dir_snap(&[]);
-    let _ = seed_to_idle(&mut e, pid, &snap, t0);
+    let _ = seed_to_idle(&mut e, profile, &snap, t0);
 
     // First fire cycle over `a.rs`, which the empty baseline lacks: FsEvent → Standard → Effect →
     // EffectComplete → Rebase Ok → Idle. Open the Standard burst after the Seed's settle window so
     // instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let stable_out = drive_standard_burst_to_stable(&mut e, pid, &changed, t1);
+    let stable_out = drive_standard_burst_to_stable(&mut e, profile, &changed, t1);
     assert_eq!(stable_out.effects().len(), 1, "first fire emits one Effect");
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
     // Post-fire rebase (idempotent) → Idle; baseline := the post-command tree. The loop closes to
     // Idle before the trailing event below.
     let _ = answer_probe(
         &mut e,
-        pid,
+        profile,
         proven(Arc::clone(&changed)),
         t1 + SETTLE * 16 + Duration::from_millis(1),
     );
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "the idempotent command's rebase ends at Idle",
     );
 
     // Trailing latched anchor event opens a spurious Standard burst.
     let t2 = t1 + SETTLE * 20;
-    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
+    e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t2);
 
     // Drive the spurious burst: every verify responds with the tree the rebase pinned, a view equal
     // to its baseline — no Effect ever — and the burst must finish cleanly back to Idle.
@@ -236,7 +238,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
         if let Some(c) = drain_to_probe_correlation(&mut e, t) {
             let out = e.step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation: c,
                     outcome: proven(changed.clone()),
                 }),
@@ -248,7 +250,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
                 out.effects(),
             );
         }
-        if matches!(e.profiles().get(pid).unwrap().state(), specter_core::ProfileState::Idle) {
+        if matches!(e.profiles().get(profile).unwrap().state(), specter_core::ProfileState::Idle) {
             returned_to_idle = true;
             break;
         }
@@ -262,13 +264,13 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
 #[test]
 fn vanished_during_seed_diagnoses() {
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "log.txt");
-    e.tree_mut().set_kind(r, ResourceKind::File);
+    let resource = anchor_dir(&mut e, "log.txt");
+    e.tree_mut().set_kind(resource, ResourceKind::File);
     let t0 = Instant::now();
-    let (_sid, pid, out) = attach_returning(
+    let (_sub, profile, out) = attach_returning(
         &mut e,
         "fmt",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
         NO_EVENTS,
         MAX_SETTLE,
@@ -277,22 +279,26 @@ fn vanished_during_seed_diagnoses() {
 
     // The cold Seed's read at its birth answers Vanished — terminal, no further sample needed.
     assert!(probe_requests(&out).next().is_some(), "a Seed reads at its birth");
-    assert_seed_verifying(&e, pid);
+    assert_seed_verifying(&e, profile);
 
-    let resp_out =
-        answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0 + SETTLE + Duration::from_millis(1));
+    let resp_out = answer_probe(
+        &mut e,
+        profile,
+        ProbeOutcome::Vanished,
+        t0 + SETTLE + Duration::from_millis(1),
+    );
     assert!(resp_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })));
 }
 
 #[test]
 fn seed_burst_descendants_watched_via_first_probe() {
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
+    let resource = anchor_dir(&mut e, "src");
     let t0 = Instant::now();
-    let (_sid, pid, attach_out) = attach_returning(
+    let (_sub, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         cfg_recursive(),
         NO_EVENTS,
         MAX_SETTLE,
@@ -302,11 +308,12 @@ fn seed_burst_descendants_watched_via_first_probe() {
     // The cold Seed walks at attach, and its descendants are watched from that walk's answer, which
     // is committed when it arrives.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    assert_seed_verifying(&e, pid);
+    assert_seed_verifying(&e, profile);
 
     let snap =
         dir_snap_nested(&[("foo.rs", leaf(EntryKind::File, 1)), ("bar", covered_at(2, &[]))]);
-    let resp_out = answer_probe(&mut e, pid, proven(snap), t0 + SETTLE + Duration::from_millis(1));
+    let resp_out =
+        answer_probe(&mut e, profile, proven(snap), t0 + SETTLE + Duration::from_millis(1));
     let watches =
         resp_out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     // Files don't get Watch ops; only the Dir descendant contributes. The File still materializes
@@ -317,13 +324,13 @@ fn seed_burst_descendants_watched_via_first_probe() {
 #[test]
 fn force_fire_emits_effect_with_forced_true() {
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
+    let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
     let t0 = now;
-    let (_sid, pid, attach_out) = attach_returning(
+    let (_sub, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         cfg_recursive(),
         ClassSet::DEFAULT_SUBTREE_ROOT,
         MAX_SETTLE,
@@ -334,11 +341,11 @@ fn force_fire_emits_effect_with_forced_true() {
     // pins directly.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     let snap = dir_snap(&[]);
-    let _ = seed_to_idle(&mut e, pid, &snap, t0);
+    let _ = seed_to_idle(&mut e, profile, &snap, t0);
 
     // FsEvent → Standard Batching. Open it after the Seed's settle window so instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Advance past max_settle so burst_deadline fires.
     let deadline_t = t1 + MAX_SETTLE + Duration::from_millis(1);
@@ -349,7 +356,7 @@ fn force_fire_emits_effect_with_forced_true() {
         let snap = dir_snap(&[("x", EntryKind::File, 99)]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
-                owner: pid,
+                owner: profile,
                 correlation: corr,
                 outcome: proven(snap),
             }),
@@ -367,12 +374,12 @@ fn step_output_is_sorted() {
     // Build a multi-Watch scenario (descendants reconciled on first probe) and confirm
     // StepOutput.watch_ops is sorted by ResourceId.
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "root");
+    let resource = anchor_dir(&mut e, "root");
     let t0 = Instant::now();
-    let (_sid, pid, attach_out) = attach_returning(
+    let (_sub, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         cfg_recursive(),
         NO_EVENTS,
         MAX_SETTLE,
@@ -383,18 +390,18 @@ fn step_output_is_sorted() {
     // StepOutput is the *first* Seed probe response, where descendants reconcile — assert sortedness
     // there.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    assert_seed_verifying(&e, pid);
+    assert_seed_verifying(&e, profile);
     let dirs: Vec<(String, ChildEntry)> =
         (0..5).map(|i| (format!("dir-{i}"), covered_at(100 + i, &[]))).collect();
     let snap =
         dir_snap_nested(&dirs.iter().map(|(s, d)| (s.as_str(), d.clone())).collect::<Vec<_>>());
-    let out = answer_probe(&mut e, pid, proven(snap), t0 + SETTLE + Duration::from_millis(1));
+    let out = answer_probe(&mut e, profile, proven(snap), t0 + SETTLE + Duration::from_millis(1));
     let resources: Vec<ResourceId> = out
         .watch_ops
         .iter()
         .map(|op| match op {
-            WatchOp::Watch { resource, .. } => *resource,
-            WatchOp::Unwatch { resource } => *resource,
+            WatchOp::Watch { resource: r, .. } => *r,
+            WatchOp::Unwatch { resource: r } => *r,
         })
         .collect();
     assert_eq!(resources.len(), 5, "a watch for each listed directory: {resources:?}");
@@ -410,22 +417,22 @@ fn cancel_all_probes_returns_sealed_output() {
     // in owner order, with `watch_ops` and `effects` empty (the live falsifier of `bin/driver.rs`'s
     // shutdown debug_assert).
     let mut e = Engine::new();
-    let r1 = anchor_dir(&mut e, "src");
-    let r2 = anchor_dir(&mut e, "dist");
+    let resource1 = anchor_dir(&mut e, "src");
+    let resource2 = anchor_dir(&mut e, "dist");
     let t0 = Instant::now();
-    let (_, pid1, _) = attach_returning(
+    let (_, profile1, _) = attach_returning(
         &mut e,
         "build_src",
-        SubAttachAnchor::Resource(r1),
+        SubAttachAnchor::Resource(resource1),
         cfg_recursive(),
         NO_EVENTS,
         MAX_SETTLE,
         t0,
     );
-    let (_, pid2, _) = attach_returning(
+    let (_, profile2, _) = attach_returning(
         &mut e,
         "build_dist",
-        SubAttachAnchor::Resource(r2),
+        SubAttachAnchor::Resource(resource2),
         cfg_recursive(),
         NO_EVENTS,
         MAX_SETTLE,
@@ -433,8 +440,8 @@ fn cancel_all_probes_returns_sealed_output() {
     );
 
     // Expire each Profile's own Batching settle so both reach Verifying with a Seed probe in flight.
-    assert_seed_verifying(&e, pid1);
-    assert_seed_verifying(&e, pid2);
+    assert_seed_verifying(&e, profile1);
+    assert_seed_verifying(&e, profile2);
 
     let out = e.cancel_all_probes();
 
@@ -448,5 +455,5 @@ fn cancel_all_probes_returns_sealed_output() {
             ProbeOp::Probe { .. } => panic!("cancel_all must emit only Cancel ops"),
         })
         .collect();
-    assert_eq!(owners, vec![pid1, pid2], "Cancels emitted in ProfileId order");
+    assert_eq!(owners, vec![profile1, profile2], "Cancels emitted in ProfileId order");
 }

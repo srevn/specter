@@ -997,10 +997,10 @@ mod tests {
     /// Attach `profile` with the Sub every production Profile holds, debouncing at [`SETTLE`]: a
     /// burst reads its floor from the registry where it arms a window.
     fn attach_with_sub(e: &mut Engine, profile: Profile) -> specter_core::ProfileId {
-        let pid = e.profiles.attach(&mut e.tree, profile);
+        let id = e.profiles.attach(&mut e.tree, profile);
         let spawn = SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot);
-        e.subs.insert(Sub::declared(pid, "w".into(), SubParams { settle: SETTLE, spawn }));
-        pid
+        e.subs.insert(Sub::declared(id, "w".into(), SubParams { settle: SETTLE, spawn }));
+        id
     }
 
     /// Build an Engine with a single Profile anchored at `/anchor`, listing an empty directory.
@@ -1009,26 +1009,26 @@ mod tests {
     /// anchorless rest is `Parked`, never a burst entry).
     fn engine_with_profile() -> (Engine, specter_core::ProfileId) {
         let mut e = Engine::new();
-        let r = e.tree.ensure_root("/anchor", ResourceRole::User);
-        e.tree.set_kind(r, ResourceKind::Dir);
-        let pid = attach_with_sub(
+        let resource = e.tree.ensure_root("/anchor", ResourceRole::User);
+        e.tree.set_kind(resource, ResourceKind::Dir);
+        let profile = attach_with_sub(
             &mut e,
             Profile::new(
-                r,
+                resource,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, EVENTS_COMPLETE),
                 None,
             ),
         );
-        list(&mut e, pid, dir_snap(&[]));
-        e.profiles.get_mut(pid).expect("freshly attached").install_anchor_claim_held();
-        (e, pid)
+        list(&mut e, profile, dir_snap(&[]));
+        e.profiles.get_mut(profile).expect("freshly attached").install_anchor_claim_held();
+        (e, profile)
     }
 
     /// Install `listing` as the Profile's view — the read snapshot a Standard target descends. A
     /// Standard burst opens only over a settled baseline, so a pin that computes a Standard target
     /// gives its Profile the listing production would hold.
-    fn list(e: &mut Engine, pid: specter_core::ProfileId, listing: Arc<DirSnapshot>) {
-        e.profiles.get_mut(pid).expect("live Profile").install_view_dir(listing);
+    fn list(e: &mut Engine, profile: specter_core::ProfileId, listing: Arc<DirSnapshot>) {
+        e.profiles.get_mut(profile).expect("live Profile").install_view_dir(listing);
     }
 
     /// The live resource's materialised path — the chain a change at it is noted by, and what
@@ -1044,14 +1044,14 @@ mod tests {
 
     #[test]
     fn start_seed_burst_cold_reads_at_birth_and_emits_probe() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
         let now = Instant::now();
-        e.start_seed_burst(pid, None, now, &mut out);
+        e.start_seed_burst(profile, None, now, &mut out);
 
         // A Seed reads at its birth: Verifying at construction, ProbeSlot armed. Told nothing, owing
         // the whole subtree, and no window: nothing asked the burst for quiet.
-        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(burst.named.is_empty(), "nothing was said to a cold Seed");
         assert!(matches!(burst.owed, Owed::Whole), "a Seed owes the whole subtree");
@@ -1067,13 +1067,13 @@ mod tests {
 
     #[test]
     fn start_standard_burst_schedules_two_timers_no_probe() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let rp = rpath(&e, resource);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
 
-        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }));
 
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
@@ -1084,21 +1084,21 @@ mod tests {
 
     #[test]
     fn transition_to_verifying_mints_correlation_and_emits_probe() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let rp = rpath(&e, resource);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
+        e.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
 
         assert!(matches!(
-            e.profiles.get(pid).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
+            e.profiles.get(profile).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
             Some(PreFirePhase::Verifying { .. })
         ));
         let correlation =
-            e.pending_probe_for(pid).expect("Verifying probe in flight on the state slot");
+            e.pending_probe_for(profile).expect("Verifying probe in flight on the state slot");
 
         // Output: one Probe whose correlation matches.
         assert_eq!(first_probe_correlation(&out), Some(correlation));
@@ -1110,17 +1110,17 @@ mod tests {
     /// the correlation read directly off the `Verifying` slot.
     #[test]
     fn verify_probe_correlation_is_state_resident() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
-        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let rp = rpath(&e, resource);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
+        e.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
 
-        let projected = e.pending_probe_for(pid).expect("a verify probe is in flight");
+        let projected = e.pending_probe_for(profile).expect("a verify probe is in flight");
 
         // Identity is on the Verifying slot itself.
-        let pre = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+        let pre = e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
         let PreFirePhase::Verifying { slot, .. } = &pre.phase else {
             panic!("expected Verifying, got {:?}", pre.phase);
         };
@@ -1137,20 +1137,20 @@ mod tests {
     /// no read follows it at once.
     #[test]
     fn an_unread_walk_rests_a_settle_though_its_window_closed() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let (rp, t0) = (rpath(&e, r), Instant::now());
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), t0, &mut out);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let (rp, t0) = (rpath(&e, resource), Instant::now());
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&rp)), t0, &mut out);
         let sent = t0 + SETTLE;
-        e.transition_to_verifying(pid, Reach::Close, sent, &mut out);
+        e.transition_to_verifying(profile, Reach::Close, sent, &mut out);
         // The response path disarms the slot before it takes the answer.
-        let _ = e.take_owner_probe(pid);
+        let _ = e.take_owner_probe(profile);
         let _ = take_timers(&mut e);
 
         let answered = sent + SETTLE;
-        e.note_walk_unread(pid, [&rp], answered, &mut out);
-        e.transition_to_batching(pid, &mut out);
+        e.note_walk_unread(profile, [&rp], answered, &mut out);
+        e.transition_to_batching(profile, &mut out);
 
         assert_eq!(
             e.timers.peek_top().map(|timer| (timer.kind, timer.deadline)),
@@ -1165,17 +1165,16 @@ mod tests {
     /// the burst [`LOOK_REST`] times what the look cost, counted from the answer.
     #[test]
     fn a_look_takes_its_drains_listings_and_rests_twenty_times_its_cost() {
-        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (mut e, profile, root, a, b) = engine_with_two_children();
         let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
         let (t0, mut out) = (Instant::now(), StepOutput::default());
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), t0, &mut out);
-        e.note(pid, &Noted::File(Arc::from(rp.join("f"))), Said::Event, t0, &mut out);
-        e.note(pid, &Noted::Gone(Arc::from(bp.join("x"))), Said::Event, t0, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), t0, &mut out);
+        e.note(profile, &Noted::File(Arc::from(rp.join("f"))), Said::Event, t0, &mut out);
+        e.note(profile, &Noted::Gone(Arc::from(bp.join("x"))), Said::Event, t0, &mut out);
         assert_eq!(take_timers(&mut e), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
-        let look = crate::testkit::batching_settle_id(&e, pid);
-        let out =
-            e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
+        let look = crate::testkit::batching_settle_id(&e, profile);
+        let out = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         match probe_requests(&out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
@@ -1186,9 +1185,9 @@ mod tests {
 
         let cost = Duration::from_millis(2);
         let view = dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]);
-        let _ = crate::testkit::answer_probe(&mut e, pid, proven(view), t0 + cost);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(view), t0 + cost);
         let mut out = StepOutput::default();
-        e.note(pid, &Noted::Listing(Arc::clone(&ap)), Said::Event, t0 + cost, &mut out);
+        e.note(profile, &Noted::Listing(Arc::clone(&ap)), Said::Event, t0 + cost, &mut out);
         assert_eq!(e.next_deadline(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
         let _ = e.cancel_all_probes();
     }
@@ -1209,18 +1208,18 @@ mod tests {
         };
         let view =
             |size| dir_snap_nested(&[("a", covered(file(size))), ("b", covered(dir_snap(&[])))]);
-        let (mut e, pid, root, _) =
+        let (mut e, profile, root, _) =
             engine_listing(SubtreeScan::builder().build(), view(0), &["a", "b"]);
         let rp = rpath(&e, root);
         let (t0, mut out) = (Instant::now(), StepOutput::default());
-        e.start_standard_burst(pid, Noted::File(Arc::from(rp.join("a/f"))), t0, &mut out);
-        e.note(pid, &Noted::Listing(Arc::from(rp.join("b"))), Said::Event, t0, &mut out);
-        let look = crate::testkit::batching_settle_id(&e, pid);
-        let _ = e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
-        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t0);
+        e.start_standard_burst(profile, Noted::File(Arc::from(rp.join("a/f"))), t0, &mut out);
+        e.note(profile, &Noted::Listing(Arc::from(rp.join("b"))), Said::Event, t0, &mut out);
+        let look = crate::testkit::batching_settle_id(&e, profile);
+        let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t0);
 
         crate::testkit::drain_due(&mut e, t0 + SETTLE);
-        let out = crate::testkit::answer_probe(&mut e, pid, proven(view(5)), t0 + SETTLE);
+        let out = crate::testkit::answer_probe(&mut e, profile, proven(view(5)), t0 + SETTLE);
 
         assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
         let _ = e.cancel_all_probes();
@@ -1230,25 +1229,25 @@ mod tests {
     /// first time, fires nothing, and the closing read the reached deadline owes goes at once.
     #[test]
     fn a_look_answered_at_a_reached_deadline_is_followed_by_the_closing_read() {
-        let (mut e, pid, _root, a, _b) = engine_with_two_children();
+        let (mut e, profile, _root, a, _b) = engine_with_two_children();
         let (t0, mut out) = (Instant::now(), StepOutput::default());
-        e.start_standard_burst(pid, Noted::Listing(rpath(&e, a)), t0, &mut out);
-        let look = crate::testkit::batching_settle_id(&e, pid);
-        let _ = e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
+        e.start_standard_burst(profile, Noted::Listing(rpath(&e, a)), t0, &mut out);
+        let look = crate::testkit::batching_settle_id(&e, profile);
+        let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         let reached = t0 + MAX_SETTLE;
-        let deadline = crate::testkit::burst_deadline_id(&e, pid);
+        let deadline = crate::testkit::burst_deadline_id(&e, profile);
         let _ = e.step(
-            Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
+            Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
             reached,
         );
 
         let shown = dir_snap(&[("new", EntryKind::File, 1)]);
-        let out = crate::testkit::answer_probe(&mut e, pid, proven(shown), reached);
+        let out = crate::testkit::answer_probe(&mut e, profile, proven(shown), reached);
 
         assert!(out.effects().is_empty(), "a look's answer concludes nothing");
         assert!(
             matches!(
-                e.profiles.get(pid).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
+                e.profiles.get(profile).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
                 Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
             ),
             "the deadline's closing read follows at once",
@@ -1267,24 +1266,23 @@ mod tests {
         };
         let wanting = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
         for answer in [unread, wanting] {
-            let (mut e, pid, _root, a, _b) = engine_with_two_children();
+            let (mut e, profile, _root, a, _b) = engine_with_two_children();
             let (t0, mut out) = (Instant::now(), StepOutput::default());
-            e.start_standard_burst(pid, Noted::Listing(rpath(&e, a)), t0, &mut out);
-            let look = crate::testkit::batching_settle_id(&e, pid);
-            let _ =
-                e.step(Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: look }, t0);
-            let deadline = crate::testkit::burst_deadline_id(&e, pid);
+            e.start_standard_burst(profile, Noted::Listing(rpath(&e, a)), t0, &mut out);
+            let look = crate::testkit::batching_settle_id(&e, profile);
+            let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+            let deadline = crate::testkit::burst_deadline_id(&e, profile);
             let reached = t0 + MAX_SETTLE;
             let _ = e.step(
-                Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
+                Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
                 reached,
             );
 
-            let _ = crate::testkit::answer_probe(&mut e, pid, answer, reached);
+            let _ = crate::testkit::answer_probe(&mut e, profile, answer, reached);
 
             assert!(
                 matches!(
-                    e.profiles.get(pid).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
+                    e.profiles.get(profile).and_then(Profile::pre_fire_burst).map(|pre| &pre.phase),
                     Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
                 ),
                 "the deadline's closing read follows at once",
@@ -1298,28 +1296,28 @@ mod tests {
     /// again.
     #[test]
     fn only_a_closing_read_clears_what_the_burst_could_not_read() {
-        let (mut e, pid, root, _a, b) = engine_with_two_children();
+        let (mut e, profile, root, _a, b) = engine_with_two_children();
         let (rp, bp) = (rpath(&e, root), rpath(&e, b));
         let (now, mut out) = (Instant::now(), StepOutput::default());
         let unread = |e: &Engine| {
-            let pre = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+            let pre = e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
             pre.unread.iter().map(Arc::clone).collect::<Vec<_>>()
         };
-        e.start_standard_burst(pid, Noted::Listing(rp), now, &mut out);
-        e.transition_to_verifying(pid, Reach::Close, now, &mut out);
-        let _ = e.take_owner_probe(pid);
-        e.note_walk_unread(pid, [&bp], now, &mut out);
-        e.transition_to_batching(pid, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(rp), now, &mut out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut out);
+        let _ = e.take_owner_probe(profile);
+        e.note_walk_unread(profile, [&bp], now, &mut out);
+        e.transition_to_batching(profile, &mut out);
 
-        e.transition_to_verifying(pid, Reach::Look, now, &mut out);
-        let _ = e.take_owner_probe(pid);
-        e.note_walk_read(pid, None, now);
+        e.transition_to_verifying(profile, Reach::Look, now, &mut out);
+        let _ = e.take_owner_probe(profile);
+        e.note_walk_read(profile, None, now);
         assert_eq!(unread(&e), [Arc::clone(&bp)], "a look leaves it");
 
-        e.transition_to_batching(pid, &mut out);
-        e.transition_to_verifying(pid, Reach::Close, now, &mut out);
-        let _ = e.take_owner_probe(pid);
-        e.note_walk_read(pid, None, now);
+        e.transition_to_batching(profile, &mut out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut out);
+        let _ = e.take_owner_probe(profile);
+        e.note_walk_read(profile, None, now);
         assert!(unread(&e).is_empty(), "a closing read that read clears it");
     }
 
@@ -1334,16 +1332,16 @@ mod tests {
     )]
     #[cfg_attr(not(debug_assertions), should_panic(expected = "ProbeSlot dropped while armed"))]
     fn finish_burst_to_idle_armed_slot_panics_in_either_build() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
-        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let rp = rpath(&e, resource);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
+        e.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
         // Genuinely armed: NO `take_owner_probe` pre-consume. This is the whole point — the slot
         // reaches finish_burst_to_idle armed.
         assert!(
-            e.pending_probe_for(pid).is_some(),
+            e.pending_probe_for(profile).is_some(),
             "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
         );
 
@@ -1351,7 +1349,7 @@ mod tests {
         // slot is never disarmed, so no `cancel_all_probes` teardown is reachable (and unwinding
         // through it would itself trip the ProbeSlot Drop tripwire) — `#[should_panic]` is the
         // contract.
-        e.finish_burst_to_idle(pid, &mut out);
+        e.finish_burst_to_idle(profile, &mut out);
     }
 
     /// The legitimate caller path — a probe response that already disarmed the slot via
@@ -1360,21 +1358,24 @@ mod tests {
     /// the function.
     #[test]
     fn finish_burst_to_idle_after_disarm_returns_to_idle() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
-        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let rp = rpath(&e, resource);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&rp)), Instant::now(), &mut out);
+        e.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
         // Mirror the real response path: the Verifying slot is disarmed via `take_owner_probe` before
         // burst-end.
-        let _ = e.take_owner_probe(pid);
-        assert!(e.pending_probe_for(pid).is_none(), "slot consumed, mirroring on_probe_response");
+        let _ = e.take_owner_probe(profile);
+        assert!(
+            e.pending_probe_for(profile).is_none(),
+            "slot consumed, mirroring on_probe_response"
+        );
 
-        e.finish_burst_to_idle(pid, &mut out);
+        e.finish_burst_to_idle(profile, &mut out);
 
         assert!(
-            matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle),
+            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "legitimate disarmed caller path returns the Profile to Idle",
         );
     }
@@ -1384,29 +1385,29 @@ mod tests {
         // A storm of a file's notes during Batching inserts no timer: each moves the window alone,
         // and the timer's pop re-arms where the window's close moved, otherwise reads. The heap's
         // inserts are bounded by reads, not by events.
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        let r = e.profiles.get(pid).unwrap().resource();
-        let file: Arc<Path> = Arc::from(rpath(&e, r).join("f"));
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let file: Arc<Path> = Arc::from(rpath(&e, resource).join("f"));
         let t0 = Instant::now();
-        e.start_standard_burst(pid, Noted::File(Arc::clone(&file)), t0, &mut out);
+        e.start_standard_burst(profile, Noted::File(Arc::clone(&file)), t0, &mut out);
 
         // Ten notes at 50 ms intervals during the Standard burst.
         let mut last_event = t0;
         for k in 1..=10 {
             last_event = t0 + Duration::from_millis(50 * k);
             let mut out = StepOutput::default();
-            e.note(pid, &Noted::File(Arc::clone(&file)), Said::Event, last_event, &mut out);
+            e.note(profile, &Noted::File(Arc::clone(&file)), Said::Event, last_event, &mut out);
         }
 
         // ── Invariant 1: the window opened at the latest note, at its entry.
-        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
         assert_eq!(
             burst.opened,
             Some(Opened { at: last_event, by: Unsettled::Event, path: Some(Arc::clone(&file)) }),
             "the window opened at the most recent note",
         );
-        let initial_settle_timer = crate::testkit::batching_settle_id(&e, pid);
+        let initial_settle_timer = crate::testkit::batching_settle_id(&e, profile);
 
         // ── Invariant 2: the storm inserted no timer. The heap holds what `start_standard_burst`
         // armed, one settle timer and the deadline, taken off it here so that what the reschedule
@@ -1421,11 +1422,11 @@ mod tests {
         // settle`: `on_settle_expired` re-arms a fresh timer there, and the phase stays Batching.
         let expiry_now = t0 + SETTLE; // initial timer's deadline
         let _ = e.step(
-            Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: initial_settle_timer },
+            Input::TimerExpired { profile, kind: TimerKind::Settle, id: initial_settle_timer },
             expiry_now,
         );
 
-        let rescheduled_timer = crate::testkit::batching_settle_id(&e, pid);
+        let rescheduled_timer = crate::testkit::batching_settle_id(&e, profile);
         assert_ne!(
             rescheduled_timer, initial_settle_timer,
             "the re-arm mints a fresh TimerId; the initial id is no longer referenced",
@@ -1442,11 +1443,11 @@ mod tests {
         // window has closed and on_settle_expired reads.
         let final_expiry = last_event + SETTLE;
         let _ = e.step(
-            Input::TimerExpired { profile: pid, kind: TimerKind::Settle, id: rescheduled_timer },
+            Input::TimerExpired { profile, kind: TimerKind::Settle, id: rescheduled_timer },
             final_expiry,
         );
         let final_phase =
-            &e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst").phase;
+            &e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst").phase;
         assert!(
             matches!(final_phase, PreFirePhase::Verifying { .. }),
             "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
@@ -1456,60 +1457,60 @@ mod tests {
 
     #[test]
     fn finish_burst_to_idle_returns_profile_to_idle() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        e.start_seed_burst(pid, None, Instant::now(), &mut out);
+        e.start_seed_burst(profile, None, Instant::now(), &mut out);
         out.watch_ops.clear();
         // Production reaches `finish_burst_to_idle` from a probe-response / effect-complete path
         // that has already disarmed the in-flight slot via `take_owner_probe`. Mirror that consume.
-        let _ = e.take_owner_probe(pid);
+        let _ = e.take_owner_probe(profile);
 
-        e.finish_burst_to_idle(pid, &mut out);
+        e.finish_burst_to_idle(profile, &mut out);
 
-        assert!(matches!(e.profiles.get(pid).unwrap().state(), ProfileState::Idle));
+        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle));
     }
 
     #[test]
     fn finish_burst_to_idle_on_idle_is_noop() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        e.finish_burst_to_idle(pid, &mut out);
+        e.finish_burst_to_idle(profile, &mut out);
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
     }
 
     #[test]
     fn burst_deadline_unchanged_across_phase_transitions() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        e.start_seed_burst(pid, None, Instant::now(), &mut out);
+        e.start_seed_burst(profile, None, Instant::now(), &mut out);
         let deadline = |e: &Engine| {
-            e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst").deadline
+            e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst").deadline
         };
         let armed = deadline(&e);
         assert!(matches!(armed, Deadline::Armed(_)), "a burst arms its deadline at its birth");
-        let r = e.profiles.get(pid).unwrap().resource();
-        let rp = rpath(&e, r);
+        let resource = e.profiles.get(profile).unwrap().resource();
+        let rp = rpath(&e, resource);
 
-        e.note(pid, &Noted::Listing(rp), Said::Event, Instant::now(), &mut out);
-        let _ = e.take_owner_probe(pid);
-        e.transition_to_batching(pid, &mut out);
+        e.note(profile, &Noted::Listing(rp), Said::Event, Instant::now(), &mut out);
+        let _ = e.take_owner_probe(profile);
+        e.transition_to_batching(profile, &mut out);
         assert_eq!(armed, deadline(&e), "no note and no rest arms the deadline again");
     }
 
     #[test]
     fn transition_to_draining_swaps_phase_only() {
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        e.start_seed_burst(pid, None, Instant::now(), &mut out);
+        e.start_seed_burst(profile, None, Instant::now(), &mut out);
         // A Seed is Verifying at its birth. Production reaches `transition_to_draining` only from a
         // Verifying probe response, which has already disarmed the slot via `take_owner_probe`.
         // Mirror that consume here.
-        let _ = e.take_owner_probe(pid);
+        let _ = e.take_owner_probe(profile);
 
-        e.transition_to_draining(pid, &mut out);
+        e.transition_to_draining(profile, &mut out);
 
-        let burst = e.profiles.get(pid).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = e.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Draining));
         assert!(matches!(burst.owed, Owed::Whole), "the rest of the burst stands");
     }
@@ -1527,20 +1528,20 @@ mod tests {
         // `transition_to_verifying` requires `Active(PreFire(_))`. Calling it on a fresh Idle Profile
         // triggers the precondition: the helper bails without minting a correlation, without emitting
         // a Probe, and surfaces `InvalidBurstTransition` tagged with `observed: Idle`.
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
+        e.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
 
         assert!(out.probe_ops().is_empty(), "helper bails before any probe-side side effects");
         let saw = out.diagnostics.iter().any(|d| {
             matches!(
                 d,
                 specter_core::Diagnostic::InvalidBurstTransition {
-                    profile,
+                    profile: p,
                     helper: specter_core::BurstHelper::TransitionToVerifying,
                     observed: specter_core::ProfileStateDiscriminant::Idle,
-                } if *profile == pid,
+                } if *p == profile,
             )
         });
         assert!(
@@ -1556,13 +1557,13 @@ mod tests {
         // precondition: the helper bails before re-scheduling timers or re-minting a probe, and
         // surfaces `InvalidBurstTransition` with `observed: ActivePreFire` in both dev/CI and release
         // builds.
-        let (mut e, pid) = engine_with_profile();
+        let (mut e, profile) = engine_with_profile();
         let mut out = StepOutput::default();
-        e.start_seed_burst(pid, None, Instant::now(), &mut out);
+        e.start_seed_burst(profile, None, Instant::now(), &mut out);
         // Drop the first burst's emissions; only the second call is under test.
         let mut out = StepOutput::default();
 
-        e.start_seed_burst(pid, None, Instant::now(), &mut out);
+        e.start_seed_burst(profile, None, Instant::now(), &mut out);
 
         assert!(
             out.probe_ops().is_empty(),
@@ -1572,10 +1573,10 @@ mod tests {
             matches!(
                 d,
                 specter_core::Diagnostic::InvalidBurstTransition {
-                    profile,
+                    profile: p,
                     helper: specter_core::BurstHelper::StartSeedBurst,
                     observed: specter_core::ProfileStateDiscriminant::ActivePreFire,
-                } if *profile == pid,
+                } if *p == profile,
             )
         });
         assert!(
@@ -1591,11 +1592,11 @@ mod tests {
     fn precondition_on_stale_profile_is_silent() {
         // Stale `ProfileId` is a benign post-detach race — no diagnostic. The precondition
         // discriminates "live but wrong state" (loud) from "no longer exists" (silent).
-        let (mut e, pid) = engine_with_profile();
-        e.profiles.detach(&mut e.tree, pid);
+        let (mut e, profile) = engine_with_profile();
+        e.profiles.detach(&mut e.tree, profile);
         let mut out = StepOutput::default();
 
-        e.transition_to_verifying(pid, Reach::Close, Instant::now(), &mut out);
+        e.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
 
         assert!(
             out.diagnostics.is_empty(),
@@ -1639,7 +1640,7 @@ mod tests {
         e.tree.set_kind(a, ResourceKind::Dir);
         let b = e.tree.ensure_child(root, "b", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(b, ResourceKind::Dir);
-        let pid = attach_with_sub(
+        let profile = attach_with_sub(
             &mut e,
             Profile::new(
                 root,
@@ -1649,10 +1650,10 @@ mod tests {
         );
         list(
             &mut e,
-            pid,
+            profile,
             dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]),
         );
-        (e, pid, root, a, b)
+        (e, profile, root, a, b)
     }
 
     /// [`engine_with_two_children_masked`] with the mask that hears both classes — the common case.
@@ -1686,43 +1687,49 @@ mod tests {
                 })
             })
             .collect();
-        let pid = attach_with_sub(
+        let profile = attach_with_sub(
             &mut e,
             Profile::new(root, ProfileIdentity::new(config, MAX_SETTLE, EVENTS_COMPLETE), None),
         );
-        list(&mut e, pid, listing);
-        (e, pid, root, slots)
+        list(&mut e, profile, listing);
+        (e, profile, root, slots)
     }
 
-    /// Where a walk over `paths` roots for `pid`.
-    fn root_of(e: &Engine, pid: specter_core::ProfileId, paths: PathSet) -> ResourceId {
-        walk(e.profiles.get(pid).unwrap(), Owed::Paths(paths), &e.tree).expect("paths to read").0
+    /// Where a walk over `paths` roots for `profile`.
+    fn root_of(e: &Engine, profile: specter_core::ProfileId, paths: PathSet) -> ResourceId {
+        walk(e.profiles.get(profile).unwrap(), Owed::Paths(paths), &e.tree)
+            .expect("paths to read")
+            .0
     }
 
     #[test]
     fn walk_over_no_paths_is_no_walk() {
         // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
         // takes no read for an empty one either.
-        let (e, pid, _root, _a, _b) = engine_with_two_children();
-        assert!(walk(e.profiles.get(pid).unwrap(), Owed::Paths(PathSet::new()), &e.tree).is_none());
-        let (e, pid, _parent, _file_anchor) = engine_with_file_anchor();
-        assert!(walk(e.profiles.get(pid).unwrap(), Owed::Paths(PathSet::new()), &e.tree).is_none());
+        let (e, profile, _root, _a, _b) = engine_with_two_children();
+        assert!(
+            walk(e.profiles.get(profile).unwrap(), Owed::Paths(PathSet::new()), &e.tree).is_none()
+        );
+        let (e, profile, _parent, _file_anchor) = engine_with_file_anchor();
+        assert!(
+            walk(e.profiles.get(profile).unwrap(), Owed::Paths(PathSet::new()), &e.tree).is_none()
+        );
     }
 
     #[test]
     fn walk_one_path_at_the_anchor_roots_at_the_anchor() {
         // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent never
         // leaves it.
-        let (e, pid, root, _a, _b) = engine_with_two_children();
-        assert_eq!(root_of(&e, pid, path_set(&["/root"])), root);
+        let (e, profile, root, _a, _b) = engine_with_two_children();
+        assert_eq!(root_of(&e, profile, path_set(&["/root"])), root);
     }
 
     #[test]
     fn walk_one_deep_path_roots_at_itself() {
         // One path at a deeper directory the listing holds as read: the lone-path LCA is that path,
         // and the descent reaches its slot.
-        let (e, pid, _root, a, _b) = engine_with_two_children();
-        assert_eq!(root_of(&e, pid, path_set(&["/root/a"])), a);
+        let (e, profile, _root, a, _b) = engine_with_two_children();
+        assert_eq!(root_of(&e, profile, path_set(&["/root/a"])), a);
     }
 
     #[test]
@@ -1731,13 +1738,13 @@ mod tests {
         // the file itself. The listing holds it as a leaf, not as a directory it read, so the descent
         // stops at the directory that lists it. A walk reads directories — a File-rooted walk is
         // misread downstream as the anchor's removal.
-        let (e, pid, root, _slots) = engine_listing(
+        let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap(&[("f", EntryKind::File, 1)]),
             &["f"],
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/f"])),
+            root_of(&e, profile, path_set(&["/root/f"])),
             root,
             "a lone File leaf roots the walk at the directory that lists it, not the File slot",
         );
@@ -1746,8 +1753,8 @@ mod tests {
     #[test]
     fn walk_two_siblings_root_at_their_parent() {
         // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
-        let (e, pid, root, _a, _b) = engine_with_two_children();
-        assert_eq!(root_of(&e, pid, path_set(&["/root/a", "/root/b"])), root);
+        let (e, profile, root, _a, _b) = engine_with_two_children();
+        assert_eq!(root_of(&e, profile, path_set(&["/root/a", "/root/b"])), root);
     }
 
     #[test]
@@ -1755,7 +1762,7 @@ mod tests {
         // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
         // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read; the
         // descent reaches it — not collapsing to the anchor and not returning either leaf.
-        let (e, pid, _root, slots) = engine_listing(
+        let (e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap_nested(&[(
                 "l1",
@@ -1770,7 +1777,7 @@ mod tests {
             &["l1/l2", "l1/l2/a/x", "l1/l2/b/y"],
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
+            root_of(&e, profile, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
             slots[0],
             "component-LCA of leaves under a and b is l2",
         );
@@ -1783,13 +1790,13 @@ mod tests {
         // dir, observed through co-located demand) can still name it. The descent stops above it,
         // at `l1`, whose read observes the boundary's identity. Rooted at `l2` the commit's splice
         // — unable to look `l2` up as a read directory — would refuse.
-        let (e, pid, _root, slots) = engine_listing(
+        let (e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build(),
             dir_snap_nested(&[("l1", covered(dir_snap(&[("l2", EntryKind::Dir, 2)])))]),
             &["l1", "l1/l2"],
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/l1/l2"])),
+            root_of(&e, profile, path_set(&["/root/l1/l2"])),
             slots[0],
             "a boundary Dir roots the walk at the directory that lists it",
         );
@@ -1799,12 +1806,12 @@ mod tests {
     fn walk_recursive_false_roots_at_the_anchor() {
         // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone, so
         // the descent never leaves the anchor — the wholesale-replace arm that always grafts.
-        let (e, pid, root, _slots) = engine_listing(
+        let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             dir_snap(&[("a", EntryKind::Dir, 1)]),
             &["a"],
         );
-        assert_eq!(root_of(&e, pid, path_set(&["/root/a"])), root);
+        assert_eq!(root_of(&e, profile, path_set(&["/root/a"])), root);
     }
 
     #[test]
@@ -1814,13 +1821,13 @@ mod tests {
         // names it; but the walker stopped at the device boundary and listed it `Uncovered`. The
         // descent reads the listing, not the shape: it stops at the anchor, which lists `mnt`. A
         // walk rooted at `mnt` would carry no prior and could not graft.
-        let (e, pid, root, _slots) = engine_listing(
+        let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap(&[("mnt", EntryKind::Dir, 1)]),
             &["mnt"],
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/mnt"])),
+            root_of(&e, profile, path_set(&["/root/mnt"])),
             root,
             "a mount root roots the walk at the directory that lists it",
         );
@@ -1833,13 +1840,13 @@ mod tests {
         // scope. The descent stops at `a`, the deepest directory the listing holds on the way: rooted
         // at `c` the walk would carry no prior, and the splice could not find `c` in the listing it
         // splices into.
-        let (e, pid, _root, slots) = engine_listing(
+        let (e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap_nested(&[("a", covered(dir_snap(&[])))]),
             &["a", "a/c"],
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/a/c"])),
+            root_of(&e, profile, path_set(&["/root/a/c"])),
             slots[0],
             "an unlisted slot roots the walk at the nearest directory the listing holds",
         );
@@ -1851,13 +1858,13 @@ mod tests {
         // beneath it keeps the slots alive and an event there reaches this Profile by scope. The
         // descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no prior to
         // stand on.
-        let (e, pid, root, _slots) = engine_listing(
+        let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap_nested(&[("a", denied(1))]),
             &["a", "a/x"],
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/a/x"])),
+            root_of(&e, profile, path_set(&["/root/a/x"])),
             root,
             "a denied directory roots the walk at the directory that lists it",
         );
@@ -1869,7 +1876,7 @@ mod tests {
         // the descent stops one level up, at `a` — not at the anchor. The path stays the basis and
         // the stop moves the root only up; silently (no diagnostic — delete-recreate churn would
         // flood logs).
-        let (mut e, pid, _root, slots) = engine_listing(
+        let (mut e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snap_nested(&[(
                 "a",
@@ -1887,7 +1894,7 @@ mod tests {
             "fixture: the sibling slot keeps `a` live across the reap's upward cascade",
         );
         assert_eq!(
-            root_of(&e, pid, path_set(&["/root/a/gone"])),
+            root_of(&e, profile, path_set(&["/root/a/gone"])),
             a,
             "a reaped slot stops the descent one level up, not at the anchor",
         );
@@ -1899,8 +1906,8 @@ mod tests {
         // file directly, and rooting past it would route the probe outside the Profile's coverage.
         // The whole subtree owed reads the anchor whole, whatever paths a directory anchor names,
         // and so does a walk over no view, which has nothing to root at or skip against.
-        let (e, pid, _parent, file_anchor) = engine_with_file_anchor();
-        let file = e.profiles.get(pid).unwrap();
+        let (e, profile, _parent, file_anchor) = engine_with_file_anchor();
+        let file = e.profiles.get(profile).unwrap();
         for read in [Owed::Paths(path_set(&["/parentdir/main.rs"])), Owed::Whole] {
             assert!(matches!(
                 walk(file, read, &e.tree),
@@ -1908,16 +1915,16 @@ mod tests {
             ));
         }
 
-        let (mut e, pid, root, _a, _b) = engine_with_two_children();
+        let (mut e, profile, root, _a, _b) = engine_with_two_children();
         assert!(matches!(
-            walk(e.profiles.get(pid).unwrap(), Owed::Whole, &e.tree),
+            walk(e.profiles.get(profile).unwrap(), Owed::Whole, &e.tree),
             Some((r, ProofObligation::WholeSubtree)) if r == root,
         ));
-        let _ = e.profiles.get_mut(pid).unwrap().take_view();
+        let _ = e.profiles.get_mut(profile).unwrap().take_view();
         let paths = Owed::Paths(path_set(&["/root/a"]));
         assert!(
             matches!(
-                walk(e.profiles.get(pid).unwrap(), paths, &e.tree),
+                walk(e.profiles.get(profile).unwrap(), paths, &e.tree),
                 Some((r, ProofObligation::WholeSubtree)) if r == root,
             ),
             "over no view",
@@ -1937,7 +1944,7 @@ mod tests {
         let file_anchor =
             e.tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
         e.tree.set_kind(file_anchor, ResourceKind::File);
-        let pid = attach_with_sub(
+        let profile = attach_with_sub(
             &mut e,
             Profile::new(
                 file_anchor,
@@ -1949,7 +1956,7 @@ mod tests {
                 Some(ResourceKind::File),
             ),
         );
-        (e, pid, parent, file_anchor)
+        (e, profile, parent, file_anchor)
     }
 
     #[test]
@@ -1959,13 +1966,13 @@ mod tests {
         // test pins that through the emission path — rooting past the anchor would route the probe
         // outside the Profile's coverage and (downstream) wholesale-replace `Profile::view` with a
         // Dir snapshot at the parent.
-        let (mut e, pid, _parent, file_anchor) = engine_with_file_anchor();
+        let (mut e, profile, _parent, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let (fp, now) = (rpath(&e, file_anchor), Instant::now());
-        e.start_standard_burst(pid, Noted::File(fp), now, &mut start_out);
+        e.start_standard_burst(profile, Noted::File(fp), now, &mut start_out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
 
         let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = e.tree.path_of(file_anchor).expect("anchor path resolves");
@@ -1986,16 +1993,16 @@ mod tests {
         // subtree-of-root filter (the root is an ancestor-or-equal of every chain by construction).
         // A listing named at an ancestor (`/root`) and one at a sibling (`/root/b`) both stay beside
         // `/root/a` — none is dropped.
-        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (mut e, profile, root, a, b) = engine_with_two_children();
         let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&rp)), Said::Event, now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), now, &mut out);
+        e.note(profile, &Noted::Listing(Arc::clone(&rp)), Said::Event, now, &mut out);
+        e.note(profile, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
 
         match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
@@ -2010,15 +2017,15 @@ mod tests {
         let _ = e.cancel_all_probes();
     }
 
-    /// Begin a Standard burst at `pid` told `trigger`, take its closing read, and finish the burst:
-    /// where the read rooted and the chains it read.
+    /// Begin a Standard burst at `profile` told `trigger`, take its closing read, and finish the
+    /// burst: where the read rooted and the chains it read.
     fn closing_read(
-        e: &mut Engine, pid: specter_core::ProfileId, trigger: Noted,
+        e: &mut Engine, profile: specter_core::ProfileId, trigger: Noted,
     ) -> (Arc<Path>, Vec<Arc<Path>>) {
         let (now, mut out) = (Instant::now(), StepOutput::default());
-        e.start_standard_burst(pid, trigger, now, &mut out);
+        e.start_standard_burst(profile, trigger, now, &mut out);
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
         let read = match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree {
                 target_path,
@@ -2028,7 +2035,7 @@ mod tests {
             other => panic!("a closing read over chains; got {other:?}"),
         };
         let _ = e.cancel_all_probes();
-        e.finish_burst_to_idle(pid, &mut out);
+        e.finish_burst_to_idle(profile, &mut out);
         read
     }
 
@@ -2038,24 +2045,24 @@ mod tests {
     /// ancestor of all it owes — not at `b` alone.
     #[test]
     fn a_closing_read_reads_again_all_the_burst_owes() {
-        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (mut e, profile, root, a, b) = engine_with_two_children();
         let (rp, ap, bp) = (rpath(&e, root), rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.transition_to_verifying(pid, Reach::Close, now, &mut out);
-        let _ = e.take_owner_probe(pid);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), now, &mut out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut out);
+        let _ = e.take_owner_probe(profile);
         let surprise = Reopened {
             by: Unsettled::Surprise,
             owed: std::iter::once(Arc::clone(&rp)).collect(),
             path: Some(Arc::clone(&rp)),
         };
-        e.note_walk_read(pid, Some(surprise), now);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
-        e.transition_to_batching(pid, &mut out);
+        e.note_walk_read(profile, Some(surprise), now);
+        e.note(profile, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.transition_to_batching(profile, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
         match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree {
                 target_path,
@@ -2080,18 +2087,18 @@ mod tests {
     /// is bound is left to the watch.
     #[test]
     fn a_closing_read_reads_every_unbound_slot_of_its_view() {
-        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (mut e, profile, root, a, b) = engine_with_two_children();
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
-        let _ = e.tree.claim(b, ContribKey::Descendant(pid), EVENTS_COMPLETE);
+        let _ = e.tree.claim(b, ContribKey::Descendant(profile), EVENTS_COMPLETE);
         assert_eq!(
-            closing_read(&mut e, pid, Noted::Listing(Arc::clone(&ap))),
+            closing_read(&mut e, profile, Noted::Listing(Arc::clone(&ap))),
             (Arc::clone(&ap), vec![Arc::clone(&ap)]),
             "b's watch speaks for it",
         );
 
         e.tree.refuse(b);
         assert_eq!(
-            closing_read(&mut e, pid, Noted::Listing(Arc::clone(&ap))),
+            closing_read(&mut e, profile, Noted::Listing(Arc::clone(&ap))),
             (rpath(&e, root), vec![ap, bp]),
             "b's watch was refused: the close reads it beside what it was told",
         );
@@ -2099,17 +2106,17 @@ mod tests {
 
     #[test]
     fn transition_to_verifying_standard_uses_lca() {
-        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (mut e, profile, root, a, b) = engine_with_two_children();
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         // Standard burst told two siblings → component-LCA of `/root/a` + `/root/b` is `/root`,
         // resolving to the anchor.
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), now, &mut out);
+        e.note(profile, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
 
         let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         // Subtree variant carries `target_path` and the proof `obligation`; a Standard burst on a
@@ -2142,14 +2149,14 @@ mod tests {
         // whose mtime held from the view unread, and a root below the anchor leaves what lies outside
         // it unread. (The control that hears both classes reads chains:
         // `transition_to_verifying_standard_uses_lca`.)
-        let (mut e, pid, root, a, _b) = engine_with_two_children_masked(NO_EVENTS);
+        let (mut e, profile, root, a, _b) = engine_with_two_children_masked(NO_EVENTS);
         let ap = rpath(&e, a);
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
 
         let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = e.tree.path_of(root).expect("anchor path resolves");
@@ -2183,7 +2190,7 @@ mod tests {
         e.tree.set_kind(a, ResourceKind::Dir);
         let b = e.tree.ensure_child(sub, "b", ResourceRole::User).expect("live parent");
         e.tree.set_kind(b, ResourceKind::Dir);
-        let pid = attach_with_sub(
+        let profile = attach_with_sub(
             &mut e,
             Profile::new(
                 root,
@@ -2193,7 +2200,7 @@ mod tests {
         );
         list(
             &mut e,
-            pid,
+            profile,
             dir_snap_nested(&[(
                 "sub",
                 covered(dir_snap_nested(&[
@@ -2205,11 +2212,11 @@ mod tests {
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), now, &mut out);
+        e.note(profile, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
 
         let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let sub_path = e.tree.path_of(sub).expect("sub path resolves");
@@ -2236,15 +2243,15 @@ mod tests {
         // Sibling-LCA resolves to the anchor (target == anchor), so the producer takes the
         // `Arc::clone(&target_path)` fast path: the emitted anchor_path is byte-equal to target_path
         // AND the same allocation — a refcount bump, not a second `path_of` walk.
-        let (mut e, pid, root, a, b) = engine_with_two_children();
+        let (mut e, profile, root, a, b) = engine_with_two_children();
         let (ap, bp) = (rpath(&e, a), rpath(&e, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        e.start_standard_burst(pid, Noted::Listing(Arc::clone(&ap)), now, &mut out);
-        e.note(pid, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
+        e.start_standard_burst(profile, Noted::Listing(Arc::clone(&ap)), now, &mut out);
+        e.note(profile, &Noted::Listing(Arc::clone(&bp)), Said::Event, now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        e.transition_to_verifying(pid, Reach::Close, now, &mut probe_out);
+        e.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
 
         let req = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = e.tree.path_of(root).expect("anchor path resolves");

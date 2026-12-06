@@ -49,7 +49,7 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     let root = anchor_dir(&mut e, "src");
 
     let t0 = Instant::now();
-    let (_sid, pid, _attach_out) = attach_returning(
+    let (_sub, profile, _attach_out) = attach_returning(
         &mut e,
         "build",
         SubAttachAnchor::Resource(root),
@@ -61,16 +61,16 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
 
     // Default for SubtreeRoot ⇒ has_per_file_fds = true.
     assert!(
-        e.profiles().get(pid).unwrap().has_per_file_fds(),
+        e.profiles().get(profile).unwrap().has_per_file_fds(),
         "default subtree-root mask (STRUCTURE|CONTENT) sets has_per_file_fds",
     );
 
     // Answer the cold Seed's walk with one File child. The commit grafts against prior=None ⇒
     // `Diff::all_created` pure-create path: with has_per_file_fds=true the File child gets a Watch
     // op on this very (first) response.
-    assert_seed_verifying(&e, pid);
+    assert_seed_verifying(&e, profile);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
-    let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
+    let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
 
     // Resource was materialized.
     let file_id = e.tree().find(Some(root), "file.txt").expect("file slot");
@@ -97,7 +97,7 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     let root = anchor_dir(&mut e, "src");
 
     let t0 = Instant::now();
-    let (_sid, pid, _attach_out) = attach_returning(
+    let (_sub, profile, _attach_out) = attach_returning(
         &mut e,
         "ls-only",
         SubAttachAnchor::Resource(root),
@@ -108,14 +108,14 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     );
 
     assert!(
-        !e.profiles().get(pid).unwrap().has_per_file_fds(),
+        !e.profiles().get(profile).unwrap().has_per_file_fds(),
         "STRUCTURE-only mask leaves has_per_file_fds = false",
     );
 
     // The first Seed probe fires one settle window after attach.
-    assert_seed_verifying(&e, pid);
+    assert_seed_verifying(&e, profile);
     let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
-    let seed_out = answer_probe(&mut e, pid, proven(snap), t0);
+    let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
 
     let file_id = e.tree().find(Some(root), "file.txt").expect("file slot");
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
@@ -139,7 +139,7 @@ fn two_subs_different_masks_fork_separate_profiles() {
     let mut e = Engine::new();
     let root = anchor_dir(&mut e, "build");
 
-    let (_sid_a, pid_a) = attach(
+    let (_sub_a, profile_a) = attach(
         &mut e,
         "make",
         SubAttachAnchor::Resource(root),
@@ -148,7 +148,7 @@ fn two_subs_different_masks_fork_separate_profiles() {
         MAX_SETTLE,
         Instant::now(),
     );
-    let (_sid_b, pid_b) = attach(
+    let (_sub_b, profile_b) = attach(
         &mut e,
         "audit",
         SubAttachAnchor::Resource(root),
@@ -158,12 +158,12 @@ fn two_subs_different_masks_fork_separate_profiles() {
         Instant::now(),
     );
 
-    assert_ne!(pid_a, pid_b, "Subs with distinct events forks fork into distinct Profiles");
+    assert_ne!(profile_a, profile_b, "Subs with distinct events forks fork into distinct Profiles");
 
     // Both Profiles record their own mask; the per-resource union contains both bits because both
     // contribute to the anchor.
-    assert_eq!(e.profiles().get(pid_a).unwrap().events(), ClassSet::CONTENT);
-    assert_eq!(e.profiles().get(pid_b).unwrap().events(), ClassSet::METADATA);
+    assert_eq!(e.profiles().get(profile_a).unwrap().events(), ClassSet::CONTENT);
+    assert_eq!(e.profiles().get(profile_b).unwrap().events(), ClassSet::METADATA);
     assert_eq!(
         e.tree().get(root).unwrap().events_union(),
         ClassSet::CONTENT | ClassSet::METADATA,
@@ -189,7 +189,7 @@ fn profile_events_invariant_across_sub_attach_detach() {
     let mask = ClassSet::CONTENT | ClassSet::METADATA;
     let cfg = || SubtreeScan::builder().build();
 
-    let (sid_a, pid_a) = attach(
+    let (sub_a, profile_a) = attach(
         &mut e,
         "a",
         SubAttachAnchor::Resource(root),
@@ -199,13 +199,13 @@ fn profile_events_invariant_across_sub_attach_detach() {
         Instant::now(),
     );
     assert_eq!(
-        e.profiles().get(pid_a).unwrap().events(),
+        e.profiles().get(profile_a).unwrap().events(),
         mask,
         "fresh Profile records the attaching Sub's mask",
     );
 
     // A sibling with identical identity joins the SAME Profile.
-    let (sid_b, pid_b) = attach(
+    let (sub_b, profile_b) = attach(
         &mut e,
         "b",
         SubAttachAnchor::Resource(root),
@@ -214,20 +214,20 @@ fn profile_events_invariant_across_sub_attach_detach() {
         MAX_SETTLE,
         Instant::now(),
     );
-    assert_eq!(pid_a, pid_b, "identical identity ⇒ one shared Profile");
+    assert_eq!(profile_a, profile_b, "identical identity ⇒ one shared Profile");
     assert_eq!(
-        e.profiles().get(pid_a).unwrap().events(),
+        e.profiles().get(profile_a).unwrap().events(),
         mask,
         "the join does not re-derive events()",
     );
 
     // Detaching one sibling leaves the Profile alive (b still attached) with its mask unchanged.
-    let _ = e.step(Input::DetachSub(sid_a), Instant::now());
-    let p = e.profiles().get(pid_a).expect("Profile lives while ≥1 Sub remains");
+    let _ = e.step(Input::DetachSub(sub_a), Instant::now());
+    let p = e.profiles().get(profile_a).expect("Profile lives while ≥1 Sub remains");
     assert_eq!(p.events(), mask, "events() is invariant across a sibling detach");
 
     // The surviving Sub still belongs to that same Profile.
-    assert_eq!(e.subs().get(sid_b).unwrap().profile(), pid_a);
+    assert_eq!(e.subs().get(sub_b).unwrap().profile(), profile_a);
     let _ = e.cancel_all_probes();
 }
 
@@ -245,9 +245,10 @@ fn chmod_only_fires_metadata_profile_not_content_profile() {
         [("make", ClassSet::CONTENT), ("audit", ClassSet::METADATA)].map(|(name, mask)| {
             let at = SubAttachAnchor::Resource(root);
             let scan = SubtreeScan::builder().build();
-            let (_, pid, _) = attach_returning(&mut e, name, at, scan, mask, MAX_SETTLE, t0);
-            let _ = seed_to_idle_with(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t0);
-            pid
+            let (_, profile, _) = attach_returning(&mut e, name, at, scan, mask, MAX_SETTLE, t0);
+            let _ =
+                seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), t0);
+            profile
         });
 
     let out = e.step(
@@ -255,9 +256,9 @@ fn chmod_only_fires_metadata_profile_not_content_profile() {
         t0 + SETTLE,
     );
     assert!(
-        out.diagnostics.iter().any(
-            |d| matches!(d, Diagnostic::EventClassDropped { profile, .. } if *profile == make)
-        ),
+        out.diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::EventClassDropped { profile: p, .. } if *p == make)),
         "the content watch drops the chmod at its own anchor: {:?}",
         out.diagnostics,
     );
@@ -285,7 +286,7 @@ fn descent_prefix_contributes_structure_only() {
     // Pre-existing /tmp; the Sub's anchor /tmp/build/leaf doesn't exist.
     let tmp = pre_place_dir(&mut e, &["tmp"]);
 
-    let (_sid, pid, _attach_out) = attach_returning(
+    let (_sub, profile, _attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/tmp/build/leaf")),
@@ -297,7 +298,7 @@ fn descent_prefix_contributes_structure_only() {
 
     // Profile is Pending; current_prefix is /tmp. Extract the `Copy` ResourceId directly — the
     // descent's probe slot is linear and must not be cloned (nor borrowed-cloned to a no-op).
-    let current_prefix = match e.profiles().get(pid).unwrap().state() {
+    let current_prefix = match e.profiles().get(profile).unwrap().state() {
         ProfileState::Pending(d) => d.current_prefix(),
         s => panic!("expected Pending, got {s:?}"),
     };
@@ -312,7 +313,7 @@ fn descent_prefix_contributes_structure_only() {
     );
     // Profile's events_union still records the user's mask (drives mask on the eventual anchor
     // materialization).
-    assert_eq!(e.profiles().get(pid).unwrap().events(), ClassSet::CONTENT);
+    assert_eq!(e.profiles().get(profile).unwrap().events(), ClassSet::CONTENT);
     let _ = e.cancel_all_probes();
 }
 
@@ -342,7 +343,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
     // CONTENT-only mask on a Dir anchor — note: CONTENT registers no bits on a Dir, but the class
     // routing still uses Profile.events for filtering.
     let t0 = Instant::now();
-    let (_sid, pid, _) = attach_returning(
+    let (_sub, profile, _) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(anchor),
@@ -351,10 +352,10 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
 
     assert_eq!(
-        e.profiles().get(pid).unwrap().anchor_claim(),
+        e.profiles().get(profile).unwrap().anchor_claim(),
         AnchorClaim::Held,
         "post-Seed: anchor_claim = Held",
     );
@@ -372,7 +373,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         "anchor terminal events bypass the class filter",
     );
 
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     assert_eq!(p.anchor_claim(), AnchorClaim::None, "anchor_claim cleared by the loss");
     assert_eq!(
         p.baseline(),
@@ -408,7 +409,7 @@ fn descendant_metadata_drops_on_content_only_sub() {
     let root = anchor_dir(&mut e, "src");
 
     let t0 = Instant::now();
-    let (_sid, pid, _) = attach_returning(
+    let (_sub, profile, _) = attach_returning(
         &mut e,
         "build",
         SubAttachAnchor::Resource(root),
@@ -417,14 +418,15 @@ fn descendant_metadata_drops_on_content_only_sub() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
 
     // Materialize a covered descendant File. Claim its watch so the event passes the
     // EventOnUnwatchedResource head guard.
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::File);
-    let _ = e.tree_mut().claim(child, specter_core::ContribKey::Descendant(pid), ClassSet::CONTENT);
+    let _ =
+        e.tree_mut().claim(child, specter_core::ContribKey::Descendant(profile), ClassSet::CONTENT);
 
     // chmod on the descendant file → a metadata change.
     let out = e.step(
@@ -439,15 +441,15 @@ fn descendant_metadata_drops_on_content_only_sub() {
             Diagnostic::EventClassDropped {
                 resource,
                 event: FsEvent::Changed(ClassSet::METADATA),
-                profile,
-            } if *resource == child && *profile == pid,
+                profile: p,
+            } if *resource == child && *p == profile,
         )),
         "a metadata change on a CONTENT-only Sub's descendant must drop with EventClassDropped",
     );
 
     // No state mutation: Profile remains Idle; no probe queued, no Effect.
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "drop happens before drive_burst — Profile stays Idle",
     );
     assert!(out.probe_ops().is_empty(), "no probe queued");
@@ -462,7 +464,7 @@ fn descendant_content_changed_drives_burst_on_content_sub() {
     let root = anchor_dir(&mut e, "src");
 
     let t0 = Instant::now();
-    let (_sid, pid, _) = attach_returning(
+    let (_sub, profile, _) = attach_returning(
         &mut e,
         "build",
         SubAttachAnchor::Resource(root),
@@ -471,19 +473,20 @@ fn descendant_content_changed_drives_burst_on_content_sub() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
 
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::File);
-    let _ = e.tree_mut().claim(child, specter_core::ContribKey::Descendant(pid), ClassSet::CONTENT);
+    let _ =
+        e.tree_mut().claim(child, specter_core::ContribKey::Descendant(profile), ClassSet::CONTENT);
 
     let _ = e.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         Instant::now(),
     );
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)),
         "a content change on a CONTENT-class child drives a burst",
     );
 }
@@ -502,21 +505,21 @@ fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
         let profiles = [("content", ClassSet::CONTENT), ("metadata", ClassSet::METADATA)].map(
             |(name, mask)| {
                 let at = SubAttachAnchor::Resource(root);
-                let (_, pid, _) =
+                let (_, profile, _) =
                     attach_returning(&mut e, name, at, scan.clone(), mask, MAX_SETTLE, t0);
-                let _ = seed_to_idle(&mut e, pid, &snap, t0);
-                pid
+                let _ = seed_to_idle(&mut e, profile, &snap, t0);
+                profile
             },
         );
         let f = e.tree().find(Some(root), "f").expect("the file's slot, the two Profiles' own");
         let out = e.step(Input::FsEvent { resource: f, event }, t0 + SETTLE);
-        profiles.map(|pid| {
+        profiles.map(|profile| {
             let dropped = out.diagnostics.iter().any(
-                |d| matches!(d, Diagnostic::EventClassDropped { profile, .. } if *profile == pid),
+                |d| matches!(d, Diagnostic::EventClassDropped { profile: p, .. } if *p == profile),
             );
             let driven =
-                matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _));
-            assert_ne!(dropped, driven, "{pid:?} neither drops nor drives {event:?}");
+                matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _));
+            assert_ne!(dropped, driven, "{profile:?} neither drops nor drives {event:?}");
             driven
         })
     };
@@ -542,7 +545,7 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
     let mut e = Engine::new();
     let x = pre_place_dir(&mut e, &["x"]);
     let now = Instant::now();
-    let (_outer_sid, outer) = attach(
+    let (_outer_sub, outer) = attach(
         &mut e,
         "outer",
         SubAttachAnchor::Resource(x),
@@ -555,7 +558,7 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
     let outer_seeded = seed_to_idle(&mut e, outer, &seed, now);
     let sub = e.tree().find(Some(x), "sub").expect("boundary slot staged by the seed graft");
 
-    let (_inner_sid, inner) = attach(
+    let (_inner_sub, inner) = attach(
         &mut e,
         "inner",
         SubAttachAnchor::Resource(sub),
@@ -597,7 +600,7 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
     let mut e = Engine::new();
     let x = pre_place_dir(&mut e, &["x"]);
     let now = Instant::now();
-    let (_sid, pid) = attach(
+    let (_sub, profile) = attach(
         &mut e,
         "w",
         SubAttachAnchor::Resource(x),
@@ -607,7 +610,7 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
         now,
     );
     let seed = dir_snap(&[("sub", EntryKind::Dir, 10)]);
-    let seeded_at = seed_to_idle(&mut e, pid, &seed, now);
+    let seeded_at = seed_to_idle(&mut e, profile, &seed, now);
     let sub = e.tree().find(Some(x), "sub").expect("slot materialized by the seed graft");
     assert_eq!(
         e.tree().get(sub).unwrap().watch_demand(),
@@ -625,7 +628,7 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
         ),
         "the head guard drops the event — there is no FD to deliver it in production",
     );
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "no burst");
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle), "no burst");
     assert!(out.effects().is_empty(), "no effects");
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SpliceCrossedUncovered { .. })),
@@ -654,7 +657,7 @@ fn second_profile_widens_mask_emits_fresh_watch() {
     let cfg = SubtreeScan::builder().build();
 
     // Profile A: events = CONTENT only.
-    let (_sid_a, _pid_a, attach_a) = attach_returning(
+    let (_sub_a, _profile_a, attach_a) = attach_returning(
         &mut e,
         "A",
         SubAttachAnchor::Resource(root),
@@ -681,7 +684,7 @@ fn second_profile_widens_mask_emits_fresh_watch() {
 
     // Profile B: events = METADATA on the same anchor (different mask ⇒ different config_hash ⇒
     // separate Profile).
-    let (_sid_b, _pid_b, attach_b) = attach_returning(
+    let (_sub_b, _profile_b, attach_b) = attach_returning(
         &mut e,
         "B",
         SubAttachAnchor::Resource(root),
@@ -736,7 +739,7 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
     e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (_sid, pid, _) = attach_returning(
+    let (_sub, profile, _) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(anchor),
@@ -745,19 +748,19 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
         MAX_SETTLE,
         t0,
     );
-    assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
+    assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
 
     // Seed Vanished: anchor was found at attach but disappeared before the (settle-deferred) probe
     // could read. Drive the first Seed probe out, then answer Vanished — terminal on the first
     // response (the failure helper runs immediately).
-    assert_seed_verifying(&e, pid);
-    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0);
+    assert_seed_verifying(&e, profile);
+    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t0);
 
     // Anchor's contribution is released, and the loss step re-entered descent at the parent — the
     // trichotomy invariant is exercised by the `Pending` flip in the same step.
     assert_eq!(
-        e.profiles().get(pid).unwrap().anchor_claim(),
+        e.profiles().get(profile).unwrap().anchor_claim(),
         AnchorClaim::None,
         "Seed Vanished releases anchor_claim",
     );
@@ -769,9 +772,9 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
         "Unwatch emitted for the anchor; got {:?}",
         out.watch_ops,
     );
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
     // watch_root_parent kept; it is the descent prefix now.
-    assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), Some(parent));
+    assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
     let _ = e.cancel_all_probes();
 }
 
@@ -785,7 +788,7 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
     e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (sid, pid, _) = attach_returning(
+    let (sub, profile, _) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(anchor),
@@ -797,8 +800,8 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
 
     // Step 2: Seed Vanished (the probe fires one settle window after attach; Vanished is terminal
     // on the first response).
-    assert_seed_verifying(&e, pid);
-    answer_probe(&mut e, pid, ProbeOutcome::Vanished, t0);
+    assert_seed_verifying(&e, profile);
+    answer_probe(&mut e, profile, ProbeOutcome::Vanished, t0);
 
     // Step 3: a structure change at watch_root_parent triggers recovery.
     e.step(
@@ -807,7 +810,7 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
     );
 
     // Profile is Pending now. anchor_claim must be None (the trichotomy invariant).
-    let p = e.profiles().get(pid).expect("Profile alive");
+    let p = e.profiles().get(profile).expect("Profile alive");
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
         "recovery transitions Profile → Pending",
@@ -819,8 +822,8 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
     );
 
     // Step 4: detach. reap_profile must NOT debug_assert and must NOT leak the anchor's watch_demand.
-    let out = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(e.profiles().get(pid).is_none(), "Profile reaped without panic");
+    let out = e.step(Input::DetachSub(sub), Instant::now());
+    assert!(e.profiles().get(profile).is_none(), "Profile reaped without panic");
     // The descent prefix's contribution is released cleanly.
     let unwatch_count =
         out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Unwatch { .. })).count();
@@ -837,7 +840,7 @@ fn seed_failed_releases_anchor_claim() {
     e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (_sid, pid, _) = attach_returning(
+    let (_sub, profile, _) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(anchor),
@@ -848,12 +851,12 @@ fn seed_failed_releases_anchor_claim() {
     );
 
     // The Seed probe fires one settle window after attach. Failed is terminal on the first response.
-    assert_seed_verifying(&e, pid);
+    assert_seed_verifying(&e, profile);
     let _out =
-        answer_probe(&mut e, pid, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t0);
+        answer_probe(&mut e, profile, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t0);
 
     assert_eq!(
-        e.profiles().get(pid).unwrap().anchor_claim(),
+        e.profiles().get(profile).unwrap().anchor_claim(),
         AnchorClaim::None,
         "Seed Failed releases anchor_claim (post-fix, symmetric with Seed Vanished)",
     );
@@ -867,15 +870,15 @@ fn seed_failed_releases_anchor_claim() {
 // ───────────────────────────────────────────────────────────────────────
 
 /// Set up a Profile + a covered Dir child so the anchor cannot reap when the Profile detaches (the
-/// child's existence keeps the slot alive). Returns (root, child, sid, pid). The Seed burst is driven
-/// to a pinned `Idle` via the quiescence proof ([`seed_to_idle`]).
+/// child's existence keeps the slot alive). Returns (root, child, sub, profile). The Seed burst is
+/// driven to a pinned `Idle` via the quiescence proof ([`seed_to_idle`]).
 fn setup_with_surviving_child(
     e: &mut Engine,
 ) -> (ResourceId, ResourceId, specter_core::SubId, ProfileId) {
     let root = anchor_dir(e, "src");
 
     let t0 = Instant::now();
-    let (sid, pid, _) = attach_returning(
+    let (sub, profile, _) = attach_returning(
         e,
         "build",
         SubAttachAnchor::Resource(root),
@@ -889,7 +892,7 @@ fn setup_with_surviving_child(
     // survives until the Profile's release walks `release_deleted`, which graft does not reach on
     // Vanished — the failure helper releases via `release_descendant_claim` instead).
     let snap = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(e, pid, &snap, t0);
+    let _ = seed_to_idle(e, profile, &snap, t0);
 
     let child = e.tree().find(Some(root), "subdir").expect("Dir child materialized by Seed graft");
     assert!(
@@ -897,22 +900,22 @@ fn setup_with_surviving_child(
         "covered Dir child carries watch_demand",
     );
 
-    (root, child, sid, pid)
+    (root, child, sub, profile)
 }
 
 #[test]
 fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
     let mut e = Engine::new();
-    let (root, _child, sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, _child, sub, profile) = setup_with_surviving_child(&mut e);
 
     // Drive a Standard burst.
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Detach mid-burst to set reap_pending.
-    let _ = e.step(Input::DetachSub(sid), Instant::now());
+    let _ = e.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state().burst_finish(),
+        e.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
@@ -921,8 +924,8 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
     drain_due(&mut e, t2);
 
     // Inject Vanished
-    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t2);
-    assert!(e.profiles().get(pid).is_none(), "Profile reaped without panic");
+    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t2);
+    assert!(e.profiles().get(profile).is_none(), "Profile reaped without panic");
     let unwatch_count = out
         .watch_ops
         .iter()
@@ -939,13 +942,13 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
 fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
     // Symmetric regression for dispatch_pre_fire_failed (a Standard burst's walk).
     let mut e = Engine::new();
-    let (root, _child, sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, _child, sub, profile) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sid), Instant::now());
+    let _ = e.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state().burst_finish(),
+        e.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
@@ -953,8 +956,8 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
     drain_due(&mut e, t2);
 
     let out =
-        answer_probe(&mut e, pid, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t2);
-    assert!(e.profiles().get(pid).is_none(), "Profile reaped without panic on Failed");
+        answer_probe(&mut e, profile, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t2);
+    assert!(e.profiles().get(profile).is_none(), "Profile reaped without panic on Failed");
     let unwatch_count = out
         .watch_ops
         .iter()
@@ -970,27 +973,27 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
 /// counter.
 fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceId, ProfileId) {
     let mut e = Engine::new();
-    let (root, _child, sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, _child, sub, profile) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sid), Instant::now());
+    let _ = e.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state().burst_finish(),
+        e.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state(),
+        e.profiles().get(profile).unwrap().state(),
         ProfileState::Active(specter_core::ActiveBurst::PreFire(pre), _)
             if matches!(pre.phase, specter_core::PreFirePhase::Verifying { .. })
     ));
 
     let out = e.step(Input::FsEvent { resource: root, event }, t2);
     assert!(
-        e.profiles().get(pid).is_none(),
+        e.profiles().get(profile).is_none(),
         "Profile reaped after anchor terminal event ({event:?}) without panic",
     );
     let unwatch_count = out
@@ -1003,7 +1006,7 @@ fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceI
         "exactly one Unwatch on anchor for {event:?} — no double release; got {:?}",
         out.watch_ops,
     );
-    (e, root, pid)
+    (e, root, profile)
 }
 
 #[test]
@@ -1031,7 +1034,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     // Two Subs at the same anchor with different config_hash — different max_settle yields a fresh
     // Profile.
     let t0_p = Instant::now();
-    let (sid_p, pid_p, _) = attach_returning(
+    let (sub_p, profile_p, _) = attach_returning(
         &mut e,
         "P",
         SubAttachAnchor::Resource(root),
@@ -1041,7 +1044,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
         t0_p,
     );
     let t0_q = Instant::now();
-    let (_sid_q, _pid_q, _) = attach_returning(
+    let (_sub_q, _profile_q, _) = attach_returning(
         &mut e,
         "Q",
         SubAttachAnchor::Resource(root),
@@ -1050,11 +1053,11 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
         MAX_SETTLE + Duration::from_secs(1),
         t0_q,
     );
-    let pid_q = e
+    let profile_q = e
         .profiles()
         .iter()
-        .find(|(pid, _)| *pid != pid_p)
-        .map(|(pid, _)| pid)
+        .find(|(profile, _)| *profile != profile_p)
+        .map(|(profile, _)| profile)
         .expect("Q profile minted");
 
     // Each Profile contributed +1 to root.watch_demand().
@@ -1062,21 +1065,21 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 
     // Drive both to Idle via a Seed burst so the surviving-child invariant holds.
     let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, pid_p, &snap_p, t0_p);
+    let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
     let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
+    let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
 
     // Kick off a Standard burst on P.
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     // Detach P to set reap_pending. Q stays alive.
-    let _ = e.step(Input::DetachSub(sid_p), Instant::now());
+    let _ = e.step(Input::DetachSub(sub_p), Instant::now());
     assert!(matches!(
-        e.profiles().get(pid_p).unwrap().state().burst_finish(),
+        e.profiles().get(profile_p).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
     assert!(!matches!(
-        e.profiles().get(pid_q).unwrap().state().burst_finish(),
+        e.profiles().get(profile_q).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
@@ -1091,8 +1094,8 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
 
     // P reaped; Q survives with anchor_claim cleared. Q's anchor is a root (no parent), so the loss
     // wrapper's fallback parks it.
-    assert!(e.profiles().get(pid_p).is_none(), "P reaped");
-    let q = e.profiles().get(pid_q).expect("Q survives");
+    assert!(e.profiles().get(profile_p).is_none(), "P reaped");
+    let q = e.profiles().get(profile_q).expect("Q survives");
     assert_eq!(q.anchor_claim(), AnchorClaim::None, "Q's anchor_claim cleared by terminal event");
     assert!(matches!(q.state(), ProfileState::Parked));
 
@@ -1135,15 +1138,15 @@ fn release_descendant_claim_idle_detach_reaps_covered_dir() {
     // and releases `subdir`'s `watch_demand` contribution; the slot reaps, so the descendant does
     // not leak.
     let mut e = Engine::new();
-    let (_root, child, sid, pid) = setup_with_surviving_child(&mut e);
+    let (_root, child, sub, profile) = setup_with_surviving_child(&mut e);
 
     // Pre-conditions: Profile is Idle, child has watch_demand >= 1.
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
     assert!(e.tree().get(child).is_some());
     assert!(e.tree().get(child).unwrap().watch_demand() >= 1);
 
-    let out = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(e.profiles().get(pid).is_none(), "Idle Profile reaped on last-Sub detach");
+    let out = e.step(Input::DetachSub(sub), Instant::now());
+    assert!(e.profiles().get(profile).is_none(), "Idle Profile reaped on last-Sub detach");
     assert!(
         e.tree().get(child).is_none(),
         "covered Dir descendant reaped — release_descendant_claim released its slot",
@@ -1168,7 +1171,7 @@ fn release_descendant_claim_idle_detach_reaps_covered_leaf() {
     let root = anchor_dir(&mut e, "src");
 
     let t0 = Instant::now();
-    let (sid, pid, _) = attach_returning(
+    let (sub, profile, _) = attach_returning(
         &mut e,
         "build",
         SubAttachAnchor::Resource(root),
@@ -1177,16 +1180,16 @@ fn release_descendant_claim_idle_detach_reaps_covered_leaf() {
         MAX_SETTLE,
         t0,
     );
-    assert!(e.profiles().get(pid).unwrap().has_per_file_fds());
+    assert!(e.profiles().get(profile).unwrap().has_per_file_fds());
 
     // Seed with one File leaf — has_per_file_fds=true ⇒ leaf gets FD.
     let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let _ = seed_to_idle(&mut e, pid, &snap, t0);
+    let _ = seed_to_idle(&mut e, profile, &snap, t0);
     let leaf = e.tree().find(Some(root), "a.rs").expect("leaf seeded");
     assert!(e.tree().get(leaf).unwrap().watch_demand() >= 1);
 
-    let out = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(e.profiles().get(pid).is_none());
+    let out = e.step(Input::DetachSub(sub), Instant::now());
+    assert!(e.profiles().get(profile).is_none());
     assert!(e.tree().get(leaf).is_none(), "covered Leaf with per-file FD reaped on Idle detach");
     let unwatch_for_leaf = out
         .watch_ops
@@ -1202,14 +1205,14 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
     // release the per-descendant contributions alongside the anchor's — the descendants must not
     // leak when the anchor is released.
     let mut e = Engine::new();
-    let (root, child, sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, child, sub, profile) = setup_with_surviving_child(&mut e);
 
     // Drive a Standard burst.
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sid), Instant::now());
+    let _ = e.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state().burst_finish(),
+        e.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
@@ -1217,9 +1220,9 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t2);
+    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t2);
 
-    assert!(e.profiles().get(pid).is_none(), "Profile reaped");
+    assert!(e.profiles().get(profile).is_none(), "Profile reaped");
     assert!(e.tree().get(child).is_none(), "subdir reaped via release_descendant_claim");
     let unwatch_for_child = out
         .watch_ops
@@ -1239,7 +1242,7 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     // release the per-descendant contributions. Same shape as the dispatch_*_vanished path but driven
     // through `depart_anchor`.
     let mut e = Engine::new();
-    let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, child, _sub, profile) = setup_with_surviving_child(&mut e);
 
     let out = e.step(
         Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
@@ -1249,7 +1252,7 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     // After Removed at the root anchor: no recovery parent, so the loss wrapper's fallback parks
     // the Profile; anchor_claim cleared to None, view taken by release_descendant_claim, child
     // reaped.
-    let p = e.profiles().get(pid).expect("Profile survives anchor loss");
+    let p = e.profiles().get(profile).expect("Profile survives anchor loss");
     assert!(matches!(p.state(), ProfileState::Parked));
     assert_eq!(p.anchor_claim(), AnchorClaim::None);
     assert!(p.view().is_none(), "view taken by release_descendant_claim");
@@ -1278,7 +1281,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // named, is minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
     // release_descendant_claim wire-up walks Profile::view and reaps subdir.
     let mut e = Engine::new();
-    let (root, child, _sid, pid) = setup_with_surviving_child(&mut e);
+    let (root, child, _sub, profile) = setup_with_surviving_child(&mut e);
 
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
@@ -1291,11 +1294,11 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // SubtreeRoot Sub → transition_to_awaiting.
     let changed =
         dir_snap_nested(&[("subdir", covered_at(99, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
-    let v = conclude_with(&mut e, pid, || proven(Arc::clone(&changed)), t2);
+    let v = conclude_with(&mut e, profile, || proven(Arc::clone(&changed)), t2);
     let effect =
         v.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
     assert!(matches!(
-        e.profiles().get(pid).unwrap().state(),
+        e.profiles().get(profile).unwrap().state(),
         ProfileState::Active(specter_core::ActiveBurst::PostFire(post), _)
             if matches!(post.phase, specter_core::PostFirePhase::Awaiting(_)),
     ));
@@ -1312,10 +1315,10 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     );
 
     // Inject Rebase Vanished.
-    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, v.at + SETTLE);
+    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, v.at + SETTLE);
 
     // Root anchor — the rebase-Vanished loss has no recovery parent, so the wrapper's fallback parks.
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Parked));
     assert!(
         e.tree().get(child).is_none(),
         "subdir reaped via release_descendant_claim in dispatch_rebase_vanished",
@@ -1343,7 +1346,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     // Two Profiles at the same anchor with different config_hash (different max_settle ⇒ different
     // Profile).
     let t0_p = Instant::now();
-    let (sid_p, pid_p, _) = attach_returning(
+    let (sub_p, profile_p, _) = attach_returning(
         &mut e,
         "P",
         SubAttachAnchor::Resource(root),
@@ -1353,7 +1356,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
         t0_p,
     );
     let t0_q = Instant::now();
-    let (_sid_q, _pid_q, _) = attach_returning(
+    let (_sub_q, _profile_q, _) = attach_returning(
         &mut e,
         "Q",
         SubAttachAnchor::Resource(root),
@@ -1362,19 +1365,19 @@ fn release_descendant_claim_multi_profile_preserves_others() {
         MAX_SETTLE + Duration::from_secs(1),
         t0_q,
     );
-    let pid_q = e
+    let profile_q = e
         .profiles()
         .iter()
-        .find(|(pid, _)| *pid != pid_p)
-        .map(|(pid, _)| pid)
+        .find(|(profile, _)| *profile != profile_p)
+        .map(|(profile, _)| profile)
         .expect("Q profile minted");
 
     // Drive both to Idle with a shared seeded Dir descendant. Each Profile's create_child contributed
     // +1 to subdir.watch_demand().
     let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, pid_p, &snap_p, t0_p);
+    let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
     let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
+    let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
 
     let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
     assert_eq!(
@@ -1388,16 +1391,16 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     // contribution; Q's contribution is preserved.
     let t1 = Instant::now();
     e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sid_p), Instant::now());
+    let _ = e.step(Input::DetachSub(sub_p), Instant::now());
 
     let t2 = t1 + SETTLE * 2;
     drain_due(&mut e, t2);
 
-    let _out = answer_probe(&mut e, pid_p, ProbeOutcome::Vanished, t2);
+    let _out = answer_probe(&mut e, profile_p, ProbeOutcome::Vanished, t2);
 
     // P reaped; Q survives.
-    assert!(e.profiles().get(pid_p).is_none(), "P reaped");
-    assert!(e.profiles().get(pid_q).is_some(), "Q survives P's teardown");
+    assert!(e.profiles().get(profile_p).is_none(), "P reaped");
+    assert!(e.profiles().get(profile_q).is_some(), "Q survives P's teardown");
     // Q's descendant claim is intact.
     assert!(e.tree().get(subdir).is_some(), "subdir slot survives — Q still contributes");
     assert_eq!(
@@ -1406,7 +1409,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
         "subdir.watch_demand() decremented from 2 to 1 by P's release",
     );
     assert_eq!(
-        e.profiles().get(pid_q).unwrap().events(),
+        e.profiles().get(profile_q).unwrap().events(),
         ClassSet::CONTENT,
         "Q's contribution intact",
     );
@@ -1429,7 +1432,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     let root = anchor_dir(&mut e, "src");
 
     let t0_p = Instant::now();
-    let (_sid_p, pid_p, _) = attach_returning(
+    let (_sub_p, profile_p, _) = attach_returning(
         &mut e,
         "P",
         SubAttachAnchor::Resource(root),
@@ -1439,7 +1442,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         t0_p,
     );
     let t0_q = Instant::now();
-    let (_sid_q, _pid_q, _) = attach_returning(
+    let (_sub_q, _profile_q, _) = attach_returning(
         &mut e,
         "Q",
         SubAttachAnchor::Resource(root),
@@ -1448,17 +1451,17 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         MAX_SETTLE + Duration::from_secs(1),
         t0_q,
     );
-    let pid_q = e
+    let profile_q = e
         .profiles()
         .iter()
-        .find(|(pid, _)| *pid != pid_p)
-        .map(|(pid, _)| pid)
+        .find(|(profile, _)| *profile != profile_p)
+        .map(|(profile, _)| profile)
         .expect("Q profile minted");
 
     let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, pid_p, &snap_p, t0_p);
+    let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
     let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, pid_q, &snap_q, t0_q);
+    let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
 
     let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
     assert_eq!(e.tree().get(subdir).unwrap().watch_demand(), 2);
@@ -1476,13 +1479,13 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
 
     // Probe response: subdir is GONE (P sees a tree where it's been deleted). `Engine::commit` →
     // graft → `release_deleted` fires `release_watch` for subdir keyed by
-    // `ContribKey::Descendant(pid_p)`.
+    // `ContribKey::Descendant(profile_p)`.
     let response = Arc::new(DirSnapshot::new(
         DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
         0,
         BTreeMap::new(),
     ));
-    let _out = answer_probe(&mut e, pid_p, proven(response), t2);
+    let _out = answer_probe(&mut e, profile_p, proven(response), t2);
 
     // After the graft delete pass:
     // - subdir.watch_demand() goes 2 → 1 (P's Descendant entry removed).
@@ -1507,6 +1510,6 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         "over-mask check: must NOT include P's contribution",
     );
     // Q is alive — its descendant claim on subdir is intact.
-    assert!(e.profiles().get(pid_q).is_some(), "Q survives P's graft");
+    assert!(e.profiles().get(profile_q).is_some(), "Q survives P's graft");
     let _ = e.cancel_all_probes();
 }

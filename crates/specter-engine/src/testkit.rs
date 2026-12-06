@@ -68,7 +68,7 @@ pub fn answer_probe(
 
 /// `SubId` → its `ProfileId` via the public registry.
 #[must_use]
-pub fn pid_of(e: &Engine, sub: SubId) -> ProfileId {
+pub fn profile_of(e: &Engine, sub: SubId) -> ProfileId {
     e.subs().get(sub).expect("sub present").profile()
 }
 
@@ -131,9 +131,9 @@ pub fn attach_request(
     e: &mut Engine, req: SubAttachRequest, now: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
     let out = e.step(Input::AttachSub(req), now);
-    let sid = specter_core::testkit::first_attached_sub(&out).expect("the request attached");
-    let pid = pid_of(e, sid);
-    (sid, pid, out)
+    let sub = specter_core::testkit::first_attached_sub(&out).expect("the request attached");
+    let profile = profile_of(e, sub);
+    (sub, profile, out)
 }
 
 /// The fixtures' watch at `anchor`.
@@ -178,8 +178,8 @@ pub fn attach(
     e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, now: Instant,
 ) -> (SubId, ProfileId) {
-    let (sid, pid, _) = attach_returning(e, name, anchor, scan, events, max_settle, now);
-    (sid, pid)
+    let (sub, profile, _) = attach_returning(e, name, anchor, scan, events, max_settle, now);
+    (sub, profile)
 }
 
 /// [`attach`] then drive the fresh Seed burst to pinned `Idle`. Returns `(SubId, ProfileId,
@@ -189,9 +189,9 @@ pub fn attach_seeded(
     e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, snap: &Arc<DirSnapshot>, start: Instant,
 ) -> (SubId, ProfileId, Instant) {
-    let (sid, pid, _) = attach_returning(e, name, anchor, scan, events, max_settle, start);
-    let done = seed_to_idle(e, pid, snap, start);
-    (sid, pid, done)
+    let (sub, profile, _) = attach_returning(e, name, anchor, scan, events, max_settle, start);
+    let done = seed_to_idle(e, profile, snap, start);
+    (sub, profile, done)
 }
 
 /// Attach a subtree-root Sub with `events: STRUCTURE`, returning `(SubId, ProfileId)`.
@@ -207,7 +207,7 @@ pub fn attach_seeded(
 pub fn attach_structure_only(
     e: &mut Engine, anchor: ResourceId, now: Instant,
 ) -> (SubId, ProfileId) {
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         e,
         "build",
         SubAttachAnchor::Resource(anchor),
@@ -217,11 +217,11 @@ pub fn attach_structure_only(
         now,
     );
     debug_assert_eq!(
-        e.profiles().get(pid).expect("attach_structure_only just attached").unannounced(),
+        e.profiles().get(profile).expect("attach_structure_only just attached").unannounced(),
         ClassSet::CONTENT,
         "attach_structure_only must produce a Profile that leaves content unannounced",
     );
-    (sid, pid)
+    (sub, profile)
 }
 
 /// Drive a fresh cold Seed burst for `profile` through its quiescence verdict to pinned `Idle`,
@@ -353,9 +353,9 @@ pub fn complete_effect_to_rebasing(e: &mut Engine, effect: &Effect, at: Instant)
 /// The single-root sibling of [`pre_place_dir`] (an FS-root chain): the anchor a subtree-root Sub
 /// attaches at. A File-anchor test overrides the kind at the call site (`set_kind(.., File)`).
 pub fn anchor_dir(e: &mut Engine, name: &str) -> ResourceId {
-    let r = e.tree_mut().ensure_root(name, ResourceRole::User);
-    e.tree_mut().set_kind(r, ResourceKind::Dir);
-    r
+    let resource = e.tree_mut().ensure_root(name, ResourceRole::User);
+    e.tree_mut().set_kind(resource, ResourceKind::Dir);
+    resource
 }
 
 /// Pre-place a `User`-roled `Dir` chain (FS-root through `segments`), returning the deepest resource.
@@ -423,8 +423,8 @@ pub fn attach_discovery_returning(
 pub fn attach_discovery(
     e: &mut Engine, name: &str, pattern: &str, now: Instant,
 ) -> (SubId, ProfileId) {
-    let (sid, pid, _) = attach_discovery_returning(e, name, pattern, now);
-    (sid, pid)
+    let (sub, profile, _) = attach_discovery_returning(e, name, pattern, now);
+    (sub, profile)
 }
 
 /// The Subs `template` minted, keyed by each one's anchor slot.
@@ -435,7 +435,7 @@ pub fn minted_subs_of(e: &Engine, template: SubId) -> BTreeMap<ResourceId, SubId
         .map(|mid| {
             let anchor = e
                 .profiles()
-                .get(pid_of(e, mid))
+                .get(profile_of(e, mid))
                 .expect("a live minted Sub's Profile is live")
                 .resource();
             (anchor, mid)

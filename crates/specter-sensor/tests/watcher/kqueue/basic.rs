@@ -27,15 +27,15 @@ use tempfile::TempDir;
 fn watch_dir_observes_structure_changed_on_create() {
     let tmp = TempDir::new().unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_dir = key(1);
+    let dir_resource = key(1);
 
     let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    let outcome = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
     std::fs::write(tmp.path().join("foo.c"), "x").unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE))
+    drain_until(&mut w, |(r, e)| *r == dir_resource && changed_in(*e, ClassSet::STRUCTURE))
         .expect("expected a structure change on dir");
 
     drop(w);
@@ -48,13 +48,13 @@ fn watch_file_observes_content_changed_on_write() {
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = key(1);
-    let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
+    let file_resource = key(1);
+    let outcome = w.watch(file_resource, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::write(&path, "updated more bytes here").unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == r_file && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut w, |(r, e)| *r == file_resource && changed_in(*e, ClassSet::CONTENT))
         .expect("expected a content change on file");
 
     drop(w);
@@ -67,14 +67,14 @@ fn watch_file_observes_removed_on_unlink() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = key(1);
+    let file_resource = key(1);
     // EMPTY events suffice: NOTE_DELETE is in the identity floor.
-    let outcome = w.watch(r_file, &path, ClassSet::EMPTY);
+    let outcome = w.watch(file_resource, &path, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::remove_file(&path).unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Removed))
+    drain_until(&mut w, |(r, e)| *r == file_resource && *e == FsEvent::Gone(Departure::Removed))
         .expect("expected Removed on file");
 
     drop(w);
@@ -88,14 +88,14 @@ fn watch_file_observes_renamed_on_rename() {
     std::fs::write(&src, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = key(1);
+    let file_resource = key(1);
     // EMPTY events suffice: NOTE_RENAME is in the identity floor.
-    let outcome = w.watch(r_file, &src, ClassSet::EMPTY);
+    let outcome = w.watch(file_resource, &src, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::rename(&src, &dst).unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == r_file && *e == FsEvent::Gone(Departure::Renamed))
+    drain_until(&mut w, |(r, e)| *r == file_resource && *e == FsEvent::Gone(Departure::Renamed))
         .expect("expected Renamed on file");
 
     drop(w);
@@ -108,15 +108,15 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = key(1);
-    let outcome = w.watch(r_file, &path, ClassSet::METADATA);
+    let file_resource = key(1);
+    let outcome = w.watch(file_resource, &path, ClassSet::METADATA);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o600);
     std::fs::set_permissions(&path, perms).unwrap();
 
-    drain_until(&mut w, |(r, e)| *r == r_file && changed_in(*e, ClassSet::METADATA))
+    drain_until(&mut w, |(r, e)| *r == file_resource && changed_in(*e, ClassSet::METADATA))
         .expect("expected a metadata change on file");
 
     drop(w);
@@ -125,22 +125,22 @@ fn watch_file_observes_metadata_changed_on_chmod() {
 #[test]
 fn watch_path_with_nul_byte_returns_error() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
     let bad_path: Arc<Path> = Arc::from(Path::new(bad));
 
     // The open fails before fstat.
-    let res = w.watch(r, &bad_path, ClassSet::EMPTY);
+    let res = w.watch(resource, &bad_path, ClassSet::EMPTY);
     assert!(matches!(res, WatchOutcome::Failed(_)), "{res:?}");
 }
 
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
-    assert_eq!(w.watch(r, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
+    assert_eq!(w.watch(resource, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
 }
 
 /// A symlink, a socket and a FIFO are refused before anything is opened: the watch looks at the name
@@ -175,12 +175,12 @@ fn a_note_queued_before_an_unwatch_is_never_drained() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_file = key(1);
-    let outcome = w.watch(r_file, &path, ClassSet::CONTENT);
+    let file_resource = key(1);
+    let outcome = w.watch(file_resource, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::write(&path, "changed").unwrap();
-    w.unwatch(r_file);
+    w.unwatch(file_resource);
 
     let late = drain_for(&mut w, Duration::from_millis(200));
     assert!(late.is_empty(), "a closed descriptor's queued note was drained: {late:?}");

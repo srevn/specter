@@ -2196,8 +2196,8 @@ mod tests {
     #[test]
     fn new_profile_starts_idle() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(p.state(), ProfileState::Idle));
         assert_eq!(p.baseline(), &Baseline::Unset);
         assert!(!p.has_view());
@@ -2212,8 +2212,8 @@ mod tests {
     #[test]
     fn new_profile_initialises_has_per_file_fds_false_for_empty_events() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(!p.has_per_file_fds());
         assert_eq!(p.events(), ClassSet::EMPTY);
     }
@@ -2223,8 +2223,8 @@ mod tests {
     #[test]
     fn new_profile_has_per_file_fds_when_content_in_events() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::CONTENT, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, ClassSet::CONTENT, None);
         assert!(p.has_per_file_fds());
         assert_eq!(p.events(), ClassSet::CONTENT);
     }
@@ -2234,8 +2234,8 @@ mod tests {
     #[test]
     fn new_profile_has_per_file_fds_when_metadata_in_events() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
         assert!(p.has_per_file_fds());
     }
 
@@ -2244,8 +2244,8 @@ mod tests {
     #[test]
     fn new_profile_has_per_file_fds_false_for_structure_only() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::STRUCTURE, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, ClassSet::STRUCTURE, None);
         assert!(!p.has_per_file_fds());
     }
 
@@ -2255,8 +2255,9 @@ mod tests {
     #[test]
     fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let unannounced = |events| mk_profile(r, cfg(), MAX_SETTLE, events, None).unannounced();
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let unannounced =
+            |events| mk_profile(resource, cfg(), MAX_SETTLE, events, None).unannounced();
 
         assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "no class announced");
         assert_eq!(
@@ -2282,9 +2283,9 @@ mod tests {
     #[test]
     fn unannounced_dispatches_on_scan_shape() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
-        let chain = Profile::new(r, ProfileIdentity::discovery(Arc::new(pattern)), None);
+        let chain = Profile::new(resource, ProfileIdentity::discovery(Arc::new(pattern)), None);
         assert_eq!(
             chain.unannounced(),
             ClassSet::EMPTY,
@@ -2295,10 +2296,10 @@ mod tests {
     #[test]
     fn config_hash_matches_hash_config() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let c = cfg();
         let expected = hash_config(&ScanConfig::from(c.clone()), MAX_SETTLE, NO_EVENTS);
-        let p = mk_profile(r, c, MAX_SETTLE, NO_EVENTS, None);
+        let p = mk_profile(resource, c, MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.config_hash(), expected);
     }
 
@@ -2306,9 +2307,9 @@ mod tests {
     #[test]
     fn config_hash_partitions_by_events() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p_content = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::CONTENT, None);
-        let p_meta = mk_profile(r, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p_content = mk_profile(resource, cfg(), MAX_SETTLE, ClassSet::CONTENT, None);
+        let p_meta = mk_profile(resource, cfg(), MAX_SETTLE, ClassSet::METADATA, None);
         assert_ne!(p_content.config_hash(), p_meta.config_hash());
     }
 
@@ -2316,67 +2317,73 @@ mod tests {
     fn attach_writes_both_indices() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let h = p.config_hash();
-        let pid = profiles.attach(&mut tree, p);
+        let profile = profiles.attach(&mut tree, p);
 
-        assert_eq!(profiles.find(r, h), Some(pid));
-        assert_eq!(tree.get(r).unwrap().profiles(), &[(h, pid)]);
+        assert_eq!(profiles.find(resource, h), Some(profile));
+        assert_eq!(tree.get(resource).unwrap().profiles(), &[(h, profile)]);
     }
 
     #[test]
     fn attach_anchors_resource_against_reap() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let _pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let _profile =
+            profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
 
-        assert!(!tree.try_reap(r), "Profile-anchored resource must not reap");
+        assert!(!tree.try_reap(resource), "Profile-anchored resource must not reap");
     }
 
     #[test]
     fn detach_clears_back_references() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let h = p.config_hash();
-        let pid = profiles.attach(&mut tree, p);
+        let profile = profiles.attach(&mut tree, p);
 
-        let detached = profiles.detach(&mut tree, pid);
+        let detached = profiles.detach(&mut tree, profile);
         assert!(detached.is_some(), "detach yields the removed Profile");
-        assert!(profiles.find(r, h).is_none());
-        assert_eq!(tree.get(r).unwrap().profiles(), []);
+        assert!(profiles.find(resource, h).is_none());
+        assert_eq!(tree.get(resource).unwrap().profiles(), []);
     }
 
     #[test]
     fn detach_then_reap_succeeds_when_no_other_anchors() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let profile =
+            profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
 
-        profiles.detach(&mut tree, pid);
-        assert!(tree.try_reap(r));
-        assert!(tree.get(r).is_none());
+        profiles.detach(&mut tree, profile);
+        assert!(tree.try_reap(resource));
+        assert!(tree.get(resource).is_none());
     }
 
     #[test]
     fn at_iterates_profiles_attached_at_resource() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
 
-        let pid_a = profiles
-            .attach(&mut tree, mk_profile(r, cfg(), Duration::from_secs(6), NO_EVENTS, None));
+        let profile_a = profiles.attach(
+            &mut tree,
+            mk_profile(resource, cfg(), Duration::from_secs(6), NO_EVENTS, None),
+        );
         // Different max_settle ⇒ different config_hash ⇒ distinct Profile.
-        let pid_b = profiles
-            .attach(&mut tree, mk_profile(r, cfg(), Duration::from_secs(12), NO_EVENTS, None));
+        let profile_b = profiles.attach(
+            &mut tree,
+            mk_profile(resource, cfg(), Duration::from_secs(12), NO_EVENTS, None),
+        );
 
-        let mut got: Vec<_> = profiles.at(r).collect();
+        let mut got: Vec<_> = profiles.at(resource).collect();
         got.sort();
-        let mut expected = vec![pid_a, pid_b];
+        let mut expected = vec![profile_a, profile_b];
         expected.sort();
         assert_eq!(got, expected);
     }
@@ -2385,11 +2392,13 @@ mod tests {
     fn distinct_resources_get_distinct_profiles() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r1 = tree.ensure_root("a", ResourceRole::User);
-        let r2 = tree.ensure_root("b", ResourceRole::User);
+        let resource1 = tree.ensure_root("a", ResourceRole::User);
+        let resource2 = tree.ensure_root("b", ResourceRole::User);
 
-        let p1 = profiles.attach(&mut tree, mk_profile(r1, cfg(), MAX_SETTLE, NO_EVENTS, None));
-        let p2 = profiles.attach(&mut tree, mk_profile(r2, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let p1 =
+            profiles.attach(&mut tree, mk_profile(resource1, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let p2 =
+            profiles.attach(&mut tree, mk_profile(resource2, cfg(), MAX_SETTLE, NO_EVENTS, None));
         assert_ne!(p1, p2);
         assert_eq!(profiles.len(), 2);
     }
@@ -2400,10 +2409,12 @@ mod tests {
     fn attach_duplicate_panics_in_debug() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("x", ResourceRole::User);
-        let _pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let resource = tree.ensure_root("x", ResourceRole::User);
+        let _profile =
+            profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
         // Caller failed to `find` first; second attach hits debug_assert.
-        let _pid2 = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let _profile2 =
+            profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
     }
 
     /// [`ProfileMap::active_count`] reports the count of Profiles **not** in [`ProfileState::Idle`]
@@ -2417,24 +2428,25 @@ mod tests {
         let mut profiles = ProfileMap::new();
         assert_eq!(profiles.active_count(), 0, "empty ⇒ 0");
 
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let profile =
+            profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
         // Fresh Profile is `Idle` ⇒ uncounted. Distinguishes the counter from `len()` (which would
         // report 1 here).
         assert_eq!(profiles.active_count(), 0, "Idle Profile is excluded from active_count");
         assert_eq!(profiles.len(), 1, "len() counts every Profile");
 
         let pending = ProfileState::Pending(DescentState::new(
-            r,
+            resource,
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
             DescentEntry::Attach,
         ));
-        let _prior = profiles.transition_state(pid, pending).expect("known id transitions");
+        let _prior = profiles.transition_state(profile, pending).expect("known id transitions");
         assert_eq!(profiles.active_count(), 1, "Pending Profile is counted by active_count");
 
         let _prior =
-            profiles.transition_state(pid, ProfileState::Idle).expect("known id transitions");
+            profiles.transition_state(profile, ProfileState::Idle).expect("known id transitions");
         assert_eq!(
             profiles.active_count(),
             0,
@@ -2482,8 +2494,8 @@ mod tests {
     #[test]
     fn a_first_view_is_the_baseline() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let first = listing([("a", file(1, 10))]);
         p.install_view_dir(Arc::clone(&first));
         assert_eq!(p.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&first))));
@@ -2529,9 +2541,9 @@ mod tests {
             ))
         };
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let base = Path::new("/anchor");
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_view_dir(listing(leaf(1, 10), leaf(1, 11)));
         p.install_view_dir(listing(leaf(2, 10), leaf(2, 11)));
 
@@ -2559,9 +2571,9 @@ mod tests {
             LeafEntry::synthetic(EntryKind::File, size, UNIX_EPOCH, FsIdentity::synthetic(10, 0))
         };
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let base = Path::new("/anchor");
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
         p.install_view_file(leaf(1));
         p.install_view_file(leaf(2));
 
@@ -2582,9 +2594,9 @@ mod tests {
     #[test]
     fn an_appearance_is_measured_against_absence() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let base = Path::new("/anchor");
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.note_appeared();
         assert_eq!(p.baseline(), &Baseline::Absent);
         p.install_view_dir(listing([("a", file(1, 10)), ("b", file(1, 11))]));
@@ -2611,8 +2623,8 @@ mod tests {
     #[test]
     fn install_view_dir_classifies_and_sets_view() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(p.kind(), None, "fresh Profile is unclassified");
         assert!(!p.has_view());
 
@@ -2630,8 +2642,8 @@ mod tests {
     #[test]
     fn install_view_file_classifies_and_sets_view() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("file", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("file", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         p.install_view_file(empty_leaf_entry());
 
@@ -2648,8 +2660,8 @@ mod tests {
     #[should_panic(expected = "install_view_dir: kind mismatch")]
     fn install_view_dir_panics_on_file_kinded_profile_in_debug() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_view_file(empty_leaf_entry());
         // Boundary-bypass: a future caller skips the certifier's inline kind guard; the graft's
         // debug_assert fires.
@@ -2661,8 +2673,8 @@ mod tests {
     #[should_panic(expected = "install_view_file: kind mismatch")]
     fn install_view_file_panics_on_dir_kinded_profile_in_debug() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_view_dir(empty_dir_snapshot());
         p.install_view_file(empty_leaf_entry());
     }
@@ -2677,7 +2689,7 @@ mod tests {
     #[test]
     fn profile_new_projects_exclude_strings_in_canonical_order() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let cfg = SubtreeScan::builder()
             .exclude(glob("z"))
             .exclude(glob("a"))
@@ -2685,7 +2697,7 @@ mod tests {
             .max_depth(NonZeroU32::new(1))
             .build();
 
-        let p = mk_profile(r, cfg, MAX_SETTLE, NO_EVENTS, None);
+        let p = mk_profile(resource, cfg, MAX_SETTLE, NO_EVENTS, None);
 
         let actual: Vec<&str> = p.exclude_strings().iter().map(CompactString::as_str).collect();
         assert_eq!(actual, vec!["a", "m", "z"]);
@@ -2696,8 +2708,8 @@ mod tests {
     #[test]
     fn profile_new_exclude_strings_empty_for_no_excludes() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(p.exclude_strings().is_empty());
     }
 
@@ -2707,14 +2719,14 @@ mod tests {
     #[test]
     fn profile_exclude_strings_arc_shared_across_siblings() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let cfg = SubtreeScan::builder()
             .exclude(glob("*.tmp"))
             .exclude(glob("*.bak"))
             .max_depth(NonZeroU32::new(1))
             .build();
 
-        let p = mk_profile(r, cfg, MAX_SETTLE, NO_EVENTS, None);
+        let p = mk_profile(resource, cfg, MAX_SETTLE, NO_EVENTS, None);
 
         let initial = Arc::strong_count(p.exclude_strings());
         let sibling_a = Arc::clone(p.exclude_strings());
@@ -2787,7 +2799,7 @@ mod tests {
     #[test]
     fn is_draining_is_true_only_on_active_prefire_draining() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
 
         // Active PreFire Draining — true.
         let draining = ProfileState::Active(
@@ -2807,7 +2819,7 @@ mod tests {
         for state in [
             ProfileState::Idle,
             ProfileState::Pending(DescentState::new(
-                r,
+                resource,
                 DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
                 ProbeSlot::empty(),
                 DescentEntry::Attach,
@@ -2817,7 +2829,7 @@ mod tests {
                     PreFirePhase::Verifying {
                         reach: Reach::Close,
                         slot: ProbeSlot::empty(),
-                        target: r,
+                        target: resource,
                         covers: Named::default(),
                         obligation: ProofObligation::WholeSubtree,
                         sent: Instant::now(),
@@ -2855,10 +2867,11 @@ mod tests {
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let pattern = Arc::new(PatternSpec::parse("/srv/*/log").expect("test pattern parses"));
-        let subtree = || mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        let chain = || Profile::new(r, ProfileIdentity::discovery(Arc::clone(&pattern)), None);
+        let subtree = || mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let chain =
+            || Profile::new(resource, ProfileIdentity::discovery(Arc::clone(&pattern)), None);
         let asked = || PreFireBurst {
             opened: Some(Opened { at: Instant::now(), by: Unsettled::Event, path: None }),
             ..batching_burst(tid(1), tid(2))
@@ -2899,9 +2912,9 @@ mod tests {
     #[test]
     fn descent_state_returns_some_only_on_pending() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let descent = DescentState::new(
-            r,
+            resource,
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
             DescentEntry::Attach,
@@ -2921,9 +2934,9 @@ mod tests {
     #[test]
     fn descent_state_mut_lets_caller_advance_pending() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let mut state = ProfileState::Pending(DescentState::new(
-            r,
+            resource,
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
                 .expect("non-empty"),
             ProbeSlot::empty(),
@@ -2951,12 +2964,12 @@ mod tests {
     #[test]
     fn probe_correlation_and_take_probe_track_pending_slot() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let c = ProbeCorrelation::from(42);
 
         let armed = || {
             ProfileState::Pending(DescentState::new(
-                r,
+                resource,
                 DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
                 ProbeSlot::armed(c),
                 DescentEntry::Attach,
@@ -2974,7 +2987,7 @@ mod tests {
 
         // Pending + empty ⇒ no correlation, no consume.
         let mut idle_pending = ProfileState::Pending(DescentState::new(
-            r,
+            resource,
             DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
             ProbeSlot::empty(),
             DescentEntry::Attach,
@@ -3030,11 +3043,11 @@ mod tests {
     fn note_effect_completion_delegates_through_profile() {
         let c = CorrelationId::from;
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Unawaited);
-        p.transition_state(pending(r));
+        p.transition_state(pending(resource));
         assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Unawaited);
         p.transition_state(active_prefire());
         assert_eq!(p.note_effect_completion(c(1), None), AwaitVerdict::Unawaited);
@@ -3060,8 +3073,8 @@ mod tests {
     #[test]
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         let at = |path: &str| -> Arc<Path> { Arc::from(Path::new(path)) };
 
         // Pre-fire: a departure is owed at the listing that held it.
@@ -3071,7 +3084,7 @@ mod tests {
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::empty(),
-                target: r,
+                target: resource,
                 covers,
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
@@ -3144,8 +3157,8 @@ mod tests {
     #[test]
     fn park_burst_evidence_on_non_active_state_parks_nothing() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.park_burst_evidence();
         assert!(p.take_standing_obligation().is_empty(), "Idle parks nothing");
     }
@@ -3162,7 +3175,7 @@ mod tests {
     #[test]
     fn latch_fold_cascade_reaches_only_active_prefire() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
 
         // Active(PreFire): latch flips the read.
         let mut prefire = ProfileState::Active(
@@ -3182,7 +3195,7 @@ mod tests {
         assert!(!postfire.is_fold_latched(), "PostFire has no latch — the cascade no-ops");
 
         // Idle / Pending: no in-flight burst — latch is a no-op.
-        for mut state in [ProfileState::Idle, pending(r)] {
+        for mut state in [ProfileState::Idle, pending(resource)] {
             state.latch_fold();
             assert!(
                 !state.is_fold_latched(),
@@ -3199,11 +3212,11 @@ mod tests {
     #[test]
     fn arm_absorb_sets_window_and_retro_latches_active_prefire() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let base = std::time::Instant::now();
 
         // (i) Active(PreFire): window set AND in-flight burst retro-latched.
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(active_prefire());
         assert!(!p.state().is_fold_latched(), "unlatched before arm");
         p.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
@@ -3214,7 +3227,7 @@ mod tests {
         assert!(p.state().is_fold_latched(), "arm retro-latches the in-flight PreFire burst");
 
         // (ii) Idle: window stands for the next birth, nothing latches.
-        let mut idle = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut idle = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         idle.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         assert!(idle.absorb_window().is_some(), "window armed on Idle");
         assert!(
@@ -3223,7 +3236,7 @@ mod tests {
         );
 
         // (iii) Re-arm: last-writer-wins over mode AND expiry.
-        let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut q = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         q.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         q.arm_absorb(base + MAX_SETTLE, AbsorbMode::PersistUntil);
         assert_eq!(
@@ -3239,25 +3252,25 @@ mod tests {
     #[test]
     fn note_absorb_fold_bumps_count_and_consumes_only_consume_on_first() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let base = std::time::Instant::now();
 
         // ConsumeOnFirst: count bumps, window retires.
-        let mut consume = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut consume = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         consume.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         consume.note_absorb_fold();
         assert_eq!(consume.absorb_count(), 1);
         assert!(consume.absorb_window().is_none(), "ConsumeOnFirst retires on the first fold");
 
         // PersistUntil: count bumps, window stands.
-        let mut persist = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut persist = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         persist.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         persist.note_absorb_fold();
         assert_eq!(persist.absorb_count(), 1);
         assert!(persist.absorb_window().is_some(), "PersistUntil survives the fold");
 
         // No window: count still bumps unconditionally, stays None.
-        let mut unarmed = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut unarmed = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         unarmed.note_absorb_fold();
         assert_eq!(
             unarmed.absorb_count(),
@@ -3272,8 +3285,8 @@ mod tests {
     #[test]
     fn note_suppressed_counts_only_a_burst_asked_for_quiet() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.transition_state(active_prefire());
         p.note_suppressed();
         assert_eq!(p.suppressed_count(), 0, "nothing asked a cold read for quiet");
@@ -3294,10 +3307,10 @@ mod tests {
     #[test]
     fn is_absorb_window_live_gates_on_expiry() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let base = std::time::Instant::now();
 
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(!p.is_absorb_window_live(base), "no window armed ⇒ never live");
 
         p.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
@@ -3315,11 +3328,11 @@ mod tests {
     #[test]
     fn absorb_window_does_not_live_gate() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let now = std::time::Instant::now();
         let past = now.checked_sub(SETTLE).expect("monotonic clock past origin");
 
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.arm_absorb(past, AbsorbMode::PersistUntil);
         assert_eq!(
             p.absorb_window(),
@@ -3335,18 +3348,19 @@ mod tests {
     #[test]
     fn profile_new_threads_kind_param() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let classified = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let classified =
+            mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         assert_eq!(classified.kind(), Some(ResourceKind::Dir));
-        let unprobed = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let unprobed = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(unprobed.kind(), None);
     }
 
     #[test]
     fn read_accessors_project_the_sum() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         // Fresh: Unclassified — every anchor projection empty.
         assert!(matches!(p.state(), ProfileState::Idle));
@@ -3374,10 +3388,10 @@ mod tests {
     #[test]
     fn transition_state_replaces_and_returns_prior() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
-        let prior = p.transition_state(pending(r));
+        let prior = p.transition_state(pending(resource));
         assert!(matches!(prior, ProfileState::Idle));
         assert!(matches!(p.state(), ProfileState::Pending(_)));
 
@@ -3395,19 +3409,20 @@ mod tests {
     #[test]
     fn map_state_transforms_reconciles_once_and_skips_stale() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
         let mut profiles = ProfileMap::new();
-        let pid = profiles.attach(&mut tree, mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None));
+        let profile =
+            profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
         // A fresh Profile births steady Idle; the descent entry's `transition_state(Pending)` records
         // the +1.
         assert_eq!(profiles.nonsteady(), 0, "a fresh Profile births steady");
-        let _ = profiles.transition_state(pid, pending(r));
+        let _ = profiles.transition_state(profile, pending(resource));
         assert_eq!(profiles.nonsteady(), 1, "the Idle → Pending push records the carrier edge");
 
         // Transform Pending → Active(PreFire). The closure consumes the prior by value and computes
         // the next from it; the auxiliary `R` is threaded back out. Pending → Active is a nonsteady
         // true → false edge.
-        let aux = profiles.map_state(pid, |prior| {
+        let aux = profiles.map_state(profile, |prior| {
             assert!(
                 matches!(prior, ProfileState::Pending(_)),
                 "the closure consumes the prior state by value",
@@ -3416,7 +3431,7 @@ mod tests {
         });
         assert_eq!(aux, Some(0xABCD), "the live-id path threads the auxiliary R out");
         assert!(
-            matches!(profiles.get(pid).unwrap().state(), ProfileState::Active(_, _)),
+            matches!(profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
             "the closure's computed state is installed",
         );
         assert_eq!(
@@ -3437,8 +3452,8 @@ mod tests {
     #[test]
     fn the_baseline_outlives_the_anchors_loss() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         let held = listing([("a", file(1, 10))]);
         p.install_view_dir(Arc::clone(&held));
         let kept = Baseline::Snapshot(TreeSnapshot::Dir(held));
@@ -3448,7 +3463,7 @@ mod tests {
         assert_eq!((p.kind(), p.has_view()), (None, false));
         assert_eq!(p.baseline(), &kept, "the loss leaves the baseline");
 
-        p.transition_state(pending(r));
+        p.transition_state(pending(resource));
         p.materialize_anchor(ResourceKind::File);
         p.install_view_file(empty_leaf_entry());
         assert_eq!(p.baseline(), &kept, "the return is no first read");
@@ -3466,9 +3481,9 @@ mod tests {
     #[test]
     fn materialize_anchor_classifies_from_pending() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.transition_state(pending(r));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.transition_state(pending(resource));
 
         p.materialize_anchor(ResourceKind::Dir);
 
@@ -3488,8 +3503,8 @@ mod tests {
     #[should_panic(expected = "state must be Pending")]
     fn materialize_anchor_panics_when_not_pending() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         // Fresh Profile is Idle, not Pending — precondition breach.
         p.materialize_anchor(ResourceKind::Dir);
     }
@@ -3499,9 +3514,9 @@ mod tests {
     #[should_panic(expected = "anchor_claim must be None")]
     fn materialize_anchor_panics_when_claim_held() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.transition_state(pending(r));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.transition_state(pending(resource));
         p.install_anchor_claim_held();
         p.materialize_anchor(ResourceKind::Dir);
     }
@@ -3511,9 +3526,9 @@ mod tests {
     #[should_panic(expected = "anchor must be Unclassified")]
     fn materialize_anchor_panics_when_already_classified() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.transition_state(pending(r));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.transition_state(pending(resource));
         p.anchor = AnchorClassification::Dir { view: None };
         p.materialize_anchor(ResourceKind::Dir);
     }
@@ -3521,8 +3536,8 @@ mod tests {
     #[test]
     fn anchor_claim_setters_are_idempotent() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         p.install_anchor_claim_held();
         assert_eq!(p.anchor_claim(), AnchorClaim::Held);
@@ -3538,11 +3553,11 @@ mod tests {
     #[test]
     fn pre_fire_burst_mut_some_only_on_prefire_and_mutation_persists() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         assert!(p.pre_fire_burst_mut().is_none(), "Idle has no pre-fire");
-        p.transition_state(pending(r));
+        p.transition_state(pending(resource));
         assert!(p.pre_fire_burst_mut().is_none(), "Pending has no pre-fire");
         p.transition_state(active_postfire());
         assert!(p.pre_fire_burst_mut().is_none(), "PostFire has no pre-fire");
@@ -3560,8 +3575,8 @@ mod tests {
     #[test]
     fn post_fire_burst_mut_some_only_on_postfire_and_mutation_persists() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         assert!(p.post_fire_burst_mut().is_none(), "Idle has no post-fire");
         p.transition_state(active_prefire());
@@ -3580,13 +3595,13 @@ mod tests {
     #[test]
     fn delegators_route_to_profile_state() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         // descent_state_mut: Some only on Pending; advancing persists.
         assert!(p.descent_state_mut().is_none());
         p.transition_state(ProfileState::Pending(DescentState::new(
-            r,
+            resource,
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
                 .expect("non-empty"),
             ProbeSlot::empty(),
@@ -3614,7 +3629,7 @@ mod tests {
         assert_eq!(p.take_probe(), None, "delegate idled the slot");
 
         // mark/clear_active_for_reap delegate the bool semantics; the mark carries the floor.
-        let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut q = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(!q.mark_deferred_reap(SETTLE), "Idle cannot be marked");
         assert!(!q.clear_deferred_reap(), "Idle has nothing to clear");
         q.transition_state(active_prefire());
@@ -3631,8 +3646,8 @@ mod tests {
     #[test]
     fn take_view_takes_leaves_the_baseline_and_is_idempotent() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         p.install_view_dir(empty_dir_snapshot());
         let baseline = p.baseline().clone();
 
@@ -3643,7 +3658,7 @@ mod tests {
         assert!(p.take_view().is_none(), "second take is idempotent");
 
         // Unclassified short-circuits to None.
-        let mut q = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let mut q = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(q.take_view().is_none(), "Unclassified has no view");
     }
 
@@ -3709,10 +3724,10 @@ mod tests {
 
         let mut master = XorShift64(0x5EED_F00D_D1CE_C0DE);
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
 
         for _ in 0..16 {
-            let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+            let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
             let mut rng = XorShift64(master.next_u64() | 1);
             assert_invariants(&p, "construction");
 
@@ -3771,7 +3786,7 @@ mod tests {
                         assert_invariants(&p, "transition_state(Idle)");
                     }
                     7 => {
-                        p.transition_state(pending(r));
+                        p.transition_state(pending(resource));
                         assert_invariants(&p, "transition_state(Pending)");
                     }
                     8 => {
@@ -3792,18 +3807,18 @@ mod tests {
     #[test]
     fn profile_new_projects_kind_to_initial_state() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
 
-        let a = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let a = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(a.anchor, AnchorClassification::Unclassified));
         assert_eq!(a.kind(), None);
 
-        let c_dir = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let c_dir = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         assert!(matches!(c_dir.anchor, AnchorClassification::Dir { view: None }));
         assert_eq!(c_dir.kind(), Some(ResourceKind::Dir));
         assert!(!c_dir.has_view());
 
-        let c_file = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
+        let c_file = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
         assert!(matches!(c_file.anchor, AnchorClassification::File { view: None }));
         assert_eq!(c_file.kind(), Some(ResourceKind::File));
     }
@@ -3817,8 +3832,8 @@ mod tests {
     #[should_panic(expected = "Resource::kind() yields Unknown→None")]
     fn profile_new_unknown_kind_is_defensively_dead() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let _ = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let _ = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
     }
 
     /// `debug_assert_anchor_coherent` enforces the residual cross-axis invariant `Pending | Parked
@@ -3828,11 +3843,11 @@ mod tests {
     #[test]
     fn anchor_coherent_is_silent_on_reachable_shapes() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
 
         p.debug_assert_anchor_coherent(); // Idle + Unclassified
-        p.transition_state(pending(r));
+        p.transition_state(pending(resource));
         p.debug_assert_anchor_coherent(); // Pending + Unclassified ✓
         p.transition_state(ProfileState::Parked);
         p.debug_assert_anchor_coherent(); // Parked + Unclassified ✓
@@ -3846,9 +3861,9 @@ mod tests {
     #[should_panic(expected = "Pending Profile must be Unclassified")]
     fn anchor_coherent_trips_on_classified_pending() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        let mut p = mk_profile(r, cfg(), MAX_SETTLE, NO_EVENTS, None);
-        p.transition_state(pending(r));
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut p = mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None);
+        p.transition_state(pending(resource));
         p.anchor = AnchorClassification::Dir { view: None };
         p.debug_assert_anchor_coherent();
     }

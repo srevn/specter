@@ -657,32 +657,32 @@ mod tests {
     #[test]
     fn a_claim_asks_where_no_bound_watch_stands() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
-        let pid = ProfileId::default();
-        let (anchor, parent) = (ContribKey::Anchor(pid), ContribKey::WatchRootParent(pid));
+        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let profile = ProfileId::default();
+        let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
         let none = ClassSet::EMPTY;
-        assert_eq!(tree.claim(r, anchor, none), Some(none), "a slot no claim held");
-        assert_eq!(tree.claim(r, parent, none), None, "a bound watch, its union standing");
-        tree.depart(r);
-        assert_eq!(tree.claim(r, parent, none), Some(none), "a departed slot");
-        assert_eq!(tree.claim(r, parent, none), None, "bound by the ask");
-        tree.refuse(r);
-        assert_eq!(tree.claim(r, parent, none), Some(none), "a refused slot");
+        assert_eq!(tree.claim(resource, anchor, none), Some(none), "a slot no claim held");
+        assert_eq!(tree.claim(resource, parent, none), None, "a bound watch, its union standing");
+        tree.depart(resource);
+        assert_eq!(tree.claim(resource, parent, none), Some(none), "a departed slot");
+        assert_eq!(tree.claim(resource, parent, none), None, "bound by the ask");
+        tree.refuse(resource);
+        assert_eq!(tree.claim(resource, parent, none), Some(none), "a refused slot");
     }
 
     /// A claim asks where the union moves, its own mask replaced in it.
     #[test]
     fn a_claim_asks_where_the_union_moves() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
-        let pid = ProfileId::default();
-        let (anchor, parent) = (ContribKey::Anchor(pid), ContribKey::WatchRootParent(pid));
-        let _ = tree.claim(r, anchor, ClassSet::CONTENT);
+        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let profile = ProfileId::default();
+        let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
+        let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
         assert_eq!(
-            tree.claim(r, parent, ClassSet::STRUCTURE),
+            tree.claim(resource, parent, ClassSet::STRUCTURE),
             Some(ClassSet::CONTENT | ClassSet::STRUCTURE)
         );
-        assert_eq!(tree.claim(r, parent, ClassSet::CONTENT), Some(ClassSet::CONTENT));
+        assert_eq!(tree.claim(resource, parent, ClassSet::CONTENT), Some(ClassSet::CONTENT));
     }
 
     /// A claim whose entry is read before its watch asks when it arrives, whatever stands; the same
@@ -690,12 +690,12 @@ mod tests {
     #[test]
     fn a_claim_that_reads_first_asks_when_it_arrives() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
-        let pid = ProfileId::default();
-        let _ = tree.claim(r, ContribKey::Anchor(pid), ClassSet::CONTENT);
-        let descendant = ContribKey::Descendant(pid);
-        assert_eq!(tree.claim(r, descendant, ClassSet::CONTENT), Some(ClassSet::CONTENT));
-        assert_eq!(tree.claim(r, descendant, ClassSet::CONTENT), None);
+        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let profile = ProfileId::default();
+        let _ = tree.claim(resource, ContribKey::Anchor(profile), ClassSet::CONTENT);
+        let descendant = ContribKey::Descendant(profile);
+        assert_eq!(tree.claim(resource, descendant, ClassSet::CONTENT), Some(ClassSet::CONTENT));
+        assert_eq!(tree.claim(resource, descendant, ClassSet::CONTENT), None);
     }
 
     /// A release narrows the union only on a bound slot, and owes nothing where the union stands or
@@ -703,22 +703,22 @@ mod tests {
     #[test]
     fn a_release_narrows_only_a_bound_slot() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
-        let pid = ProfileId::default();
+        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let profile = ProfileId::default();
         let (anchor, parent, descent) = (
-            ContribKey::Anchor(pid),
-            ContribKey::WatchRootParent(pid),
-            ContribKey::DescentPrefix(pid),
+            ContribKey::Anchor(profile),
+            ContribKey::WatchRootParent(profile),
+            ContribKey::DescentPrefix(profile),
         );
-        let _ = tree.claim(r, anchor, ClassSet::CONTENT);
-        let _ = tree.claim(r, parent, ClassSet::STRUCTURE);
-        let _ = tree.claim(r, descent, ClassSet::STRUCTURE);
-        assert_eq!(tree.release(r, descent), Release::Unchanged, "the union stands");
-        assert_eq!(tree.release(r, descent), Release::Unchanged, "a claim not held");
-        assert_eq!(tree.release(r, parent), Release::Narrowed(ClassSet::CONTENT));
-        let _ = tree.claim(r, parent, ClassSet::STRUCTURE);
-        tree.depart(r);
-        assert_eq!(tree.release(r, parent), Release::Unchanged, "an unbound slot");
+        let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
+        let _ = tree.claim(resource, parent, ClassSet::STRUCTURE);
+        let _ = tree.claim(resource, descent, ClassSet::STRUCTURE);
+        assert_eq!(tree.release(resource, descent), Release::Unchanged, "the union stands");
+        assert_eq!(tree.release(resource, descent), Release::Unchanged, "a claim not held");
+        assert_eq!(tree.release(resource, parent), Release::Narrowed(ClassSet::CONTENT));
+        let _ = tree.claim(resource, parent, ClassSet::STRUCTURE);
+        tree.depart(resource);
+        assert_eq!(tree.release(resource, parent), Release::Unchanged, "an unbound slot");
     }
 
     /// The last claim's release lets the watch go whatever the slot's mark: the sensor keeps a
@@ -726,13 +726,13 @@ mod tests {
     #[test]
     fn the_last_release_lets_the_watch_go_whatever_the_mark() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
+        let resource = tree.ensure_root("resource", ResourceRole::User);
         let key = ContribKey::Anchor(ProfileId::default());
-        let _ = tree.claim(r, key, ClassSet::CONTENT);
-        assert_eq!(tree.release(r, key), Release::Emptied, "a bound slot");
-        let _ = tree.claim(r, key, ClassSet::CONTENT);
-        tree.depart(r);
-        assert_eq!(tree.release(r, key), Release::Emptied, "a departed slot");
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
+        assert_eq!(tree.release(resource, key), Release::Emptied, "a bound slot");
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
+        tree.depart(resource);
+        assert_eq!(tree.release(resource, key), Release::Emptied, "a departed slot");
     }
 
     /// A claimed slot is departed from its departure to the ask that binds it, or the release that
@@ -740,18 +740,18 @@ mod tests {
     #[test]
     fn a_slot_is_departed_until_an_ask_or_its_last_release() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
+        let resource = tree.ensure_root("resource", ResourceRole::User);
         let key = ContribKey::Descendant(ProfileId::default());
         let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
-        tree.depart(r);
+        tree.depart(resource);
         assert_eq!(departed(&tree), [], "a slot no claim holds");
-        let _ = tree.claim(r, key, ClassSet::CONTENT);
-        tree.depart(r);
-        assert_eq!(departed(&tree), [r]);
-        let _ = tree.claim(r, key, ClassSet::CONTENT);
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
+        tree.depart(resource);
+        assert_eq!(departed(&tree), [resource]);
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
         assert_eq!(departed(&tree), [], "an ask binds it");
-        tree.depart(r);
-        let _ = tree.release(r, key);
+        tree.depart(resource);
+        let _ = tree.release(resource, key);
         assert_eq!(departed(&tree), [], "the last release");
     }
 
@@ -760,17 +760,17 @@ mod tests {
     #[test]
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
+        let resource = tree.ensure_root("resource", ResourceRole::User);
         let key = ContribKey::Descendant(ProfileId::default());
         let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
         assert_eq!(bound(&tree), [], "a slot no claim holds");
-        let _ = tree.claim(r, key, ClassSet::CONTENT);
-        assert_eq!(bound(&tree), [r]);
-        tree.depart(r);
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
+        assert_eq!(bound(&tree), [resource]);
+        tree.depart(resource);
         assert_eq!(bound(&tree), [], "departed");
-        let _ = tree.claim(r, key, ClassSet::CONTENT);
-        assert_eq!(bound(&tree), [r], "an ask binds it");
-        tree.refuse(r);
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
+        assert_eq!(bound(&tree), [resource], "an ask binds it");
+        tree.refuse(resource);
         assert_eq!(bound(&tree), [], "refused");
     }
 
@@ -781,9 +781,9 @@ mod tests {
     fn an_overflow_asks_now_where_no_read_would_and_unbinds_the_rest() {
         let mut tree = Tree::new();
         let [anchored, viewed] = ["a", "v"].map(|name| tree.ensure_root(name, ResourceRole::User));
-        let pid = ProfileId::default();
-        let view = ContribKey::Descendant(pid);
-        let _ = tree.claim(anchored, ContribKey::Anchor(pid), ClassSet::CONTENT);
+        let profile = ProfileId::default();
+        let view = ContribKey::Descendant(profile);
+        let _ = tree.claim(anchored, ContribKey::Anchor(profile), ClassSet::CONTENT);
         let _ = tree.claim(anchored, view, ClassSet::STRUCTURE);
         let _ = tree.claim(viewed, view, ClassSet::CONTENT);
         assert_eq!(tree.reask(anchored), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
@@ -803,27 +803,28 @@ mod tests {
     #[test]
     fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
-        let _ = tree.claim(r, ContribKey::Descendant(ProfileId::default()), ClassSet::CONTENT);
-        tree.depart(r);
+        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let _ =
+            tree.claim(resource, ContribKey::Descendant(ProfileId::default()), ClassSet::CONTENT);
+        tree.depart(resource);
         assert_eq!(tree.departed().count(), 1);
-        tree.refuse(r);
+        tree.refuse(resource);
         assert_eq!(tree.departed().count(), 0, "refused over departed");
-        tree.depart(r);
+        tree.depart(resource);
         assert_eq!(tree.departed().count(), 0, "still refused");
     }
 
     #[test]
     fn a_stale_slot_owes_nothing() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("r", ResourceRole::User);
-        assert!(tree.try_reap(r));
+        let resource = tree.ensure_root("resource", ResourceRole::User);
+        assert!(tree.try_reap(resource));
         let key = ContribKey::Anchor(ProfileId::default());
-        tree.depart(r);
-        tree.refuse(r);
-        assert_eq!(tree.reask(r), None);
-        assert_eq!(tree.claim(r, key, ClassSet::CONTENT), None);
-        assert_eq!(tree.release(r, key), Release::Unchanged);
+        tree.depart(resource);
+        tree.refuse(resource);
+        assert_eq!(tree.reask(resource), None);
+        assert_eq!(tree.claim(resource, key, ClassSet::CONTENT), None);
+        assert_eq!(tree.release(resource, key), Release::Unchanged);
     }
 
     fn any_role() -> impl Strategy<Value = ResourceRole> {
@@ -1031,13 +1032,16 @@ mod tests {
     #[test]
     fn ancestors_walks_to_root() {
         let mut tree = Tree::new();
-        let r0 = tree.ensure_root("root", ResourceRole::User);
-        let r1 = tree.ensure_child(r0, "a", ResourceRole::User).expect("test live parent");
-        let r2 = tree.ensure_child(r1, "b", ResourceRole::User).expect("test live parent");
-        let r3 = tree.ensure_child(r2, "c", ResourceRole::User).expect("test live parent");
+        let resource0 = tree.ensure_root("root", ResourceRole::User);
+        let resource1 =
+            tree.ensure_child(resource0, "a", ResourceRole::User).expect("test live parent");
+        let resource2 =
+            tree.ensure_child(resource1, "b", ResourceRole::User).expect("test live parent");
+        let resource3 =
+            tree.ensure_child(resource2, "c", ResourceRole::User).expect("test live parent");
 
-        let chain: Vec<_> = tree.ancestors(r3).collect();
-        assert_eq!(chain, vec![r2, r1, r0]);
+        let chain: Vec<_> = tree.ancestors(resource3).collect();
+        assert_eq!(chain, vec![resource2, resource1, resource0]);
     }
 
     #[test]
@@ -1062,9 +1066,9 @@ mod tests {
     #[test]
     fn distinct_roots_are_independent() {
         let mut tree = Tree::new();
-        let r1 = tree.ensure_root("/a", ResourceRole::User);
-        let r2 = tree.ensure_root("/b", ResourceRole::User);
-        assert_ne!(r1, r2);
+        let resource1 = tree.ensure_root("/a", ResourceRole::User);
+        let resource2 = tree.ensure_root("/b", ResourceRole::User);
+        assert_ne!(resource1, resource2);
         assert_eq!(tree.roots().len(), 2);
     }
 

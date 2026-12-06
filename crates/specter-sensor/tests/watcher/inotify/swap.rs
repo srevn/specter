@@ -14,13 +14,16 @@ fn a_slot_asked_again_after_its_directory_became_a_file_is_placed_on_the_file() 
     let anchor: Arc<Path> = Arc::from(tmp.path().join("anchor"));
     std::fs::create_dir(&anchor).unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let r = key(1);
-    let first = w.watch(r, &anchor, ClassSet::STRUCTURE);
+    let resource = key(1);
+    let first = w.watch(resource, &anchor, ClassSet::STRUCTURE);
     assert!(matches!(first, WatchOutcome::Placed(EntryStat::Dir(_))), "{first:?}");
 
     std::fs::remove_dir(&anchor).unwrap();
     std::fs::write(&anchor, "now a file").unwrap();
     let file = EntryStat::from_metadata(&std::fs::symlink_metadata(&anchor).unwrap());
 
-    assert_eq!(w.watch(r, &anchor, ClassSet::STRUCTURE), WatchOutcome::Placed(file.unwrap()));
+    assert_eq!(
+        w.watch(resource, &anchor, ClassSet::STRUCTURE),
+        WatchOutcome::Placed(file.unwrap())
+    );
 }

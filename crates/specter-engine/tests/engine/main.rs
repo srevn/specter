@@ -24,7 +24,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, pid_of,
+    SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
 };
 use std::time::Instant;
 
@@ -57,23 +57,23 @@ fn assert_seed_verifying(e: &Engine, profile: ProfileId) {
 fn fire_standard_once(
     e: &mut Engine, sub: SubId, anchor: ResourceId, inode: u64, now: Instant,
 ) -> Instant {
-    let pid = pid_of(e, sub);
+    let profile = profile_of(e, sub);
     let _ = e
         .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let at = now + SETTLE * 2;
     drain_due(e, at);
-    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    let out = answer_probe(e, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
     let at = at + SETTLE * 2;
     drain_due(e, at);
-    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    let out = answer_probe(e, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
     let _ = complete_effect_to_rebasing(e, &out.effects()[0], at);
-    let out = answer_probe(e, pid, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    let out = answer_probe(e, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert!(out.effects().is_empty(), "rebase commits without re-firing");
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
-        "fire cycle rests at Idle for {pid:?}",
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        "fire cycle rests at Idle for {profile:?}",
     );
     at
 }

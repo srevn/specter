@@ -43,15 +43,15 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
 
     // Engine's typical registration for a subtree-root × default events Sub: dir with STRUCTURE,
     // file with CONTENT.
-    let r_dir = key(1);
-    let r_file = key(2);
+    let dir_resource = key(1);
+    let file_resource = key(2);
     let dir: Arc<Path> = Arc::from(tmp.path());
-    let dir_watch = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    let dir_watch = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(
         matches!(dir_watch, WatchOutcome::Placed(_)),
         "watch dir with STRUCTURE: {dir_watch:?}"
     );
-    let file_watch = w.watch(r_file, &file_path, ClassSet::CONTENT);
+    let file_watch = w.watch(file_resource, &file_path, ClassSet::CONTENT);
     assert!(
         matches!(file_watch, WatchOutcome::Placed(_)),
         "watch file with CONTENT: {file_watch:?}"
@@ -63,7 +63,7 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
     drain_until(&mut w, |(r, e)| {
-        *r == r_file && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+        *r == file_resource && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
     })
     .expect("per-file FD must fire a content change on in-place edit");
 
@@ -84,9 +84,9 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     std::fs::write(&file_path, "v1").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r_dir = key(1);
+    let dir_resource = key(1);
     let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(r_dir, &dir, ClassSet::STRUCTURE);
+    let outcome = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
 
     // Drain any registration ack noise so the post-edit drain is clean.
@@ -101,7 +101,7 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
     // assumption (APFS/HFS+ doesn't bump parent mtime on in-place writes) is violated and the
     // rationale needs revisiting.
     assert!(
-        !out.iter().any(|(r, e)| *r == r_dir && changed_in(*e, ClassSet::STRUCTURE)),
+        !out.iter().any(|(r, e)| *r == dir_resource && changed_in(*e, ClassSet::STRUCTURE)),
         "design assumption: in-place edit does not bump parent dir mtime → \
          dir's STRUCTURE watch must stay silent; got {out:?}",
     );

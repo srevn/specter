@@ -23,7 +23,7 @@ fn anchor_claim_purged_then_detach_no_panic() {
     e.tree_mut().set_kind(root, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "build",
         SubAttachAnchor::Resource(root),
@@ -32,28 +32,28 @@ fn anchor_claim_purged_then_detach_no_panic() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
-    assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
+    assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
 
     // Reject the kernel watch on the anchor.
     let purge_out = e.step(refused(root, PRESSURE), Instant::now());
 
     // Anchor claim cleared; counter zeroed.
-    assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::None);
+    assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::None);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 0);
     // ProfileClaimPurged{Anchor} surfaces.
     assert!(
         purge_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile, claim, resource, ..
-            } if *profile == pid
+                profile: p, claim, resource, ..
+            } if *p == profile
                 && *claim == ClaimKind::Anchor
                 && *resource == root)),
         "ProfileClaimPurged{{Anchor}} emitted",
     );
 
-    let _ = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(e.profiles().get(pid).is_none(), "Profile reaped cleanly");
+    let _ = e.step(Input::DetachSub(sub), Instant::now());
+    assert!(e.profiles().get(profile).is_none(), "Profile reaped cleanly");
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -71,7 +71,7 @@ fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
     e.tree_mut().set_kind(root, ResourceKind::Dir);
 
     let t_p = Instant::now();
-    let (_sid_p, pid_p) = attach(
+    let (_sub_p, profile_p) = attach(
         &mut e,
         "P",
         SubAttachAnchor::Resource(root),
@@ -81,7 +81,7 @@ fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
         t_p,
     );
     let t_q = t_p + SETTLE * 4;
-    let (_sid_q, pid_q) = attach(
+    let (_sub_q, profile_q) = attach(
         &mut e,
         "Q",
         SubAttachAnchor::Resource(root),
@@ -92,27 +92,27 @@ fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
     );
     // Each Seed burst is driven on its own settle timer (the helper steps only the named Profile's
     // Batching id), so P and Q never cross-fire despite sharing the anchor.
-    let _ = seed_to_idle(&mut e, pid_p, &dir_snap(&[]), t_p);
-    let _ = seed_to_idle(&mut e, pid_q, &dir_snap(&[]), t_q);
+    let _ = seed_to_idle(&mut e, profile_p, &dir_snap(&[]), t_p);
+    let _ = seed_to_idle(&mut e, profile_q, &dir_snap(&[]), t_q);
 
     // Pre-condition: both Profiles cache the anchor's kind.
-    assert_eq!(e.profiles().get(pid_p).unwrap().kind(), Some(ResourceKind::Dir));
-    assert_eq!(e.profiles().get(pid_q).unwrap().kind(), Some(ResourceKind::Dir));
+    assert_eq!(e.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::Dir));
+    assert_eq!(e.profiles().get(profile_q).unwrap().kind(), Some(ResourceKind::Dir));
 
     let _ = e.step(refused(root, PRESSURE), Instant::now());
 
     assert!(
-        e.profiles().get(pid_p).unwrap().kind().is_none(),
+        e.profiles().get(profile_p).unwrap().kind().is_none(),
         "P's kind cleared by WatchOpRejected anchor purge",
     );
     assert!(
-        e.profiles().get(pid_q).unwrap().kind().is_none(),
+        e.profiles().get(profile_q).unwrap().kind().is_none(),
         "Q's kind cleared by WatchOpRejected anchor purge",
     );
     // Sibling assertion that the existing claim-side discipline is also intact — both anchor claims
     // released, counter zeroed.
-    assert_eq!(e.profiles().get(pid_p).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(e.profiles().get(pid_q).unwrap().anchor_claim(), AnchorClaim::None);
+    assert_eq!(e.profiles().get(profile_p).unwrap().anchor_claim(), AnchorClaim::None);
+    assert_eq!(e.profiles().get(profile_q).unwrap().anchor_claim(), AnchorClaim::None);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 0);
 }
 
@@ -123,7 +123,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     e.tree_mut().set_kind(root, ResourceKind::Dir);
 
     let t_p = Instant::now();
-    let (sid_p, pid_p) = attach(
+    let (sub_p, profile_p) = attach(
         &mut e,
         "P",
         SubAttachAnchor::Resource(root),
@@ -133,7 +133,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
         t_p,
     );
     let t_q = t_p + SETTLE * 4;
-    let (_sid_q, pid_q) = attach(
+    let (_sub_q, profile_q) = attach(
         &mut e,
         "Q",
         SubAttachAnchor::Resource(root),
@@ -144,15 +144,15 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     );
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
     // Per-Profile settle stepping keeps P and Q from cross-firing.
-    let _ = seed_to_idle(&mut e, pid_p, &dir_snap(&[]), t_p);
-    let _ = seed_to_idle(&mut e, pid_q, &dir_snap(&[]), t_q);
+    let _ = seed_to_idle(&mut e, profile_p, &dir_snap(&[]), t_p);
+    let _ = seed_to_idle(&mut e, profile_q, &dir_snap(&[]), t_q);
 
     // Reject the kernel watch.
     let purge_out = e.step(refused(root, PRESSURE), Instant::now());
 
     // Both claims cleared.
-    assert_eq!(e.profiles().get(pid_p).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(e.profiles().get(pid_q).unwrap().anchor_claim(), AnchorClaim::None);
+    assert_eq!(e.profiles().get(profile_p).unwrap().anchor_claim(), AnchorClaim::None);
+    assert_eq!(e.profiles().get(profile_q).unwrap().anchor_claim(), AnchorClaim::None);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 0);
 
     // Two anchor purge diagnostics surface.
@@ -179,10 +179,10 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     let _ = p_seed_vanished;
 
     // Detach P; assert clean reap.
-    let _ = e.step(Input::DetachSub(sid_p), Instant::now());
-    assert!(e.profiles().get(pid_p).is_none());
+    let _ = e.step(Input::DetachSub(sub_p), Instant::now());
+    assert!(e.profiles().get(profile_p).is_none());
     // Q remains alive.
-    assert!(e.profiles().get(pid_q).is_some());
+    assert!(e.profiles().get(profile_q).is_some());
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -200,7 +200,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
     e.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(anchor),
@@ -209,9 +209,9 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
     // The attach installed the watch-root parent claim; parent has +1 STRUCTURE.
-    assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), Some(parent));
+    assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
     assert_eq!(e.tree().get(parent).unwrap().watch_demand(), 1);
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
 
@@ -219,22 +219,22 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
     let purge_out = e.step(refused(parent, PRESSURE), Instant::now());
 
     // Parent's flag cleared on the Profile; anchor stays watched.
-    assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), None);
+    assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), None);
     assert_eq!(e.tree().get(parent).map_or(0, specter_core::Resource::watch_demand), 0);
     assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
 
     // Diagnostic surfaces.
     assert!(
         purge_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile, claim, resource, ..
-            } if *profile == pid
+                profile: p, claim, resource, ..
+            } if *p == profile
                 && *claim == ClaimKind::WatchRootParent
                 && *resource == parent)),
         "ProfileClaimPurged{{WatchRootParent}} emitted",
     );
 
-    let _ = e.step(Input::DetachSub(sid), Instant::now());
-    assert!(e.profiles().get(pid).is_none(), "Profile reaped cleanly");
+    let _ = e.step(Input::DetachSub(sub), Instant::now());
+    assert!(e.profiles().get(profile).is_none(), "Profile reaped cleanly");
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -251,7 +251,7 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
         e.tree_mut().ensure_path(&["/", "foo"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(foo, ResourceKind::Dir);
 
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
@@ -261,25 +261,25 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
         Instant::now(),
     );
     let initial_corr = first_probe_correlation(&attach_out).expect("descent probe");
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
 
     // Reject the kernel watch on the descent prefix.
     let purge_out = e.step(refused(foo, PRESSURE), Instant::now());
 
     // The descent's claim purged — the Profile parks (no recovery channel).
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Parked));
     // Cancel + ProfileClaimPurged{DescentPrefix} surface.
     assert!(
         purge_out
             .probe_ops()
             .iter()
-            .any(|op| matches!(op, ProbeOp::Cancel { owner: profile } if *profile == pid)),
+            .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile)),
         "in-flight descent probe cancelled",
     );
     assert!(
         purge_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile, claim, resource, ..
-            } if *profile == pid
+                profile: p, claim, resource, ..
+            } if *p == profile
                 && *claim == ClaimKind::DescentPrefix
                 && *resource == foo)),
         "ProfileClaimPurged{{DescentPrefix}} emitted",
@@ -288,7 +288,7 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     // Late ProbeResponse for the cancelled correlation drops cleanly.
     let late = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: initial_corr,
             outcome: ProbeOutcome::Vanished,
         }),

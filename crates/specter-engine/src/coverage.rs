@@ -431,9 +431,9 @@ mod tests {
     fn anchor(
         tree: &mut Tree, segment: &str, builder: SubtreeScanBuilder,
     ) -> (ResourceId, Profile) {
-        let r = tree.ensure_root(segment, ResourceRole::User);
-        mark(tree, r, ResourceKind::Dir);
-        (r, profile_at(r, builder.build()))
+        let resource = tree.ensure_root(segment, ResourceRole::User);
+        mark(tree, resource, ResourceKind::Dir);
+        (resource, profile_at(resource, builder.build()))
     }
 
     fn glob(src: &str) -> GlobPattern {
@@ -450,10 +450,10 @@ mod tests {
     #[test]
     fn target_equals_anchor_file_is_covered_no_pattern() {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("log.txt", ResourceRole::User);
-        mark(&mut tree, r, ResourceKind::File);
-        let p = profile_at(r, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert!(covers(&p, r, &tree, &mut PathBuf::new()));
+        let resource = tree.ensure_root("log.txt", ResourceRole::User);
+        mark(&mut tree, resource, ResourceKind::File);
+        let p = profile_at(resource, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
+        assert!(covers(&p, resource, &tree, &mut PathBuf::new()));
     }
 
     #[test]
@@ -461,13 +461,13 @@ mod tests {
         // Depth-0 bypasses the pattern check. The user anchored here; the file is part of the
         // Profile's scope by construction.
         let mut tree = Tree::new();
-        let r = tree.ensure_root("log.txt", ResourceRole::User);
-        mark(&mut tree, r, ResourceKind::File);
+        let resource = tree.ensure_root("log.txt", ResourceRole::User);
+        mark(&mut tree, resource, ResourceKind::File);
         let p = profile_at(
-            r,
+            resource,
             SubtreeScan::builder().pattern(glob("*.rs")).max_depth(NonZeroU32::new(1)).build(),
         );
-        assert!(covers(&p, r, &tree, &mut PathBuf::new()));
+        assert!(covers(&p, resource, &tree, &mut PathBuf::new()));
     }
 
     #[test]
@@ -529,8 +529,8 @@ mod tests {
         let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
         let c = tree.ensure_child(b, "c", ResourceRole::User).expect("test live parent");
-        for r in [a, b, c] {
-            mark(&mut tree, r, ResourceKind::Dir);
+        for resource in [a, b, c] {
+            mark(&mut tree, resource, ResourceKind::Dir);
         }
         assert!(covers(&profile, a, &tree, &mut PathBuf::new())); // depth 1
         assert!(covers(&profile, b, &tree, &mut PathBuf::new())); // depth 2
@@ -801,8 +801,8 @@ mod tests {
             anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(2)));
         let d1 = tree.ensure_child(root, "d1", ResourceRole::User).expect("test live parent");
         let d2 = tree.ensure_child(d1, "d2", ResourceRole::User).expect("test live parent");
-        for r in [d1, d2] {
-            mark(&mut tree, r, ResourceKind::Dir);
+        for resource in [d1, d2] {
+            mark(&mut tree, resource, ResourceKind::Dir);
         }
         let f2 = tree.ensure_child(d1, "f.rs", ResourceRole::User).expect("test live parent");
         mark(&mut tree, f2, ResourceKind::File);
@@ -849,7 +849,7 @@ mod tests {
         let mut profiles = ProfileMap::new();
         let root = tree.ensure_root("root", ResourceRole::User);
         mark(&mut tree, root, ResourceKind::Dir);
-        let pid = profiles.attach(
+        let profile = profiles.attach(
             &mut tree,
             profile_at(root, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()),
         );
@@ -857,7 +857,7 @@ mod tests {
             tree.ensure_child(root, "sub", ResourceRole::User).expect("test live parent");
         assert!(tree.get(unprobed).unwrap().kind().is_none());
         let got = covering_profiles(&tree, &profiles, unprobed, &mut PathBuf::new());
-        assert_eq!(got.as_slice(), &[(pid, CoverageClass::Interior)]);
+        assert_eq!(got.as_slice(), &[(profile, CoverageClass::Interior)]);
     }
 
     // ===== positional covers (MatchChain) =====
@@ -874,16 +874,17 @@ mod tests {
     /// segment is the pattern's literal-prefix tail by convention; `covers` itself never re-derives
     /// that correspondence (it measures depths from `profile.resource`).
     fn anchor_chain(tree: &mut Tree, segment: &str, pattern: &str) -> (ResourceId, Profile) {
-        let r = tree.ensure_root(segment, ResourceRole::User);
-        mark(tree, r, ResourceKind::Dir);
+        let resource = tree.ensure_root(segment, ResourceRole::User);
+        mark(tree, resource, ResourceKind::Dir);
         let pattern = Arc::new(PatternSpec::parse(pattern).expect("test pattern parses"));
-        (r, Profile::new(r, ProfileIdentity::discovery(pattern), None))
+        (resource, Profile::new(resource, ProfileIdentity::discovery(pattern), None))
     }
 
     fn child(tree: &mut Tree, parent: ResourceId, segment: &str, kind: ResourceKind) -> ResourceId {
-        let r = tree.ensure_child(parent, segment, ResourceRole::User).expect("test live parent");
-        mark(tree, r, kind);
-        r
+        let resource =
+            tree.ensure_child(parent, segment, ResourceRole::User).expect("test live parent");
+        mark(tree, resource, kind);
+        resource
     }
 
     #[test]
@@ -998,10 +999,12 @@ mod tests {
     fn nearest_covering_ancestor_returns_none_for_orphan_profile() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("root", ResourceRole::User);
-        mark_dir(&mut tree, r);
-        let pid = profiles.attach(&mut tree, profile_at(r, cfg_recursive()));
-        assert!(nearest_covering_ancestor(&tree, &profiles, pid, &mut PathBuf::new()).is_none());
+        let resource = tree.ensure_root("root", ResourceRole::User);
+        mark_dir(&mut tree, resource);
+        let profile = profiles.attach(&mut tree, profile_at(resource, cfg_recursive()));
+        assert!(
+            nearest_covering_ancestor(&tree, &profiles, profile, &mut PathBuf::new()).is_none()
+        );
     }
 
     #[test]
@@ -1011,8 +1014,8 @@ mod tests {
         let root = tree.ensure_root("root", ResourceRole::User);
         let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
-        for r in [root, a, b] {
-            mark_dir(&mut tree, r);
+        for resource in [root, a, b] {
+            mark_dir(&mut tree, resource);
         }
         let p_root = profiles.attach(&mut tree, profile_at(root, cfg_recursive()));
         let p_a = profiles.attach(&mut tree, profile_at(a, cfg_recursive()));
@@ -1038,8 +1041,8 @@ mod tests {
         let root = tree.ensure_root("root", ResourceRole::User);
         let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
-        for r in [root, a, b] {
-            mark_dir(&mut tree, r);
+        for resource in [root, a, b] {
+            mark_dir(&mut tree, resource);
         }
         let _p_root = profiles.attach(
             &mut tree,
@@ -1054,12 +1057,12 @@ mod tests {
         // Two co-located Profiles at the anchor; resolution for one must not return itself.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("root", ResourceRole::User);
-        mark_dir(&mut tree, r);
-        let p_a =
-            profiles.attach(&mut tree, profile_with(r, cfg_recursive(), Duration::from_secs(6)));
-        let p_b =
-            profiles.attach(&mut tree, profile_with(r, cfg_recursive(), Duration::from_secs(12)));
+        let resource = tree.ensure_root("root", ResourceRole::User);
+        mark_dir(&mut tree, resource);
+        let p_a = profiles
+            .attach(&mut tree, profile_with(resource, cfg_recursive(), Duration::from_secs(6)));
+        let p_b = profiles
+            .attach(&mut tree, profile_with(resource, cfg_recursive(), Duration::from_secs(12)));
         // Both at root; root has no Profile ancestor; resolution walks ancestors of root.resource
         // (none — root is a Tree root).
         assert!(nearest_covering_ancestor(&tree, &profiles, p_a, &mut PathBuf::new()).is_none());
@@ -1103,8 +1106,8 @@ mod tests {
         let root = tree.ensure_root("root", ResourceRole::User);
         let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
-        for r in [root, a, b] {
-            mark_dir(&mut tree, r);
+        for resource in [root, a, b] {
+            mark_dir(&mut tree, resource);
         }
         let p_root = profiles.attach(&mut tree, profile_at(root, cfg_recursive()));
         // `a` deliberately carries no Profile.
@@ -1179,8 +1182,8 @@ mod tests {
         let a = tree.ensure_root("a", ResourceRole::User);
         let mid = tree.ensure_child(a, "mid", ResourceRole::User).expect("test live parent");
         let deep = tree.ensure_child(mid, "deep", ResourceRole::User).expect("test live parent");
-        for r in [a, mid, deep] {
-            mark_dir(&mut tree, r);
+        for resource in [a, mid, deep] {
+            mark_dir(&mut tree, resource);
         }
         let p_a = attach_idle(
             &mut tree,
@@ -1206,8 +1209,8 @@ mod tests {
         let a2 = tree2.ensure_root("a", ResourceRole::User);
         let mid2 = tree2.ensure_child(a2, "mid", ResourceRole::User).expect("test live parent");
         let deep2 = tree2.ensure_child(mid2, "deep", ResourceRole::User).expect("test live parent");
-        for r in [a2, mid2, deep2] {
-            mark_dir(&mut tree2, r);
+        for resource in [a2, mid2, deep2] {
+            mark_dir(&mut tree2, resource);
         }
         let p_a2 = attach_idle(
             &mut tree2,
@@ -1257,8 +1260,8 @@ mod tests {
         let c1 = tree.ensure_child(root, "c1", ResourceRole::User).expect("test live parent");
         let c2 = tree.ensure_child(root, "c2", ResourceRole::User).expect("test live parent");
         let c3 = tree.ensure_child(root, "c3", ResourceRole::User).expect("test live parent");
-        for r in [root, c1, c2, c3] {
-            mark_dir(&mut tree, r);
+        for resource in [root, c1, c2, c3] {
+            mark_dir(&mut tree, resource);
         }
         let p_root = attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
         let _ = attach_idle(&mut tree, &mut profiles, c1, SubtreeScan::builder());
@@ -1302,8 +1305,8 @@ mod tests {
         let a = tree.ensure_root("a", ResourceRole::User);
         let mid = tree.ensure_child(a, "mid", ResourceRole::User).expect("test live parent");
         let deep = tree.ensure_child(mid, "deep", ResourceRole::User).expect("test live parent");
-        for r in [a, mid, deep] {
-            mark_dir(&mut tree, r);
+        for resource in [a, mid, deep] {
+            mark_dir(&mut tree, resource);
         }
         let p_a = attach_idle(&mut tree, &mut profiles, a, SubtreeScan::builder());
         // Two distinct co-located Profiles at `mid`: differing `recursive` ⇒ differing config_hash

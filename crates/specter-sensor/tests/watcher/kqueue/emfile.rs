@@ -35,8 +35,8 @@ fn watch_eventually_returns_emfile_under_low_rlimit() {
 
     let mut emfile_seen = false;
     for (n, p) in (1..).zip(&paths) {
-        let r = key(n);
-        match w.watch(r, p, ClassSet::EMPTY) {
+        let resource = key(n);
+        match w.watch(resource, p, ClassSet::EMPTY) {
             WatchOutcome::Placed(_) => {}
             outcome => {
                 assert!(

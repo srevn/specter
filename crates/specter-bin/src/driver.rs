@@ -499,7 +499,7 @@ mod tests {
     use specter_engine::Engine;
     use specter_engine::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_returning,
-        attach_seeded, drain_due, pid_of, pre_place_dir, probe_requests, seed_to_idle, verify,
+        attach_seeded, drain_due, pre_place_dir, probe_requests, profile_of, seed_to_idle, verify,
     };
     use specter_sensor::FsWatcher;
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
@@ -1189,9 +1189,9 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        let sid =
+        let sub =
             rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
-        assert!(rig.driver.engine.subs().get(sid).is_some());
+        assert!(rig.driver.engine.subs().get(sub).is_some());
 
         // No read has shown the path yet, so the attach descends from `/`: the prober is handed the
         // descent's walk.
@@ -1213,9 +1213,9 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        let sid =
+        let sub =
             rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
-        assert!(rig.driver.engine.subs().get(sid).is_some());
+        assert!(rig.driver.engine.subs().get(sub).is_some());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1230,9 +1230,8 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        let sid =
-            rig.driver.engine.subs().find_by_name("logs").expect("template 'logs' registered");
-        let sub = rig.driver.engine.subs().get(sid).expect("live Sub");
+        let id = rig.driver.engine.subs().find_by_name("logs").expect("template 'logs' registered");
+        let sub = rig.driver.engine.subs().get(id).expect("live Sub");
         assert!(sub.is_template(), "dynamic watch lowers to a template");
 
         let _ = rig.driver.begin_shutdown();
@@ -1367,13 +1366,13 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial.clone(), cfg_path);
         let _ = rig.driver.run_initial_attach();
-        let sid_before =
+        let sub_before =
             rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let sid_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
-        assert_eq!(sid_before, sid_after);
+        let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
+        assert_eq!(sub_before, sub_after);
         assert_eq!(rig.driver.loader.current_config(), &initial);
 
         let _ = rig.driver.begin_shutdown();
@@ -1494,13 +1493,13 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&cfg_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let sid = rig
+        let id = rig
             .driver
             .engine
             .subs()
             .find_by_name("logs")
             .expect("template 'logs' attached on reload");
-        let sub = rig.driver.engine.subs().get(sid).expect("live Sub");
+        let sub = rig.driver.engine.subs().get(id).expect("live Sub");
         assert!(sub.is_template());
 
         let _ = rig.driver.begin_shutdown();
@@ -1566,7 +1565,7 @@ actions   = [{{ exec = ["{exec}"] }}]
         pre_place_dir(&mut rig.driver.engine, &segments);
         let _ = rig.driver.run_initial_attach();
         let template = rig.driver.engine.subs().find_by_name("logs").expect("template attached");
-        let discovery = pid_of(&rig.driver.engine, template);
+        let discovery = profile_of(&rig.driver.engine, template);
         let match_dir =
             |inode| covered_at(inode, &[("access.log", leaf(EntryKind::File, inode + 1))]);
         let walk = dir_snap_nested(&[("a", match_dir(1)), ("b", match_dir(3))]);
@@ -1586,12 +1585,12 @@ actions   = [{{ exec = ["{exec}"] }}]
         );
         let new_text_config = Config::from_str(&new_text).expect("new parses");
         let new_program = &new_text_config.watches[0].program;
-        let runs_new = |sid| {
-            subs.get(sid)
+        let runs_new = |sub| {
+            subs.get(sub)
                 .and_then(Sub::spawn_spec)
                 .is_some_and(|spec| spec.program() == new_program)
         };
-        assert!(minted.iter().all(|&sid| runs_new(sid)), "each runs the new program");
+        assert!(minted.iter().all(|&sub| runs_new(sub)), "each runs the new program");
         let stamped = subs.get(template).and_then(Sub::mint_spec).expect("a template");
         assert_eq!(stamped.params().spawn.program(), new_program, "and the template stamps it");
 
@@ -1628,21 +1627,21 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, cfg_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let static_sid =
+        let static_sub =
             rig.driver.engine.subs().find_by_name("foo").expect("static Sub 'foo' attached");
-        assert!(!rig.driver.engine.subs().get(static_sid).expect("live Sub").is_template());
+        assert!(!rig.driver.engine.subs().get(static_sub).expect("live Sub").is_template());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let dyn_sid = rig
+        let dyn_sub = rig
             .driver
             .engine
             .subs()
             .find_by_name("foo")
             .expect("template 'foo' attached post-migration");
-        assert_ne!(dyn_sid, static_sid, "wholesale replace, not a rebind");
-        assert!(rig.driver.engine.subs().get(dyn_sid).expect("live Sub").is_template());
+        assert_ne!(dyn_sub, static_sub, "wholesale replace, not a rebind");
+        assert!(rig.driver.engine.subs().get(dyn_sub).expect("live Sub").is_template());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1675,21 +1674,21 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, cfg_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let dyn_sid =
+        let dyn_sub =
             rig.driver.engine.subs().find_by_name("foo").expect("template 'foo' attached");
-        assert!(rig.driver.engine.subs().get(dyn_sid).expect("live Sub").is_template());
+        assert!(rig.driver.engine.subs().get(dyn_sub).expect("live Sub").is_template());
 
         std::fs::write(&cfg_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let static_sid = rig
+        let static_sub = rig
             .driver
             .engine
             .subs()
             .find_by_name("foo")
             .expect("static Sub 'foo' attached post-migration");
-        assert_ne!(static_sid, dyn_sid, "wholesale replace, not a rebind");
-        assert!(!rig.driver.engine.subs().get(static_sid).expect("live Sub").is_template());
+        assert_ne!(static_sub, dyn_sub, "wholesale replace, not a rebind");
+        assert!(!rig.driver.engine.subs().get(static_sub).expect("live Sub").is_template());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1766,7 +1765,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial.clone(), cfg_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let sid_before = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let sub_before = rig.driver.engine.subs().find_by_name("build").expect("attached");
 
         std::fs::write(&cfg_path, &cfg_text).unwrap();
         let expected_meta = FileMeta::from_path(&cfg_path).expect("lstat ok");
@@ -1776,8 +1775,8 @@ actions   = [{{ exec = ["true"] }}]
 
         assert_eq!(rig.driver.loader.config_meta(), expected_meta);
         assert_eq!(rig.driver.loader.current_config(), &initial);
-        let sid_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
-        assert_eq!(sid_before, sid_after);
+        let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
+        assert_eq!(sub_before, sub_after);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1943,7 +1942,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(initial.clone(), cfg_path);
         rig.driver.loader.rotate_meta_only(real_meta);
         let _ = rig.driver.run_initial_attach();
-        let sid_snapshot = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let sub_snapshot = rig.driver.engine.subs().find_by_name("build").expect("attached");
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
@@ -1952,8 +1951,8 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_meta(), real_meta);
         assert_eq!(rig.driver.loader.current_config(), &initial);
-        let sid_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
-        assert_eq!(sid_snapshot, sid_after);
+        let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
+        assert_eq!(sub_snapshot, sub_after);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -2227,13 +2226,13 @@ actions   = [{{ exec = ["true"] }}]
 
         assert!(rig.driver.engine.subs().find_by_name("foo").is_some());
         assert!(rig.driver.engine.subs().find_by_name("bar").is_some());
-        let logs_sid = rig
+        let logs_sub = rig
             .driver
             .engine
             .subs()
             .find_by_name("logs")
             .expect("template 'logs' attached exactly once");
-        assert!(rig.driver.engine.subs().get(logs_sid).expect("live Sub").is_template());
+        assert!(rig.driver.engine.subs().get(logs_sub).expect("live Sub").is_template());
         assert_eq!(
             rig.driver.engine.subs().len(),
             3,
@@ -2268,7 +2267,7 @@ actions   = [{{ exec = ["true"] }}]
         rig.driver.reactor.watcher_mut().serve("/w/a", read_file(2));
         let engine = &mut rig.driver.engine;
         let anchor = pre_place_dir(engine, &["w"]);
-        let (_, pid, seeded) = attach_seeded(
+        let (_, profile, seeded) = attach_seeded(
             engine,
             "w",
             SubAttachAnchor::Resource(anchor),
@@ -2284,14 +2283,14 @@ actions   = [{{ exec = ["true"] }}]
         );
         let replaced = dir_snap(&[("a", EntryKind::File, 2)]);
         let _ = drain_due(engine, seeded);
-        let look = answer_probe(engine, pid, proven(Arc::clone(&replaced)), seeded);
+        let look = answer_probe(engine, profile, proven(Arc::clone(&replaced)), seeded);
         assert!(look.effects().is_empty(), "a first-seen entry reopens the window");
         assert_eq!(rig.driver.forward(look, seeded), ControlFlow::Continue(()));
         let engine = &mut rig.driver.engine;
         let _ = drain_due(engine, seeded + SETTLE * 2);
-        let Verify { out, at } = verify(engine, pid, &replaced, seeded + SETTLE * 2);
+        let Verify { out, at } = verify(engine, profile, &replaced, seeded + SETTLE * 2);
         assert_eq!(out.effects().len(), 1, "the watch fires");
-        (pid, out, at)
+        (profile, out, at)
     }
 
     /// Every Effect on the wire, taken off it.
@@ -2343,22 +2342,22 @@ actions   = [{{ exec = ["true"] }}]
 
         let _ = rig.driver.run_initial_attach();
         // The Seed burst left a probe armed on the attached Profile.
-        let sid = rig.driver.engine.subs().find_by_name("build").expect("attached");
-        let pid = rig
+        let sub = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let profile = rig
             .driver
             .engine
             .subs()
-            .get(sid)
+            .get(sub)
             .map(specter_core::Sub::profile)
             .expect("Sub has a Profile");
         assert!(
-            rig.driver.engine.pending_probe_for(pid).is_some(),
+            rig.driver.engine.pending_probe_for(profile).is_some(),
             "Seed-Verifying probe armed at attach time",
         );
 
         let _ = rig.driver.begin_shutdown();
         assert!(
-            rig.driver.engine.pending_probe_for(pid).is_none(),
+            rig.driver.engine.pending_probe_for(profile).is_none(),
             "begin_shutdown drained the probe"
         );
 
@@ -2381,7 +2380,7 @@ actions   = [{{ exec = ["true"] }}]
         let now = Instant::now();
         let engine = &mut rig.driver.engine;
         let _ = pre_place_dir(engine, &["w"]);
-        let (_, pid, attach) = attach_returning(
+        let (_, profile, attach) = attach_returning(
             engine,
             "a",
             SubAttachAnchor::Path(PathBuf::from("/w/a")),
@@ -2393,9 +2392,14 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.forward(attach, now), ControlFlow::Continue(()));
         let _ = rig.prober.take_submitted();
 
-        let found =
-            answer_probe(&mut rig.driver.engine, pid, segment_observed(Some(EntryKind::Dir)), now);
-        let anchor = rig.driver.engine.profiles().get(pid).expect("the watch's Profile").resource();
+        let found = answer_probe(
+            &mut rig.driver.engine,
+            profile,
+            segment_observed(Some(EntryKind::Dir)),
+            now,
+        );
+        let anchor =
+            rig.driver.engine.profiles().get(profile).expect("the watch's Profile").resource();
         assert!(
             matches!(
                 found.watch_ops.as_slice(),
@@ -2411,10 +2415,10 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
         assert_eq!(
             rig.prober.take_cancelled(),
-            [pid],
+            [profile],
             "its cancel reaches the prober in its place"
         );
-        assert_eq!(label(&rig, pid), StateLabel::Parked);
+        assert_eq!(label(&rig, profile), StateLabel::Parked);
         let _ = rig.driver.begin_shutdown();
     }
 
@@ -2429,7 +2433,7 @@ actions   = [{{ exec = ["true"] }}]
         let now = Instant::now();
         let engine = &mut rig.driver.engine;
         let _ = pre_place_dir(engine, &["w"]);
-        let (_, pid, attach) = attach_returning(
+        let (_, profile, attach) = attach_returning(
             engine,
             "a",
             SubAttachAnchor::Path(PathBuf::from("/w/a")),
@@ -2451,7 +2455,7 @@ actions   = [{{ exec = ["true"] }}]
             ),
             "one walk, at the parent: {walks:?}",
         );
-        assert_eq!(label(&rig, pid), StateLabel::Pending);
+        assert_eq!(label(&rig, profile), StateLabel::Pending);
         let _ = rig.driver.begin_shutdown();
     }
 
@@ -2771,7 +2775,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, cfg_path);
         let _ = rig.driver.run_initial_attach();
 
-        let expected_sid = rig.driver.engine.subs().find_by_name("build").expect("build attached");
+        let expected_sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
 
         let mut client = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -2781,13 +2785,13 @@ actions   = [{{ exec = ["true"] }}]
         );
         match reply {
             ResponsePayload::SubscribeAck { sub: Some(wire_id) } => {
-                assert_eq!(wire_id, WireId::from(expected_sid));
+                assert_eq!(wire_id, WireId::from(expected_sub));
             }
             other => panic!("expected SubscribeAck(Some), got {other:?}"),
         }
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
         assert!(
-            matches!(conn.role, ConnRole::Sub { filter: Some(sid), .. } if sid == expected_sid)
+            matches!(conn.role, ConnRole::Sub { filter: Some(sub), .. } if sub == expected_sub)
         );
 
         let _ = rig.driver.begin_shutdown();
@@ -2847,7 +2851,7 @@ actions   = [{{ exec = ["true"] }}]
             other => panic!("expected Err(WireErrorCode::AlreadySubscribed); got {other:?}"),
         }
 
-        // The first subscription's role is untouched — `filter == None` (not `Some(sid_build)`),
+        // The first subscription's role is untouched — `filter == None` (not `Some(sub_build)`),
         // missed window still `Closed` (none opened).
         let conn = rig.driver.ipc.conn_ref(token).expect("conn still in map after refusal");
         assert!(
@@ -3085,7 +3089,7 @@ actions   = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(tmp.path());
         let mut rig = rig_for(config, cfg_path);
         let _ = rig.driver.run_initial_attach();
-        let sid = rig.driver.engine.subs().find_by_name("build").expect("build attached");
+        let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
 
         let mut client = ipc_connect(&rig);
         let _ = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
@@ -3107,7 +3111,7 @@ actions   = [{{ exec = ["true"] }}]
         // Dispatch a line said at at_drop — drops (combined would overflow).
         let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
         let diag = Diagnostic::SubAttached {
-            sub: SubRef { id: sid, name: CompactString::const_new("build"), minted_by: None },
+            sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         };
         let line = |at: &WireTime| WireLine::new(at.clone(), WireDiagnostic::from(&diag));
@@ -3343,8 +3347,8 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_discovery(tmp.path());
         let mut rig = rig_for(config, cfg_path);
         let _ = rig.driver.run_initial_attach();
-        let sid = rig.driver.engine.subs().find_by_name("logs").expect("template attached");
-        let sub = rig.driver.engine.subs().get(sid).expect("live sub");
+        let id = rig.driver.engine.subs().find_by_name("logs").expect("template attached");
+        let sub = rig.driver.engine.subs().get(id).expect("live sub");
         assert!(sub.is_template(), "fixture lowered to a template");
         assert_eq!(sub.minted_by(), None, "a template is operator-declared");
 
@@ -3366,9 +3370,9 @@ actions    = [{{ exec = ["true"] }}]
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         assert!(rig.driver.disabled_runtime.is_empty());
-        let sid = rig.driver.engine.subs().find_by_name("logs").expect("template re-attached");
+        let id = rig.driver.engine.subs().find_by_name("logs").expect("template re-attached");
         assert!(
-            rig.driver.engine.subs().get(sid).expect("live sub").is_template(),
+            rig.driver.engine.subs().get(id).expect("live sub").is_template(),
             "re-attach went through the discovery lowering",
         );
 
@@ -3530,8 +3534,8 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(tmp.path());
         let mut rig = rig_for(config, cfg_path);
         let _ = rig.driver.run_initial_attach();
-        let sid = rig.driver.engine.subs().find_by_name("build").expect("build attached");
-        let profile = rig.driver.engine.subs().get(sid).expect("live sub").profile();
+        let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
+        let profile = rig.driver.engine.subs().get(sub).expect("live sub").profile();
         assert!(
             rig.driver
                 .engine
@@ -3577,8 +3581,8 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(tmp.path());
         let mut rig = rig_for(config, cfg_path);
         let _ = rig.driver.run_initial_attach();
-        let sid = rig.driver.engine.subs().find_by_name("build").expect("build attached");
-        let profile = rig.driver.engine.subs().get(sid).expect("live sub").profile();
+        let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
+        let profile = rig.driver.engine.subs().get(sub).expect("live sub").profile();
 
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_term.is_some());
@@ -3634,7 +3638,7 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(tmp.path());
         let mut rig = rig_for(config, cfg_path);
         let _ = rig.driver.run_initial_attach();
-        let sid = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let sub = rig.driver.engine.subs().find_by_name("build").expect("attached");
 
         let mut client = ipc_connect(&rig);
         client.set_read_timeout(Some(Duration::from_millis(50))).expect("set read timeout");
@@ -3680,7 +3684,7 @@ actions    = [{{ exec = ["true"] }}]
         // write_queue.
         let mut out = StepOutput::default();
         out.diagnostics.push(specter_core::Diagnostic::SubAttached {
-            sub: SubRef { id: sid, name: CompactString::const_new("build"), minted_by: None },
+            sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         });
         let _ = rig.driver.forward(out, Instant::now());
@@ -3810,8 +3814,8 @@ actions    = [{{ exec = ["true"] }}]
 
         // Inject an FsEvent via the MockFsWatcher (sets a readable edge on the watcher fd;
         // drain_watcher reads it on the next poll).
-        let r = ResourceId::default();
-        rig.driver.reactor.watcher_mut().inject(r, FsEvent::Changed(ClassSet::CONTENT));
+        let resource = ResourceId::default();
+        rig.driver.reactor.watcher_mut().inject(resource, FsEvent::Changed(ClassSet::CONTENT));
         // Queue an EffectComplete via the wake'd channel.
         rig.effect_complete_tx()
             .send(Input::EffectComplete(specter_core::EffectCompletion {
@@ -3844,7 +3848,7 @@ actions    = [{{ exec = ["true"] }}]
         let anchor = pre_place_dir(engine, &["w"]);
         // Seeded in the past, so the tick steps the overflow after the Seed's answer.
         let start = Instant::now().checked_sub(SETTLE * 2).expect("the clock reads two settles");
-        let (_, pid, _) = attach_seeded(
+        let (_, profile, _) = attach_seeded(
             engine,
             "w",
             SubAttachAnchor::Resource(anchor),
@@ -3861,7 +3865,7 @@ actions    = [{{ exec = ["true"] }}]
 
         let walks = rig.prober.take_submitted();
         assert!(
-            matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == pid),
+            matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == profile),
             "w reads its tree again: {walks:?}",
         );
         let _ = rig.driver.begin_shutdown();

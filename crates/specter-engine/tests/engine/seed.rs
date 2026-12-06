@@ -19,21 +19,21 @@ use std::time::Instant;
 #[test]
 fn cold_seed_on_structure_only_pins_on_one_read() {
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
+    let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let (_sid, pid) = attach_structure_only(&mut e, r, now);
+    let (_sub, profile) = attach_structure_only(&mut e, resource, now);
     assert_eq!(
-        e.profiles().get(pid).unwrap().unannounced(),
+        e.profiles().get(profile).unwrap().unannounced(),
         ClassSet::CONTENT,
         "fixture sanity: a structure-only Profile leaves content unannounced \
          (so a burst's closing reads read the whole subtree)",
     );
 
     let snap = dir_snap(&[]);
-    let done = seed_to_idle(&mut e, pid, &snap, now);
+    let done = seed_to_idle(&mut e, profile, &snap, now);
     assert_eq!(done, now + SETTLE, "cold-Seed bypass: one Authoritative read (no retry loop)");
     assert!(
-        matches!(e.profiles().get(pid).unwrap().baseline(), Baseline::Snapshot(_)),
+        matches!(e.profiles().get(profile).unwrap().baseline(), Baseline::Snapshot(_)),
         "cold-Seed bypass establishes the baseline on the first read",
     );
 }

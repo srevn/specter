@@ -42,9 +42,9 @@ fn drain_ready_returns_promptly_on_empty_queue() {
 fn poll_then_drain_returns_kernel_events() {
     let tmp = TempDir::new().unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let r = key(1);
+    let resource = key(1);
     let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(r, &dir, ClassSet::STRUCTURE);
+    let outcome = w.watch(resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
     let mut poll = Poll::new().unwrap();
@@ -66,8 +66,8 @@ fn poll_then_drain_returns_kernel_events() {
         buf.clear();
         w.drain_ready(&mut buf).expect("drain");
         for ev in &buf {
-            if let WatcherEvent::Fs { resource, event: FsEvent::Changed(c) } = ev
-                && *resource == r
+            if let WatcherEvent::Fs { resource: r, event: FsEvent::Changed(c) } = ev
+                && *r == resource
                 && c.contains(ClassSet::STRUCTURE)
             {
                 saw_event = true;
@@ -86,8 +86,8 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     let f = tmp.path().join("f");
     fs::write(&f, "x").unwrap();
     let mut w = InotifyWatcher::new().unwrap();
-    let r = key(1);
-    let outcome = w.watch(r, &Arc::from(f.as_path()), ClassSet::CONTENT);
+    let resource = key(1);
+    let outcome = w.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
     fs::set_permissions(&f, Permissions::from_mode(0o600)).unwrap();

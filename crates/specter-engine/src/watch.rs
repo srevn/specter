@@ -550,7 +550,7 @@ mod tests {
     fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
         let mut e = Engine::new();
         let w = pre_place_dir(&mut e, &["w"]);
-        let (_, pid, at) = attach_seeded(
+        let (_, profile, at) = attach_seeded(
             &mut e,
             "w",
             SubAttachAnchor::Resource(w),
@@ -561,16 +561,17 @@ mod tests {
             Instant::now(),
         );
         let d = e.tree().find(Some(w), "d").expect("the read holds d");
-        let kept =
-            |stat| watch_response(d, Some(ContribKey::Descendant(pid)), WatchOutcome::Kept(stat));
+        let kept = |stat| {
+            watch_response(d, Some(ContribKey::Descendant(profile)), WatchOutcome::Kept(stat))
+        };
 
         let as_read = e.step(kept(dir(2, 0)), at);
         assert_eq!(not_as_read(&as_read), []);
-        assert_eq!(label(&e, pid), StateLabel::Idle);
+        assert_eq!(label(&e, profile), StateLabel::Idle);
 
         let moved = e.step(kept(dir(2, 1)), at);
-        assert_eq!(not_as_read(&moved), [(pid, d)]);
-        assert_eq!(label(&e, pid), StateLabel::Batching);
+        assert_eq!(not_as_read(&moved), [(profile, d)]);
+        assert_eq!(label(&e, profile), StateLabel::Batching);
 
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w/d"), "the moved directory, read itself");
@@ -629,7 +630,7 @@ mod tests {
         let mut e = Engine::new();
         let now = Instant::now();
         let _ = pre_place_dir(&mut e, &["w"]);
-        let (_, pid, _) = attach_returning(
+        let (_, profile, _) = attach_returning(
             &mut e,
             "f",
             SubAttachAnchor::Path(PathBuf::from("/w/f")),
@@ -638,22 +639,25 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), now);
-        let _ = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 7)), now);
-        assert_eq!(label(&e, pid), StateLabel::Idle);
-        let f = e.profiles().get(pid).expect("the watch's Profile").resource();
+        let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), now);
+        let _ = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 7)), now);
+        assert_eq!(label(&e, profile), StateLabel::Idle);
+        let f = e.profiles().get(profile).expect("the watch's Profile").resource();
         let placed = |stat| watch_response(f, None, WatchOutcome::Placed(stat));
 
         let as_read = e.step(placed(file(7, 0)), now);
         assert_eq!(not_as_read(&as_read), []);
 
         let moved = e.step(placed(file(7, 1)), now);
-        assert_eq!(not_as_read(&moved), [(pid, f)]);
-        assert_eq!(label(&e, pid), StateLabel::Batching);
+        assert_eq!(not_as_read(&moved), [(profile, f)]);
+        assert_eq!(label(&e, profile), StateLabel::Batching);
 
         let _ = e.step(placed(file(8, 0)), now);
-        assert_eq!(label(&e, pid), StateLabel::Pending);
-        assert_eq!(e.descent_state(pid).map(DescentState::witness), Some(DescentWitness::Appeared));
+        assert_eq!(label(&e, profile), StateLabel::Pending);
+        assert_eq!(
+            e.descent_state(profile).map(DescentState::witness),
+            Some(DescentWitness::Appeared)
+        );
         let _ = e.cancel_all_probes();
     }
 
@@ -720,7 +724,7 @@ mod tests {
         let now = Instant::now();
         let foo = pre_place_dir(&mut e, &["foo"]);
         let root = e.tree().parent(foo).expect("foo hangs under the FS root");
-        let (_, pid, attach) = attach_returning(
+        let (_, profile, attach) = attach_returning(
             &mut e,
             "guard",
             SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
@@ -729,7 +733,7 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let asker = ContribKey::DescentPrefix(pid);
+        let asker = ContribKey::DescentPrefix(profile);
         assert!(attach.watch_ops.iter().any(|op| matches!(
             op,
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == foo && *key == asker
@@ -737,7 +741,7 @@ mod tests {
 
         let out = e.step(watch_response(foo, Some(asker), WatchOutcome::Vanished), now);
 
-        assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(root));
+        assert_eq!(e.descent_state(profile).map(DescentState::current_prefix), Some(root));
         assert!(!out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileParked { .. })));
         let _ = e.cancel_all_probes();
     }
@@ -797,7 +801,7 @@ mod tests {
         let mut e = Engine::new();
         let now = Instant::now();
         let w = pre_place_dir(&mut e, &["w"]);
-        let (_, pid, attach) = attach_returning(
+        let (_, profile, attach) = attach_returning(
             &mut e,
             "w",
             SubAttachAnchor::Resource(w),
@@ -806,8 +810,8 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        assert!(e.pending_probe_for(pid).is_some(), "the Seed walks: nothing read yet");
-        let asker = ContribKey::Anchor(pid);
+        assert!(e.pending_probe_for(profile).is_some(), "the Seed walks: nothing read yet");
+        let asker = ContribKey::Anchor(profile);
         assert!(attach.watch_ops.iter().any(|op| matches!(
             op,
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == w && *key == asker
@@ -815,8 +819,11 @@ mod tests {
 
         let _ = e.step(watch_response(w, Some(asker), WatchOutcome::Vanished), now);
 
-        assert_eq!(label(&e, pid), StateLabel::Pending);
-        assert_eq!(e.descent_state(pid).map(DescentState::witness), Some(DescentWitness::Appeared));
+        assert_eq!(label(&e, profile), StateLabel::Pending);
+        assert_eq!(
+            e.descent_state(profile).map(DescentState::witness),
+            Some(DescentWitness::Appeared)
+        );
         let _ = e.cancel_all_probes();
     }
 
@@ -826,7 +833,7 @@ mod tests {
     fn a_watched_directory_found_gone_is_read_at_its_listing() {
         let mut e = Engine::new();
         let w = pre_place_dir(&mut e, &["w"]);
-        let (_, pid, at) = attach_seeded(
+        let (_, profile, at) = attach_seeded(
             &mut e,
             "w",
             SubAttachAnchor::Resource(w),
@@ -840,7 +847,7 @@ mod tests {
 
         let out = e.step(watch_response(d, None, WatchOutcome::Vanished), at);
 
-        assert_eq!(not_as_read(&out), [(pid, d)]);
+        assert_eq!(not_as_read(&out), [(profile, d)]);
         let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
         let _ = e.cancel_all_probes();
@@ -874,44 +881,44 @@ mod tests {
 
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::new();
-        let r = tree.ensure_root("anchor", ResourceRole::User);
-        (tree, r)
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        (tree, resource)
     }
 
     /// A claim the Tree owes an ask is sent as a `Watch` by its key, with the slot's path and union.
     #[test]
     fn claim_watch_asks_by_its_key() {
-        let (mut tree, r) = fresh();
+        let (mut tree, resource) = fresh();
         let mut out = StepOutput::default();
         let key = ContribKey::Anchor(ProfileId::default());
-        claim_watch(&mut tree, r, key, ClassSet::CONTENT, &mut out);
+        claim_watch(&mut tree, resource, key, ClassSet::CONTENT, &mut out);
         assert!(matches!(
             &out.watch_ops[..],
-            [WatchOp::Watch { resource, path, events: ClassSet::CONTENT, asker: Some(asker) }]
-                if *resource == r && **path == *Path::new("anchor") && *asker == key
+            [WatchOp::Watch { resource: r, path, events: ClassSet::CONTENT, asker: Some(asker) }]
+                if *r == resource && **path == *Path::new("anchor") && *asker == key
         ));
     }
 
     /// A release that narrows the union asks again by no claim; the last one lets the watch go.
     #[test]
     fn release_watch_asks_for_a_narrowed_union_and_lets_the_last_claim_go() {
-        let (mut tree, r) = fresh();
+        let (mut tree, resource) = fresh();
         let mut out = StepOutput::default();
-        let pid = ProfileId::default();
-        let (anchor, parent) = (ContribKey::Anchor(pid), ContribKey::WatchRootParent(pid));
-        claim_watch(&mut tree, r, anchor, ClassSet::CONTENT, &mut out);
-        claim_watch(&mut tree, r, parent, ClassSet::METADATA, &mut out);
+        let profile = ProfileId::default();
+        let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
+        claim_watch(&mut tree, resource, anchor, ClassSet::CONTENT, &mut out);
+        claim_watch(&mut tree, resource, parent, ClassSet::METADATA, &mut out);
         out.watch_ops.clear();
 
-        release_watch(&mut tree, r, anchor, &mut out);
+        release_watch(&mut tree, resource, anchor, &mut out);
         assert!(matches!(
             out.watch_ops[..],
-            [WatchOp::Watch { resource, events: ClassSet::METADATA, asker: None, .. }] if resource == r
+            [WatchOp::Watch { resource: r, events: ClassSet::METADATA, asker: None, .. }] if r == resource
         ));
         out.watch_ops.clear();
 
-        release_watch(&mut tree, r, parent, &mut out);
-        assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource }] if resource == r));
-        assert_eq!(tree.get(r).map(Resource::watch_demand), Some(0), "the slot stays");
+        release_watch(&mut tree, resource, parent, &mut out);
+        assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource: r }] if r == resource));
+        assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
     }
 }

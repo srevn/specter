@@ -25,11 +25,11 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     std::fs::write(&path, "initial").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
     // First registration: CONTENT only. NOTE_ATTRIB is NOT installed, so chmod must not fire a
     // metadata change.
-    let first = w.watch(r, &path, ClassSet::CONTENT);
+    let first = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
 
     // Drain any pending registration acks / spurious events.
@@ -41,20 +41,20 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
     std::fs::set_permissions(&path, perms).unwrap();
     let early = drain_for(&mut w, Duration::from_millis(300));
     assert!(
-        !early.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA)),
+        !early.iter().any(|(r, e)| *r == resource && changed_in(*e, ClassSet::METADATA)),
         "CONTENT-only mask must not deliver a metadata change; got {early:?}"
     );
 
     // Re-register with widened mask. Same path, same resource — the watcher takes the re-watch path,
     // diffs cached fflags vs new, and re-registers via EV_ADD with NOTE_ATTRIB now in the mask.
-    let widened = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    let widened = w.watch(resource, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(widened, WatchOutcome::Kept(_)), "{widened:?}");
 
     // Now chmod fires a metadata change.
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o644);
     std::fs::set_permissions(&path, perms).unwrap();
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::METADATA))
         .expect("after re-register with METADATA, chmod should fire a metadata change");
 
     drop(w);
@@ -68,29 +68,29 @@ fn rewatch_with_narrowed_mask_drops_classes() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
-    let first = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    let first = w.watch(resource, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::METADATA))
         .expect("pre-narrow: chmod should fire a metadata change");
 
-    let narrowed = w.watch(r, &path, ClassSet::CONTENT);
+    let narrowed = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(narrowed, WatchOutcome::Kept(_)), "{narrowed:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let post = drain_for(&mut w, Duration::from_millis(300));
     assert!(
-        !post.iter().any(|(rid, e)| *rid == r && changed_in(*e, ClassSet::METADATA)),
+        !post.iter().any(|(r, e)| *r == resource && changed_in(*e, ClassSet::METADATA)),
         "post-narrow: chmod must not fire a metadata change; got {post:?}"
     );
 
     std::fs::write(&path, "y").unwrap();
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("post-narrow: a write should still fire a content change");
 }
 
@@ -102,17 +102,17 @@ fn a_truncation_queued_before_a_reask_is_judged_against_the_stat_before_it() {
     let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
     std::fs::write(&path, "abcd").unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
-    let first = w.watch(r, &path, ClassSet::CONTENT);
+    let first = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(0).unwrap();
-    let kept = w.watch(r, &path, ClassSet::CONTENT | ClassSet::METADATA);
+    let kept = w.watch(resource, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(kept, WatchOutcome::Kept(_)), "{kept:?}");
 
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("the truncation is content");
 }
 
@@ -125,15 +125,15 @@ fn rewatch_with_same_mask_preserves_registration() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
-    let first = w.watch(r, &path, ClassSet::CONTENT);
+    let first = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-    let again = w.watch(r, &path, ClassSet::CONTENT);
+    let again = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(again, WatchOutcome::Kept(_)), "{again:?}");
 
     std::fs::write(&path, "y").unwrap();
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("post no-op rewatch, write should still fire a content change");
 
     drop(w);
@@ -148,18 +148,18 @@ fn unwatch_then_watch_starts_fresh() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
-    let first = w.watch(r, &path, ClassSet::CONTENT);
+    let first = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-    w.unwatch(r);
+    w.unwatch(resource);
     // Fresh watch (FD reopened, cache repopulated). Observable check: a subsequent write fires a
     // content change normally.
-    let fresh = w.watch(r, &path, ClassSet::CONTENT);
+    let fresh = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
 
     std::fs::write(&path, "y").unwrap();
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("post unwatch+watch, write should fire a content change");
 
     drop(w);
@@ -176,14 +176,14 @@ fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
-    let WatchOutcome::Placed(old) = w.watch(r, &path, ClassSet::CONTENT) else {
+    let WatchOutcome::Placed(old) = w.watch(resource, &path, ClassSet::CONTENT) else {
         panic!("a fresh slot is placed");
     };
     std::fs::rename(&path, &rotated).unwrap();
     std::fs::write(&path, "y").unwrap();
-    let again = w.watch(r, &path, ClassSet::CONTENT);
+    let again = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(
         matches!(again, WatchOutcome::Placed(new) if new.fs_id() != old.fs_id()),
         "placed on the new object: {again:?}",
@@ -193,7 +193,7 @@ fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
     let old_object = drain_for(&mut w, Duration::from_millis(300));
     assert!(old_object.is_empty(), "the old descriptor is let go: {old_object:?}");
     std::fs::write(&path, "w").unwrap();
-    drain_until(&mut w, |(rid, e)| *rid == r && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("the new object is watched");
 }
 
@@ -206,13 +206,13 @@ fn a_slot_asked_where_nothing_is_keeps_its_descriptor() {
     std::fs::write(&path, "x").unwrap();
 
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
+    let resource = key(1);
 
-    let first = w.watch(r, &path, ClassSet::CONTENT);
+    let first = w.watch(resource, &path, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(w.watch(r, &path, ClassSet::CONTENT), WatchOutcome::Vanished);
+    assert_eq!(w.watch(resource, &path, ClassSet::CONTENT), WatchOutcome::Vanished);
 
-    drain_until(&mut w, |(rid, e)| *rid == r && *e == FsEvent::Gone(Departure::Removed))
+    drain_until(&mut w, |(r, e)| *r == resource && *e == FsEvent::Gone(Departure::Removed))
         .expect("the removal's note is still drained");
 }

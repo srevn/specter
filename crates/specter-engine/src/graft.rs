@@ -301,15 +301,15 @@ mod tests {
     fn anchor(per_file: bool) -> (Tree, ProfileMap, ResourceId, specter_core::ProfileId) {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("root", ResourceRole::User);
-        tree.set_kind(r, ResourceKind::Dir);
+        let resource = tree.ensure_root("root", ResourceRole::User);
+        tree.set_kind(resource, ResourceKind::Dir);
         // `events` chooses the per-file gating: CONTENT (or METADATA) ⇒ `has_per_file_fds = true` ⇒
         // regular files take watches too. STRUCTURE-only ⇒ Dirs alone.
         let events = if per_file { ClassSet::CONTENT } else { ClassSet::STRUCTURE };
-        let pid = profiles.attach(
+        let profile = profiles.attach(
             &mut tree,
             Profile::new(
-                r,
+                resource,
                 ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, events),
                 None,
             ),
@@ -317,8 +317,8 @@ mod tests {
         // Claiming a covered descendant reads `has_per_file_fds` off the Profile; `Profile::new`
         // already derives it from the events mask, but this test still depends on the constructor's
         // contract — assert it inline so a future change shouts.
-        debug_assert_eq!(profiles.get(pid).unwrap().has_per_file_fds(), per_file);
-        (tree, profiles, r, pid)
+        debug_assert_eq!(profiles.get(profile).unwrap().has_per_file_fds(), per_file);
+        (tree, profiles, resource, profile)
     }
 
     fn count_watch(out: &StepOutput) -> usize {
@@ -337,7 +337,7 @@ mod tests {
     fn a_subtree_only_profile_claims_dir_creates_only() {
         // Diff::all_created over a fresh response ⇒ every entry is a creation. Subtree-only Profile
         // (has_per_file_fds=false) ⇒ Dir gets Watch, Leaf does not.
-        let (mut tree, profiles, root, pid) = anchor(false);
+        let (mut tree, profiles, root, profile) = anchor(false);
         let response = dir_snap(
             100,
             vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_covered(dir_snap(2, vec![])))],
@@ -345,7 +345,15 @@ mod tests {
         let diff = Diff::all_created(&response);
 
         let mut out = StepOutput::default();
-        claim_created(&diff, profiles.get(pid).unwrap(), pid, root, &response, &mut tree, &mut out);
+        claim_created(
+            &diff,
+            profiles.get(profile).unwrap(),
+            profile,
+            root,
+            &response,
+            &mut tree,
+            &mut out,
+        );
         assert_eq!(count_watch(&out), 1, "one Watch for the Dir creation");
         assert!(tree.find(Some(root), "a.rs").is_some());
         assert!(tree.find(Some(root), "sub").is_some());
@@ -354,7 +362,7 @@ mod tests {
     #[test]
     fn a_per_file_profile_claims_a_leaf_create() {
         // has_per_file_fds=true ⇒ Leaf creates *also* get Watch.
-        let (mut tree, profiles, root, pid) = anchor(true);
+        let (mut tree, profiles, root, profile) = anchor(true);
         let response = dir_snap(
             100,
             vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_covered(dir_snap(2, vec![])))],
@@ -362,7 +370,15 @@ mod tests {
         let diff = Diff::all_created(&response);
 
         let mut out = StepOutput::default();
-        claim_created(&diff, profiles.get(pid).unwrap(), pid, root, &response, &mut tree, &mut out);
+        claim_created(
+            &diff,
+            profiles.get(profile).unwrap(),
+            profile,
+            root,
+            &response,
+            &mut tree,
+            &mut out,
+        );
         assert_eq!(count_watch(&out), 2, "Watch for both Dir and Leaf under per-file");
     }
 
@@ -374,16 +390,16 @@ mod tests {
     fn a_dir_deletion_releases_its_watch() {
         // Diff carries a single `deleted` entry for a covered Dir; the helper must release the
         // Profile's contribution and emit one Unwatch op.
-        let (mut tree, _, root, pid) = anchor(false);
+        let (mut tree, _, root, profile) = anchor(false);
         // Materialise the Dir slot first so the delete path has something to `release_watch` against.
         // Pre-populate with the same contribution release_deleted will drop on delete (the Profile's
         // events, here STRUCTURE).
-        let sub_id = tree.ensure_child(root, "sub", ResourceRole::User).expect("test live parent");
-        tree.set_kind(sub_id, ResourceKind::Dir);
+        let sub_dir = tree.ensure_child(root, "sub", ResourceRole::User).expect("test live parent");
+        tree.set_kind(sub_dir, ResourceKind::Dir);
         crate::watch::claim_watch(
             &mut tree,
-            sub_id,
-            specter_core::ContribKey::Descendant(pid),
+            sub_dir,
+            specter_core::ContribKey::Descendant(profile),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
         );
@@ -398,7 +414,7 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        release_deleted(&diff, pid, root, &mut tree, &mut out);
+        release_deleted(&diff, profile, root, &mut tree, &mut out);
         assert_eq!(count_unwatch(&out), 1, "Unwatch for the deleted Dir");
     }
 
@@ -406,14 +422,14 @@ mod tests {
     fn a_per_file_leaf_deletion_releases_its_watch() {
         // PerStableFile Profile (has_per_file_fds=true): covered Leaf carries a Watch contribution;
         // delete should release it (symmetric to create).
-        let (mut tree, _, root, pid) = anchor(true);
+        let (mut tree, _, root, profile) = anchor(true);
         let leaf_id =
             tree.ensure_child(root, "a.rs", ResourceRole::User).expect("test live parent");
         tree.set_kind(leaf_id, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
             leaf_id,
-            specter_core::ContribKey::Descendant(pid),
+            specter_core::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -428,7 +444,7 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        release_deleted(&diff, pid, root, &mut tree, &mut out);
+        release_deleted(&diff, profile, root, &mut tree, &mut out);
         assert_eq!(count_unwatch(&out), 1);
     }
 
@@ -441,12 +457,12 @@ mod tests {
         // daemon's lifetime.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let r = tree.ensure_root("root", ResourceRole::User);
-        tree.set_kind(r, ResourceKind::Dir);
-        let pid = profiles.attach(
+        let resource = tree.ensure_root("root", ResourceRole::User);
+        tree.set_kind(resource, ResourceKind::Dir);
+        let profile = profiles.attach(
             &mut tree,
             Profile::new(
-                r,
+                resource,
                 ProfileIdentity::new(
                     SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
                     MAX_SETTLE,
@@ -456,12 +472,12 @@ mod tests {
             ),
         );
         let leaf_id =
-            tree.ensure_child(r, "current", ResourceRole::User).expect("test live parent");
+            tree.ensure_child(resource, "current", ResourceRole::User).expect("test live parent");
         tree.set_kind(leaf_id, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
             leaf_id,
-            specter_core::ContribKey::Descendant(pid),
+            specter_core::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -479,7 +495,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = StepOutput::default();
-        release_deleted(&diff, pid, r, &mut tree, &mut out);
+        release_deleted(&diff, profile, resource, &mut tree, &mut out);
         assert_eq!(
             count_unwatch(&out),
             1,
@@ -496,14 +512,14 @@ mod tests {
         // Diff carries both a `deleted` and a `created` entry for "foo" (delete-then-create across
         // an inode change). Both Dirs ⇒ Watch released for the deleted, re-emitted for the created.
         // Net: one Unwatch + one Watch.
-        let (mut tree, profiles, root, pid) = anchor(false);
+        let (mut tree, profiles, root, profile) = anchor(false);
         // Pre-materialise the prior Dir slot with the matching mask.
         let foo_id = tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
         tree.set_kind(foo_id, ResourceKind::Dir);
         crate::watch::claim_watch(
             &mut tree,
             foo_id,
-            specter_core::ContribKey::Descendant(pid),
+            specter_core::ContribKey::Descendant(profile),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
         );
@@ -523,11 +539,11 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        release_deleted(&diff, pid, root, &mut tree, &mut out);
+        release_deleted(&diff, profile, root, &mut tree, &mut out);
         claim_created(
             &diff,
-            profiles.get(pid).unwrap(),
-            pid,
+            profiles.get(profile).unwrap(),
+            profile,
             root,
             &dir_snap(100, vec![("foo", dir_covered(dir_snap(2, vec![])))]),
             &mut tree,
@@ -541,7 +557,7 @@ mod tests {
     fn a_claim_takes_the_kind_from_a_kept_slot_a_symlink_takes_over() {
         // A file replaced by a symlink, on a slot another claim keeps through the replace: the slot
         // is not reaped, and holds no kind after it.
-        let (mut tree, profiles, root, pid) = anchor(false);
+        let (mut tree, profiles, root, profile) = anchor(false);
         let f = tree.ensure_child(root, "f", ResourceRole::User).expect("test live parent");
         tree.set_kind(f, ResourceKind::File);
         crate::watch::claim_watch(
@@ -563,11 +579,11 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        release_deleted(&diff, pid, root, &mut tree, &mut out);
+        release_deleted(&diff, profile, root, &mut tree, &mut out);
         claim_created(
             &diff,
-            profiles.get(pid).unwrap(),
-            pid,
+            profiles.get(profile).unwrap(),
+            profile,
             root,
             &dir_snap(100, vec![("f", leaf(EntryKind::Symlink, 2))]),
             &mut tree,
@@ -585,7 +601,7 @@ mod tests {
     /// the target whose stamp moved with no net change — and asks for no watch.
     #[test]
     fn graft_installs_the_stamps_of_an_answer_whose_entries_the_view_holds() {
-        let (mut tree, mut profiles, root, pid) = anchor(false);
+        let (mut tree, mut profiles, root, profile) = anchor(false);
         let view = |secs| {
             let stamp = DirMeta::synthetic(
                 UNIX_EPOCH + Duration::from_secs(secs),
@@ -596,31 +612,31 @@ mod tests {
                 vec![("sub", dir_covered(Arc::new(DirSnapshot::new(stamp, 0, [].into()))))],
             )
         };
-        profiles.get_mut(pid).unwrap().install_view_dir(view(0));
+        profiles.get_mut(profile).unwrap().install_view_dir(view(0));
         let response = view(1);
-        let prior = profiles.get(pid).and_then(Profile::view_dir).map(|view| view.dir_hash());
+        let prior = profiles.get(profile).and_then(Profile::view_dir).map(|view| view.dir_hash());
         assert_eq!(prior, Some(response.dir_hash()));
 
         let mut out = StepOutput::default();
-        graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+        graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
         assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
-        let view = profiles.get(pid).and_then(Profile::view_dir).expect("the view");
+        let view = profiles.get(profile).and_then(Profile::view_dir).expect("the view");
         assert!(Arc::ptr_eq(view, &response), "the answer is the view, its stamps with it");
     }
 
     #[test]
     fn graft_writes_view_at_target() {
         // No prior subtree at target ⇒ graft splices wholesale, and every entry it applied is new.
-        let (mut tree, mut profiles, root, pid) = anchor(false);
+        let (mut tree, mut profiles, root, profile) = anchor(false);
         let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
 
         let mut out = StepOutput::default();
-        let committed = graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+        let committed = graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
         assert_eq!(committed.diff, Diff::all_created(&response));
         assert_eq!(committed.over, Over::Nothing, "the view held nothing at the root");
-        let p = profiles.get(pid).unwrap();
+        let p = profiles.get(profile).unwrap();
         assert!(p.view().is_some());
         let view = p.view().unwrap();
         let TreeSnapshot::Dir(arc) = view else {
@@ -634,10 +650,10 @@ mod tests {
         // A per-file Profile watches its regular file; then the file is replaced by a FIFO, beside
         // a symlink and a new regular file. The replaced file gives its watch back, the new file
         // takes one, and the FIFO and the symlink take none.
-        let (mut tree, mut profiles, root, pid) = anchor(true);
+        let (mut tree, mut profiles, root, profile) = anchor(true);
         let mut graft_response = |response| {
             let mut out = StepOutput::default();
-            graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+            graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
                 .expect("the splice reaches the root");
             out
         };
@@ -695,8 +711,8 @@ mod tests {
         };
 
         let mut out = StepOutput::default();
-        for (pid, root) in [(structure, root), (content, other)] {
-            graft(pid, root, &answer(), &mut tree, &mut profiles, &mut out)
+        for (profile, root) in [(structure, root), (content, other)] {
+            graft(profile, root, &answer(), &mut tree, &mut profiles, &mut out)
                 .expect("the splice reaches the root");
         }
         let watched: Vec<_> = out
@@ -728,7 +744,7 @@ mod tests {
     /// Profile's view claims.
     #[test]
     fn graft_asks_again_for_the_departed_slots_its_view_still_shows() {
-        let (mut tree, mut profiles, root, pid) = anchor(false);
+        let (mut tree, mut profiles, root, profile) = anchor(false);
         let listing = || {
             dir_snap(
                 2,
@@ -750,7 +766,7 @@ mod tests {
             ],
         );
         let mut seeded = StepOutput::default();
-        graft(pid, root, &view, &mut tree, &mut profiles, &mut seeded)
+        graft(profile, root, &view, &mut tree, &mut profiles, &mut seeded)
             .expect("the splice reaches the root");
         let slot = |rel| find_descendant(&tree, root, rel).expect("a slot the view holds");
         let [target, below, refused, theirs, elsewhere] =
@@ -764,7 +780,7 @@ mod tests {
         tree.refuse(refused);
 
         let mut out = StepOutput::default();
-        graft(pid, target, &listing(), &mut tree, &mut profiles, &mut out)
+        graft(profile, target, &listing(), &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the target");
         let watched: Vec<_> = out
             .watch_ops
@@ -774,7 +790,7 @@ mod tests {
                 WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
             })
             .collect();
-        let claim = Some(ContribKey::Descendant(pid));
+        let claim = Some(ContribKey::Descendant(profile));
         assert_eq!(
             watched,
             [(target, ClassSet::STRUCTURE, claim), (below, ClassSet::STRUCTURE, claim)]
@@ -794,30 +810,30 @@ mod tests {
         // `None` because "a" is `Uncovered`, not `Covered` — so splice returns CrossedUncovered.
         // Graft must emit Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view
         // unchanged so the anchor-rooted invariant on `Profile::view` is preserved.
-        let (mut tree, mut profiles, root, pid) = anchor(false);
+        let (mut tree, mut profiles, root, profile) = anchor(false);
         let a_id = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         tree.set_kind(a_id, ResourceKind::Dir);
         let b_id = tree.ensure_child(a_id, "b", ResourceRole::User).expect("test live parent");
         tree.set_kind(b_id, ResourceKind::Dir);
 
         let prior_current = dir_snap(100, vec![("a", dir_uncovered(2))]);
-        profiles.get_mut(pid).unwrap().install_view_dir(Arc::clone(&prior_current));
+        profiles.get_mut(profile).unwrap().install_view_dir(Arc::clone(&prior_current));
 
         let response = dir_snap(200, vec![]);
 
         let mut out = StepOutput::default();
-        let committed = graft(pid, b_id, &response, &mut tree, &mut profiles, &mut out);
+        let committed = graft(profile, b_id, &response, &mut tree, &mut profiles, &mut out);
         assert!(committed.is_none(), "a splice that cannot reach its target applies nothing");
 
         let has_diag = out.diagnostics.iter().any(|d| {
             matches!(
                 d,
                 specter_core::Diagnostic::SpliceCrossedUncovered {
-                    profile,
+                    profile: p,
                     target,
                     cause: specter_core::SpliceFailureCause::IntermediateUncovered,
                 }
-                if *profile == pid && *target == b_id
+                if *p == profile && *target == b_id
             )
         });
         assert!(
@@ -828,7 +844,7 @@ mod tests {
              intermediate",
         );
 
-        let p = profiles.get(pid).unwrap();
+        let p = profiles.get(profile).unwrap();
         let current_arc = p.view_dir().expect("expected Dir snapshot");
         assert!(
             Arc::ptr_eq(current_arc, &prior_current),
@@ -850,8 +866,8 @@ mod tests {
         // 3. Expected post-graft state:
         //    - The old File slot is reaped (generation incremented).
         //    - A fresh-generation Tree slot at `(root, "foo")` exists with kind = Dir.
-        //    - The new slot's contributions include `ContribKey::Descendant(pid)` for the per-file
-        //      Profile's events.
+        //    - The new slot's contributions include `ContribKey::Descendant(profile)` for the
+        //      per-file Profile's events.
         //    - `out.watch_ops` contains a Watch op at the new slot.
         //
         // Keying entity identity on `(inode, device)` alone would, under inode reuse across a kind
@@ -859,7 +875,7 @@ mod tests {
         // slot and the creation of the new Dir slot. Instead, `diff_tree::diff_same_name` routes
         // kind flips through its `_ =>` arm (pair_eligible: false), which the graft's release and
         // claim then apply symmetrically.
-        let (mut tree, mut profiles, root, pid) = anchor(true);
+        let (mut tree, mut profiles, root, profile) = anchor(true);
 
         // Pre-materialise the prior File slot at `(root, "foo")` with a watch contribution matching
         // the per-file Profile's mask.
@@ -869,14 +885,14 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             prior_foo_id,
-            specter_core::ContribKey::Descendant(pid),
+            specter_core::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
 
         // Prior snapshot: root with covered Leaf `foo` (inode 42).
         let prior_current = dir_snap(100, vec![("foo", leaf(EntryKind::File, 42))]);
-        profiles.get_mut(pid).unwrap().install_view_dir(Arc::clone(&prior_current));
+        profiles.get_mut(profile).unwrap().install_view_dir(Arc::clone(&prior_current));
 
         // Build response: root has covered Dir `foo` at the SAME inode (42), with one descendant
         // File `nested.rs` under it. The covered subtree's `root_meta.fs_id` IS the `foo` directory's
@@ -904,7 +920,7 @@ mod tests {
         );
 
         let mut out = StepOutput::default();
-        graft(pid, root, &response, &mut tree, &mut profiles, &mut out)
+        graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
             .expect("the splice reaches the root");
 
         // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.find(root, "foo")`

@@ -342,7 +342,7 @@ mod tests {
         let mut engine = Engine::new();
         let now = Instant::now();
         let _ = pre_place_dir(&mut engine, &["x", "y"]);
-        let (_, pid, mut out) = attach_returning(
+        let (_, profile, mut out) = attach_returning(
             &mut engine,
             "a",
             SubAttachAnchor::Path(PathBuf::from("/x/y/a")),
@@ -358,7 +358,7 @@ mod tests {
 
         answer_watch_ops(&mut engine, &mut watcher, &mut out, now);
 
-        let state = engine.profiles().get(pid).expect("the watch's Profile").state().label();
+        let state = engine.profiles().get(profile).expect("the watch's Profile").state().label();
         assert_eq!(state, StateLabel::Parked);
         assert_eq!(watcher.answers.len(), 13, "y, x and `/` each found empty, once");
         let _ = engine.cancel_all_probes();

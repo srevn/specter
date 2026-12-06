@@ -34,7 +34,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
     let now = Instant::now();
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/log/myapp")),
@@ -59,7 +59,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // Inject probe response showing `log` appears.
     let log_advance = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: var_corr,
             outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
         }),
@@ -71,7 +71,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // Inject probe response showing `myapp` appears under /var/log.
     let myapp_materialize = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: log_corr,
             outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
         }),
@@ -85,7 +85,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // Profile is now in Active(PreFire(Seed)) — the Seed burst was started at materialization, and
     // a Seed reads at its birth: the materializing step opens the burst in
     // `Verifying(ProbeSlot::armed(corr))` and emits its Probe directly.
-    match e.profiles().get(pid).unwrap().state() {
+    match e.profiles().get(profile).unwrap().state() {
         ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
             assert!(matches!(pre.owed, specter_core::Owed::Whole), "a Seed owes the whole subtree");
             assert!(
@@ -103,10 +103,10 @@ fn attach_sub_path_pending_then_anchor_appears() {
 
     // Drive the Seed proof. `t0` is the instant the Seed burst started — the step that materialized
     // the anchor (`now`), not the original attach.
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
 
     // Profile should now be Idle with baseline established.
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     assert!(matches!(p.state(), ProfileState::Idle));
     assert!(matches!(p.baseline(), Baseline::Snapshot(_)));
 }
@@ -123,7 +123,7 @@ fn pending_path_witnessed_appearance_fires() {
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "pending",
         SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
@@ -132,12 +132,12 @@ fn pending_path_witnessed_appearance_fires() {
         MAX_SETTLE,
         now,
     );
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
 
     // First descent probe: file not there yet.
-    let out = answer_probe(&mut e, pid, segment_observed(None), now);
+    let out = answer_probe(&mut e, profile, segment_observed(None), now);
     assert!(out.effects().is_empty());
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
 
     // The file appears: the parent STRUCTURE event re-probes; the response finds the segment the
     // prior probe observed absent — the appearance witness — and materializes the anchor into a Seed
@@ -147,32 +147,32 @@ fn pending_path_witnessed_appearance_fires() {
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t1,
     );
-    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
+    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
 
     // That read is over no view, which reopens the window at its commit; the closing read a `settle`
     // on, the burst's second, runs: its view differs from the absent baseline the appearance set.
-    let rested = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t1);
+    let rested = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert!(rested.effects().is_empty(), "a read over no view reopens the window");
     let t2 = t1 + SETTLE;
     drain_due(&mut e, t2);
-    let out = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t2);
+    let out = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), t2);
     assert_eq!(
         out.effects().len(),
         1,
         "the witnessed appearance fires on its second read, a settle after its first",
     );
-    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let effect = &out.effects()[0];
     let _ = complete_effect_to_rebasing(&mut e, effect, t2);
-    let _ = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), t2);
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
+    let _ = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), t2);
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
 
     // And the watch is healthy thereafter: an in-place change fires as Standard.
-    let anchor = e.profiles().get(pid).unwrap().resource();
-    let _ = fire_standard_once(&mut e, sid, anchor, 2, t2 + SETTLE);
+    let anchor = e.profiles().get(profile).unwrap().resource();
+    let _ = fire_standard_once(&mut e, sub, anchor, 2, t2 + SETTLE);
     let _ = e.cancel_all_probes();
 }
 
@@ -185,7 +185,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let mut e = Engine::new();
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
-    let (_, pid) = attach(
+    let (_, profile) = attach(
         &mut e,
         "pending",
         SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
@@ -194,22 +194,21 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         MAX_SETTLE,
         now,
     );
-    let _ = answer_probe(&mut e, pid, segment_observed(None), now);
+    let _ = answer_probe(&mut e, profile, segment_observed(None), now);
     let _ = e.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         now,
     );
-    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), now);
-    let first_read = e.pending_probe_for(pid).expect("the Seed's read leaves with the appearance");
+    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), now);
+    let first_read =
+        e.pending_probe_for(profile).expect("the Seed's read leaves with the appearance");
 
     let at = now + MAX_SETTLE;
-    let deadline = burst_deadline_id(&e, pid);
-    let _ = e.step(
-        Input::TimerExpired { profile: pid, kind: TimerKind::BurstDeadline, id: deadline },
-        at,
-    );
-    assert_eq!(e.pending_probe_for(pid), Some(first_read), "the read in flight is kept");
-    let out = answer_probe(&mut e, pid, anchor_ok(file_leaf(EntryKind::File, 1)), at);
+    let deadline = burst_deadline_id(&e, profile);
+    let _ =
+        e.step(Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline }, at);
+    assert_eq!(e.pending_probe_for(profile), Some(first_read), "the read in flight is kept");
+    let out = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), at);
     assert_eq!(out.effects().len(), 1, "the first read's answer is the burst's last");
     assert!(out.effects()[0].forced, "the deadline cut the appearance's window short");
     let fired = out.diagnostics.iter().find_map(|d| match d {
@@ -237,7 +236,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "pending",
         SubAttachAnchor::Path(PathBuf::from("/watch/app.log")),
@@ -246,7 +245,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         MAX_SETTLE,
         now,
     );
-    let corr1 = e.pending_probe_for(pid).expect("descent probe in flight at /watch");
+    let corr1 = e.pending_probe_for(profile).expect("descent probe in flight at /watch");
 
     // The file is being created: a STRUCTURE event lands at the prefix WHILE the descent probe is
     // still in flight. The walk behind corr1 may predate this event, so it cannot witness the
@@ -257,7 +256,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
         t1,
     );
     assert_eq!(
-        e.pending_probe_for(pid),
+        e.pending_probe_for(profile),
         Some(corr1),
         "racing event leaves the in-flight probe untouched (latched, not superseded)",
     );
@@ -268,13 +267,13 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
 
     // corr1's stale, pre-creation response: app.log still absent → the descent parks and records
     // the absence half of the witness. The latch repays with a fresh probe that postdates the event.
-    let out = answer_probe(&mut e, pid, segment_observed(None), t1);
+    let out = answer_probe(&mut e, profile, segment_observed(None), t1);
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "stale absent response parks the descent",
     );
     let corr2 = e
-        .pending_probe_for(pid)
+        .pending_probe_for(profile)
         .expect("re-probe-owed debt repaid: a postdating descent probe is in flight");
     assert_ne!(corr1, corr2);
     assert!(
@@ -284,11 +283,11 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
 
     // The repay probe observes the now-present file → the absence→presence pair latches the
     // appearance witness → a Seed told the appearance, its window opened at its birth.
-    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
+    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
         e.profiles()
-            .get(pid)
+            .get(profile)
             .and_then(specter_core::Profile::pre_fire_burst)
             .is_some_and(|pre| pre.opened.is_some()),
         "the latch preserved the witness through the wedge",
@@ -297,13 +296,13 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
     // Its read at its birth is over no view, which reopens the window; the read a `settle` on runs:
     // its view differs from the absent baseline the appearance set.
     let Verify { out, .. } =
-        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
+        conclude_with(&mut e, profile, || anchor_ok(file_leaf(EntryKind::File, 1)), t1);
     assert_eq!(
         out.effects().len(),
         1,
         "the witnessed appearance fires once it settles — same outcome as the non-racing path",
     );
-    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_probes();
 }
 
@@ -325,7 +324,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
     let parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "churn",
         SubAttachAnchor::Path(PathBuf::from("/watch/a/b")),
@@ -334,7 +333,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
         MAX_SETTLE,
         now,
     );
-    assert!(e.pending_probe_for(pid).is_some(), "attach-time descent probe in flight");
+    assert!(e.pending_probe_for(profile).is_some(), "attach-time descent probe in flight");
 
     // Sibling churn at /watch while the attach-time probe is in flight: the in-flight gate drops
     // the re-probe and nothing latches — the in-flight response already reflects the change.
@@ -347,10 +346,10 @@ fn sibling_churn_during_attach_descent_pins_silently() {
 
     // The response finds `a` present — first observation, no absence half — and advances; the
     // descent's fresh probe at /watch/a is immediately in flight.
-    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
+    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
     assert!(out.effects().is_empty());
     let a = e.tree().find(Some(parent), "a").expect("descent advanced into /watch/a");
-    assert!(e.pending_probe_for(pid).is_some());
+    assert!(e.pending_probe_for(profile).is_some());
 
     // More sibling churn, now at the advanced prefix — same drop, same silence.
     let out =
@@ -362,17 +361,17 @@ fn sibling_churn_during_attach_descent_pins_silently() {
 
     // The terminus finds `b` present on first observation: a COLD Seed — its window closed, its read
     // at its birth — that pins silently.
-    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
+    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
     assert!(
-        e.pending_probe_for(pid).is_some(),
+        e.pending_probe_for(profile).is_some(),
         "a cold Seed reads at its birth — attach-over-existing, not an appearance",
     );
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), t1);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t1);
 
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
     assert!(
-        e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
+        e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
         "sibling churn at descent prefixes must not fire an attach over an existing tree",
     );
 }
@@ -388,7 +387,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     let _parent = pre_place_dir(&mut e, &["watch"]);
     let now = Instant::now();
 
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "vanish",
         SubAttachAnchor::Path(PathBuf::from("/watch/a/b")),
@@ -399,12 +398,12 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
     );
 
     // First probe finds `a` — first observation, descent advances to /watch/a.
-    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), now);
+    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), now);
 
     // The advanced prefix vanishes out from under the descent (`rm -rf /watch/a` mid-attach): the
     // rewind re-injects `a` as the head and records the absence observation.
     let t1 = now + Duration::from_millis(10);
-    let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t1);
+    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t1);
     assert!(
         out.diagnostics.iter().any(|d| matches!(d, Diagnostic::PendingPathProbeVanished { .. })),
         "rewind narrated",
@@ -412,20 +411,20 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
 
     // The path re-completes: `a` recreated, then `b` lands. The found-after-absent pair latches the
     // appearance witness, so the terminus opens a Seed told the appearance.
-    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t1);
-    let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), t1);
+    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
+    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t1);
     assert!(out.effects().is_empty(), "materialization itself never fires");
 
     // Its read at its birth is over no view, which reopens the window; the read a `settle` on runs:
     // its view differs from the absent baseline the appearance set.
     let Verify { out, .. } =
-        conclude_with(&mut e, pid, || anchor_ok(file_leaf(EntryKind::File, 4)), t1);
+        conclude_with(&mut e, profile, || anchor_ok(file_leaf(EntryKind::File, 4)), t1);
     assert_eq!(
         out.effects().len(),
         1,
         "the observed delete-then-recreate of the anchor's path fires once it settles",
     );
-    assert!(e.subs().get(sid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
     let _ = e.cancel_all_probes();
 }
 
@@ -436,7 +435,7 @@ fn pending_path_failed_probe_retains_state() {
         e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/missing")),
@@ -449,7 +448,7 @@ fn pending_path_failed_probe_retains_state() {
 
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: corr,
             outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         }),
@@ -462,7 +461,7 @@ fn pending_path_failed_probe_retains_state() {
     )));
     // Profile still pending (descent state lives on `ProfileState::Pending`, not on a separate
     // SecondaryMap).
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
 }
 
 #[test]
@@ -474,7 +473,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
         e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/missing")),
@@ -490,7 +489,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
     // recovery anomaly rather than the steady state.
     let out = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: corr,
             outcome: ProbeOutcome::SegmentObserved { kind: None },
         }),
@@ -506,7 +505,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
         Input::FsEvent { resource: var, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         Instant::now(),
     );
-    assert!(probed(&out, pid), "FsEvent at prefix triggers fresh descent probe");
+    assert!(probed(&out, profile), "FsEvent at prefix triggers fresh descent probe");
     let _ = e.cancel_all_probes();
 }
 
@@ -524,7 +523,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
     e.tree_mut().set_kind(src, ResourceKind::Dir);
 
     let now = Instant::now();
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(src),
@@ -536,9 +535,9 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
     // The immediate Seed reads at its birth: a probe at attach.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the Seed proof → Idle (`t0` is the attach instant).
-    let seed_done = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle));
-    assert_eq!(e.profiles().get(pid).unwrap().watch_root_parent(), Some(root_dir));
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), Some(root_dir));
 
     // The Seed proof consumed two settle windows; keep instants monotonic for the recovery sequence
     // that follows.
@@ -550,13 +549,13 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
         Input::FsEvent { resource: src, event: FsEvent::Gone(Departure::Removed) },
         after_seed,
     );
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
         "observed loss re-enters descent in the loss step itself",
     );
     assert!(p.view().is_none());
-    assert!(probed(&out, pid), "loss step emits the descent probe at watch_root_parent");
+    assert!(probed(&out, profile), "loss step emits the descent probe at watch_root_parent");
     let _ = e.cancel_all_probes();
 }
 
@@ -569,7 +568,7 @@ fn detach_pending_profile_with_inflight_descent_emits_cancel() {
     e.tree_mut().set_kind(var, ResourceKind::Dir);
 
     let now = Instant::now();
-    let (sid, pid, attach_out) = attach_returning(
+    let (sub, profile, attach_out) = attach_returning(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/var/log/myapp")),
@@ -582,29 +581,29 @@ fn detach_pending_profile_with_inflight_descent_emits_cancel() {
     // Profile is Pending with an in-flight descent probe.
     let initial_corr = first_probe_correlation(&attach_out).expect("descent probe at attach");
     let is_pending = matches!(
-        e.profiles().get(pid).expect("Profile attached").state(),
+        e.profiles().get(profile).expect("Profile attached").state(),
         ProfileState::Pending(_)
     );
     assert!(is_pending, "Profile is in Pending state");
     assert_eq!(
-        e.pending_probe_for(pid),
+        e.pending_probe_for(profile),
         Some(initial_corr),
         "descent state carries the outstanding probe correlation",
     );
 
     // Detach without delivering a probe response.
-    let detach_out = e.step(Input::DetachSub(sid), Instant::now());
+    let detach_out = e.step(Input::DetachSub(sub), Instant::now());
 
     // Profile is reaped.
     assert!(
-        e.profiles().get(pid).is_none(),
+        e.profiles().get(profile).is_none(),
         "Profile reaped on detach (Pending + last Sub detached)",
     );
     // ProbeOp::Cancel emitted for the in-flight descent probe.
     let cancel_present = detach_out
         .probe_ops()
         .iter()
-        .any(|op| matches!(op, ProbeOp::Cancel { owner: profile} if *profile == pid));
+        .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile));
     assert!(
         cancel_present,
         "ProbeOp::Cancel emitted for in-flight descent probe; got {:?}",
@@ -624,7 +623,7 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
     // Absolute path against an empty Tree: bootstrap creates `/`, anchor `/foo` is scaffolded under
     // `/`. Profile lands Pending with current_prefix = `/`, anchor = /foo (different slots).
     let now = Instant::now();
-    let (_, pid) = attach(
+    let (_, profile) = attach(
         &mut e,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/foo")),
@@ -634,7 +633,7 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
         now,
     );
 
-    let p = e.profiles().get(pid).expect("Profile attached");
+    let p = e.profiles().get(profile).expect("Profile attached");
     let anchor = p.resource();
     let prefix = match p.state() {
         ProfileState::Pending(d) => d.current_prefix(),
@@ -662,7 +661,8 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
         e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, now);
 
     // Profile remains Pending (no covering-profile fan-out touched it).
-    let still_pending = matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_));
+    let still_pending =
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_));
     assert!(still_pending, "Pending Profile not coerced through anchor-terminal-event path");
     // The head guard short-circuits before any classifier work, so it emits no watch op (no spurious
     // Unwatch/Watch on this path).
@@ -706,7 +706,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // event — on a busy slot `on_descent_event` latches a re-probe-owed debt rather than emitting,
     // so the test event would produce no fresh probe to observe.
     let now = Instant::now();
-    let (_, pid_a, out_a) = attach_returning(
+    let (_, profile_a, out_a) = attach_returning(
         &mut e,
         "watch-a",
         SubAttachAnchor::Path(PathBuf::from("/root/foo")),
@@ -718,20 +718,20 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     let corr_a = first_probe_correlation(&out_a).expect("descent probe at attach");
     e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid_a,
+            owner: profile_a,
             correlation: corr_a,
             outcome: ProbeOutcome::SegmentObserved { kind: None },
         }),
         now,
     );
     assert!(
-        matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile_a).unwrap().state(), ProfileState::Pending(_)),
         "A still Pending after no-progress response",
     );
 
     // Profile B: anchor at /root/bar; drive Seed → Idle, then Removed at /root/bar → Idle with
     // view=None and watch_root_parent=/root.
-    let (_, pid_b, out_b) = attach_returning(
+    let (_, profile_b, out_b) = attach_returning(
         &mut e,
         "watch-b",
         SubAttachAnchor::Resource(bar),
@@ -743,9 +743,9 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     assert!(probe_requests(&out_b).next().is_some(), "a Seed reads at its birth");
     // Drive B's Seed proof → Idle (`t0` is B's attach instant). A is Pending with an empty descent
     // slot (no settle timer), so its timers do not interfere with B's settle drain.
-    let seed_done_b = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), now);
+    let seed_done_b = seed_to_idle(&mut e, profile_b, &dir_snap(&[]), now);
     assert_eq!(
-        e.profiles().get(pid_b).unwrap().watch_root_parent(),
+        e.profiles().get(profile_b).unwrap().watch_root_parent(),
         Some(root_dir),
         "B watches its parent /root for anchor recovery",
     );
@@ -763,11 +763,11 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     drain_due(&mut e, fail_at_b);
     answer_probe(
         &mut e,
-        pid_b,
+        profile_b,
         ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         fail_at_b,
     );
-    let p_b = e.profiles().get(pid_b).unwrap();
+    let p_b = e.profiles().get(profile_b).unwrap();
     assert!(matches!(p_b.state(), ProfileState::Parked));
     assert!(p_b.view().is_none(), "B's anchor is gone");
     assert_eq!(p_b.watch_root_parent(), Some(root_dir));
@@ -775,7 +775,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     // Profile C: anchor at /elsewhere; Seed → Idle. Unrelated to /root. C attaches after B's loss;
     // keep instants strictly monotonic.
     let attach_at_c = fail_at_b + SETTLE;
-    let (_, pid_c, out_c) = attach_returning(
+    let (_, profile_c, out_c) = attach_returning(
         &mut e,
         "watch-c",
         SubAttachAnchor::Resource(elsewhere),
@@ -786,8 +786,8 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
     assert!(probe_requests(&out_c).next().is_some(), "a Seed reads at its birth");
     // Drive C's Seed proof → Idle (`t0` is C's attach instant).
-    let seed_done_c = seed_to_idle(&mut e, pid_c, &dir_snap(&[]), attach_at_c);
-    assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));
+    let seed_done_c = seed_to_idle(&mut e, profile_c, &dir_snap(&[]), attach_at_c);
+    assert!(matches!(e.profiles().get(profile_c).unwrap().state(), ProfileState::Idle));
 
     // The trigger: a single structure change at /root.
     // - A's `current_prefix == /root` ⇒ descent dispatch.
@@ -801,21 +801,21 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
 
     // A: a fresh descent probe minted (slot was empty after drain).
-    assert!(probed(&out, pid_a), "A's descent advance emits one probe");
+    assert!(probed(&out, profile_a), "A's descent advance emits one probe");
     assert!(
-        matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile_a).unwrap().state(), ProfileState::Pending(_)),
         "A remains Pending",
     );
 
     // B: re-entered Pending (recovery descent) and emitted a probe.
-    assert!(probed(&out, pid_b), "B's recovery emits one descent probe");
+    assert!(probed(&out, profile_b), "B's recovery emits one descent probe");
     assert!(
-        matches!(e.profiles().get(pid_b).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile_b).unwrap().state(), ProfileState::Pending(_)),
         "B transitioned Parked → Pending",
     );
 
     // C: untouched. No probe; state still Idle.
-    assert!(!probed(&out, pid_c), "C is unrelated to /root; no probe");
-    assert!(matches!(e.profiles().get(pid_c).unwrap().state(), ProfileState::Idle));
+    assert!(!probed(&out, profile_c), "C is unrelated to /root; no probe");
+    assert!(matches!(e.profiles().get(profile_c).unwrap().state(), ProfileState::Idle));
     let _ = e.cancel_all_probes();
 }

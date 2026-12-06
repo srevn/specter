@@ -30,10 +30,12 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // obligation widens its probe's `Chains` over the parked `a` chain, and the fresh Authoritative
     // read fires the originally-witnessed change.
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let file_a = e.tree_mut().ensure_child(r, "a", ResourceRole::User).expect("test live parent");
+    let resource = anchor_dir(&mut e, "src");
+    let file_a =
+        e.tree_mut().ensure_child(resource, "a", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(file_a, ResourceKind::File);
-    let file_b = e.tree_mut().ensure_child(r, "b", ResourceRole::User).expect("test live parent");
+    let file_b =
+        e.tree_mut().ensure_child(resource, "b", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(file_b, ResourceKind::File);
 
     // A mask that hears both classes of a subtree's proof, so the heal-side closing read ships a
@@ -41,16 +43,16 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // `WholeSubtree`).
     let now = Instant::now();
     let snap = dir_snap(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
-    let (_, pid) = attach(
+    let (_, profile) = attach(
         &mut e,
         "test",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().build(),
         ClassSet::DEFAULT_SUBTREE_ROOT,
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, pid, &snap, now);
+    let seed_done = seed_to_idle(&mut e, profile, &snap, now);
 
     // The witnessed change: an in-mask event at `a` opens the Standard burst.
     let t0 = seed_done + Duration::from_millis(10);
@@ -72,26 +74,26 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // First (unforced) refusal: Retry → re-Batch for another window.
     let t1 = t0 + SETTLE * 2;
     let _ = drain_due(&mut e, t1);
-    let _ = answer_probe(&mut e, pid, undischarged(), t1);
+    let _ = answer_probe(&mut e, profile, undischarged(), t1);
 
     // Past the burst deadline: the settle expiry re-enters Verifying, the deadline expiry forces
     // the in-flight verify, and the forced refusal folds `Abandon` — loud terminal, evidence parked,
     // Profile rests Idle.
     let t2 = t0 + MAX_SETTLE + Duration::from_secs(1);
     let _ = drain_due(&mut e, t2);
-    let abandon_out = answer_probe(&mut e, pid, undischarged(), t2);
+    let abandon_out = answer_probe(&mut e, profile, undischarged(), t2);
     assert!(
         abandon_out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread, .. }
-                if *profile == pid && *first_unread == locked,
+            Diagnostic::QuiescenceCeilingUnreadable { profile: p, first_unread, .. }
+                if *p == profile && *first_unread == locked,
         )),
         "the forced refusal abandons loudly, naming the directory; got {:?}",
         abandon_out.diagnostics,
     );
     assert!(
         !e.profiles()
-            .get(pid)
+            .get(profile)
             .unwrap()
             .view_dir()
             .expect("seeded")
@@ -100,7 +102,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
         "a subtree watch commits no directory it could not read",
     );
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "Abandon finishes the burst to Idle",
     );
 
@@ -147,7 +149,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     let healed = dir_snap(&[("a", EntryKind::File, 9), ("b", EntryKind::File, 2)]);
     let reopened = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: corr,
             outcome: proven(Arc::clone(&healed)),
         }),
@@ -155,7 +157,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     );
     assert!(reopened.effects().is_empty(), "a change no event of this burst announced reopens");
     let Verify { out: fire_out, .. } =
-        conclude_with(&mut e, pid, || proven(Arc::clone(&healed)), t4);
+        conclude_with(&mut e, profile, || proven(Arc::clone(&healed)), t4);
     assert!(
         !fire_out.effects().is_empty(),
         "the originally-witnessed change fires once the obstruction heals",
@@ -169,22 +171,23 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
 #[test]
 fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     let mut e = Engine::new();
-    let r = anchor_dir(&mut e, "src");
-    let file_a = e.tree_mut().ensure_child(r, "a", ResourceRole::User).expect("test live parent");
+    let resource = anchor_dir(&mut e, "src");
+    let file_a =
+        e.tree_mut().ensure_child(resource, "a", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(file_a, ResourceKind::File);
 
     let now = Instant::now();
     let snap = dir_snap(&[("a", EntryKind::File, 1)]);
-    let (_, pid) = attach(
+    let (_, profile) = attach(
         &mut e,
         "test",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().build(),
         ClassSet::DEFAULT_SUBTREE_ROOT,
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, pid, &snap, now);
+    let seed_done = seed_to_idle(&mut e, profile, &snap, now);
 
     // A change at `a`, whose every read meets a directory it may not read, abandons at its deadline
     // and parks what it was told.
@@ -198,8 +201,8 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     };
     let t1 = t0 + MAX_SETTLE + Duration::from_secs(1);
     let _ = drain_due(&mut e, t1);
-    let _ = answer_probe(&mut e, pid, undischarged(), t1);
-    assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle), "abandoned");
+    let _ = answer_probe(&mut e, profile, undischarged(), t1);
+    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle), "abandoned");
 
     // An overflow reseeds the Profile over what was parked: the evidence opens the window of the
     // Seed born over it.
@@ -207,7 +210,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     assert!(
         e.profiles()
-            .get(pid)
+            .get(profile)
             .and_then(specter_core::Profile::pre_fire_burst)
             .and_then(|pre| pre.opened.as_ref())
             .is_some_and(|opened| opened.path.is_none()),
@@ -218,9 +221,9 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     // and rests; its closing read a `settle` on concludes, and runs: its view differs from its
     // baseline.
     let replaced = dir_snap(&[("a", EntryKind::File, 9)]);
-    let rested = answer_probe(&mut e, pid, proven(Arc::clone(&replaced)), t2);
+    let rested = answer_probe(&mut e, profile, proven(Arc::clone(&replaced)), t2);
     assert!(rested.effects().is_empty(), "the Seed rests on its first read");
-    let Verify { out, .. } = conclude_with(&mut e, pid, || proven(Arc::clone(&replaced)), t2);
+    let Verify { out, .. } = conclude_with(&mut e, profile, || proven(Arc::clone(&replaced)), t2);
     assert_eq!(
         out.effects().len(),
         1,

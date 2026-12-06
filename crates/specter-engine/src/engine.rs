@@ -1059,7 +1059,7 @@ mod tests {
         let mut e = Engine::new();
         let now = Instant::now();
         let anchor = crate::testkit::anchor_dir(&mut e, "w");
-        let (_, pid) = crate::testkit::attach(
+        let (_, profile) = crate::testkit::attach(
             &mut e,
             "w",
             specter_core::SubAttachAnchor::Resource(anchor),
@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(e.next_deadline(), Some(held));
         assert_eq!(e.pop_expired(now), None);
         let due = e.pop_expired(held).expect("the deadline pops once due");
-        assert_eq!((due.profile, due.kind), (pid, TimerKind::BurstDeadline));
+        assert_eq!((due.profile, due.kind), (profile, TimerKind::BurstDeadline));
         assert_eq!(e.next_deadline(), None, "the stale timer at its instant dropped too");
         let _ = e.cancel_all_probes();
     }
@@ -1160,9 +1160,9 @@ mod tests {
         let bad = std::path::PathBuf::from("relative/path");
         let req = crate::testkit::anchor_req("rel", SubAttachAnchor::Path(bad.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
-        let sid = specter_core::testkit::first_attached_sub(&out);
+        let sub = specter_core::testkit::first_attached_sub(&out);
 
-        assert!(sid.is_none(), "rejected attach mints no SubId");
+        assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(e.tree.len(), pre_tree_len, "no Tree slots created");
         assert_eq!(e.profiles.len(), pre_profile_count, "no Profile attached");
         assert!(e.subs.is_empty(), "no Sub recorded in registry");
@@ -1195,9 +1195,9 @@ mod tests {
 
         let req = crate::testkit::anchor_req("bad", SubAttachAnchor::Path(path.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
-        let sid = specter_core::testkit::first_attached_sub(&out);
+        let sub = specter_core::testkit::first_attached_sub(&out);
 
-        assert!(sid.is_none(), "rejected attach mints no SubId");
+        assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(e.tree.len(), pre_tree_len, "no Tree slots created");
         assert_eq!(e.profiles.len(), pre_profile_count, "no Profile attached");
         assert!(e.subs.is_empty(), "no Sub recorded in registry");
@@ -1225,9 +1225,9 @@ mod tests {
         let stale = ResourceId::default();
         let req = crate::testkit::anchor_req("stale", SubAttachAnchor::Resource(stale));
         let out = e.step(Input::AttachSub(req), Instant::now());
-        let sid = specter_core::testkit::first_attached_sub(&out);
+        let sub = specter_core::testkit::first_attached_sub(&out);
 
-        assert!(sid.is_none(), "rejected attach mints no SubId");
+        assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(e.tree.len(), pre_tree_len, "no Tree slots created");
         assert_eq!(e.profiles.len(), pre_profile_count, "no Profile attached");
         assert!(e.subs.is_empty(), "no Sub recorded in registry");
@@ -1302,41 +1302,41 @@ mod tests {
         //   - emit `Diagnostic::ReapPendingCancelled`,
         //   - open the burst's next window for B's settle, not the floor A left the zombie.
         let mut e = Engine::new();
-        let r = e.tree.ensure_root("anchor", specter_core::ResourceRole::User);
-        e.tree.set_kind(r, specter_core::ResourceKind::Dir);
+        let resource = e.tree.ensure_root("anchor", specter_core::ResourceRole::User);
+        e.tree.set_kind(resource, specter_core::ResourceKind::Dir);
         let now = Instant::now();
 
-        let (sid_a, pid, _) = crate::testkit::attach_request(
+        let (sub_a, profile, _) = crate::testkit::attach_request(
             &mut e,
-            revival_attach_req(r, "A", Duration::from_millis(50)),
+            revival_attach_req(resource, "A", Duration::from_millis(50)),
             now,
         );
-        let watch_demand_after_attach = e.tree.get(r).unwrap().watch_demand();
+        let watch_demand_after_attach = e.tree.get(resource).unwrap().watch_demand();
         assert_eq!(watch_demand_after_attach, 1, "anchor watch_demand from A");
 
         // Detach A. Profile is Active → directive flips to `BurstFinish::Reap`; anchor watch
         // unchanged.
-        let _ = e.step(Input::DetachSub(sid_a), Instant::now());
+        let _ = e.step(Input::DetachSub(sub_a), Instant::now());
         assert!(matches!(
-            e.profiles().get(pid).unwrap().state().burst_finish(),
+            e.profiles().get(profile).unwrap().state().burst_finish(),
             Some(BurstFinish::Reap { .. }),
         ));
-        assert_eq!(e.tree.get(r).unwrap().watch_demand(), 1);
+        assert_eq!(e.tree.get(resource).unwrap().watch_demand(), 1);
 
         // Revive with B (settle=200ms; deliberately apart from the 50ms A left the zombie).
-        let (_, pid_b, attach_out) = crate::testkit::attach_request(
+        let (_, profile_b, attach_out) = crate::testkit::attach_request(
             &mut e,
-            revival_attach_req(r, "B", Duration::from_millis(200)),
+            revival_attach_req(resource, "B", Duration::from_millis(200)),
             now,
         );
 
-        assert_eq!(pid_b, pid, "B reuses A's Profile");
+        assert_eq!(profile_b, profile, "B reuses A's Profile");
         assert_eq!(
-            e.tree.get(r).unwrap().watch_demand(),
+            e.tree.get(resource).unwrap().watch_demand(),
             1,
             "anchor watch_demand unchanged on revival (no double-bump)",
         );
-        let p = e.profiles().get(pid).unwrap();
+        let p = e.profiles().get(profile).unwrap();
         assert!(
             !matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })),
             "BurstFinish flipped back to ReturnToIdle",
@@ -1345,7 +1345,7 @@ mod tests {
         let anchor_watch_ops: Vec<_> = attach_out
             .watch_ops
             .iter()
-            .filter(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == r))
+            .filter(|op| matches!(op, WatchOp::Watch { resource: r, .. } if *r == resource))
             .collect();
         assert!(
             anchor_watch_ops.is_empty(),
@@ -1354,16 +1354,16 @@ mod tests {
         assert!(
             attach_out.diagnostics.iter().any(|d| matches!(
                 d,
-                Diagnostic::ReapPendingCancelled { profile } if *profile == pid,
+                Diagnostic::ReapPendingCancelled { profile: p } if *p == profile,
             )),
             "ReapPendingCancelled emitted on revival",
         );
         let t = Instant::now();
         let _ =
-            e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
+            e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_probe(&mut e, pid, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
         assert_eq!(
             e.next_deadline(),
             Some(t + Duration::from_millis(200)),
@@ -1378,22 +1378,23 @@ mod tests {
         // probe responds and the burst ends, `finish_burst_to_idle` must NOT call `reap_profile`
         // (the revival cleared `reap_pending`).
         let mut e = Engine::new();
-        let r = e.tree.ensure_root("anchor", specter_core::ResourceRole::User);
-        e.tree.set_kind(r, specter_core::ResourceKind::Dir);
+        let resource = e.tree.ensure_root("anchor", specter_core::ResourceRole::User);
+        e.tree.set_kind(resource, specter_core::ResourceKind::Dir);
         let now = Instant::now();
 
-        let (sid_a, pid, _) = crate::testkit::attach_request(
+        let (sub_a, profile, _) = crate::testkit::attach_request(
             &mut e,
-            revival_attach_req(r, "A", Duration::from_millis(50)),
+            revival_attach_req(resource, "A", Duration::from_millis(50)),
             now,
         );
         // The Seed's read, in flight from its birth, is answered after the revival below.
-        let seed_corr = e.pending_probe_for(pid).expect("a Seed's read in flight from its birth");
+        let seed_corr =
+            e.pending_probe_for(profile).expect("a Seed's read in flight from its birth");
 
-        let _ = e.step(Input::DetachSub(sid_a), Instant::now());
-        let (sid_b, _, _) = crate::testkit::attach_request(
+        let _ = e.step(Input::DetachSub(sub_a), Instant::now());
+        let (sub_b, _, _) = crate::testkit::attach_request(
             &mut e,
-            revival_attach_req(r, "B", Duration::from_millis(50)),
+            revival_attach_req(resource, "B", Duration::from_millis(50)),
             now,
         );
 
@@ -1403,19 +1404,19 @@ mod tests {
         // (anchor lost) and stays.
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
-                owner: pid,
+                owner: profile,
                 correlation: seed_corr,
                 outcome: ProbeOutcome::Vanished,
             }),
             now,
         );
 
-        assert!(e.profiles().get(pid).is_some(), "Profile alive (revival pre-empted reap)");
-        assert!(e.subs().get(sid_b).is_some(), "B still attached");
+        assert!(e.profiles().get(profile).is_some(), "Profile alive (revival pre-empted reap)");
+        assert!(e.subs().get(sub_b).is_some(), "B still attached");
         assert!(
             !out.diagnostics.iter().any(|d| matches!(
                 d,
-                Diagnostic::ProfileReaped { profile, via: _ } if *profile == pid,
+                Diagnostic::ProfileReaped { profile: p, via: _ } if *p == profile,
             )),
             "ProfileReaped must NOT emit for a revived Profile",
         );
@@ -1475,7 +1476,7 @@ mod tests {
             ..crate::testkit::anchor_req("permtest", SubAttachAnchor::Resource(anchor))
         };
         let now = Instant::now();
-        let (_, pid, out) = crate::testkit::attach_request(&mut e, req, now);
+        let (_, profile, out) = crate::testkit::attach_request(&mut e, req, now);
 
         // Install a Dir snapshot on Profile::view so the descendant release has a snapshot to take,
         // as a walk's commit would. One child leaf gives `release_descendant_claim` a non-trivial
@@ -1498,41 +1499,41 @@ mod tests {
             0,
             entries,
         );
-        e.profiles.get_mut(pid).expect("Profile alive").install_view_dir(Arc::new(dir));
+        e.profiles.get_mut(profile).expect("Profile alive").install_view_dir(Arc::new(dir));
 
         // Drop the auto-emitted Watch operations from attach — the permutation test only cares about
         // deltas across release calls.
         let _ = out;
 
-        (e, pid, anchor, parent)
+        (e, profile, anchor, parent)
     }
 
     /// Run the release quartet in a given index permutation and capture the post-release state.
     fn run_quartet_permutation(perm: [usize; 4]) -> QuartetFinalState {
-        let (mut e, pid, anchor, parent) = build_materialised_profile_for_permutation();
+        let (mut e, profile, anchor, parent) = build_materialised_profile_for_permutation();
         let releases: [fn(&mut Engine, ProfileId, &mut StepOutput); 4] = [
             // The reap-shaped quartet: the descent release rides the teardown narration exactly as
             // `reap_profile` invokes it.
-            |e, pid, out| e.release_descent_prefix_claim(pid, ParkNarration::Teardown, out),
+            |e, profile, out| e.release_descent_prefix_claim(profile, ParkNarration::Teardown, out),
             Engine::release_descendant_claim,
             Engine::release_anchor_claim,
             Engine::release_watch_root_parent_claim,
         ];
         let mut out = StepOutput::default();
         for &idx in &perm {
-            releases[idx](&mut e, pid, &mut out);
+            releases[idx](&mut e, profile, &mut out);
         }
 
         let final_state = QuartetFinalState {
             anchor_claim: e
                 .profiles
-                .get(pid)
+                .get(profile)
                 .map_or(AnchorClaim::None, specter_core::Profile::anchor_claim),
             watch_root_parent: e
                 .profiles
-                .get(pid)
+                .get(profile)
                 .and_then(specter_core::Profile::watch_root_parent),
-            current_is_none: e.profiles.get(pid).is_none_or(|p| p.view().is_none()),
+            current_is_none: e.profiles.get(profile).is_none_or(|p| p.view().is_none()),
             anchor_watch_demand: e.tree.get(anchor).map_or(0, specter_core::Resource::watch_demand),
             parent_watch_demand: e.tree.get(parent).map_or(0, specter_core::Resource::watch_demand),
         };

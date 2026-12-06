@@ -1034,35 +1034,35 @@ mod tests {
     #[test]
     fn record_fired_bumps_count_and_stamps_last_fired() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let sid = reg.insert(declared(pid, "build"));
+        let profile = ProfileId::default();
+        let sub = reg.insert(declared(profile, "build"));
         let t0 = Instant::now();
-        reg.record_fired(sid, NonZeroU32::MIN, t0);
-        let h = reg.get(sid).and_then(Sub::fire_history).expect("Sub alive");
+        reg.record_fired(sub, NonZeroU32::MIN, t0);
+        let h = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
         assert_eq!(h.fire_count, 1, "first fire bumps count by 1");
         assert_eq!(h.last_fired_at, Some(t0), "first fire stamps timestamp");
 
         // A PerStableFile-style aggregation: count=3 adds to the running total, timestamp advances.
         let t1 = t0 + Duration::from_millis(10);
-        reg.record_fired(sid, NonZeroU32::new(3).expect("three"), t1);
-        let h = reg.get(sid).and_then(Sub::fire_history).expect("Sub alive");
+        reg.record_fired(sub, NonZeroU32::new(3).expect("three"), t1);
+        let h = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
         assert_eq!(h.fire_count, 4, "second fire aggregates: 1 + 3 = 4");
         assert_eq!(h.last_fired_at, Some(t1), "timestamp advances");
 
         // Stale id is a silent no-op.
-        let _ = reg.remove(sid).expect("removed");
-        reg.record_fired(sid, NonZeroU32::MIN, t1); // would otherwise panic on missing entry
+        let _ = reg.remove(sub).expect("removed");
+        reg.record_fired(sub, NonZeroU32::MIN, t1); // would otherwise panic on missing entry
     }
 
     #[test]
     fn registry_at_groups_by_profile() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
+        let profile = ProfileId::default();
 
-        let s1 = reg.insert(declared(pid, "a"));
-        let s2 = reg.insert(declared(pid, "b"));
+        let s1 = reg.insert(declared(profile, "a"));
+        let s2 = reg.insert(declared(profile, "b"));
 
-        let mut got = reg.at(pid).to_vec();
+        let mut got = reg.at(profile).to_vec();
         got.sort();
         let mut expected = vec![s1, s2];
         expected.sort();
@@ -1081,8 +1081,8 @@ mod tests {
     #[test]
     fn registry_iter_keys_round_trip_through_get() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let mk = |name: &str| declared(pid, name);
+        let profile = ProfileId::default();
+        let mk = |name: &str| declared(profile, name);
         let a = reg.insert(mk("a"));
         let b = reg.insert(mk("b"));
         let c = reg.insert(mk("c"));
@@ -1105,7 +1105,7 @@ mod tests {
         want.sort();
         assert_eq!(iter_keys, want, "iter yields exactly the live keys");
 
-        let mut at = reg.at(pid).to_vec();
+        let mut at = reg.at(profile).to_vec();
         at.sort();
         assert_eq!(at, want, "at(profile) agrees with the live key set");
 
@@ -1116,8 +1116,8 @@ mod tests {
     #[test]
     fn find_by_name_returns_some_for_match() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let id = reg.insert(declared(pid, "build"));
+        let profile = ProfileId::default();
+        let id = reg.insert(declared(profile, "build"));
         assert_eq!(reg.find_by_name("build"), Some(id));
     }
 
@@ -1130,8 +1130,8 @@ mod tests {
     #[test]
     fn find_by_name_returns_none_after_remove() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let id = reg.insert(declared(pid, "build"));
+        let profile = ProfileId::default();
+        let id = reg.insert(declared(profile, "build"));
         let _ = reg.remove(id);
         assert!(reg.find_by_name("build").is_none());
     }
@@ -1142,9 +1142,9 @@ mod tests {
     #[test]
     fn by_name_indexes_declared_and_minted_subs() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let declared_id = reg.insert(declared(pid, "foo"));
-        let minted_id = reg.insert(minted(pid, "p@/tmp/x", SubId::default()));
+        let profile = ProfileId::default();
+        let declared_id = reg.insert(declared(profile, "foo"));
+        let minted_id = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
 
         assert_eq!(reg.find_by_name("foo"), Some(declared_id), "a declared name resolves");
         assert_eq!(
@@ -1160,8 +1160,8 @@ mod tests {
     #[test]
     fn remove_clears_by_name_for_minted_sub() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let minted_id = reg.insert(minted(pid, "p@/tmp/x", SubId::default()));
+        let profile = ProfileId::default();
+        let minted_id = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
         assert_eq!(reg.find_by_name("p@/tmp/x"), Some(minted_id));
 
         let _ = reg.remove(minted_id).expect("minted removed");
@@ -1169,19 +1169,19 @@ mod tests {
             reg.find_by_name("p@/tmp/x").is_none(),
             "the minted Sub's by_name entry dropped on remove",
         );
-        assert!(reg.at(pid).is_empty(), "by_profile bucket dropped when last Sub leaves");
+        assert!(reg.at(profile).is_empty(), "by_profile bucket dropped when last Sub leaves");
     }
 
     #[test]
     fn registry_remove_clears_by_profile_and_drops_empty_bucket() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let sid = reg.insert(declared(pid, "build"));
+        let profile = ProfileId::default();
+        let sub = reg.insert(declared(profile, "build"));
 
-        let removed = reg.remove(sid);
+        let removed = reg.remove(sub);
         assert!(removed.is_some());
-        assert!(reg.get(sid).is_none());
-        assert_eq!(reg.at(pid), []);
+        assert!(reg.get(sub).is_none());
+        assert_eq!(reg.at(profile), []);
         assert_eq!(reg.len(), 0);
     }
 
@@ -1191,11 +1191,11 @@ mod tests {
     #[test]
     fn minted_set_follows_insert_and_remove_and_leaves_with_its_template() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let template = reg.insert(template(pid, "disc"));
-        let a = reg.insert(minted(pid, "disc@/a", template));
-        let b = reg.insert(minted(pid, "disc@/b", template));
-        let _ = reg.insert(declared(pid, "build"));
+        let profile = ProfileId::default();
+        let template = reg.insert(template(profile, "disc"));
+        let a = reg.insert(minted(profile, "disc@/a", template));
+        let b = reg.insert(minted(profile, "disc@/b", template));
+        let _ = reg.insert(declared(profile, "build"));
         assert_eq!(reg.minted(template).collect::<Vec<_>>(), [a, b]);
 
         let removed = reg.remove(a).expect("live");
@@ -1311,16 +1311,16 @@ mod tests {
     #[test]
     fn rebind_replaces_per_sub_fields_and_preserves_the_run_history() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let sid = reg.insert(declared(pid, "build"));
+        let profile = ProfileId::default();
+        let sub = reg.insert(declared(profile, "build"));
         let fired_at = Instant::now();
-        reg.record_fired(sid, NonZeroU32::new(7).expect("seven"), fired_at);
+        reg.record_fired(sub, NonZeroU32::new(7).expect("seven"), fired_at);
 
         let new_program = program_with(Placeholder::Created);
         let new_settle = SETTLE + SETTLE;
         let s = reg
             .rebind(
-                sid,
+                sub,
                 SubParams {
                     settle: new_settle,
                     spawn: SpawnSpec::new(Arc::clone(&new_program), EffectScope::PerStableFile),
@@ -1336,7 +1336,7 @@ mod tests {
         );
         assert_eq!(h.fire_count, 7, "fire_count preserved across rebind");
         assert_eq!(s.name, "build", "name preserved");
-        assert_eq!(s.profile, pid, "profile preserved");
+        assert_eq!(s.profile, profile, "profile preserved");
         assert!(s.minted_by().is_none(), "minted_by preserved");
         let spec = s.spawn_spec().expect("spawn reaction carries a spec");
         assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
@@ -1354,10 +1354,10 @@ mod tests {
     #[test]
     fn rebind_returns_none_on_stale_sub_id() {
         let mut reg = SubRegistry::new();
-        let pid = ProfileId::default();
-        let sid = reg.insert(declared(pid, "build"));
-        let _ = reg.remove(sid).expect("removed");
-        let res = reg.rebind(sid, params(anchor_only_program(), EffectScope::SubtreeRoot));
+        let profile = ProfileId::default();
+        let sub = reg.insert(declared(profile, "build"));
+        let _ = reg.remove(sub).expect("removed");
+        let res = reg.rebind(sub, params(anchor_only_program(), EffectScope::SubtreeRoot));
         assert!(res.is_none(), "stale SubId yields None");
     }
 
@@ -1386,11 +1386,11 @@ mod tests {
     #[test]
     fn narrate_once_makes_each_line_once() {
         let mut reg = SubRegistry::new();
-        let sid = reg.insert(template(ProfileId::default(), "disc"));
-        assert!(reg.narrate_once(sid, MintNarration::FanoutThreshold));
-        assert!(!reg.narrate_once(sid, MintNarration::FanoutThreshold));
-        assert!(reg.narrate_once(sid, MintNarration::UnsupportedAnchorKind));
-        assert!(!reg.narrate_once(sid, MintNarration::UnsupportedAnchorKind));
+        let sub = reg.insert(template(ProfileId::default(), "disc"));
+        assert!(reg.narrate_once(sub, MintNarration::FanoutThreshold));
+        assert!(!reg.narrate_once(sub, MintNarration::FanoutThreshold));
+        assert!(reg.narrate_once(sub, MintNarration::UnsupportedAnchorKind));
+        assert!(!reg.narrate_once(sub, MintNarration::UnsupportedAnchorKind));
     }
 
     /// A template edge aimed at a `Spawn` Sub is a routing error: loud in a debug build, and in a
@@ -1407,9 +1407,9 @@ mod tests {
     #[test]
     fn narrate_once_makes_no_line_for_a_stale_id() {
         let mut reg = SubRegistry::new();
-        let sid = reg.insert(template(ProfileId::default(), "disc"));
-        let _ = reg.remove(sid).expect("removed");
-        assert!(!reg.narrate_once(sid, MintNarration::FanoutThreshold));
+        let sub = reg.insert(template(ProfileId::default(), "disc"));
+        let _ = reg.remove(sub).expect("removed");
+        assert!(!reg.narrate_once(sub, MintNarration::FanoutThreshold));
     }
 
     /// A fresh template's miss is an enumeration; closing its enumeration makes every later miss an
@@ -1417,12 +1417,12 @@ mod tests {
     #[test]
     fn close_enumeration_makes_a_miss_an_appearance_for_good() {
         let mut reg = SubRegistry::new();
-        let sid = reg.insert(template(ProfileId::default(), "disc"));
-        let miss = |reg: &SubRegistry| reg.get(sid).unwrap().mint_state().unwrap().miss();
+        let sub = reg.insert(template(ProfileId::default(), "disc"));
+        let miss = |reg: &SubRegistry| reg.get(sub).unwrap().mint_state().unwrap().miss();
         assert_eq!(miss(&reg), MintEntry::Enumerated);
-        reg.close_enumeration(sid);
+        reg.close_enumeration(sub);
         assert_eq!(miss(&reg), MintEntry::Appeared);
-        reg.close_enumeration(sid);
+        reg.close_enumeration(sub);
         assert_eq!(miss(&reg), MintEntry::Appeared);
     }
 
@@ -1457,14 +1457,14 @@ mod tests {
         );
 
         assert!(rebound.is_some_and(Sub::is_template), "the template comes back, rebound");
-        let runs = |sid| {
-            reg.get(sid)
+        let runs = |sub| {
+            reg.get(sub)
                 .and_then(Sub::spawn_spec)
                 .is_some_and(|spec| Arc::ptr_eq(spec.program(), &program))
         };
         assert!(runs(a) && runs(b), "every Sub it minted runs the new program");
         assert_eq!(
-            [a, b].map(|sid| reg.get(sid).map(Sub::settle)),
+            [a, b].map(|sub| reg.get(sub).map(Sub::settle)),
             [Some(SETTLE * 2); 2],
             "and the new settle",
         );

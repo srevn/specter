@@ -23,36 +23,40 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
 
     let mut w = InotifyWatcher::new().unwrap();
 
-    // Each cycle: unwatch r_old → watch r_new on the same inode → write → drain and assert where
-    // the write's records went.
+    // Each cycle: unwatch old_resource → watch new_resource on the same inode → write → drain and
+    // assert where the write's records went.
     for cycle in 0..100 {
-        let r_old = key(2 * cycle + 1);
-        let initial = w.watch(r_old, &path, ClassSet::CONTENT);
+        let old_resource = key(2 * cycle + 1);
+        let initial = w.watch(old_resource, &path, ClassSet::CONTENT);
         assert!(matches!(initial, WatchOutcome::Placed(_)), "initial watch: {initial:?}");
-        // Unwatch immediately — pre-rm events queued on r_old's wd are possible if a concurrent write
-        // lands here, but with no intervening disk op, the kernel queue is empty by the time we hit
-        // the rm.
-        w.unwatch(r_old);
+        // Unwatch immediately — pre-rm events queued on old_resource's wd are possible if a
+        // concurrent write lands here, but with no intervening disk op, the kernel queue is empty
+        // by the time we hit the rm.
+        w.unwatch(old_resource);
 
-        let r_new = key(2 * cycle + 2);
-        let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
+        let new_resource = key(2 * cycle + 2);
+        let rewatch = w.watch(new_resource, &path, ClassSet::CONTENT);
         assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-unwatch re-watch: {rewatch:?}");
 
-        // Write to fire an event: it reaches r_new, never r_old.
+        // Write to fire an event: it reaches new_resource, never old_resource.
         std::fs::write(&path, format!("v{cycle}")).unwrap();
         let evs = drain_for(&mut w, Duration::from_millis(200));
 
-        for (rid, event) in &evs {
-            assert_ne!(*rid, r_old, "cycle {cycle}: event {event:?} attributed to unwatched r_old");
+        for (r, event) in &evs {
+            assert_ne!(
+                *r, old_resource,
+                "cycle {cycle}: event {event:?} attributed to unwatched old_resource"
+            );
         }
         assert!(
-            evs.iter().any(|(rid, e)| {
-                *rid == r_new && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+            evs.iter().any(|(r, e)| {
+                *r == new_resource
+                    && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
             }),
-            "cycle {cycle}: post-rewatch write must deliver a content change to r_new; got {evs:?}"
+            "cycle {cycle}: post-rewatch write must deliver a content change to new_resource; got {evs:?}"
         );
 
-        w.unwatch(r_new);
+        w.unwatch(new_resource);
         // Brief drain to read the final `IN_IGNORED` before the next cycle: the test wants a clean
         // per-cycle baseline.
         let _ = drain_for(&mut w, Duration::from_millis(20));
@@ -63,50 +67,50 @@ fn rapid_unwatch_watch_cycle_attributes_to_new_resource() {
 
 #[test]
 fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
-    // Tighter race window: queue a write on r_old's wd, then immediately unwatch (pre-rm events are
-    // now in the kernel queue), then watch r_new on the same path. The queued event, on the released
-    // wd, routes to no slot.
+    // Tighter race window: queue a write on old_resource's wd, then immediately unwatch (pre-rm
+    // events are now in the kernel queue), then watch new_resource on the same path. The queued
+    // event, on the released wd, routes to no slot.
     let tmp = TempDir::new().unwrap();
     let path: Arc<Path> = Arc::from(tmp.path().join("hot.txt"));
     std::fs::write(&path, "x").unwrap();
 
     let mut w = InotifyWatcher::new().unwrap();
 
-    let r_old = key(1);
-    let initial = w.watch(r_old, &path, ClassSet::CONTENT);
+    let old_resource = key(1);
+    let initial = w.watch(old_resource, &path, ClassSet::CONTENT);
     assert!(matches!(initial, WatchOutcome::Placed(_)), "initial watch: {initial:?}");
 
-    // Queue an event on r_old's wd. Don't drain it.
+    // Queue an event on old_resource's wd. Don't drain it.
     std::fs::write(&path, "queued-event").unwrap();
 
     // Tear down without draining; the event is now stuck in the kernel's per-instance queue,
-    // addressed to r_old's wd, which the unwatch releases.
-    w.unwatch(r_old);
+    // addressed to old_resource's wd, which the unwatch releases.
+    w.unwatch(old_resource);
 
     // Reattach a fresh ResourceId on the same path.
-    let r_new = key(2);
-    let rewatch = w.watch(r_new, &path, ClassSet::CONTENT);
+    let new_resource = key(2);
+    let rewatch = w.watch(new_resource, &path, ClassSet::CONTENT);
     assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-rm re-watch: {rewatch:?}");
 
-    // Drain pending events. The pre-rm queued event must NOT surface as `r_new`'s `content` change.
-    // The `IN_IGNORED` for r_old's wd will also be in the queue, and ends its release.
+    // Drain pending events. The pre-rm queued event must NOT surface as `new_resource`'s `content`
+    // change. The `IN_IGNORED` for old_resource's wd will also be in the queue, and ends its release.
     let evs = drain_for(&mut w, Duration::from_millis(200));
     assert!(
-        evs.iter().all(|(rid, _)| *rid != r_old),
-        "no event should reference unwatched r_old; got {evs:?}"
+        evs.iter().all(|(r, _)| *r != old_resource),
+        "no event should reference unwatched old_resource; got {evs:?}"
     );
     // We don't assert `evs is empty` — the kernel may also surface a late event from the post-rewatch
-    // state if internal scheduling reorders. The test's contract is "no mis-attribution to r_old or
-    // r_new from r_old's queued events".
+    // state if internal scheduling reorders. The test's contract is "no mis-attribution to
+    // old_resource or new_resource from old_resource's queued events".
 
-    // Trigger a guaranteed event on the live r_new and verify attribution.
+    // Trigger a guaranteed event on the live new_resource and verify attribution.
     std::fs::write(&path, "fresh-event").unwrap();
-    let evs = drain_until(&mut w, |(rid, e)| {
-        *rid == r_new && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+    let evs = drain_until(&mut w, |(r, e)| {
+        *r == new_resource && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
     })
-    .expect("fresh write on r_new must deliver a content change");
-    for (rid, _) in evs {
-        assert_ne!(rid, r_old, "post-rewatch fresh write fired on r_old");
+    .expect("fresh write on new_resource must deliver a content change");
+    for (r, _) in evs {
+        assert_ne!(r, old_resource, "post-rewatch fresh write fired on old_resource");
     }
 
     drop(w);

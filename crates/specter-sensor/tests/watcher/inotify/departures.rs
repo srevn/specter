@@ -63,10 +63,10 @@ fn watched(
     for name in &names[1..] {
         fs::hard_link(dir.join(names[0]), dir.join(name)).unwrap();
     }
-    let r = key(slot);
-    let placed = w.watch(r, &Arc::from(dir.join(names[0])), events);
+    let resource = key(slot);
+    let placed = w.watch(resource, &Arc::from(dir.join(names[0])), events);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{}: {placed:?}", dir.display());
-    r
+    resource
 }
 
 /// Each case on a file of its own, under `events`, against the cases' `column`: another name's
@@ -94,8 +94,8 @@ fn run_the_cases(events: ClassSet, column: usize) {
             let dir = tmp.path().join(format!("d{i}"));
             let names: &[&str] =
                 if matches!(case, Case::SecondNameRenamed) { &["f", "g"] } else { &["f"] };
-            let r = watched(&mut w, i + 1, &dir, names, events);
-            (case, dir, r, expected[column])
+            let resource = watched(&mut w, i + 1, &dir, names, events);
+            (case, dir, resource, expected[column])
         })
         .collect();
     // A clock tick past the watches' stats: a link made and removed moves only the status change
@@ -110,9 +110,12 @@ fn run_the_cases(events: ClassSet, column: usize) {
     let drawn = drain_for(&mut w, Duration::from_millis(300));
     let wrong: Vec<_> = watched
         .iter()
-        .filter_map(|&(case, _, r, expected)| {
-            let got: Vec<FsEvent> =
-                drawn.iter().filter(|(slot, _)| *slot == r).map(|&(_, event)| event).collect();
+        .filter_map(|&(case, _, resource, expected)| {
+            let got: Vec<FsEvent> = drawn
+                .iter()
+                .filter(|(slot, _)| *slot == resource)
+                .map(|&(_, event)| event)
+                .collect();
             (got != Vec::from_iter(expected)).then_some((case, expected, got))
         })
         .collect();
@@ -138,8 +141,8 @@ fn a_record_whose_look_fails_keeps_its_word() {
     let mut w = InotifyWatcher::new().unwrap();
     let both = ClassSet::CONTENT | ClassSet::METADATA;
     let [chmodded, moved] = [tmp.path().join("chmodded"), tmp.path().join("moved")];
-    let r_chmodded = watched(&mut w, 1, &chmodded, &["f"], both);
-    let r_moved = watched(&mut w, 2, &moved, &["f", "g"], both);
+    let chmodded_resource = watched(&mut w, 1, &chmodded, &["f"], both);
+    let moved_resource = watched(&mut w, 2, &moved, &["f", "g"], both);
     let _ = drain_for(&mut w, Duration::from_millis(100));
 
     fs::set_permissions(chmodded.join("f"), fs::Permissions::from_mode(0o600)).unwrap();
@@ -151,9 +154,12 @@ fn a_record_whose_look_fails_keeps_its_word() {
     for dir in [&chmodded, &moved] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    drawn.sort_by_key(|&(r, _)| r != r_chmodded);
+    drawn.sort_by_key(|&(r, _)| r != chmodded_resource);
     assert_eq!(
         drawn,
-        [(r_chmodded, FsEvent::Changed(both)), (r_moved, FsEvent::Gone(Departure::Renamed))]
+        [
+            (chmodded_resource, FsEvent::Changed(both)),
+            (moved_resource, FsEvent::Gone(Departure::Renamed))
+        ]
     );
 }

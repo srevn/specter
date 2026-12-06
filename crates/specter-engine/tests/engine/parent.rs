@@ -21,7 +21,7 @@ fn attach_sub_creates_watch_root_parent_contribution() {
     let src = e.tree_mut().ensure_child(root, "src", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(src, ResourceKind::Dir);
 
-    let (_, pid) = attach(
+    let (_, profile) = attach(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(src),
@@ -34,7 +34,7 @@ fn attach_sub_creates_watch_root_parent_contribution() {
     assert_eq!(e.tree().get(src).unwrap().watch_demand(), 1, "anchor watched");
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1, "watch_root_parent contributes");
     assert_eq!(
-        e.profiles().get(pid).unwrap().watch_root_parent(),
+        e.profiles().get(profile).unwrap().watch_root_parent(),
         Some(root),
         "Profile caches its watch_root_parent",
     );
@@ -48,7 +48,7 @@ fn root_anchor_has_no_watch_root_parent() {
     let mut e = Engine::new();
     let src = e.tree_mut().ensure_root("src", ResourceRole::User);
     e.tree_mut().set_kind(src, ResourceKind::Dir);
-    let (_, pid) = attach(
+    let (_, profile) = attach(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(src),
@@ -57,7 +57,7 @@ fn root_anchor_has_no_watch_root_parent() {
         MAX_SETTLE,
         Instant::now(),
     );
-    assert!(e.profiles().get(pid).unwrap().watch_root_parent().is_none());
+    assert!(e.profiles().get(profile).unwrap().watch_root_parent().is_none());
     let _ = e.cancel_all_probes();
 }
 
@@ -70,7 +70,7 @@ fn detach_sub_releases_watch_root_parent_contribution() {
     e.tree_mut().set_kind(src, ResourceKind::Dir);
 
     let now = Instant::now();
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "watch",
         SubAttachAnchor::Resource(src),
@@ -81,13 +81,13 @@ fn detach_sub_releases_watch_root_parent_contribution() {
     );
 
     // Drive Seed → Idle.
-    let _ = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
+    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
 
     // Detach. The detach releases the anchor's contribution and the watch-root parent's contribution;
     // `Tree::try_reap` cascades up from the now-orphaned anchor and reaps `/root` in the same step
     // (no other claims). Both slots emit `Unwatch` on the way out.
-    let out = e.step(Input::DetachSub(sid), Instant::now());
+    let out = e.step(Input::DetachSub(sub), Instant::now());
     assert!(
         e.tree().get(root).is_none_or(|r| r.watch_demand() == 0),
         "/root's watch_demand back to 0 (or slot reaped by the cascade)",

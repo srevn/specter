@@ -20,14 +20,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 #[test]
 fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let mut e = Engine::new();
-    let r = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(r, ResourceKind::Dir);
+    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
+    e.tree_mut().set_kind(resource, ResourceKind::Dir);
 
     let now = Instant::now();
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().build(),
         ClassSet::CONTENT,
         MAX_SETTLE,
@@ -37,8 +37,8 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut e, pid, &snap, now);
-    let file = e.tree().find(Some(r), "a.rs").expect("the Seed's commit watches a.rs");
+    let seed_settled = seed_to_idle(&mut e, profile, &snap, now);
+    let file = e.tree().find(Some(resource), "a.rs").expect("the Seed's commit watches a.rs");
 
     // Storm: 8 modify events on `a.rs` at 100 ms intervals, rebased past the Seed-establishment
     // window so the Profile is Idle when it begins.
@@ -87,7 +87,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let resp_t = probe_emit + Duration::from_millis(1);
     let stable_out = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: probe_correlation,
             outcome: ProbeOutcome::SubtreeProven {
                 snapshot: grown,
@@ -129,14 +129,14 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     // events arrive in between. Each cycle's next-probe deadline must equal `last_response + settle`,
     // regardless of how many cycles preceded.
     let mut e = Engine::new();
-    let r = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(r, ResourceKind::Dir);
+    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
+    e.tree_mut().set_kind(resource, ResourceKind::Dir);
 
     let now = Instant::now();
-    let (_, pid, attach_out) = attach_returning(
+    let (_, profile, attach_out) = attach_returning(
         &mut e,
         "build",
-        SubAttachAnchor::Resource(r),
+        SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().build(),
         ClassSet::CONTENT,
         MAX_SETTLE,
@@ -145,12 +145,12 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut e, pid, &dir_snap(&[]), now);
+    let seed_settled = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
 
     // Kick off a Standard burst with one event, rebased past the Seed-establishment window.
     let t_event = seed_settled + Duration::from_millis(10);
     let _ =
-        e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
+        e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
 
     // Three consecutive `ProofAuthority::Undischarged` probe responses (each folding to
     // `QuiescenceVerdict::Retry`). After each, the next probe should fire at `last_response +
@@ -190,7 +190,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
         ));
         let _ = e.step(
             Input::ProbeResponse(ProbeResponse {
-                owner: pid,
+                owner: profile,
                 correlation: probe_correlation,
                 outcome: ProbeOutcome::SubtreeProven {
                     snapshot: degraded_snap,

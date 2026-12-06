@@ -74,8 +74,8 @@ fn massive_event_burst_emits_overflow() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
-    let r_dir = key(1);
-    let Some((_tmp, mut w)) = overflowed(queue_cap, r_dir) else {
+    let dir_resource = key(1);
+    let Some((_tmp, mut w)) = overflowed(queue_cap, dir_resource) else {
         return;
     };
 
@@ -101,13 +101,13 @@ fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
-    let (r_dir, r_other) = (key(1), key(2));
-    let Some((_tmp, mut w)) = overflowed(queue_cap, r_dir) else {
+    let (dir_resource, other_resource) = (key(1), key(2));
+    let Some((_tmp, mut w)) = overflowed(queue_cap, dir_resource) else {
         return;
     };
     std::thread::sleep(InotifyWatcher::PACE);
     let other = TempDir::new().unwrap();
-    let outcome = w.watch(r_other, &Arc::from(other.path()), ClassSet::STRUCTURE);
+    let outcome = w.watch(other_resource, &Arc::from(other.path()), ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch other: {outcome:?}");
     assert!(w.owes(), "the ask read the queue, its overflow with it");
 

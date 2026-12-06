@@ -943,7 +943,7 @@ mod tests {
             .expect("non-empty fixture");
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
 
-        let (sid, pid) = attach(
+        let (sub, profile) = attach(
             &mut e,
             "guard",
             SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
@@ -952,7 +952,7 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        (e, sid, pid)
+        (e, sub, profile)
     }
 
     /// Resolve `/foo` after the helper's `ensure_path` placed it under the synthetic FS-root.
@@ -965,9 +965,9 @@ mod tests {
 
     #[test]
     fn descent_one_level_advances_on_created_entry() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
-        assert!(e.descent_state(pid).is_some());
-        let descent = e.descent_state(pid).unwrap();
+        let (mut e, _sub, profile) = setup_pending_one_level();
+        assert!(e.descent_state(profile).is_some());
+        let descent = e.descent_state(profile).unwrap();
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
@@ -975,14 +975,15 @@ mod tests {
 
         // Inject a probe response showing `bar` now exists.
         let foo = find_foo(&e);
-        let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let out =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Anchor materialized: descent state cleared; a Seed reads at its birth — a probe is emitted
         // in the same step as materialization.
-        assert!(e.descent_state(pid).is_none());
+        assert!(e.descent_state(profile).is_none());
         assert!(
             matches!(
-                e.profiles().get(pid).unwrap().state(),
+                e.profiles().get(profile).unwrap().state(),
                 specter_core::ProfileState::Active(_, _)
             ),
             "materialization starts the Seed burst (Active, not Idle)",
@@ -995,7 +996,7 @@ mod tests {
         let bar = e.tree().find(Some(foo), "bar").expect("bar materialized");
         assert!(
             out.diagnostics.contains(&Diagnostic::PendingPathMaterialized {
-                profile: pid,
+                profile,
                 anchor: bar,
                 entry: DescentEntry::Attach,
                 witness: DescentWitness::Unobserved,
@@ -1012,9 +1013,10 @@ mod tests {
     /// afterwards.
     #[test]
     fn terminus_hands_the_parent_slot_over_without_a_watch_op() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
-        let out = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let out =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         assert!(
             out.watch_ops.iter().all(|op| op.resource() != foo),
@@ -1029,7 +1031,7 @@ mod tests {
                 .keys()
                 .copied()
                 .collect::<Vec<_>>(),
-            vec![ContribKey::WatchRootParent(pid)],
+            vec![ContribKey::WatchRootParent(profile)],
             "the parent claim alone holds the slot",
         );
         let _ = e.cancel_all_probes();
@@ -1044,7 +1046,7 @@ mod tests {
             .expect("non-empty fixture");
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
 
-        let (_, pid) = attach(
+        let (_, profile) = attach(
             &mut e,
             "guard",
             SubAttachAnchor::Path(PathBuf::from("/foo/bar/baz")),
@@ -1055,30 +1057,32 @@ mod tests {
         );
 
         // First probe at /foo. Inject "bar" appears.
-        let descent = e.descent_state(pid).unwrap();
-        let corr1 = e.pending_probe_for(pid).unwrap();
+        let descent = e.descent_state(profile).unwrap();
+        let corr1 = e.pending_probe_for(profile).unwrap();
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar"), CompactString::from("baz")],
         );
 
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Now descent should be at /foo/bar with remaining=[baz].
-        let descent = e.descent_state(pid).expect("still pending");
+        let descent = e.descent_state(profile).expect("still pending");
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("baz")],
         );
         let _bar = e.tree().find(Some(foo), "bar").expect("bar materialized");
-        let corr2 = e.pending_probe_for(pid).expect("fresh probe");
+        let corr2 = e.pending_probe_for(profile).expect("fresh probe");
         assert_ne!(corr1, corr2, "fresh correlation per descent step");
 
         // Inject "baz" appears.
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         // Anchor materialized.
-        assert!(e.descent_state(pid).is_none());
+        assert!(e.descent_state(profile).is_none());
         let _ = e.cancel_all_probes();
     }
 
@@ -1093,7 +1097,7 @@ mod tests {
             .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
             .expect("non-empty fixture");
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
-        let (_, pid) = attach(
+        let (_, profile) = attach(
             &mut e,
             "guard",
             SubAttachAnchor::Path(PathBuf::from("/foo/mid/bar")),
@@ -1103,14 +1107,17 @@ mod tests {
             Instant::now(),
         );
         let answer = |e: &mut Engine, kind| {
-            answer_probe(e, pid, segment_observed(Some(kind)), Instant::now())
+            answer_probe(e, profile, segment_observed(Some(kind)), Instant::now())
         };
 
         let _ = answer(&mut e, EntryKind::File);
-        let descent = e.descent_state(pid).expect("still descending");
+        let descent = e.descent_state(profile).expect("still descending");
         assert_eq!(descent.current_prefix(), foo, "it waits at its prefix");
         assert_eq!(descent.witness(), DescentWitness::Absent, "the path was seen incomplete");
-        assert!(e.pending_probe_for(pid).is_none(), "and walks again at the prefix's next event");
+        assert!(
+            e.pending_probe_for(profile).is_none(),
+            "and walks again at the prefix's next event"
+        );
 
         let _ = e.step(
             Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -1118,7 +1125,7 @@ mod tests {
         );
         let _ = answer(&mut e, EntryKind::Dir);
         let mid = e.tree().find(Some(foo), "mid").expect("the directory the descent entered");
-        assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(mid));
+        assert_eq!(e.descent_state(profile).map(DescentState::current_prefix), Some(mid));
         let _ = e.cancel_all_probes();
     }
 
@@ -1132,25 +1139,28 @@ mod tests {
             (EntryKind::Symlink, UnwatchableKind::Symlink),
             (EntryKind::Special, UnwatchableKind::Special),
         ] {
-            let (mut e, _sid, pid) = setup_pending_one_level();
+            let (mut e, _sub, profile) = setup_pending_one_level();
             let foo = find_foo(&e);
             let bar = e.tree().find(Some(foo), "bar").expect("the anchor's slot");
-            let found = answer_probe(&mut e, pid, segment_observed(Some(kind)), Instant::now());
+            let found = answer_probe(&mut e, profile, segment_observed(Some(kind)), Instant::now());
             assert_eq!(
                 found.diagnostics[..],
                 [Diagnostic::PendingPathUnwatchable {
-                    profile: pid,
+                    profile,
                     prefix: foo,
                     segment: CompactString::from("bar"),
                     kind: unwatchable,
                 }],
             );
 
-            let descent = e.descent_state(pid).expect("still descending");
+            let descent = e.descent_state(profile).expect("still descending");
             assert_eq!(descent.current_prefix(), foo, "{kind:?}: it waits at its prefix");
             assert_eq!(descent.witness(), DescentWitness::Absent, "{kind:?}: the anchor not seen");
             assert_eq!(descent.unwatchable(), Some(unwatchable), "{kind:?}: what holds the name");
-            assert!(e.pending_probe_for(pid).is_none(), "{kind:?}: until the prefix's next event");
+            assert!(
+                e.pending_probe_for(profile).is_none(),
+                "{kind:?}: until the prefix's next event"
+            );
             assert_eq!(e.tree().get(bar).and_then(specter_core::Resource::kind), None);
             assert!(found.watch_ops.iter().all(|op| op.resource() != bar), "{kind:?}: no watch");
 
@@ -1161,18 +1171,22 @@ mod tests {
                 );
             };
             prefix_moved(&mut e);
-            let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
+            let _ = answer_probe(&mut e, profile, segment_observed(None), Instant::now());
             assert_eq!(
-                e.descent_state(pid).map(DescentState::unwatchable),
+                e.descent_state(profile).map(DescentState::unwatchable),
                 Some(None),
                 "{kind:?}: a look that finds the name empty",
             );
             prefix_moved(&mut e);
-            let _ =
-                answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), Instant::now());
+            let _ = answer_probe(
+                &mut e,
+                profile,
+                segment_observed(Some(EntryKind::File)),
+                Instant::now(),
+            );
             assert!(
                 e.profiles()
-                    .get(pid)
+                    .get(profile)
                     .and_then(specter_core::Profile::pre_fire_burst)
                     .and_then(|pre| pre.opened.as_ref())
                     .is_some_and(|opened| opened.path == e.tree().path_of(bar)),
@@ -1204,7 +1218,7 @@ mod tests {
             ("/w/p", EntryKind::Special, Some(UnwatchableKind::Special)),
             ("/w/l/x", EntryKind::Symlink, None),
         ] {
-            let (_, pid, attach) = attach_returning(
+            let (_, profile, attach) = attach_returning(
                 &mut e,
                 path,
                 SubAttachAnchor::Path(PathBuf::from(path)),
@@ -1213,45 +1227,53 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            assert_eq!(e.descent_state(pid).map(DescentState::current_prefix), Some(w), "{path}");
+            assert_eq!(
+                e.descent_state(profile).map(DescentState::current_prefix),
+                Some(w),
+                "{path}"
+            );
             assert!(attach.watch_ops.is_empty(), "{path}: {:?}", attach.watch_ops);
 
-            let look = answer_probe(&mut e, pid, segment_observed(Some(found)), now);
+            let look = answer_probe(&mut e, profile, segment_observed(Some(found)), now);
             let narrated = look.diagnostics.iter().find_map(|d| match d {
                 Diagnostic::PendingPathUnwatchable { kind, .. } => Some(*kind),
                 _ => None,
             });
             assert_eq!(narrated, named, "{path}");
-            assert_eq!(e.descent_state(pid).map(DescentState::unwatchable), Some(named), "{path}");
+            assert_eq!(
+                e.descent_state(profile).map(DescentState::unwatchable),
+                Some(named),
+                "{path}"
+            );
         }
         let _ = e.cancel_all_probes();
     }
 
     #[test]
     fn descent_no_progress_keeps_pending() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
 
         // The awaited `bar` segment is absent under a healthy prefix.
         let _foo = find_foo(&e);
-        let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
+        let _ = answer_probe(&mut e, profile, segment_observed(None), Instant::now());
 
         // Still pending; no new probe.
-        let descent = e.descent_state(pid).unwrap();
+        let descent = e.descent_state(profile).unwrap();
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
-        assert!(e.pending_probe_for(pid).is_none(), "no probe in flight");
+        assert!(e.pending_probe_for(profile).is_none(), "no probe in flight");
     }
 
     #[test]
     fn descent_event_at_prefix_emits_fresh_probe() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         // Drain the in-flight probe with the awaited segment still absent.
         let foo = find_foo(&e);
-        let _ = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
+        let _ = answer_probe(&mut e, profile, segment_observed(None), Instant::now());
         // No probe in flight now.
-        assert!(e.pending_probe_for(pid).is_none());
+        assert!(e.pending_probe_for(profile).is_none());
 
         // Inject a structure change at /foo (the prefix).
         let out = e.step(
@@ -1260,8 +1282,8 @@ mod tests {
         );
 
         // Fresh descent probe emitted.
-        assert!(probed(&out, pid), "descent probe emitted on prefix event");
-        assert!(e.pending_probe_for(pid).is_some());
+        assert!(probed(&out, profile), "descent probe emitted on prefix event");
+        assert!(e.pending_probe_for(profile).is_some());
         let _ = e.cancel_all_probes();
     }
 
@@ -1270,41 +1292,41 @@ mod tests {
     /// absence is recorded, so an anchor found later is an appearance.
     #[test]
     fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
         let root = e.tree().parent(foo).expect("foo hangs under the FS root");
-        let at_foo = e.pending_probe_for(pid).expect("the descent walks at foo");
+        let at_foo = e.pending_probe_for(profile).expect("the descent walks at foo");
 
         let out = e.step(
             Input::FsEvent { resource: foo, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
 
-        let descent = e.descent_state(pid).expect("still descending");
+        let descent = e.descent_state(profile).expect("still descending");
         assert_eq!(descent.current_prefix(), root, "rewound to the parent");
         assert_eq!(
             descent.remaining_components().iter().map(CompactString::as_str).collect::<Vec<_>>(),
             ["foo", "bar"],
         );
         assert_eq!(descent.witness(), DescentWitness::Absent, "the departure is the absence half");
-        let walk = probe_requests(&out).find(|request| request.owner() == pid);
+        let walk = probe_requests(&out).find(|request| request.owner() == profile);
         assert!(
             matches!(walk, Some(ProbeRequest::Descent { segment, .. }) if segment == "foo"),
             "one walk, at the parent: {walk:?}",
         );
-        assert_ne!(e.pending_probe_for(pid), Some(at_foo), "the walk at foo is superseded");
+        assert_ne!(e.pending_probe_for(profile), Some(at_foo), "the walk at foo is superseded");
         assert!(out.diagnostics.iter().any(|d| matches!(
             d,
-            Diagnostic::PendingPathProbeVanished { profile, prefix } if *profile == pid && *prefix == foo
+            Diagnostic::PendingPathProbeVanished { profile: p, prefix } if *p == profile && *prefix == foo
         )));
         let _ = e.cancel_all_probes();
     }
 
     #[test]
     fn descent_event_during_in_flight_probe_drops() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         // probe is in flight from setup
-        assert!(e.pending_probe_for(pid).is_some());
+        assert!(e.pending_probe_for(profile).is_some());
 
         let foo = find_foo(&e);
         let out = e.step(
@@ -1313,7 +1335,7 @@ mod tests {
         );
 
         // No new probe: the descent's is still in flight.
-        assert!(!probed(&out, pid));
+        assert!(!probed(&out, profile));
         let _ = e.cancel_all_probes();
     }
 
@@ -1323,9 +1345,9 @@ mod tests {
     /// re-probe loop. Pins the failure-arm repay and its termination.
     #[test]
     fn descent_failed_with_latched_signal_reprobes_exactly_once() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
-        let corr1 = e.pending_probe_for(pid).expect("first probe in flight");
+        let corr1 = e.pending_probe_for(profile).expect("first probe in flight");
 
         // A prefix event races the in-flight probe — latched, not dropped (no new probe emitted).
         let out = e.step(
@@ -1337,7 +1359,7 @@ mod tests {
             "event during in-flight probe latches the debt, emits no probe",
         );
         assert_eq!(
-            e.pending_probe_for(pid),
+            e.pending_probe_for(profile),
             Some(corr1),
             "in-flight slot untouched by the latched event",
         );
@@ -1345,30 +1367,30 @@ mod tests {
         // The probe fails: state retained, slot disarmed. The latched debt repays — one fresh probe.
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
-                owner: pid,
+                owner: profile,
                 correlation: corr1,
                 outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             }),
             Instant::now(),
         );
         let corr2 =
-            e.pending_probe_for(pid).expect("Failed + latched debt repays with a fresh probe");
+            e.pending_probe_for(profile).expect("Failed + latched debt repays with a fresh probe");
         assert_ne!(corr1, corr2, "the repay probe is freshly correlated");
-        assert!(probed(&out, pid), "the repay probe is sent — not a burst");
+        assert!(probed(&out, profile), "the repay probe is sent — not a burst");
 
         // The repay probe also fails, with no signal latched during it. No debt is owed, so the
         // descent parks disarmed — no tight loop against a persistently-failing prefix.
         let _ = answer_probe(
             &mut e,
-            pid,
+            profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             Instant::now(),
         );
         assert!(
-            e.pending_probe_for(pid).is_none(),
+            e.pending_probe_for(profile).is_none(),
             "no probe in flight: an unlatched Failed owes no re-probe",
         );
-        assert!(e.descent_state(pid).is_some(), "descent retained for the next event");
+        assert!(e.descent_state(profile).is_some(), "descent retained for the next event");
     }
 
     /// A signal-bearing descent probe that keeps failing for want of a resource re-latches a
@@ -1378,9 +1400,9 @@ mod tests {
     /// path the integration suite's one-retry property pin does not reach.
     #[test]
     fn descent_signal_bearing_pressure_failure_retries_then_exhausts() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
-        let mut corr = e.pending_probe_for(pid).expect("entry probe in flight");
+        let mut corr = e.pending_probe_for(profile).expect("entry probe in flight");
 
         // A prefix event races the entry probe → latches the re-probe-owed debt. The entry probe is
         // itself non-signal-bearing; its `Pressure` failure repays the latched debt with the first
@@ -1399,7 +1421,7 @@ mod tests {
         for _ in 0..16 {
             let out = e.step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation: corr,
                     outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
                 }),
@@ -1410,7 +1432,7 @@ mod tests {
                     exhausted_retries = Some(*retries);
                 }
             }
-            match e.pending_probe_for(pid) {
+            match e.pending_probe_for(profile) {
                 Some(next) => {
                     probes_emitted += 1;
                     corr = next;
@@ -1432,11 +1454,11 @@ mod tests {
             "one entry repay plus budget-many bounded retries — no more",
         );
         assert!(
-            e.pending_probe_for(pid).is_none(),
+            e.pending_probe_for(profile).is_none(),
             "parked disarmed once the budget is spent — no tight loop",
         );
         assert!(
-            e.descent_state(pid).is_some(),
+            e.descent_state(profile).is_some(),
             "descent retained Pending, recovering on a future prefix event",
         );
     }
@@ -1454,7 +1476,7 @@ mod tests {
             .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
             .expect("non-empty fixture");
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
-        let (_, pid) = attach(
+        let (_, profile) = attach(
             &mut e,
             "guard",
             SubAttachAnchor::Path(PathBuf::from("/foo/bar/baz")),
@@ -1463,7 +1485,7 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        let corr1 = e.pending_probe_for(pid).expect("first probe at /foo");
+        let corr1 = e.pending_probe_for(profile).expect("first probe at /foo");
 
         // A prefix event races the in-flight probe — latched.
         let out = e.step(
@@ -1479,36 +1501,36 @@ mod tests {
         // probe postdates the latched event; the repay hook consumes the debt but emits nothing more.
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
-                owner: pid,
+                owner: profile,
                 correlation: corr1,
                 outcome: ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) },
             }),
             Instant::now(),
         );
-        let corr2 = e.pending_probe_for(pid).expect("advance re-armed a probe at /foo/bar");
+        let corr2 = e.pending_probe_for(profile).expect("advance re-armed a probe at /foo/bar");
         assert_ne!(corr1, corr2);
-        assert!(probed(&out, pid), "the advance probe is sent");
+        assert!(probed(&out, profile), "the advance probe is sent");
 
         // Drive the advance probe to a park (`baz` absent). The debt was already cleared by the
         // advance step, so this park owes no re-probe: the descent converges parked, not spinning.
-        let out = answer_probe(&mut e, pid, segment_observed(None), Instant::now());
+        let out = answer_probe(&mut e, profile, segment_observed(None), Instant::now());
         assert!(
             probe_requests(&out).next().is_none(),
             "no spurious probe after the park — the latch did not survive the advance",
         );
         assert!(
-            e.pending_probe_for(pid).is_none(),
+            e.pending_probe_for(profile).is_none(),
             "descent parked disarmed at /foo/bar awaiting the next event",
         );
     }
 
     #[test]
     fn descent_failed_retains_state() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
 
         let out = answer_probe(
             &mut e,
-            pid,
+            profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             Instant::now(),
         );
@@ -1524,22 +1546,23 @@ mod tests {
         });
         assert!(has_diag);
         // Still pending; no probe in flight.
-        let descent = e.descent_state(pid).unwrap();
+        let descent = e.descent_state(profile).unwrap();
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
-        assert!(e.pending_probe_for(pid).is_none());
+        assert!(e.pending_probe_for(profile).is_none());
     }
 
     #[test]
     fn descent_anchor_kind_set_from_entry() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
         let bar = e.tree().find(Some(foo), "bar").expect("scaffold exists");
 
         // Inject as a Dir.
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
 
         let res = e.tree().get(bar).unwrap();
         assert_eq!(res.kind(), Some(ResourceKind::Dir));
@@ -1554,9 +1577,9 @@ mod tests {
     /// accident rather than by knowledge.
     #[test]
     fn descent_materialization_caches_profile_kind() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         assert_eq!(
-            e.profiles().get(pid).and_then(specter_core::Profile::kind),
+            e.profiles().get(profile).and_then(specter_core::Profile::kind),
             None,
             "Pending Profile starts with kind = None (anchor not yet observed)",
         );
@@ -1565,10 +1588,11 @@ mod tests {
         // materialisation can never re-introduce the descendant-observation dispatch path by an
         // unprobed-anchor accident.
         let _foo = find_foo(&e);
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::File)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), Instant::now());
 
         assert_eq!(
-            e.profiles().get(pid).and_then(specter_core::Profile::kind),
+            e.profiles().get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File),
             "Profile.kind cached at descent materialisation matches the entry kind",
         );
@@ -1584,7 +1608,7 @@ mod tests {
     fn absolute_attach_bootstraps_fs_root_segment() {
         let mut e = Engine::new();
 
-        let (_, pid, out) = attach_returning(
+        let (_, profile, out) = attach_returning(
             &mut e,
             "build",
             SubAttachAnchor::Path(PathBuf::from("/tmp")),
@@ -1599,13 +1623,14 @@ mod tests {
         let tmp = e.tree().find(Some(root), "tmp").expect("anchor scaffold installed under /");
 
         // Profile registered; descent in flight at the FS-root.
-        let descent = e.descent_state(pid).expect("absolute attach against empty Tree is pending");
+        let descent =
+            e.descent_state(profile).expect("absolute attach against empty Tree is pending");
         assert_eq!(descent.current_prefix(), root);
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("tmp")],
         );
-        assert!(e.pending_probe_for(pid).is_some());
+        assert!(e.pending_probe_for(profile).is_some());
 
         // The FS-root carries the descent's watch_demand contribution; the anchor scaffold doesn't
         // (descent hasn't materialized it yet).
@@ -1628,7 +1653,7 @@ mod tests {
 
         // The probe op for the descent also carries an absolute prefix path.
         let probe_path = probe_requests(&out).find_map(|request| match request {
-            ProbeRequest::Descent { owner, target_path, .. } if *owner == pid => {
+            ProbeRequest::Descent { owner, target_path, .. } if *owner == profile => {
                 Some(target_path.as_ref())
             }
             _ => None,
@@ -1662,7 +1687,7 @@ mod tests {
     #[test]
     fn deep_absolute_attach_decomposes_to_one_remaining_per_segment() {
         let mut e = Engine::new();
-        let (_, pid) = attach(
+        let (_, profile) = attach(
             &mut e,
             "log",
             SubAttachAnchor::Path(PathBuf::from("/var/log/myapp")),
@@ -1673,7 +1698,7 @@ mod tests {
         );
 
         let root = e.tree().find(None, "/").unwrap();
-        let descent = e.descent_state(pid).unwrap();
+        let descent = e.descent_state(profile).unwrap();
         assert_eq!(descent.current_prefix(), root);
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
@@ -1725,11 +1750,12 @@ mod tests {
     /// so a later reap correctly releases the anchor's `watch_demand`.
     #[test]
     fn descent_materialization_sets_anchor_claim_held() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let _foo = find_foo(&e);
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
         assert_eq!(
-            e.profiles().get(pid).unwrap().anchor_claim(),
+            e.profiles().get(profile).unwrap().anchor_claim(),
             AnchorClaim::Held,
             "anchor_claim set to Held on descent materialization",
         );
@@ -1742,18 +1768,18 @@ mod tests {
     /// - No underflow panic in dev.
     #[test]
     fn reap_pending_profile_releases_only_descent_prefix() {
-        let (mut e, sid, pid) = setup_pending_one_level();
+        let (mut e, sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
         let bar = e.tree().find(Some(foo), "bar").expect("anchor scaffold");
 
         // Pre-conditions: descent contributes to `foo`, anchor `bar` is unbumped.
         assert_eq!(e.tree().get(foo).unwrap().watch_demand(), 1);
         assert_eq!(e.tree().get(bar).unwrap().watch_demand(), 0);
-        assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::None);
+        assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::None);
 
         // Detach the only Sub. Profile is Pending; Pending Profiles reap immediately (they hold no
         // burst that would resolve a deferred reap).
-        let out = e.step(Input::DetachSub(sid), Instant::now());
+        let out = e.step(Input::DetachSub(sub), Instant::now());
 
         // `bar`'s slot is reaped (no other anchors), `foo` still has its pre-existing User Resource
         // — only the descent's contribution is released.
@@ -1778,9 +1804,9 @@ mod tests {
         use specter_core::{Profile, ProfileState, SubtreeScan};
         use std::num::NonZeroU32;
         let mut e = Engine::new();
-        let r = e.tree_mut().ensure_root("anchor", ResourceRole::User);
+        let resource = e.tree_mut().ensure_root("anchor", ResourceRole::User);
         let p = Profile::new(
-            r,
+            resource,
             ProfileIdentity::new(
                 SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
                 MAX_SETTLE,
@@ -1798,7 +1824,7 @@ mod tests {
         let mut e = Engine::new();
         let foo = e.tree_mut().ensure_root("foo", ResourceRole::User);
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
-        let (_, pid) = attach(
+        let (_, profile) = attach(
             &mut e,
             "g",
             SubAttachAnchor::Resource(foo),
@@ -1812,7 +1838,7 @@ mod tests {
         let probe = e
             .step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation: specter_core::ProbeCorrelation::from(1),
                     outcome: ProbeOutcome::Vanished,
                 }),
@@ -1820,7 +1846,7 @@ mod tests {
             )
             .diagnostics;
         let _ = probe; // not asserted; the Vanished response drains the Seed burst to Idle
-        assert!(e.descent_state(pid).is_none());
+        assert!(e.descent_state(profile).is_none());
     }
 
     /// `Engine::descent_state` returns `None` for an Active Profile (a burst is in flight; the
@@ -1830,7 +1856,7 @@ mod tests {
         let mut e = Engine::new();
         let foo = e.tree_mut().ensure_root("foo", ResourceRole::User);
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
-        let (_, pid) = attach(
+        let (_, profile) = attach(
             &mut e,
             "g",
             SubAttachAnchor::Resource(foo),
@@ -1841,10 +1867,10 @@ mod tests {
         );
         // Materialized Profile starts a Seed burst — state is Active.
         assert!(matches!(
-            e.profiles().get(pid).unwrap().state(),
+            e.profiles().get(profile).unwrap().state(),
             specter_core::ProfileState::Active(_, _)
         ));
-        assert!(e.descent_state(pid).is_none());
+        assert!(e.descent_state(profile).is_none());
         let _ = e.cancel_all_probes();
     }
 
@@ -1852,13 +1878,13 @@ mod tests {
     /// what was registered.
     #[test]
     fn descent_state_helper_returns_some_for_pending() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
-        let descent = e.descent_state(pid).expect("Pending state populated");
+        let (mut e, _sub, profile) = setup_pending_one_level();
+        let descent = e.descent_state(profile).expect("Pending state populated");
         assert_eq!(
             descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
-        assert!(e.pending_probe_for(pid).is_some());
+        assert!(e.pending_probe_for(profile).is_some());
         let _ = e.cancel_all_probes();
     }
 
@@ -1877,16 +1903,17 @@ mod tests {
     #[test]
     fn profile_state_pending_and_active_are_mutually_exclusive() {
         use specter_core::ProfileState;
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         // Initially Pending.
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
         let _foo = find_foo(&e);
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
         // After anchor materialization: Pending → Idle, then start_seed_burst transitions Idle →
         // Active(Seed). The post-step state is Active.
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Active(_, _)));
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)));
         // descent_state agrees: no descent.
-        assert!(e.descent_state(pid).is_none());
+        assert!(e.descent_state(profile).is_none());
         let _ = e.cancel_all_probes();
     }
 
@@ -1895,11 +1922,11 @@ mod tests {
     /// not just prose.
     #[test]
     fn reap_profile_trichotomy_debug_assert_holds_for_pending() {
-        let (mut e, sid, pid) = setup_pending_one_level();
+        let (mut e, sub, profile) = setup_pending_one_level();
         // Pending Profile reap path: descent_prefix.is_some() && anchor_claim == None. Predicate
         // `(some && Held)` matches false → assertion holds.
-        let _ = e.step(Input::DetachSub(sid), Instant::now());
-        assert!(e.profiles().get(pid).is_none(), "Profile reaped");
+        let _ = e.step(Input::DetachSub(sub), Instant::now());
+        assert!(e.profiles().get(profile).is_none(), "Profile reaped");
     }
 
     #[test]
@@ -1909,7 +1936,7 @@ mod tests {
         let mut e = Engine::new();
         let foo = e.tree_mut().ensure_root("foo", ResourceRole::User);
         e.tree_mut().set_kind(foo, ResourceKind::Dir);
-        let (sid, pid) = attach(
+        let (sub, profile) = attach(
             &mut e,
             "g",
             SubAttachAnchor::Resource(foo),
@@ -1918,15 +1945,15 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        assert_eq!(e.profiles().get(pid).unwrap().anchor_claim(), AnchorClaim::Held);
+        assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
         // Drain Seed via Vanished so the Profile lands Idle with the anchor's contribution still
         // held. Then detach.
-        let Some(corr) = e.pending_probe_for(pid) else {
+        let Some(corr) = e.pending_probe_for(profile) else {
             return;
         };
         let _ = e.step(
             Input::ProbeResponse(ProbeResponse {
-                owner: pid,
+                owner: profile,
                 correlation: corr,
                 outcome: ProbeOutcome::Vanished,
             }),
@@ -1935,8 +1962,8 @@ mod tests {
         // Vanished clears the anchor contribution (it's the terminal-event path). Force the
         // materialized branch by re-seeding via a fresh anchor lookup. For coverage of the assertion,
         // the detach path itself is sufficient (it runs reap_profile, which contains the assertion).
-        let _ = e.step(Input::DetachSub(sid), Instant::now());
-        assert!(e.profiles().get(pid).is_none(), "Profile reaped");
+        let _ = e.step(Input::DetachSub(sub), Instant::now());
+        assert!(e.profiles().get(profile).is_none(), "Profile reaped");
     }
 
     /// Detaching the last Sub on a Pending Profile reaps immediately rather than setting
@@ -1944,17 +1971,17 @@ mod tests {
     /// resolve a deferred reap.
     #[test]
     fn detach_sub_pending_profile_reaps_immediately() {
-        let (mut e, sid, pid) = setup_pending_one_level();
+        let (mut e, sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
         // Pre-condition: Pending; descent contributes +1 to /foo.
-        assert!(e.descent_state(pid).is_some());
+        assert!(e.descent_state(profile).is_some());
         assert_eq!(e.tree().get(foo).unwrap().watch_demand(), 1);
 
-        let out = e.step(Input::DetachSub(sid), Instant::now());
+        let out = e.step(Input::DetachSub(sub), Instant::now());
 
         // Profile reaped synchronously: no longer in the registry; descent contribution released
         // atomically.
-        assert!(e.profiles().get(pid).is_none(), "Profile reaped");
+        assert!(e.profiles().get(profile).is_none(), "Profile reaped");
         assert_eq!(
             e.tree().get(foo).map_or(0, specter_core::Resource::watch_demand),
             0,
@@ -1964,9 +1991,9 @@ mod tests {
             out.diagnostics.iter().any(|d| matches!(
                 d,
                 Diagnostic::ProfileReaped {
-                    profile,
+                    profile: p,
                     via: ReapTrigger::Immediate,
-                } if *profile == pid,
+                } if *p == profile,
             )),
             "ProfileReaped(Immediate) emitted",
         );
@@ -1977,13 +2004,14 @@ mod tests {
     /// response and verifying the descent advances.
     #[test]
     fn on_probe_response_routes_descent_via_state_match() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let _foo = find_foo(&e);
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), Instant::now());
+        let _ =
+            answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), Instant::now());
         // Descent route fired: Pending → Idle → Active(Seed). The Profile is no longer Pending.
-        assert!(e.descent_state(pid).is_none(), "descent route ran");
+        assert!(e.descent_state(profile).is_none(), "descent route ran");
         assert!(matches!(
-            e.profiles().get(pid).unwrap().state(),
+            e.profiles().get(profile).unwrap().state(),
             specter_core::ProfileState::Active(_, _)
         ));
         let _ = e.cancel_all_probes();
@@ -1993,15 +2021,15 @@ mod tests {
     #[test]
     fn a_refused_prefix_watch_clears_the_pending_state() {
         use specter_core::ProfileState;
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
 
         let _ = e.step(refused(foo, PRESSURE), Instant::now());
 
         // Purge parks the torn-down descent; descent_state agrees.
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
-        assert!(e.descent_state(pid).is_none());
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Parked));
+        assert!(e.descent_state(profile).is_none());
     }
 
     #[test]
@@ -2024,22 +2052,22 @@ mod tests {
     #[test]
     fn a_refused_prefix_watch_cancels_the_descents_walk() {
         use specter_core::ProfileState;
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
-        assert!(e.pending_probe_for(pid).is_some(), "descent probe in flight after attach");
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
+        assert!(e.pending_probe_for(profile).is_some(), "descent probe in flight after attach");
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
 
         let out = e.step(refused(foo, PRESSURE), Instant::now());
 
         // Field-discipline: slot disarmed atomically with the purge.
-        assert!(e.pending_probe_for(pid).is_none(), "slot disarmed by cancel-before-release");
+        assert!(e.pending_probe_for(profile).is_none(), "slot disarmed by cancel-before-release");
         // Profile parked via `release_descent_prefix_claim`.
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Parked));
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Parked));
         // Exactly one Cancel for the Profile (idempotency check).
         let cancels = out
             .probe_ops()
             .iter()
-            .filter(|op| matches!(op, ProbeOp::Cancel { owner: profile} if *profile == pid))
+            .filter(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile))
             .count();
         assert_eq!(
             cancels,
@@ -2063,18 +2091,18 @@ mod tests {
         //      Profile.watch_root_parent = Some(foo) and foo.watch_demand = +1.
         //   3. Drive the Seed verify to Vanished — the loss step releases the anchor contribution
         //      and re-enters descent at foo with [bar] as remaining, all within the dispatch.
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         let foo = find_foo(&e);
 
         // Step 1+2: Drive descent to materialization. The probe response with `bar` as a Dir entry
         // materializes the anchor.
         let t_mat = Instant::now();
-        let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t_mat);
+        let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t_mat);
         let _bar = e.tree().find(Some(foo), "bar").unwrap();
         // Post-materialization: Profile is Active(Seed Verifying); bar carries events_union; foo
         // carries STRUCTURE from watch_root_parent.
         assert_eq!(
-            e.profiles().get(pid).unwrap().watch_root_parent(),
+            e.profiles().get(profile).unwrap().watch_root_parent(),
             Some(foo),
             "watch_root_parent cached at foo on materialization",
         );
@@ -2085,12 +2113,12 @@ mod tests {
 
         // The materialized Seed's read, in flight from its birth, closes with Vanished (no Effect —
         // fresh Seed).
-        let out = answer_probe(&mut e, pid, ProbeOutcome::Vanished, t_mat + SETTLE);
+        let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t_mat + SETTLE);
         // dispatch_pre_fire_vanished routes through lose_anchor_to_descent: anchor contribution
         // released, baseline/view cleared, and the same step re-enters pending descent at foo — the
         // recovery overlap is established by the production loss path itself.
-        assert!(matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)));
-        assert!(e.pending_probe_for(pid).is_some(), "descent probe re-armed by the loss step");
+        assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
+        assert!(e.pending_probe_for(profile).is_some(), "descent probe re-armed by the loss step");
 
         // Recovery overlap: foo's watch_demand is +2 (watch_root_parent STRUCTURE + descent
         // STRUCTURE); bar's anchor contribution is gone.
@@ -2107,7 +2135,7 @@ mod tests {
         assert!(
             probe_requests(&out).any(|request| matches!(request,
                 ProbeRequest::Descent { owner, target_path, .. }
-                    if *owner == pid && *target_path == foo_path)),
+                    if *owner == profile && *target_path == foo_path)),
             "descent probe emitted at the parent prefix; got {:?}",
             out.probe_ops(),
         );
@@ -2126,16 +2154,16 @@ mod tests {
     #[test]
     #[should_panic(expected = "ProbeSlot dropped while armed")]
     fn release_descent_prefix_claim_without_cancel_trips_probeslot_drop() {
-        let (mut e, _sid, pid) = setup_pending_one_level();
+        let (mut e, _sub, profile) = setup_pending_one_level();
         assert!(
-            e.pending_probe_for(pid).is_some(),
+            e.pending_probe_for(profile).is_some(),
             "descent probe in flight (pre-condition for the assertion)",
         );
 
         // Direct invocation without the prior cancel — assertion fires.
         let mut out = specter_core::StepOutput::default();
         e.release_descent_prefix_claim(
-            pid,
+            profile,
             crate::transitions::ParkNarration::Operational,
             &mut out,
         );

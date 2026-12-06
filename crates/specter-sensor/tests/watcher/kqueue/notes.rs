@@ -112,10 +112,10 @@ fn run_the_corpus(events: ClassSet, column: usize) {
             if matches!(op, Op::UnlinkSecond) {
                 fs::hard_link(&f, &f2).unwrap();
             }
-            let r = key(i + 1);
-            let placed = w.watch(r, &Arc::from(f.as_path()), events);
+            let resource = key(i + 1);
+            let placed = w.watch(resource, &Arc::from(f.as_path()), events);
             assert!(matches!(placed, WatchOutcome::Placed(_)), "{op:?}: {placed:?}");
-            (op, f, f2, r, expected[column])
+            (op, f, f2, resource, expected[column])
         })
         .collect();
     let quiet = drain_for(&mut w, Duration::from_millis(100));
@@ -127,9 +127,12 @@ fn run_the_corpus(events: ClassSet, column: usize) {
     let drawn = drain_for(&mut w, Duration::from_millis(300));
     let wrong: Vec<_> = cases
         .iter()
-        .filter_map(|&(op, _, _, r, expected)| {
-            let got: Vec<FsEvent> =
-                drawn.iter().filter(|(slot, _)| *slot == r).map(|&(_, event)| event).collect();
+        .filter_map(|&(op, _, _, resource, expected)| {
+            let got: Vec<FsEvent> = drawn
+                .iter()
+                .filter(|(slot, _)| *slot == resource)
+                .map(|&(_, event)| event)
+                .collect();
             (got != Vec::from_iter(expected)).then_some((op, expected, got))
         })
         .collect();

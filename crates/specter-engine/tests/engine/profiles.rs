@@ -37,27 +37,29 @@ fn two_profiles_one_resource_share_watch_demand() {
     // Two Profiles at the same anchor (different config_hash). After both attaches:
     // anchor.watch_demand == 2; only one Watch op was emitted (the 0→1 edge).
     let mut e = Engine::new();
-    let r = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(r, ResourceKind::Dir);
+    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
+    e.tree_mut().set_kind(resource, ResourceKind::Dir);
 
     let cfg_a = SubtreeScan::builder().build();
     let cfg_b = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
 
-    let req_a =
-        SubAttachRequest { scan: cfg_a, ..anchor_req("build", SubAttachAnchor::Resource(r)) };
+    let req_a = SubAttachRequest {
+        scan: cfg_a,
+        ..anchor_req("build", SubAttachAnchor::Resource(resource))
+    };
     let out_a = e.step(Input::AttachSub(req_a), Instant::now());
     let watch_count_a =
         out_a.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     assert_eq!(watch_count_a, 1, "0→1 edge emits one Watch");
 
     let req_b =
-        SubAttachRequest { scan: cfg_b, ..anchor_req("lint", SubAttachAnchor::Resource(r)) };
+        SubAttachRequest { scan: cfg_b, ..anchor_req("lint", SubAttachAnchor::Resource(resource)) };
     let out_b = e.step(Input::AttachSub(req_b), Instant::now());
     let watch_count_b =
         out_b.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     assert_eq!(watch_count_b, 0, "1→2 edge emits no Watch");
 
-    assert_eq!(e.tree().get(r).unwrap().watch_demand(), 2);
+    assert_eq!(e.tree().get(resource).unwrap().watch_demand(), 2);
     let _ = e.cancel_all_probes();
 }
 
@@ -92,7 +94,7 @@ fn parent_stays_gated_across_child_run_restart() {
     // Parent: recursive @ /src, `metadata` alone — its own anchor's change drives it, and the content
     // events below it do not (the test's later residual-absorb step drives only the child). No watch
     // speaks for its subtree, so every closing read reads it whole. Driven inline below.
-    let (_, pid_parent) = attach(
+    let (_, parent_profile) = attach(
         &mut e,
         "parent",
         SubAttachAnchor::Resource(src),
@@ -103,11 +105,11 @@ fn parent_stays_gated_across_child_run_restart() {
     );
     // The parent's cold Seed pins on one Authoritative response — drive it to a settled `Idle`
     // baseline before the child attach so the child's Seed has a clean settle window.
-    let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
+    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snap(&[]), now);
 
     // Child: recursive @ /src/foo, CONTENT mask so a content change at /src/foo/bar reaches the
     // child's post-fire burst.
-    let (_, pid_child) = attach(
+    let (_, child_profile) = attach(
         &mut e,
         "child",
         SubAttachAnchor::Resource(foo),
@@ -118,7 +120,7 @@ fn parent_stays_gated_across_child_run_restart() {
     );
     // Drive the child's cold Seed to Idle past the parent's consumed settle windows so the Standard
     // timeline below is quiet-window-clean.
-    let child_seed_done = seed_to_idle(&mut e, pid_child, &child_snap, parent_seed_done);
+    let child_seed_done = seed_to_idle(&mut e, child_profile, &child_snap, parent_seed_done);
 
     // Child Standard burst FIRST (so it gates the parent), then the parent's own Standard burst.
     // Both Seeds consumed their settle windows above; rebase the Standard timeline past them.
@@ -133,7 +135,7 @@ fn parent_stays_gated_across_child_run_restart() {
     // Closures: observe the parent's gate purely from the public surface.
     let parent_is_draining = |eng: &Engine| {
         matches!(
-            eng.profiles().get(pid_parent).unwrap().state(),
+            eng.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Draining),
         )
@@ -144,15 +146,15 @@ fn parent_stays_gated_across_child_run_restart() {
     // reopening its window; its closing read a settle on shows nothing new, and the gate diverts it
     // to Draining because `has_holding_descendant` is true.
     assert!(
-        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
     let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let v_p =
-        conclude_with(&mut e, pid_parent, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
+        conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_p.at;
     assert!(
-        !probed(&v_p.out, pid_parent),
+        !probed(&v_p.out, parent_profile),
         "Draining-divert emits no reconfirm probe (parent went Verifying → Draining)",
     );
     assert!(parent_is_draining(&e), "parent enters Draining (stable verdict gated by the child)");
@@ -161,12 +163,12 @@ fn parent_stays_gated_across_child_run_restart() {
     // reopening its window, and its closing read a settle on fires. The parent is parked in Draining
     // holding only its `BurstDeadline`, so the child's reads leave the parent untouched.
     assert!(
-        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child still gates the parent before it stabilises",
     );
     let v_c = conclude_with(
         &mut e,
-        pid_child,
+        child_profile,
         || proven(Arc::clone(&child_changed)),
         parent_parked_at + SETTLE,
     );
@@ -174,7 +176,7 @@ fn parent_stays_gated_across_child_run_restart() {
     let child_effect =
         v_c.out.effects().first().cloned().expect("child fired one Effect at the stable verdict");
     assert!(
-        !probed(&v_c.out, pid_parent) && parent_is_draining(&e),
+        !probed(&v_c.out, parent_profile) && parent_is_draining(&e),
         "parent does not reconfirm at the child's stable verdict",
     );
 
@@ -191,16 +193,16 @@ fn parent_stays_gated_across_child_run_restart() {
         child_parked_at,
     );
     let rebase_corr = e
-        .pending_probe_for(pid_child)
+        .pending_probe_for(child_profile)
         .expect("EffectComplete drove Awaiting → Rebasing with the rebase probe in flight");
     assert!(
-        !probed(&rebase_out, pid_parent) && parent_is_draining(&e),
+        !probed(&rebase_out, parent_profile) && parent_is_draining(&e),
         "parent does not reconfirm at EffectComplete → Rebasing (child stays \
          Active(PostFire), gate held)",
     );
     assert!(
         matches!(
-            e.profiles().get(pid_child).unwrap().state(),
+            e.profiles().get(child_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PostFire(post), _)
                 if matches!(post.phase, PostFirePhase::Rebasing { .. }),
         ),
@@ -214,7 +216,7 @@ fn parent_stays_gated_across_child_run_restart() {
         t_absorb,
     );
     assert!(
-        !probed(&absorb_out, pid_parent) && parent_is_draining(&e),
+        !probed(&absorb_out, parent_profile) && parent_is_draining(&e),
         "parent does not reconfirm while the residual is absorbed",
     );
 
@@ -224,7 +226,7 @@ fn parent_stays_gated_across_child_run_restart() {
     let t_restart = t_absorb + Duration::from_millis(5);
     let restart_out = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid_child,
+            owner: child_profile,
             correlation: rebase_corr,
             outcome: ProbeOutcome::SubtreeProven {
                 snapshot: child_changed.clone(),
@@ -235,18 +237,18 @@ fn parent_stays_gated_across_child_run_restart() {
     );
     assert!(
         matches!(
-            e.profiles().get(pid_child).unwrap().state(),
+            e.profiles().get(child_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Batching { .. }),
         ),
         "child restarted a fresh debounced burst from the residual",
     );
     assert!(
-        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "the restarted burst still holds its ancestor",
     );
     assert!(
-        !probed(&restart_out, pid_parent) && parent_is_draining(&e),
+        !probed(&restart_out, parent_profile) && parent_is_draining(&e),
         "parent stays gated across the in-place restart — no flicker",
     );
 
@@ -256,27 +258,27 @@ fn parent_stays_gated_across_child_run_restart() {
     // finish. The Draining sweep at that finish releases the parent onto a timer already due.
     let t_rdrain = t_restart + SETTLE;
     drain_due(&mut e, t_rdrain);
-    let finish_out = answer_probe(&mut e, pid_child, proven(child_changed.clone()), t_rdrain);
+    let finish_out = answer_probe(&mut e, child_profile, proven(child_changed.clone()), t_rdrain);
     assert!(
         finish_out.effects().is_empty(),
         "restarted-burst Authoritative concludes on its baseline (baseline == view)",
     );
     assert!(
-        matches!(e.profiles().get(pid_child).unwrap().state(), ProfileState::Idle),
+        matches!(e.profiles().get(child_profile).unwrap().state(), ProfileState::Idle),
         "restarted burst finished to Idle (zero effects ⇒ direct finish)",
     );
     assert!(
-        !probed(&finish_out, pid_parent),
+        !probed(&finish_out, parent_profile),
         "the restarted burst's single finish releases the parent onto a due timer",
     );
-    let reconfirm = step_reconfirm(&mut e, pid_parent, t_rdrain);
+    let reconfirm = step_reconfirm(&mut e, parent_profile, t_rdrain);
     assert!(
-        probed(&reconfirm, pid_parent),
+        probed(&reconfirm, parent_profile),
         "the parent reconfirms exactly once — at that timer's pop",
     );
     assert!(
         matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
+            e.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Verifying { .. }),
         ),
@@ -370,7 +372,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // Parent @ /src (recursive) — covers /src/mid/foo, no Profile at /src/mid yet, so the child's
     // covering chain is child → parent. DEFAULT_EVENTS so the parent's closing read folds to Stable
     // (the gated-Draining path the test pins).
-    let (_, pid_parent) = attach(
+    let (_, parent_profile) = attach(
         &mut e,
         "parent",
         SubAttachAnchor::Resource(src),
@@ -381,9 +383,9 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     );
     // Drive the parent's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the
     // child Seed below stays untouched).
-    let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), now);
+    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snap(&[]), now);
 
-    let (_, pid_child) = attach(
+    let (_, child_profile) = attach(
         &mut e,
         "child",
         SubAttachAnchor::Resource(foo),
@@ -393,7 +395,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         now,
     );
     // Drive the child's Seed, rebased strictly past the parent Seed's consumed settle window.
-    let child_seed_done = seed_to_idle(&mut e, pid_child, &dir_snap(&[]), parent_seed_done);
+    let child_seed_done = seed_to_idle(&mut e, child_profile, &dir_snap(&[]), parent_seed_done);
 
     // Child Standard burst FIRST (so it gates the parent), then parent's. The Seed drives pushed
     // the clock past `now`; rebase the Standard timeline past them.
@@ -409,16 +411,16 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // folds to `Stable`, and the child still being mid-burst routes the parent through
     // `transition_to_draining` instead of firing.
     assert!(
-        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
     let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let v_parent =
-        conclude_with(&mut e, pid_parent, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
+        conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_parent.at;
     assert!(
         matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
+            e.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Draining),
         ),
@@ -428,7 +430,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // HOT-RELOAD INTERPOSE: attach a new covering Profile at /src/mid while the child is mid-burst
     // and the parent is Draining. This is the exact mid-burst topology move that desynced the old
     // refcount's `+1` / `-1` chain walks.
-    let (_, pid_mid, out_m) = attach_returning(
+    let (_, mid_profile, out_m) = attach_returning(
         &mut e,
         "mid",
         SubAttachAnchor::Resource(mid),
@@ -437,10 +439,10 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         MAX_SETTLE,
         parent_parked_at,
     );
-    assert!(!probed(&out_m, pid_parent), "the interpose itself must not reconfirm the parent");
+    assert!(!probed(&out_m, parent_profile), "the interpose itself must not reconfirm the parent");
     // Interposed Profile is in its own Seed burst — not Standard, so it does not itself gate the
     // parent.
-    assert!(!e.profiles().get(pid_mid).unwrap().holds_ancestors());
+    assert!(!e.profiles().get(mid_profile).unwrap().holds_ancestors());
 
     // Drive the child through its full fire cycle: its read shows `b.rs`, which its baseline lacks,
     // for the first time, and its closing read a settle on fires. The parent is parked in Draining
@@ -448,13 +450,13 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     // settle timer, so the child's settle drain disturbs neither. No reconfirm until the child
     // finishes.
     assert!(
-        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child still gates the Draining parent before it stabilises",
     );
     let child_changed = dir_snap(&[("b.rs", EntryKind::File, 2)]);
     let v_child = conclude_with(
         &mut e,
-        pid_child,
+        child_profile,
         || proven(Arc::clone(&child_changed)),
         parent_parked_at + SETTLE,
     );
@@ -466,7 +468,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         .cloned()
         .expect("child fired one Effect at the stable verdict");
     assert!(
-        !probed(&stable_out, pid_parent),
+        !probed(&stable_out, parent_profile),
         "parent does not reconfirm until the child's burst finishes",
     );
 
@@ -482,14 +484,14 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         )),
         child_parked_at,
     );
-    let reconfirm = step_reconfirm(&mut e, pid_parent, child_parked_at);
+    let reconfirm = step_reconfirm(&mut e, parent_profile, child_parked_at);
     assert!(
-        probed(&reconfirm, pid_parent),
+        probed(&reconfirm, parent_profile),
         "the child's finish releases the parent despite the interposed Profile: it reconfirms",
     );
     assert!(
         matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
+            e.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Verifying { .. }),
         ),
@@ -527,16 +529,16 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
 
     // A: DEFAULT_EVENTS, so a closing read that shows nothing new folds to Stable. max_depth=1 keeps
     // A off P's covering set anyway, so the descendant `foo` event never reaches A.
-    let (_, pid_a) =
+    let (_, profile_a) =
         attach(&mut e, "a", SubAttachAnchor::Resource(src), a_cfg, DEFAULT_EVENTS, MAX_SETTLE, now);
     // Drive A's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the B and P Seeds
     // below stay untouched).
-    let a_seed_done = seed_to_idle(&mut e, pid_a, &dir_snap(&[]), now);
+    let a_seed_done = seed_to_idle(&mut e, profile_a, &dir_snap(&[]), now);
 
     // B @ /src/mid (recursive): covers /src/mid/foo, so it sits on P's chain (P → B → A). It never
     // bursts — the only event under it is the `foo` content change, a descendant CONTENT event its
     // NO_EVENTS mask drops — so DetachSub reaps it immediately.
-    let (sid_b, pid_b) = attach(
+    let (sub_b, profile_b) = attach(
         &mut e,
         "b",
         SubAttachAnchor::Resource(mid),
@@ -547,11 +549,11 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     );
     // Drive B's Seed, rebased strictly past A's consumed settle window. B then sits pinned at `Idle`
     // — exactly the state the later immediate-reap detach requires.
-    let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), a_seed_done);
+    let b_seed_done = seed_to_idle(&mut e, profile_b, &dir_snap(&[]), a_seed_done);
 
     // P @ /src/mid/foo (recursive), on DEFAULT_EVENTS: a closing read that shows nothing new fires,
     // and the rebase concludes on its one fully read answer.
-    let (_, pid_p) = attach(
+    let (_, profile_p) = attach(
         &mut e,
         "p",
         SubAttachAnchor::Resource(foo),
@@ -561,7 +563,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
         now,
     );
     // Drive P's Seed, rebased strictly past B's consumed settle window.
-    let p_seed_done = seed_to_idle(&mut e, pid_p, &dir_snap(&[]), b_seed_done);
+    let p_seed_done = seed_to_idle(&mut e, profile_p, &dir_snap(&[]), b_seed_done);
 
     // P's Standard burst from its own anchor `foo` (drives only P), then A's own Standard burst from
     // its anchor `src`. The three Seed drives pushed the clock past `now`; rebase the Standard
@@ -570,7 +572,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     e.step(Input::FsEvent { resource: src, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     assert!(
-        matches!(e.profiles().get(pid_b).unwrap().state(), ProfileState::Idle),
+        matches!(e.profiles().get(profile_b).unwrap().state(), ProfileState::Idle),
         "B stays Idle (the foo event is a descendant CONTENT event its \
          NO_EVENTS mask drops)",
     );
@@ -583,15 +585,15 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // `Stable`, and P still being mid-burst routes A through `transition_to_draining` instead of
     // firing.
     assert!(
-        e.profiles().get(pid_p).unwrap().holds_ancestors(),
+        e.profiles().get(profile_p).unwrap().holds_ancestors(),
         "P gates A (via the intermediate B) before A stabilises",
     );
     let a_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let v_a = conclude_with(&mut e, pid_a, || proven(Arc::clone(&a_changed)), t2 + SETTLE);
+    let v_a = conclude_with(&mut e, profile_a, || proven(Arc::clone(&a_changed)), t2 + SETTLE);
     let a_parked_at = v_a.at;
     assert!(
         matches!(
-            e.profiles().get(pid_a).unwrap().state(),
+            e.profiles().get(profile_a).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Draining),
         ),
@@ -600,10 +602,11 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
 
     // Reap the intermediate B (Idle ⇒ immediate reap). P's live chain collapses to P → (nothing): A
     // does not cover `foo` directly (max_depth=1), so A is OFF the finisher's chain.
-    let detach_out = e.step(Input::DetachSub(sid_b), a_parked_at);
-    assert!(e.profiles().get(pid_b).is_none(), "B reaped immediately (it was Idle)");
+    let detach_out = e.step(Input::DetachSub(sub_b), a_parked_at);
+    assert!(e.profiles().get(profile_b).is_none(), "B reaped immediately (it was Idle)");
     assert!(
-        !probed(&detach_out, pid_a) && e.profiles().get(pid_a).unwrap().state().is_draining(),
+        !probed(&detach_out, profile_a)
+            && e.profiles().get(profile_a).unwrap().state().is_draining(),
         "reaping B does not itself reconfirm A — A is still gated by the \
          still-bursting P, just no longer through a chain that reaches it",
     );
@@ -615,11 +618,12 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // Draining Profile; A is found and reconfirmed even though P's chain no longer reaches it. (A
     // chain-coupled trigger would strand A here forever.)
     assert!(
-        e.profiles().get(pid_p).unwrap().holds_ancestors(),
+        e.profiles().get(profile_p).unwrap().holds_ancestors(),
         "P still gates the Draining A before it stabilises",
     );
     let p_changed = dir_snap(&[("p.rs", EntryKind::File, 3)]);
-    let v_p = conclude_with(&mut e, pid_p, || proven(Arc::clone(&p_changed)), a_parked_at + SETTLE);
+    let v_p =
+        conclude_with(&mut e, profile_p, || proven(Arc::clone(&p_changed)), a_parked_at + SETTLE);
     let p_parked_at = v_p.at;
     let p_stable = v_p.out;
     let p_effect =
@@ -628,25 +632,25 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     // its burst was, so P's last completion sends its rebase.
     let p_rebase_out = complete_effect_to_rebasing(&mut e, &p_effect, p_parked_at);
     assert!(
-        !probed(&p_stable, pid_a) && !probed(&p_rebase_out, pid_a),
+        !probed(&p_stable, profile_a) && !probed(&p_rebase_out, profile_a),
         "A does not reconfirm until P's burst actually finishes",
     );
     // P's post-fire rebase: this answers the in-flight rebase probe directly — response → commit →
     // finish. P stays Active(PostFire(Rebasing)) until that single response step (the completion's
     // step above already proved no reconfirm while it is Rebasing), so A reconfirms only at P's
     // single finish_burst_to_idle, which runs on this rebase-response step.
-    let _ = answer_probe(&mut e, pid_p, proven(p_changed), p_parked_at);
+    let _ = answer_probe(&mut e, profile_p, proven(p_changed), p_parked_at);
 
     // Response Authoritative ⇒ commit → P finish_burst_to_idle → the sweep re-checks every Draining
     // Profile.
-    let reconfirm = step_reconfirm(&mut e, pid_a, p_parked_at);
+    let reconfirm = step_reconfirm(&mut e, profile_a, p_parked_at);
     assert!(
-        probed(&reconfirm, pid_a),
+        probed(&reconfirm, profile_a),
         "the sweep releases A even though P's chain no longer reaches it: it reconfirms",
     );
     assert!(
         matches!(
-            e.profiles().get(pid_a).unwrap().state(),
+            e.profiles().get(profile_a).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Verifying { .. }),
         ),
@@ -664,22 +668,36 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     // the property that keeps a co-resident Profile's probe from mtime-skipping a genuinely changed
     // directory.
     let mut e = Engine::new();
-    let r = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(r, ResourceKind::Dir);
+    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
+    e.tree_mut().set_kind(resource, ResourceKind::Dir);
 
     let cfg_a = SubtreeScan::builder().build();
     let cfg_b = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let now = Instant::now();
 
-    let (_, pid_a) =
-        attach(&mut e, "a", SubAttachAnchor::Resource(r), cfg_a, DEFAULT_EVENTS, MAX_SETTLE, now);
+    let (_, profile_a) = attach(
+        &mut e,
+        "a",
+        SubAttachAnchor::Resource(resource),
+        cfg_a,
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
 
-    let (_, pid_b) =
-        attach(&mut e, "b", SubAttachAnchor::Resource(r), cfg_b, DEFAULT_EVENTS, MAX_SETTLE, now);
+    let (_, profile_b) = attach(
+        &mut e,
+        "b",
+        SubAttachAnchor::Resource(resource),
+        cfg_b,
+        DEFAULT_EVENTS,
+        MAX_SETTLE,
+        now,
+    );
 
-    assert_ne!(pid_a, pid_b, "distinct config_hash ⇒ distinct Profiles");
+    assert_ne!(profile_a, profile_b, "distinct config_hash ⇒ distinct Profiles");
     assert_eq!(
-        e.tree().get(r).unwrap().watch_demand(),
+        e.tree().get(resource).unwrap().watch_demand(),
         2,
         "both Profiles contribute the shared resource's watch",
     );
@@ -687,24 +705,24 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     // Drive both Seeds → Idle with a baseline. Each Seed pins only on its own Authoritative response.
     // Driving A by *A's own* settle id does not touch B's independent Seed (per-Profile correlation +
     // per-Profile timer id); B is then driven by its own fresh probe, rebased strictly past A's
-    // consumed window — `seed_to_idle` asserts each `pid` independently reaches `Idle`.
-    let a_seed_done = seed_to_idle(&mut e, pid_a, &dir_snap(&[]), now);
-    let b_seed_done = seed_to_idle(&mut e, pid_b, &dir_snap(&[]), a_seed_done);
+    // consumed window — `seed_to_idle` asserts each `profile` independently reaches `Idle`.
+    let a_seed_done = seed_to_idle(&mut e, profile_a, &dir_snap(&[]), now);
+    let b_seed_done = seed_to_idle(&mut e, profile_b, &dir_snap(&[]), a_seed_done);
 
     // One FsEvent on the shared anchor fans to both Profiles; each opens its own Standard burst
     // seeded with the resource. The Seed drives pushed the clock past `now`; rebase past them.
     let t0 = b_seed_done + Duration::from_millis(10);
-    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
-    let r_path = e.tree().get(r).unwrap().path().clone();
-    for pid in [pid_a, pid_b] {
-        let pre = match e.profiles().get(pid).unwrap().state() {
+    e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
+    let r_path = e.tree().get(resource).unwrap().path().clone();
+    for profile in [profile_a, profile_b] {
+        let pre = match e.profiles().get(profile).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
-            other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
+            other => panic!("expected Active(PreFire) for {profile:?}, got {other:?}"),
         };
         assert_eq!(
             pre.named.chains().iter().collect::<Vec<_>>(),
             [&r_path],
-            "{pid:?} is told the shared resource's path on its own: its closing read's one chain",
+            "{profile:?} is told the shared resource's path on its own: its closing read's one chain",
         );
     }
 
@@ -712,15 +730,15 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     // to each Profile independently. No Profile's in-flight burst removes the resource's path from
     // another's provenance (obligation basis).
     let t1 = t0 + SETTLE / 2;
-    e.step(Input::FsEvent { resource: r, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    for pid in [pid_a, pid_b] {
-        let pre = match e.profiles().get(pid).unwrap().state() {
+    e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    for profile in [profile_a, profile_b] {
+        let pre = match e.profiles().get(profile).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
-            other => panic!("expected Active(PreFire) for {pid:?}, got {other:?}"),
+            other => panic!("expected Active(PreFire) for {profile:?}, got {other:?}"),
         };
         assert!(
             pre.named.chains().contains(&r_path),
-            "{pid:?} is still told the shared resource's path after a mid-burst event — no global \
+            "{profile:?} is still told the shared resource's path after a mid-burst event — no global \
              filter poisons a co-resident Profile",
         );
     }
@@ -733,8 +751,8 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
 /// that.
 struct DrainingFixture {
     e: Engine,
-    pid_parent: ProfileId,
-    pid_child: ProfileId,
+    parent_profile: ProfileId,
+    child_profile: ProfileId,
     /// The fixture clock at the point the parent reached `Draining` (after the quiescence confirm);
     /// subsequent steps reuse it so the scenario stays deterministic.
     parked_at: Instant,
@@ -753,7 +771,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     let now = Instant::now();
 
     // Child `D` @ /src/child.
-    let (_, pid_child) = attach(
+    let (_, child_profile) = attach(
         &mut e,
         "child",
         SubAttachAnchor::Resource(child_dir),
@@ -764,10 +782,10 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     );
     // Drive the child's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the
     // parent Seed below stays untouched).
-    let child_seed_done = seed_to_idle(&mut e, pid_child, &dir_snap(&[]), now);
+    let child_seed_done = seed_to_idle(&mut e, child_profile, &dir_snap(&[]), now);
 
     // Parent `A` @ /src — recursive, so it covers /src/child.
-    let (_, pid_parent) = attach(
+    let (_, parent_profile) = attach(
         &mut e,
         "parent",
         SubAttachAnchor::Resource(src),
@@ -777,7 +795,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
         now,
     );
     // Drive the parent's Seed, rebased strictly past the child Seed's consumed settle window.
-    let parent_seed_done = seed_to_idle(&mut e, pid_parent, &dir_snap(&[]), child_seed_done);
+    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snap(&[]), child_seed_done);
 
     // Child Standard burst from its own anchor `child_dir`; parent Standard burst from its own anchor
     // `src`. The Seed drives pushed the clock past `now`; rebase the Standard timeline past them.
@@ -794,26 +812,26 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     // nothing new, and the child still being mid-burst routes the parent through
     // `transition_to_draining` instead of firing.
     assert!(
-        e.profiles().get(pid_child).unwrap().holds_ancestors(),
+        e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
     let parent_tree = dir_snap(&[("a.rs", EntryKind::File, 1)]);
     let parked_at =
-        conclude_with(&mut e, pid_parent, || proven(Arc::clone(&parent_tree)), t2 + SETTLE).at;
+        conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_tree)), t2 + SETTLE).at;
     assert!(
         matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
+            e.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Draining),
         ),
         "fixture: parent parked in Draining",
     );
     assert!(
-        e.pending_probe_for(pid_child).is_some(),
+        e.pending_probe_for(child_profile).is_some(),
         "fixture: child's Verify probe still in flight (gating descendant)",
     );
 
-    DrainingFixture { e, pid_parent, pid_child, parked_at }
+    DrainingFixture { e, parent_profile, child_profile, parked_at }
 }
 
 #[test]
@@ -822,11 +840,11 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
     // is in flight. `A` keeps its place and owes the whole subtree; `D`, still proving its quiet,
     // is reseeded in place, reading its whole subtree at once. `D`'s end releases `A` onto a timer
     // already due, whose reconfirm reads the whole subtree.
-    let DrainingFixture { mut e, pid_parent, pid_child, parked_at } =
+    let DrainingFixture { mut e, parent_profile, child_profile, parked_at } =
         draining_parent_gated_by_child();
     assert!(
         e.profiles()
-            .get(pid_parent)
+            .get(parent_profile)
             .and_then(specter_core::Profile::pre_fire_burst)
             .is_some_and(|pre| matches!(pre.owed, Owed::Paths(_))),
         "fixture: before the overflow, the ancestor's reconfirm owes the chains it was told",
@@ -835,12 +853,12 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
 
     assert!(
-        out.probe_ops().iter().all(|op| op.owner() != pid_parent),
+        out.probe_ops().iter().all(|op| op.owner() != parent_profile),
         "the overflow step emits nothing for the draining ancestor",
     );
     assert!(
         matches!(
-            e.profiles().get(pid_parent).unwrap().state(),
+            e.profiles().get(parent_profile).unwrap().state(),
             ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle)
                 if matches!(pre.phase, PreFirePhase::Draining) && matches!(pre.owed, Owed::Whole),
         ),
@@ -852,7 +870,7 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
             Some(ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. })
         )
     };
-    let child_read = probe_requests(&out).find(|request| request.owner() == pid_child);
+    let child_read = probe_requests(&out).find(|request| request.owner() == child_profile);
     assert!(
         whole(child_read),
         "the child is reseeded in place, reading its whole subtree at once; got {child_read:?}",
@@ -860,15 +878,15 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
 
     // The child's read shows its tree as it was: it concludes on its baseline and ends, and the sweep
     // releases the ancestor.
-    let _ = answer_probe(&mut e, pid_child, proven(dir_snap(&[])), parked_at);
-    let reconfirm = step_reconfirm(&mut e, pid_parent, parked_at);
-    let parent_read = probe_requests(&reconfirm).find(|request| request.owner() == pid_parent);
+    let _ = answer_probe(&mut e, child_profile, proven(dir_snap(&[])), parked_at);
+    let reconfirm = step_reconfirm(&mut e, parent_profile, parked_at);
+    let parent_read = probe_requests(&reconfirm).find(|request| request.owner() == parent_profile);
     assert!(
         whole(parent_read),
         "the ancestor's reconfirm reads the whole subtree; got {parent_read:?}",
     );
     assert!(
-        e.profiles().get(pid_parent).unwrap().view().is_some(),
+        e.profiles().get(parent_profile).unwrap().view().is_some(),
         "the ancestor's view is kept across the overflow",
     );
 

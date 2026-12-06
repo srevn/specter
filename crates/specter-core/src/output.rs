@@ -220,23 +220,23 @@ mod tests {
 
     #[test]
     fn sort_for_emission_orders_watch_ops_by_resource_id() {
-        let r1 = key(1);
-        let r2 = key(2);
-        let r3 = key(3);
+        let resource1 = key(1);
+        let resource2 = key(2);
+        let resource3 = key(3);
         let mut out = StepOutput::default();
-        out.watch_ops.push(WatchOp::Unwatch { resource: r3 });
+        out.watch_ops.push(WatchOp::Unwatch { resource: resource3 });
         out.watch_ops.push(WatchOp::Watch {
-            resource: r1,
+            resource: resource1,
             path: Arc::from(std::path::Path::new("/x")),
             asker: None,
             events: ClassSet::EMPTY,
         });
-        out.watch_ops.push(WatchOp::Unwatch { resource: r2 });
+        out.watch_ops.push(WatchOp::Unwatch { resource: resource2 });
 
         out.sort_for_emission();
 
-        let resources: Vec<ResourceId> = out.watch_ops.iter().map(WatchOp::resource).collect();
-        assert_eq!(resources, vec![r1, r2, r3]);
+        let emitted: Vec<ResourceId> = out.watch_ops.iter().map(WatchOp::resource).collect();
+        assert_eq!(emitted, vec![resource1, resource2, resource3]);
     }
 
     /// [`ProbeOps`] iterates in [`ProfileId`] order *intrinsically* — the order is the map key,
@@ -317,9 +317,9 @@ mod tests {
     /// owner in the place of this one's, its diagnostics after these.
     #[test]
     fn extend_takes_a_later_steps_output_in_after_this_ones() {
-        let (r1, r2, p) = (key(1), key(2), key(1));
+        let (resource1, resource2, p) = (key(1), key(2), key(1));
         let mut out = StepOutput::default();
-        out.watch_ops.push(WatchOp::Unwatch { resource: r2 });
+        out.watch_ops.push(WatchOp::Unwatch { resource: resource2 });
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
                 owner: p,
@@ -327,17 +327,17 @@ mod tests {
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
         });
-        out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: r2 });
+        out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: resource2 });
         let mut later = StepOutput::default();
         later.watch_ops.push(WatchOp::Watch {
-            resource: r2,
+            resource: resource2,
             path: Arc::from(std::path::Path::new("/x")),
             asker: None,
             events: ClassSet::EMPTY,
         });
-        later.watch_ops.push(WatchOp::Unwatch { resource: r1 });
+        later.watch_ops.push(WatchOp::Unwatch { resource: resource1 });
         later.push_probe_op(ProbeOp::Cancel { owner: p });
-        later.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: r1 });
+        later.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: resource1 });
 
         out.extend([later]);
 
@@ -346,7 +346,11 @@ mod tests {
             .iter()
             .map(|op| (op.resource(), matches!(op, WatchOp::Watch { .. })))
             .collect();
-        assert_eq!(ops, [(r1, false), (r2, false), (r2, true)], "r2's ops in their steps' order");
+        assert_eq!(
+            ops,
+            [(resource1, false), (resource2, false), (resource2, true)],
+            "resource2's ops in their steps' order"
+        );
         let probe_ops: Vec<&ProbeOp> = out.probe_ops().iter().collect();
         assert!(matches!(probe_ops.as_slice(), [ProbeOp::Cancel { owner }] if *owner == p));
         let unwatched: Vec<ResourceId> = out
@@ -357,7 +361,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(unwatched, [r2, r1]);
+        assert_eq!(unwatched, [resource2, resource1]);
     }
 
     /// `sort_for_emission` orders mixed-arm effects by `(sub, target)`. Mixing `PerFile` and
@@ -370,23 +374,23 @@ mod tests {
         let sub_a = key(2);
         let sub_b = key(5);
         let prof = key(7);
-        let r_lo = key(1);
-        let r_hi = key(9);
+        let lo_resource = key(1);
+        let hi_resource = key(9);
         // Push out of order: (sub_b, hi), (sub_a, hi), (sub_a, lo).
         let mut out = StepOutput::default();
-        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile: prof }, r_hi));
+        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile: prof }, hi_resource));
         out.push_effect(effect(
-            EffectKey::PerFile { sub: sub_a, profile: prof, resource: r_hi },
-            r_hi,
+            EffectKey::PerFile { sub: sub_a, profile: prof, resource: hi_resource },
+            hi_resource,
         ));
         out.push_effect(effect(
-            EffectKey::PerFile { sub: sub_a, profile: prof, resource: r_lo },
-            r_lo,
+            EffectKey::PerFile { sub: sub_a, profile: prof, resource: lo_resource },
+            lo_resource,
         ));
 
         out.sort_for_emission();
 
         let keys: Vec<(SubId, ResourceId)> = out.effects().iter().map(Effect::sort_key).collect();
-        assert_eq!(keys, vec![(sub_a, r_lo), (sub_a, r_hi), (sub_b, r_hi)]);
+        assert_eq!(keys, vec![(sub_a, lo_resource), (sub_a, hi_resource), (sub_b, hi_resource)]);
     }
 }

@@ -42,19 +42,19 @@ fn shared_profile_via_config_hash() {
     let mut profiles = ProfileMap::new();
     let mut subs = SubRegistry::new();
 
-    let r = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor", ResourceRole::User);
     let cfg = bare_cfg();
     let hash = ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS).config_hash();
 
     // Sub A: creates the Profile (find = None).
-    let pid_a = profiles.find(r, hash).unwrap_or_else(|| {
+    let profile_a = profiles.find(resource, hash).unwrap_or_else(|| {
         profiles.attach(
             &mut tree,
-            Profile::new(r, ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS), None),
+            Profile::new(resource, ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS), None),
         )
     });
-    let _sid_a = subs.insert(Sub::declared(
-        pid_a,
+    let _sub_a = subs.insert(Sub::declared(
+        profile_a,
         "build-a".into(),
         SubParams {
             settle: SETTLE,
@@ -63,11 +63,11 @@ fn shared_profile_via_config_hash() {
     ));
 
     // Sub B: same (resource, hash); reuses the Profile.
-    let pid_b = profiles.find(r, hash).expect("Profile exists from Sub A's attach");
-    assert_eq!(pid_a, pid_b, "shared Profile across matching configs");
+    let profile_b = profiles.find(resource, hash).expect("Profile exists from Sub A's attach");
+    assert_eq!(profile_a, profile_b, "shared Profile across matching configs");
 
     assert_eq!(profiles.len(), 1);
-    assert_eq!(tree.get(r).unwrap().profiles().len(), 1);
+    assert_eq!(tree.get(resource).unwrap().profiles().len(), 1);
 }
 
 #[test]
@@ -75,20 +75,28 @@ fn distinct_profile_for_distinct_max_settle() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
-    let r = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor", ResourceRole::User);
 
-    let pid_short = profiles.attach(
+    let short_profile = profiles.attach(
         &mut tree,
-        Profile::new(r, ProfileIdentity::new(bare_cfg(), Duration::from_secs(6), NO_EVENTS), None),
+        Profile::new(
+            resource,
+            ProfileIdentity::new(bare_cfg(), Duration::from_secs(6), NO_EVENTS),
+            None,
+        ),
     );
-    let pid_long = profiles.attach(
+    let long_profile = profiles.attach(
         &mut tree,
-        Profile::new(r, ProfileIdentity::new(bare_cfg(), Duration::from_secs(12), NO_EVENTS), None),
+        Profile::new(
+            resource,
+            ProfileIdentity::new(bare_cfg(), Duration::from_secs(12), NO_EVENTS),
+            None,
+        ),
     );
 
-    assert_ne!(pid_short, pid_long);
+    assert_ne!(short_profile, long_profile);
     assert_eq!(profiles.len(), 2);
-    assert_eq!(tree.get(r).unwrap().profiles().len(), 2);
+    assert_eq!(tree.get(resource).unwrap().profiles().len(), 2);
 }
 
 #[test]
@@ -96,7 +104,7 @@ fn distinct_profile_for_distinct_pattern() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
-    let r = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor", ResourceRole::User);
 
     let cfg_rs = SubtreeScan::builder()
         .pattern(GlobPattern::compile("*.rs").unwrap())
@@ -107,16 +115,16 @@ fn distinct_profile_for_distinct_pattern() {
         .max_depth(NonZeroU32::new(1))
         .build();
 
-    let pid_rs = profiles.attach(
+    let rs_profile = profiles.attach(
         &mut tree,
-        Profile::new(r, ProfileIdentity::new(cfg_rs, MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(resource, ProfileIdentity::new(cfg_rs, MAX_SETTLE, NO_EVENTS), None),
     );
-    let pid_txt = profiles.attach(
+    let txt_profile = profiles.attach(
         &mut tree,
-        Profile::new(r, ProfileIdentity::new(cfg_txt, MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(resource, ProfileIdentity::new(cfg_txt, MAX_SETTLE, NO_EVENTS), None),
     );
 
-    assert_ne!(pid_rs, pid_txt);
+    assert_ne!(rs_profile, txt_profile);
 }
 
 #[test]
@@ -124,21 +132,21 @@ fn detach_clears_back_references_on_both_sides() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
-    let r = tree.ensure_root("/anchor", ResourceRole::User);
-    let pid = profiles.attach(
+    let resource = tree.ensure_root("/anchor", ResourceRole::User);
+    let profile = profiles.attach(
         &mut tree,
-        Profile::new(r, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(resource, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
     );
 
-    profiles.detach(&mut tree, pid);
+    profiles.detach(&mut tree, profile);
 
-    assert!(profiles.get(pid).is_none());
+    assert!(profiles.get(profile).is_none());
     assert!(
         profiles
-            .find(r, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS).config_hash())
+            .find(resource, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS).config_hash())
             .is_none()
     );
-    assert_eq!(tree.get(r).unwrap().profiles(), []);
+    assert_eq!(tree.get(resource).unwrap().profiles(), []);
 }
 
 #[test]
@@ -152,13 +160,13 @@ fn rename_after_detach_yields_fresh_id() {
     let parent = tree.ensure_root("/dir", ResourceRole::User);
 
     let id_old = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
-    let pid = profiles.attach(
+    let profile = profiles.attach(
         &mut tree,
         Profile::new(id_old, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
     );
 
     // Rename: engine detaches the Profile, then try_reaps the slot.
-    profiles.detach(&mut tree, pid);
+    profiles.detach(&mut tree, profile);
     assert!(tree.try_reap(id_old), "post-detach reap must succeed");
     assert!(tree.get(parent).is_none(), "cascade reaped the now-orphaned parent");
 
@@ -178,7 +186,7 @@ fn recreate_at_anchored_slot_keeps_id() {
     let mut profiles = ProfileMap::new();
     let parent = tree.ensure_root("/dir", ResourceRole::User);
     let id = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
-    let _pid = profiles.attach(
+    let _profile = profiles.attach(
         &mut tree,
         Profile::new(id, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
     );

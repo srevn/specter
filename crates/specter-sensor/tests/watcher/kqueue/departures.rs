@@ -71,11 +71,14 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
             if matches!(case, Case::SecondNameRenamed) {
                 fs::hard_link(dir.join("f"), dir.join("g")).unwrap();
             }
-            let r = key(i + 1);
-            let placed =
-                w.watch(r, &Arc::from(dir.join("f")), ClassSet::CONTENT | ClassSet::METADATA);
+            let resource = key(i + 1);
+            let placed = w.watch(
+                resource,
+                &Arc::from(dir.join("f")),
+                ClassSet::CONTENT | ClassSet::METADATA,
+            );
             assert!(matches!(placed, WatchOutcome::Placed(_)), "{case:?}: {placed:?}");
-            (case, dir, r, expected)
+            (case, dir, resource, expected)
         })
         .collect();
     let quiet = drain_for(&mut w, Duration::from_millis(100));
@@ -87,9 +90,12 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
     let drawn = drain_for(&mut w, Duration::from_millis(300));
     let wrong: Vec<_> = watched
         .iter()
-        .filter_map(|&(case, _, r, expected)| {
-            let got: Vec<FsEvent> =
-                drawn.iter().filter(|(slot, _)| *slot == r).map(|&(_, event)| event).collect();
+        .filter_map(|&(case, _, resource, expected)| {
+            let got: Vec<FsEvent> = drawn
+                .iter()
+                .filter(|(slot, _)| *slot == resource)
+                .map(|&(_, event)| event)
+                .collect();
             (got != Vec::from_iter(expected)).then_some((case, expected, got))
         })
         .collect();
@@ -106,13 +112,13 @@ fn a_delete_whose_look_fails_is_a_departure() {
     let f = dir.join("f");
     fs::write(&f, "x").unwrap();
     let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let r = key(1);
-    let placed = w.watch(r, &Arc::from(f.as_path()), ClassSet::CONTENT | ClassSet::METADATA);
+    let resource = key(1);
+    let placed = w.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
 
     fs::remove_file(&f).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
     let drawn = drain_for(&mut w, Duration::from_millis(300));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(drawn, [(r, FsEvent::Gone(Departure::Removed))]);
+    assert_eq!(drawn, [(resource, FsEvent::Gone(Departure::Removed))]);
 }

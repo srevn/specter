@@ -13,8 +13,8 @@ use std::time::Instant;
 #[test]
 fn subs_at_len_is_the_sole_derived_count_across_attach_detach() {
     let mut e = Engine::new();
-    let r = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(r, specter_core::ResourceKind::Dir);
+    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
+    e.tree_mut().set_kind(resource, specter_core::ResourceKind::Dir);
     // Identical (resource, SubtreeScan, max_settle, settle, events) ⇒ identical config_hash ⇒ every
     // Sub attaches to one shared Profile.
     let cfg = SubtreeScan::builder().build();
@@ -24,7 +24,7 @@ fn subs_at_len_is_the_sole_derived_count_across_attach_detach() {
         testkit::attach(
             e,
             name,
-            SubAttachAnchor::Resource(r),
+            SubAttachAnchor::Resource(resource),
             cfg.clone(),
             NO_EVENTS,
             testkit::MAX_SETTLE,
@@ -34,34 +34,42 @@ fn subs_at_len_is_the_sole_derived_count_across_attach_detach() {
     };
 
     let s1 = attach(&mut e, "A");
-    let pid = e.subs().get(s1).expect("Sub A live").profile();
-    assert_eq!(e.subs().at(pid).len(), 1, "one Sub attached");
+    let profile = e.subs().get(s1).expect("Sub A live").profile();
+    assert_eq!(e.subs().at(profile).len(), 1, "one Sub attached");
 
     let s2 = attach(&mut e, "B");
     let s3 = attach(&mut e, "C");
-    assert_eq!(e.subs().get(s2).unwrap().profile(), pid, "B shares the Profile (same config_hash)");
-    assert_eq!(e.subs().get(s3).unwrap().profile(), pid, "C shares the Profile");
-    assert_eq!(e.subs().at(pid).len(), 3, "count tracks three live Subs");
+    assert_eq!(
+        e.subs().get(s2).unwrap().profile(),
+        profile,
+        "B shares the Profile (same config_hash)"
+    );
+    assert_eq!(e.subs().get(s3).unwrap().profile(), profile, "C shares the Profile");
+    assert_eq!(e.subs().at(profile).len(), 3, "count tracks three live Subs");
 
     // Detach the middle Sub: derived count drops to 2, A and C survive.
     e.step(Input::DetachSub(s2), now);
-    assert_eq!(e.subs().at(pid).len(), 2, "count derives the live set, not a mirror");
+    assert_eq!(e.subs().at(profile).len(), 2, "count derives the live set, not a mirror");
     assert!(e.subs().get(s2).is_none(), "B gone from the registry");
     for s in [s1, s3] {
-        assert_eq!(e.subs().get(s).unwrap().profile(), pid, "survivors still share the Profile");
+        assert_eq!(
+            e.subs().get(s).unwrap().profile(),
+            profile,
+            "survivors still share the Profile"
+        );
     }
 
     // Re-attach pushes the derived count back up — symmetric.
     let s4 = attach(&mut e, "D");
-    assert_eq!(e.subs().get(s4).unwrap().profile(), pid, "D shares the Profile");
-    assert_eq!(e.subs().at(pid).len(), 3, "count climbs back to three");
+    assert_eq!(e.subs().get(s4).unwrap().profile(), profile, "D shares the Profile");
+    assert_eq!(e.subs().at(profile).len(), 3, "count climbs back to three");
 
     // Drain to empty. Each detach derives the next count from the registry alone; the last one leaves
     // zero.
-    for (sid, expected) in [(s1, 2), (s3, 1), (s4, 0)] {
-        e.step(Input::DetachSub(sid), now);
+    for (sub, expected) in [(s1, 2), (s3, 1), (s4, 0)] {
+        e.step(Input::DetachSub(sub), now);
         assert_eq!(
-            e.subs().at(pid).len(),
+            e.subs().at(profile).len(),
             expected,
             "post-detach count is the registry-derived live count",
         );

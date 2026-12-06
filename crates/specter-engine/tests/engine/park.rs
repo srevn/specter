@@ -37,7 +37,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     let t0 = Instant::now();
     // R anchored at /var/log/app — its watch_root_parent claim keeps /var/log kernel-watched after
     // P's park.
-    let (_sid_r, _pid_r, t_r) = attach_seeded(
+    let (_sub_r, _profile_r, t_r) = attach_seeded(
         &mut e,
         "R",
         SubAttachAnchor::Resource(app),
@@ -48,7 +48,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         t0,
     );
     // P anchored at /var/log.
-    let (_sid_p, pid_p, t_p) = attach_seeded(
+    let (_sub_p, profile_p, t_p) = attach_seeded(
         &mut e,
         "P",
         SubAttachAnchor::Resource(log),
@@ -66,12 +66,12 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     let _ = drain_due(&mut e, t2 + SETTLE * 2);
     let _ = answer_probe(
         &mut e,
-        pid_p,
+        profile_p,
         ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         t2 + SETTLE * 3,
     );
     {
-        let p = e.profiles().get(pid_p).unwrap();
+        let p = e.profiles().get(profile_p).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert_eq!(p.anchor_claim(), AnchorClaim::None, "parked: claim gone");
         assert!(!p.has_view(), "parked: anchorless");
@@ -85,17 +85,17 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
     let _ =
         e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
     assert!(
-        matches!(e.profiles().get(pid_p).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile_p).unwrap().state(), ProfileState::Pending(_)),
         "event at the parked anchor re-enters recovery descent",
     );
 
     // The descent finds the anchor present — the terminus re-installs the claim, says the park
     // lifted, and opens a cold (unwitnessed-recovery) Seed, its read in flight.
-    let out = answer_probe(&mut e, pid_p, segment_observed(Some(EntryKind::Dir)), t3 + SETTLE);
+    let out = answer_probe(&mut e, profile_p, segment_observed(Some(EntryKind::Dir)), t3 + SETTLE);
     let fired = out.effects().len();
     assert!(
         out.diagnostics.contains(&Diagnostic::PendingPathMaterialized {
-            profile: pid_p,
+            profile: profile_p,
             anchor: log,
             entry: DescentEntry::Park,
             witness: DescentWitness::Unobserved,
@@ -104,7 +104,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         out.diagnostics,
     );
 
-    let p = e.profiles().get(pid_p).unwrap();
+    let p = e.profiles().get(profile_p).unwrap();
     assert_eq!(
         p.anchor_claim(),
         AnchorClaim::Held,
@@ -126,7 +126,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
     let src = pre_place_dir(&mut e, &["watch", "src"]);
 
     let t0 = Instant::now();
-    let (_sid, pid, t_seeded) = attach_seeded(
+    let (_sub, profile, t_seeded) = attach_seeded(
         &mut e,
         "P",
         SubAttachAnchor::Resource(src),
@@ -141,7 +141,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
     let t1 = t_seeded + SETTLE;
     let _ = e.step(refused(src, PRESSURE), t1);
     {
-        let p = e.profiles().get(pid).unwrap();
+        let p = e.profiles().get(profile).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert_eq!(p.anchor_claim(), AnchorClaim::None, "parked: claim gone");
         assert!(!p.has_view(), "parked: anchorless");
@@ -152,14 +152,14 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
     let t2 = t1 + SETTLE;
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "overflow re-enters recovery descent",
     );
 
     // The descent finds the anchor present — claim and kernel watch re-installed at the terminus.
-    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t2 + SETTLE);
+    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t2 + SETTLE);
 
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     let src_demand = e.tree().get(src).map_or(0, specter_core::Resource::watch_demand);
     assert_eq!(
         p.anchor_claim(),
@@ -181,7 +181,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     let src = pre_place_dir(&mut e, &["watch", "src"]);
 
     let t0 = Instant::now();
-    let (_sid, pid, t_seeded) = attach_seeded(
+    let (_sub, profile, t_seeded) = attach_seeded(
         &mut e,
         "P",
         SubAttachAnchor::Resource(src),
@@ -197,8 +197,11 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     // The overflow's recovery descent observes the awaited segment absent — the descent parks
     // disarmed, awaiting the next prefix signal.
-    let _ = answer_probe(&mut e, pid, segment_observed(None), t2 + SETTLE);
-    assert!(e.pending_probe_for(pid).is_none(), "segment absent: descent awaits the next event");
+    let _ = answer_probe(&mut e, profile, segment_observed(None), t2 + SETTLE);
+    assert!(
+        e.pending_probe_for(profile).is_none(),
+        "segment absent: descent awaits the next event"
+    );
 
     // The parent slot still holds P's watch_root_parent claim → the event passes the head guard and
     // drives a fresh descent probe.
@@ -206,7 +209,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     let out = e
         .step(Input::FsEvent { resource: watch, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
 
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
         "descent retained across the absent-segment park (state = {:?})",
@@ -228,7 +231,7 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
 
     // Sub A attaches at a not-yet-existing path → Pending descent at prefix /watch.
     let t0 = Instant::now();
-    let (_sid_a, pid_a) = attach(
+    let (_sub_a, profile_a) = attach(
         &mut e,
         "A",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo/bar")),
@@ -237,20 +240,20 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
         MAX_SETTLE,
         t0,
     );
-    assert!(matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(e.profiles().get(profile_a).unwrap().state(), ProfileState::Pending(_)));
 
     // Kernel rejects the descent-prefix watch → purge → channel-less park.
     let t1 = t0 + SETTLE;
     let _ = e.step(refused(watch, PRESSURE), t1);
     {
-        let p = e.profiles().get(pid_a).unwrap();
+        let p = e.profiles().get(profile_a).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert!(p.watch_root_parent().is_none(), "channel-less park");
     }
 
     // Sub B: same path, same config → Join::Parked.
     let t2 = t1 + SETTLE;
-    let (_sid_b, pid_b, join_out) = attach_returning(
+    let (_sub_b, profile_b, join_out) = attach_returning(
         &mut e,
         "B",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo/bar")),
@@ -259,9 +262,9 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
         MAX_SETTLE,
         t2,
     );
-    assert_eq!(pid_a, pid_b, "B joins A's Profile");
+    assert_eq!(profile_a, profile_b, "B joins A's Profile");
 
-    let p = e.profiles().get(pid_b).unwrap();
+    let p = e.profiles().get(profile_b).unwrap();
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
         "an operator attach onto a parked Profile re-enters descent (state = {:?})",
@@ -282,7 +285,7 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
     let watch = pre_place_dir(&mut e, &["watch"]);
 
     let t0 = Instant::now();
-    let (_sid_a, pid_a) = attach(
+    let (_sub_a, profile_a) = attach(
         &mut e,
         "A",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo/bar")),
@@ -293,11 +296,11 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
     );
     let t1 = t0 + SETTLE;
     let _ = e.step(refused(watch, PRESSURE), t1);
-    assert!(matches!(e.profiles().get(pid_a).unwrap().state(), ProfileState::Parked));
+    assert!(matches!(e.profiles().get(profile_a).unwrap().state(), ProfileState::Parked));
 
     // Sub C: same path, different identity (max_settle folds into config_hash) → fresh Profile.
     let t2 = t1 + SETTLE;
-    let (_sid_c, pid_c, out) = attach_returning(
+    let (_sub_c, profile_c, out) = attach_returning(
         &mut e,
         "C",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo/bar")),
@@ -306,9 +309,9 @@ fn reattach_over_never_observed_scaffold_classifies_pending() {
         MAX_SETTLE + Duration::from_secs(1),
         t2,
     );
-    assert_ne!(pid_a, pid_c, "different config_hash forks a fresh Profile");
+    assert_ne!(profile_a, profile_c, "different config_hash forks a fresh Profile");
 
-    let p = e.profiles().get(pid_c).unwrap();
+    let p = e.profiles().get(profile_c).unwrap();
     assert!(
         matches!(p.state(), ProfileState::Pending(_)),
         "attach over a never-observed chain classifies Pending; \
@@ -330,7 +333,7 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     let watch = pre_place_dir(&mut e, &["watch"]);
 
     let t0 = Instant::now();
-    let (_sid, pid, attach_out) = attach_returning(
+    let (_sub, profile, attach_out) = attach_returning(
         &mut e,
         "A",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo")),
@@ -350,7 +353,7 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     let t2 = t1 + SETTLE;
     let repay_out = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: corr0,
             outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
@@ -362,7 +365,7 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     let t3 = t2 + SETTLE;
     let _ = e.step(
         Input::ProbeResponse(ProbeResponse {
-            owner: pid,
+            owner: profile,
             correlation: corr1,
             outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
         }),
@@ -371,14 +374,14 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
 
     // DESIRED: a probe in flight (bounded re-latch) — today: parked disarmed, no timer class exists
     // on a descent, the segment's creation event was already consumed.
-    let in_flight = e.pending_probe_for(pid).is_some();
+    let in_flight = e.pending_probe_for(profile).is_some();
     let timer_due = e.pop_expired(t3 + MAX_SETTLE * 4).is_some();
     assert!(
         in_flight || timer_due,
         "DESIRED: a signal-bearing repay failing under pressure re-latches a bounded retry; \
          OBSERVED: probe_in_flight={in_flight} any_timer_due_within_4×max_settle={timer_due} \
          state={:?}",
-        e.profiles().get(pid).unwrap().state().discriminant(),
+        e.profiles().get(profile).unwrap().state().discriminant(),
     );
     // The bounded re-latch left a fresh postdating probe armed; cancel it so the Engine's teardown
     // doesn't trip `ProbeSlot`'s Drop tripwire.
@@ -397,7 +400,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     let src = pre_place_dir(&mut e, &["watch", "src"]);
 
     let t0 = Instant::now();
-    let (_sid, pid) = attach(
+    let (_sub, profile) = attach(
         &mut e,
         "P",
         SubAttachAnchor::Resource(src),
@@ -411,14 +414,14 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     // burst-deadline forces and the forced `Pressure` finishes the burst to Idle.
     let mut t = t0;
     for i in 0..64 {
-        if matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Idle) {
+        if matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle) {
             break;
         }
-        if let Some(corr) = e.pending_probe_for(pid) {
+        if let Some(corr) = e.pending_probe_for(profile) {
             t += SETTLE;
             let _ = e.step(
                 Input::ProbeResponse(ProbeResponse {
-                    owner: pid,
+                    owner: profile,
                     correlation: corr,
                     outcome: ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
                 }),
@@ -431,7 +434,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
         assert!(i < 63, "did not converge to Idle under pressure");
     }
     {
-        let p = e.profiles().get(pid).unwrap();
+        let p = e.profiles().get(profile).unwrap();
         assert!(matches!(p.state(), ProfileState::Idle), "forced finish");
         assert_eq!(p.anchor_claim(), AnchorClaim::Held, "pressure retains the anchor claim");
         assert!(!p.has_view(), "no graft ever landed");
@@ -443,7 +446,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     let _ = e
         .step(Input::FsEvent { resource: watch, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
 
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     let kidnapped =
         matches!(p.state(), ProfileState::Pending(_)) && p.anchor_claim() == AnchorClaim::Held;
     assert!(
@@ -466,7 +469,7 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
     let mut e = Engine::new();
     let watch = pre_place_dir(&mut e, &["watch"]);
     let t0 = Instant::now();
-    let (_sid, pid) = attach(
+    let (_sub, profile) = attach(
         &mut e,
         "A",
         SubAttachAnchor::Path(PathBuf::from("/watch/src")),
@@ -478,7 +481,7 @@ fn descent_terminus_keeps_carrier_count_exact_on_next_event() {
     assert_eq!(e.profiles().nonsteady(), 1, "a live descent is a counted carrier");
 
     // Terminus: the awaited segment exists — materialize, then the cold Seed opens.
-    let _ = answer_probe(&mut e, pid, segment_observed(Some(EntryKind::Dir)), t0 + SETTLE);
+    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t0 + SETTLE);
     assert_eq!(
         e.profiles().nonsteady(),
         0,
@@ -504,7 +507,7 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
     let src = pre_place_dir(&mut e, &["watch", "src"]);
 
     let t0 = Instant::now();
-    let (_sid_a, pid_a, t_seeded) = attach_seeded(
+    let (_sub_a, profile_a, t_seeded) = attach_seeded(
         &mut e,
         "A",
         SubAttachAnchor::Resource(src),
@@ -522,19 +525,19 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
     let _ = drain_due(&mut e, t1 + SETTLE * 2);
     let _ = answer_probe(
         &mut e,
-        pid_a,
+        profile_a,
         ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
         t1 + SETTLE * 3,
     );
     {
-        let p = e.profiles().get(pid_a).unwrap();
+        let p = e.profiles().get(profile_a).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert_eq!(p.watch_root_parent(), Some(watch), "channel-bearing park");
     }
 
     // A same-(anchor, config) attach joins the parked Profile and re-arms recovery descent.
     let t2 = t1 + SETTLE * 8;
-    let (_sid_b, pid_b, join_out) = attach_returning(
+    let (_sub_b, profile_b, join_out) = attach_returning(
         &mut e,
         "B",
         SubAttachAnchor::Resource(src),
@@ -543,9 +546,9 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
         MAX_SETTLE,
         t2,
     );
-    assert_eq!(pid_a, pid_b, "B joins the parked Profile");
+    assert_eq!(profile_a, profile_b, "B joins the parked Profile");
     assert!(
-        matches!(e.profiles().get(pid_b).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile_b).unwrap().state(), ProfileState::Pending(_)),
         "rejoin re-enters recovery descent at the cached channel",
     );
     assert!(
@@ -564,7 +567,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
     let watch = pre_place_dir(&mut e, &["watch"]);
 
     let t0 = Instant::now();
-    let (_sid, pid) = attach(
+    let (_sub, profile) = attach(
         &mut e,
         "A",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo")),
@@ -578,7 +581,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
     let t1 = t0 + SETTLE;
     let _ = e.step(refused(watch, PRESSURE), t1);
     {
-        let p = e.profiles().get(pid).unwrap();
+        let p = e.profiles().get(profile).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked), "parked");
         assert!(p.watch_root_parent().is_none(), "channel-less park");
     }
@@ -587,7 +590,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
     let t2 = t1 + SETTLE;
     let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
     assert!(
-        matches!(e.profiles().get(pid).unwrap().state(), ProfileState::Pending(_)),
+        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "overflow re-enters recovery descent",
     );
     assert!(probe_requests(&out).next().is_some(), "one descent probe per overflow");
@@ -602,9 +605,9 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
     // The kernel rejects again — the purge re-parks, probe cancelled. Bounded by overflow rate.
     let t3 = t2 + SETTLE;
     let _ = e.step(refused(watch, PRESSURE), t3);
-    let p = e.profiles().get(pid).unwrap();
+    let p = e.profiles().get(profile).unwrap();
     assert!(matches!(p.state(), ProfileState::Parked), "re-rejection re-parks");
-    assert!(e.pending_probe_for(pid).is_none(), "descent probe cancelled by the purge");
+    assert!(e.pending_probe_for(profile).is_none(), "descent probe cancelled by the purge");
 }
 
 /// A park is narrated at entry, pins the carrier gate open while it lives, surfaces the honest
@@ -616,7 +619,7 @@ fn park_narrates_counts_as_carrier_and_detach_reaps_to_zero() {
     let watch = pre_place_dir(&mut e, &["watch"]);
 
     let t0 = Instant::now();
-    let (sid, pid) = attach(
+    let (sub, profile) = attach(
         &mut e,
         "A",
         SubAttachAnchor::Path(PathBuf::from("/watch/foo")),
@@ -631,30 +634,30 @@ fn park_narrates_counts_as_carrier_and_detach_reaps_to_zero() {
         out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::ProfileParked {
-                profile,
+                profile: p,
                 recovery: None,
-            } if *profile == pid
+            } if *p == profile
         )),
         "operational park narrates once, channel-less; got {:?}",
         out.diagnostics,
     );
     {
-        let p = e.profiles().get(pid).unwrap();
+        let p = e.profiles().get(profile).unwrap();
         assert!(matches!(p.state(), ProfileState::Parked));
         assert_eq!(p.state().label(), StateLabel::Parked, "honest operator row");
     }
     assert_eq!(e.profiles().nonsteady(), 1, "a park pins the carrier gate open");
 
     // Detaching the last Sub reaps the parked Profile synchronously and ends the nonsteady pin.
-    let out = e.step(Input::DetachSub(sid), t0 + SETTLE * 2);
+    let out = e.step(Input::DetachSub(sub), t0 + SETTLE * 2);
     assert!(
         out.diagnostics
             .iter()
-            .any(|d| matches!(d, Diagnostic::ProfileReaped { profile, .. } if *profile == pid)),
+            .any(|d| matches!(d, Diagnostic::ProfileReaped { profile: p, .. } if *p == profile)),
         "Parked ⇒ ReapNow; got {:?}",
         out.diagnostics,
     );
-    assert!(e.profiles().get(pid).is_none(), "Profile gone");
+    assert!(e.profiles().get(profile).is_none(), "Profile gone");
     assert_eq!(
         e.profiles().nonsteady(),
         0,

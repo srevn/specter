@@ -270,7 +270,7 @@ mod tests {
     use specter_engine::Engine;
     use specter_engine::testkit::{
         MAX_SETTLE, SETTLE, answer_probe, attach_seeded, complete_effect_to_rebasing,
-        conclude_with, drain_due, pid_of, pre_place_dir, seed_to_idle,
+        conclude_with, drain_due, pre_place_dir, profile_of, seed_to_idle,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -299,7 +299,7 @@ mod tests {
             let sub = specter_core::testkit::first_attached_sub(&out).expect("the watch attaches");
             at = seed_to_idle(
                 engine,
-                pid_of(engine, sub),
+                profile_of(engine, sub),
                 &dir_snap(&[("a", EntryKind::File, 1)]),
                 now,
             );
@@ -329,7 +329,7 @@ mod tests {
             engine.tree().find(None, "/").and_then(|root| engine.tree().find(Some(root), "w"));
         let anchor = anchor.expect("the anchor's slot");
         let a = engine.tree().find(Some(anchor), "a").expect("the file's slot");
-        let pid = pid_of(&engine, engine.subs().find_by_name("w").expect("w"));
+        let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
         let t0 = rested + Duration::from_millis(10);
         let _ = engine
             .step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
@@ -359,7 +359,7 @@ mod tests {
             LeafEntry::synthetic(EntryKind::File, 5, UNIX_EPOCH, FsIdentity::synthetic(1, 0));
         let fired = answer_probe(
             &mut engine,
-            pid,
+            profile,
             proven(dir_snap_nested(&[("a", ChildEntry::Leaf(grown))])),
             sent,
         );
@@ -379,7 +379,7 @@ mod tests {
         let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
         let _ = answer_probe(
             &mut engine,
-            pid,
+            profile,
             ProbeOutcome::SubtreeProven {
                 snapshot: dir_snap(&[("a", EntryKind::File, 1)]),
                 authority: ProofAuthority::certify(BTreeSet::from([locked])),
@@ -403,7 +403,7 @@ mod tests {
     fn show_says_what_a_pending_watch_waits_for() {
         let config = config_from_watches(&[("w", "/w", true)]);
         let mut engine = engine_with(&config);
-        let pid = pid_of(&engine, engine.subs().find_by_name("w").expect("w"));
+        let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
         let now = Instant::now();
         let pending = |unwatchable| {
             Some(WireState::Pending {
@@ -413,7 +413,7 @@ mod tests {
             })
         };
         assert_eq!(state_of(&engine, &config, "w", now), pending(None));
-        let _ = answer_probe(&mut engine, pid, segment_observed(Some(EntryKind::Symlink)), now);
+        let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Symlink)), now);
         assert_eq!(
             state_of(&engine, &config, "w", now),
             pending(Some(WireUnwatchableKind::Symlink)),
@@ -426,8 +426,8 @@ mod tests {
         let config = config_from_watches(&[("w", "/w", true)]);
         let mut engine = Engine::new();
         let rested = seeded(&mut engine, &config, &[&["w"]], Instant::now());
-        let pid = pid_of(&engine, engine.subs().find_by_name("w").expect("w"));
-        let anchor = engine.profiles().get(pid).expect("w's Profile").resource();
+        let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
+        let anchor = engine.profiles().get(profile).expect("w's Profile").resource();
         let t0 = rested + Duration::from_millis(10);
         let _ = engine.step(
             Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -436,7 +436,7 @@ mod tests {
         let _ = drain_due(&mut engine, t0);
         let _ = answer_probe(
             &mut engine,
-            pid,
+            profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             t0,
         );
@@ -457,7 +457,7 @@ mod tests {
         let scan = || SubtreeScan::builder().build();
         // The outer hears its own anchor's metadata alone and the inner its content, so each event
         // below drives one of them.
-        let (_, pid_outer, outer_done) = attach_seeded(
+        let (_, outer_profile, outer_done) = attach_seeded(
             &mut engine,
             "outer",
             SubAttachAnchor::Resource(outer),
@@ -467,7 +467,7 @@ mod tests {
             &dir_snap(&[]),
             now,
         );
-        let (sid_inner, pid_inner, inner_done) = attach_seeded(
+        let (inner_sub, inner_profile, inner_done) = attach_seeded(
             &mut engine,
             "inner",
             SubAttachAnchor::Resource(inner),
@@ -489,7 +489,8 @@ mod tests {
         let t2 = t1 + SETTLE * 2;
         let _ = drain_due(&mut engine, t2);
         let grown = dir_snap(&[("b", EntryKind::File, 2)]);
-        let settled = conclude_with(&mut engine, pid_outer, || proven(Arc::clone(&grown)), t2).at;
+        let settled =
+            conclude_with(&mut engine, outer_profile, || proven(Arc::clone(&grown)), t2).at;
 
         let empty = Config::from_str("").expect("empty");
         let held_by = |engine: &Engine| match state_of(engine, &empty, "outer", settled) {
@@ -505,7 +506,7 @@ mod tests {
         );
 
         let changed = dir_snap(&[("a", EntryKind::File, 1), ("c", EntryKind::File, 3)]);
-        let ran = conclude_with(&mut engine, pid_inner, || proven(Arc::clone(&changed)), t2).at;
+        let ran = conclude_with(&mut engine, inner_profile, || proven(Arc::clone(&changed)), t2).at;
         assert_eq!(
             held_by(&engine),
             WireSome {
@@ -514,7 +515,7 @@ mod tests {
             },
             "a run the watch still holds names it once",
         );
-        let _ = engine.step(Input::DetachSub(sid_inner), ran);
+        let _ = engine.step(Input::DetachSub(inner_sub), ran);
         assert_eq!(
             held_by(&engine),
             WireSome {
@@ -539,7 +540,7 @@ mod tests {
             ("dirs", ClassSet::STRUCTURE, dir_snap_nested(&[("d", covered_at(7, &[]))]), "d"),
         ] {
             let anchor = pre_place_dir(&mut engine, &[name]);
-            let (_, pid, _) = attach_seeded(
+            let (_, profile, _) = attach_seeded(
                 &mut engine,
                 name,
                 SubAttachAnchor::Resource(anchor),
@@ -553,7 +554,7 @@ mod tests {
             let _ = engine.step(
                 Input::WatchResponse(WatchResponse {
                     resource,
-                    asker: Some(ContribKey::Descendant(pid)),
+                    asker: Some(ContribKey::Descendant(profile)),
                     outcome: WatchOutcome::Failed(WatchFailure::Pressure { errno: 24 }),
                 }),
                 now,
@@ -603,7 +604,7 @@ mod tests {
         let config = config_from_watches(&[("watched", tmp.path().to_str().unwrap(), true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
 
-        let r = show(
+        let resource = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -611,7 +612,7 @@ mod tests {
             "watched",
             Instant::now(),
         );
-        match r {
+        match resource {
             ShowResponse::Active(d) => {
                 assert_eq!(d.name, "watched");
                 assert!(d.state.is_some(), "attached Sub's Profile lookup populates state");
@@ -638,9 +639,9 @@ mod tests {
     fn show_counts_a_woken_burst_that_ran_nothing_suppressed() {
         let (engine, config) = woken_over_its_baseline();
         let guard = EngineGuard::wrap(engine);
-        let r =
+        let resource =
             show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "w", Instant::now());
-        let ShowResponse::Active(d) = r else { panic!("expected Active, got {r:?}") };
+        let ShowResponse::Active(d) = resource else { panic!("expected Active, got {resource:?}") };
         let WireReaction::Spawn { fire_count, dedup_suppressed_count, .. } = d.reaction else {
             panic!("a static watch projects Spawn")
         };
@@ -654,8 +655,8 @@ mod tests {
         let (engine, config, at) = ran(EffectOutcome::Failed(Termination::Exit(3)));
         let guard = EngineGuard::wrap(engine);
         let ds = fresh_state();
-        let r = show(guard.engine(), &ds, &BTreeSet::new(), &config, "w", Instant::now());
-        let ShowResponse::Active(d) = r else { panic!("expected Active, got {r:?}") };
+        let resource = show(guard.engine(), &ds, &BTreeSet::new(), &config, "w", Instant::now());
+        let ShowResponse::Active(d) = resource else { panic!("expected Active, got {resource:?}") };
         let WireReaction::Spawn { last_run, .. } = d.reaction else {
             panic!("a static watch projects Spawn")
         };
@@ -673,7 +674,7 @@ mod tests {
         let engine = Engine::new();
         let mut disabled = BTreeSet::new();
         disabled.insert(CompactString::const_new("paused"));
-        let r = show(
+        let resource = show(
             &engine,
             &fresh_state(),
             &disabled,
@@ -681,7 +682,7 @@ mod tests {
             "paused",
             Instant::now(),
         );
-        match r {
+        match resource {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "paused");
                 assert_eq!(source, DisabledSource::Runtime);
@@ -696,7 +697,7 @@ mod tests {
     fn show_toml_disabled() {
         let config = config_from_watches(&[("off_by_toml", "/tmp/foo", false)]);
         let guard = EngineGuard::wrap(engine_with(&config)); // disabled ⇒ not attached
-        let r = show(
+        let resource = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -704,7 +705,7 @@ mod tests {
             "off_by_toml",
             Instant::now(),
         );
-        match r {
+        match resource {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "off_by_toml");
                 assert_eq!(source, DisabledSource::Toml);
@@ -718,7 +719,7 @@ mod tests {
     #[test]
     fn show_unknown_for_typo() {
         let engine = Engine::new();
-        let r = show(
+        let resource = show(
             &engine,
             &fresh_state(),
             &BTreeSet::new(),
@@ -726,7 +727,7 @@ mod tests {
             "ghost",
             Instant::now(),
         );
-        match r {
+        match resource {
             ShowResponse::Unknown { name } => assert_eq!(name, "ghost"),
             other => panic!("expected Unknown, got {other:?}"),
         }
@@ -745,9 +746,10 @@ mod tests {
         // the engine's detach.
         disabled.insert(CompactString::const_new("engaged"));
 
-        let r = show(guard.engine(), &fresh_state(), &disabled, &config, "engaged", Instant::now());
+        let resource =
+            show(guard.engine(), &fresh_state(), &disabled, &config, "engaged", Instant::now());
         assert!(
-            matches!(r, ShowResponse::Active(_)),
+            matches!(resource, ShowResponse::Active(_)),
             "engine row wins precedence over the runtime-disabled set",
         );
     }
@@ -762,11 +764,11 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let config = config_from_watches(&[("watched", tmp.path().to_str().unwrap(), true)]);
         let mut engine = engine_with(&config);
-        let sid = engine.subs().find_by_name("watched").expect("watched attached");
+        let sub = engine.subs().find_by_name("watched").expect("watched attached");
 
         let arm_now = Instant::now();
         let window = Duration::from_mins(1);
-        let _ = engine.step(Input::ArmAbsorb { sub: sid, duration: Some(window) }, arm_now);
+        let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, arm_now);
 
         let guard = EngineGuard::wrap(engine);
         let spawn_absorb = |now| match show(
@@ -850,7 +852,7 @@ mod tests {
         let template = engine.subs().find_by_name("disc").expect("the dynamic watch");
         let guard = EngineGuard::wrap(engine);
 
-        let r = show(
+        let resource = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -858,7 +860,7 @@ mod tests {
             "disc@/srv/a",
             Instant::now(),
         );
-        let ShowResponse::Active(d) = r else { panic!("expected Active, got {r:?}") };
+        let ShowResponse::Active(d) = resource else { panic!("expected Active, got {resource:?}") };
         assert_eq!((d.sub, d.minted_by), (WireId::from(minted), Some(WireId::from(template))));
         assert!(
             matches!(d.state, Some(WireState::Verifying { .. })),
@@ -877,15 +879,15 @@ mod tests {
         let pattern = format!("{}/{{a,b}}/access.log", tmp.path().display());
         let config = config_from_watches(&[("disc", &pattern, true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
-        let sid = guard.engine().subs().find_by_name("disc").expect("template attached");
+        let sub = guard.engine().subs().find_by_name("disc").expect("template attached");
         assert!(
-            guard.engine().subs().get(sid).expect("live sub").is_template(),
+            guard.engine().subs().get(sub).expect("live sub").is_template(),
             "fixture lowered to a template (load-bearing precondition)",
         );
 
-        let r =
+        let resource =
             show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "disc", Instant::now());
-        match r {
+        match resource {
             ShowResponse::Active(d) => {
                 assert_eq!(d.name, "disc");
                 assert!(d.minted_by.is_none(), "a template is operator-declared, not minted");
@@ -924,7 +926,7 @@ mod tests {
         let _ = mint(&mut engine, ["a"]);
         let guard = EngineGuard::wrap(engine);
 
-        let r = show(
+        let resource = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -932,7 +934,7 @@ mod tests {
             "disc",
             Instant::now(),
         );
-        match r {
+        match resource {
             ShowResponse::Active(d) => match d.reaction {
                 WireReaction::Mint { minted_live, .. } => {
                     assert_eq!(minted_live, 1, "one live minted Sub attributes to disc");

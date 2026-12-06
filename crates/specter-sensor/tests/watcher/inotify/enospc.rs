@@ -65,8 +65,8 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
     let mut pressure_seen = false;
     let mut installed = 0usize;
     for (n, p) in (1..).zip(&paths) {
-        let r = key(n);
-        match w.watch(r, p, ClassSet::EMPTY) {
+        let resource = key(n);
+        match w.watch(resource, p, ClassSet::EMPTY) {
             WatchOutcome::Placed(_) => installed += 1,
             outcome => {
                 assert!(

@@ -490,18 +490,18 @@ mod tests {
         let mut e = Engine::new();
         pre_place_dir(&mut e, &["srv"]);
         let now = Instant::now();
-        let (sid, pid) = attach_discovery(&mut e, "disc", "/srv/*", now);
+        let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*", now);
 
         let mut out = StepOutput::default();
-        e.reconcile_matches(pid, now, &mut out);
+        e.reconcile_matches(profile, now, &mut out);
         assert!(
             out.diagnostics.is_empty(),
             "no termini ⇒ no mints, no narration; got {:?}",
             out.diagnostics,
         );
-        assert!(minted_subs_of(&e, sid).is_empty(), "nothing minted");
+        assert!(minted_subs_of(&e, sub).is_empty(), "nothing minted");
         assert_eq!(
-            e.subs().get(sid).unwrap().mint_state().unwrap().miss(),
+            e.subs().get(sub).unwrap().mint_state().unwrap().miss(),
             MintEntry::Enumerated,
             "an early-returned pass walked nothing — the enumeration stays open",
         );
