@@ -1091,9 +1091,10 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
 
     let mut template = discovery_req("disc", "/data/*");
     template.events = DEFAULT_EVENTS;
-    let (src, dpid, _) = attach_request(&mut e, template, now);
+    let (src, profile, _) = attach_request(&mut e, template, now);
     // Discovery cold Seed: enumerate one terminus -> mint.
-    let out = answer_probe(&mut e, dpid, proven(dir_snap(&[("x.log", EntryKind::File, 5)])), now);
+    let out =
+        answer_probe(&mut e, profile, proven(dir_snap(&[("x.log", EntryKind::File, 5)])), now);
     assert!(out.effects().is_empty(), "discovery never fires");
     let minted = minted_subs_of(&e, src);
     assert_eq!(minted.len(), 1);
@@ -1139,7 +1140,7 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     // The discovery burst's window closes, and it reads.
     let t4 = t3 + SETTLE * 2;
     drain_due(&mut e, t4);
-    let out = answer_probe(&mut e, dpid, proven(dir_snap(&[("x.log", EntryKind::File, 7)])), t4);
+    let out = answer_probe(&mut e, profile, proven(dir_snap(&[("x.log", EntryKind::File, 7)])), t4);
     assert!(out.effects().is_empty(), "reconcile never fires");
     assert!(
         !out.diagnostics.iter().any(|d| {
