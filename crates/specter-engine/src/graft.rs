@@ -68,22 +68,25 @@ pub(crate) fn ensure_descendant(
 ) -> Option<ResourceId> {
     let mut comps = rel_path.split('/').filter(|s| !s.is_empty()).peekable();
     comps.peek()?;
-    let mut cur = anchor;
+    let mut current = anchor;
     while let Some(comp) = comps.next() {
-        cur = tree
-            .ensure_child(cur, comp, ResourceRole::User)
-            .expect("cur is the anchor or just minted by a prior loop iteration");
+        current = tree
+            .ensure_child(current, comp, ResourceRole::User)
+            .expect("current is the anchor or just minted by a prior loop iteration");
         let is_leaf = comps.peek().is_none();
         if is_leaf {
-            tree.set_kind(cur, ResourceKind::try_from(leaf_kind).unwrap_or(ResourceKind::Unknown));
-        } else if tree.get(cur).is_some_and(|r| r.kind().is_none()) {
+            tree.set_kind(
+                current,
+                ResourceKind::try_from(leaf_kind).unwrap_or(ResourceKind::Unknown),
+            );
+        } else if tree.get(current).is_some_and(|r| r.kind().is_none()) {
             // Intermediate path component: default to Dir when first created (kind is Unknown /
             // unprobed). Don't override an existing kind — pending-path scaffolding stamps `Dir`
             // already.
-            tree.set_kind(cur, ResourceKind::Dir);
+            tree.set_kind(current, ResourceKind::Dir);
         }
     }
-    Some(cur)
+    Some(current)
 }
 
 /// Walk `rel_path` component-by-component to find an existing slot. Returns `None` if any segment
@@ -104,11 +107,11 @@ pub(crate) fn find_descendant(
 ) -> Option<ResourceId> {
     let mut comps = rel_path.split('/').filter(|s| !s.is_empty()).peekable();
     comps.peek()?;
-    let mut cur = anchor;
+    let mut current = anchor;
     for comp in comps {
-        cur = tree.find(Some(cur), comp)?;
+        current = tree.find(Some(current), comp)?;
     }
-    Some(cur)
+    Some(current)
 }
 
 // ---------------------------------------------------------------------------

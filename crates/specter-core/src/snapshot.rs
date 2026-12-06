@@ -860,14 +860,14 @@ fn ancestor_chain(
     target: ResourceId, anchor: ResourceId, tree: &Tree,
 ) -> Option<SmallVec<[ResourceId; 8]>> {
     let mut chain: SmallVec<[ResourceId; 8]> = SmallVec::new();
-    let mut cur = target;
+    let mut current = target;
     loop {
-        chain.push(cur);
-        if cur == anchor {
+        chain.push(current);
+        if current == anchor {
             chain.reverse();
             return Some(chain);
         }
-        cur = tree.parent(cur)?;
+        current = tree.parent(current)?;
     }
 }
 
@@ -971,8 +971,8 @@ fn splice_dir_prior(
 /// Recursive splice helper. Returns `Ok(arc)`, this level rebuilt around its spliced child, or
 /// `prior` itself where that child is the one `prior` lists; returns `Err(cause)` when navigation
 /// can't proceed at this level. The two failure modes:
-/// - [`SpliceFailureCause::SlotReapedMidGraft`] — `tree.name(next_id)` returned `None` for an
-///   interior segment; the slot's generation moved between burst start and graft commit.
+/// - [`SpliceFailureCause::SlotReapedMidGraft`] — `tree.name(next)` returned `None` for an interior
+///   segment; the slot's generation moved between burst start and graft commit.
 /// - [`SpliceFailureCause::IntermediateUncovered`] — the prior snapshot's `find_covered_dir(name)`
 ///   returned `None` (entry is absent, a `Leaf`, or a `DirChild::Uncovered` / `DirChild::Denied`).
 ///
@@ -988,12 +988,12 @@ fn splice_dir_prior(
 fn splice_dir(
     prior: &Arc<DirSnapshot>, rest: &[ResourceId], replacement: Arc<DirSnapshot>, tree: &Tree,
 ) -> Result<Arc<DirSnapshot>, SpliceFailureCause> {
-    let Some((&next_id, deeper)) = rest.split_first() else {
+    let Some((&next, deeper)) = rest.split_first() else {
         return Ok(replacement);
     };
     // Slot reaped mid-graft. Engine contract says this can't happen for an observed subtree; surface
     // as SlotReapedMidGraft so operators can demux it from IntermediateUncovered.
-    let name = tree.name(next_id).ok_or(SpliceFailureCause::SlotReapedMidGraft)?;
+    let name = tree.name(next).ok_or(SpliceFailureCause::SlotReapedMidGraft)?;
     // Path crossed a directory the snapshot holds no listing of, a missing entry, or a Leaf at this
     // interior segment. We don't synthesise empty intermediates — that would lie to `dir_hash`.
     // Surface as IntermediateUncovered; the engine keeps its prior view and converges on the next

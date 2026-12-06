@@ -118,18 +118,18 @@ pub(crate) fn classify(
     // steps. Intentionally not depth-bounded — a defensive cap here would mask a real
     // `Tree`-construction cycle bug instead of surfacing it (mirrors `snapshot::ancestor_chain`).
     let mut rev: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut cur = target;
+    let mut current = target;
     loop {
-        let Some(resource) = tree.get(cur) else {
+        let Some(resource) = tree.get(current) else {
             return CoverageClass::Outside;
         };
-        let Some(segment_str) = tree.name(cur) else {
+        let Some(segment_str) = tree.name(current) else {
             return CoverageClass::Outside;
         };
         rev.push(segment_str);
         match resource.parent() {
-            Some(p) if p == anchor => break,
-            Some(p) => cur = p,
+            Some(parent) if parent == anchor => break,
+            Some(parent) => current = parent,
             None => return CoverageClass::Outside,
         }
     }
@@ -221,12 +221,12 @@ pub(crate) fn nearest_covering_ancestor(
     // `covers` applies (see `classify`'s kind-authority contract).
     let target_kind = tree.get(child_resource).map_or(ResourceKind::File, Resource::kind_or_file);
     let mut segs: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut cur = child_resource;
+    let mut current = child_resource;
     loop {
-        let parent = tree.parent(cur)?;
-        // A live slot always carries its segment; `None` means `cur` went stale, which a `&Tree`
+        let parent = tree.parent(current)?;
+        // A live slot always carries its segment; `None` means `current` went stale, which a `&Tree`
         // walk cannot produce — and nothing above could classify across the gap anyway.
-        segs.push(tree.name(cur)?);
+        segs.push(tree.name(current)?);
         let nearest = profiles
             .at(parent)
             .filter(|&profile| profile != child)
@@ -242,7 +242,7 @@ pub(crate) fn nearest_covering_ancestor(
         if nearest.is_some() {
             return nearest;
         }
-        cur = parent;
+        current = parent;
     }
 }
 
@@ -278,8 +278,8 @@ pub(crate) fn covering_profiles(
     // exactly one Resource and the strict ascent visits each Resource once, so a ProfileId cannot
     // repeat across the walk.
     let mut segs: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut cur = Some(resource);
-    while let Some(anchor) = cur {
+    let mut current = Some(resource);
+    while let Some(anchor) = current {
         for profile in profiles.at(anchor) {
             let Some(p) = profiles.get(profile) else {
                 continue;
@@ -298,8 +298,8 @@ pub(crate) fn covering_profiles(
                 out.push((profile, class));
             }
         }
-        cur = tree.parent(anchor);
-        if cur.is_some() {
+        current = tree.parent(anchor);
+        if current.is_some() {
             match tree.name(anchor) {
                 Some(name) => segs.push(name),
                 // A live slot always carries its segment; a miss means nothing above could classify
@@ -356,7 +356,7 @@ pub(crate) fn holding_descendants<'a>(
             // starts above `descendant`'s own anchor, so `root` and its co-anchors fail it; and only
             // then `chain_reaches`, the exact filter and costliest term, gated last.
             (profile.holds_ancestors()
-                && tree.ancestors(profile.resource()).any(|a| a == root)
+                && tree.ancestors(profile.resource()).any(|resource| resource == root)
                 && chain_reaches(tree, profiles, descendant, ancestor, scratch.borrow_mut()))
             .then_some(descendant)
         })
@@ -386,12 +386,12 @@ fn chain_reaches(
     tree: &Tree, profiles: &ProfileMap, descendant: ProfileId, ancestor: ProfileId,
     scratch: &mut PathBuf,
 ) -> bool {
-    let mut cur = descendant;
-    while let Some(parent) = nearest_covering_ancestor(tree, profiles, cur, scratch) {
+    let mut current = descendant;
+    while let Some(parent) = nearest_covering_ancestor(tree, profiles, current, scratch) {
         if parent == ancestor {
             return true;
         }
-        cur = parent;
+        current = parent;
     }
     false
 }

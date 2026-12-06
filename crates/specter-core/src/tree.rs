@@ -205,15 +205,15 @@ impl Tree {
     ) -> Result<ResourceId, StaleIdError> {
         let (first, rest) = components.split_first().ok_or(StaleIdError::EmptyComponents)?;
         let root_role = if rest.is_empty() { leaf_role } else { ResourceRole::DescentScaffold };
-        let mut cur = self.ensure_root(first, root_role);
+        let mut current = self.ensure_root(first, root_role);
         let last_idx = rest.len().saturating_sub(1);
         for (i, seg) in rest.iter().enumerate() {
             let role = if i == last_idx { leaf_role } else { ResourceRole::DescentScaffold };
-            cur = self
-                .ensure_child(cur, seg, role)
-                .expect("cur was minted by ensure_root or the previous loop iteration");
+            current = self
+                .ensure_child(current, seg, role)
+                .expect("current was minted by ensure_root or the previous loop iteration");
         }
-        Ok(cur)
+        Ok(current)
     }
 
     /// Promote a `DescentScaffold`-roled slot to `new_role`. No-op if the slot is already `User` /
@@ -292,8 +292,8 @@ impl Tree {
         if self.nodes.get(parent).is_none() {
             return Err(StaleIdError::StaleParent(parent));
         }
-        if let Some(child_id) = self.nodes[parent].children.get(segment).copied() {
-            return Ok(child_id);
+        if let Some(child) = self.nodes[parent].children.get(segment).copied() {
+            return Ok(child);
         }
         // Slot creation — the only place the segment string is materialised. Two owned copies are
         // structurally required: the slot owns its `segment`, and the parent's `children` map owns
@@ -312,7 +312,7 @@ impl Tree {
     #[must_use]
     pub fn find(&self, parent: Option<ResourceId>, segment: &str) -> Option<ResourceId> {
         match parent {
-            Some(p) => self.nodes.get(p)?.children.get(segment).copied(),
+            Some(parent) => self.nodes.get(parent)?.children.get(segment).copied(),
             None => self.find_root(segment),
         }
     }
@@ -464,28 +464,28 @@ impl Tree {
             // allocation-free via `Borrow<str>`) or from the `roots` vector. Reading the key off
             // the owned `removed` keeps it clear of the `&mut self.nodes` borrow.
             match removed.parent {
-                Some(p) => {
-                    if let Some(parent_node) = self.nodes.get_mut(p) {
+                Some(parent) => {
+                    if let Some(parent_node) = self.nodes.get_mut(parent) {
                         parent_node.children.remove(removed.segment.as_str());
                     }
                 }
                 None => {
-                    self.roots.retain(|x| *x != current);
+                    self.roots.retain(|root| *root != current);
                 }
             }
 
             // Advance to the parent and re-test. Stop on roots or when the parent still carries an
             // anchor.
-            let Some(parent_id) = removed.parent else {
+            let Some(parent) = removed.parent else {
                 return true;
             };
-            let Some(parent_node) = self.nodes.get(parent_id) else {
+            let Some(parent_node) = self.nodes.get(parent) else {
                 return true;
             };
             if parent_node.has_anchors() {
                 return true;
             }
-            current = parent_id;
+            current = parent;
         }
     }
 
@@ -497,7 +497,7 @@ impl Tree {
     /// Iterator over strict ancestors (excludes `id` itself). Yields parent, grandparent, ..., until
     /// a root is reached.
     pub fn ancestors(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
-        std::iter::successors(self.parent(id), move |&p| self.parent(p))
+        std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
     /// Iterator over direct children of `id`. Order is the `BTreeMap`'s iteration order over the

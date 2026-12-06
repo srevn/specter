@@ -226,11 +226,11 @@ impl crate::Engine {
     /// Resolve a sequence of path components to its leaf `ResourceId` without mutating the Tree.
     /// Returns `None` if any segment doesn't resolve.
     pub(crate) fn resolve_components(&self, components: &[&str]) -> Option<ResourceId> {
-        let mut cur: Option<ResourceId> = None;
+        let mut current: Option<ResourceId> = None;
         for comp in components {
-            cur = Some(self.tree.find(cur, comp)?);
+            current = Some(self.tree.find(current, comp)?);
         }
-        cur
+        current
     }
 
     /// Enter `ProfileState::Pending` against `prefix` with `remaining` path components
@@ -671,7 +671,7 @@ impl crate::Engine {
         let prefix_name = self.tree.name(prefix).map(CompactString::from);
 
         match parent {
-            Some(parent_id) => {
+            Some(parent) => {
                 // Rewind. The vanished prefix's segment becomes the *first* remaining component
                 // (we're descending into it from the parent again).
                 //
@@ -689,7 +689,7 @@ impl crate::Engine {
                          descent after the entry resolution proved it"
                     );
                 };
-                d.advance_to(parent_id);
+                d.advance_to(parent);
                 if let Some(name) = prefix_name {
                     d.remaining_components_mut().prepend(name);
                 }
@@ -698,7 +698,7 @@ impl crate::Engine {
                 let key = ContribKey::DescentPrefix(owner);
                 release_watch(&mut self.tree, prefix, key, out);
 
-                claim_watch(&mut self.tree, parent_id, key, ClassSet::STRUCTURE, out);
+                claim_watch(&mut self.tree, parent, key, ClassSet::STRUCTURE, out);
 
                 // The choke reads the correlation back off the descent slot and resolves the
                 // (rewound) parent target off state.
