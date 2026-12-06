@@ -952,7 +952,10 @@ impl Engine {
 
     /// Finalize the loss of a Profile's anchor: cancel any in-flight probe, release the anchor's
     /// `watch_demand` contribution, drop the view — the baseline stands, for the anchor's return to
-    /// be measured against — and finish the burst to Idle if Active.
+    /// be measured against — and finish the burst to Idle if Active. Returns whether the loss was
+    /// taken: the Profile is held, at rest, with no view. Not where it was declined (the `Pending`
+    /// / `Parked` exclusion below), nor where the finish honoured a deferred reap
+    /// ([`BurstFinish::Reap`]), which took the Profile.
     ///
     /// **The single anchor-loss coordinator, reachable only through the two loss wrappers.** Every
     /// loss route funnels here: an observed loss through [`Self::finalize_anchor_lost_and_descend`]
@@ -987,12 +990,13 @@ impl Engine {
     /// separately as a descent-prefix claim purge. `Parked` joins the guard for idempotence: a second
     /// loss signal against an already-parked Profile (e.g. a watch rejection racing a probe failure)
     /// must not re-discard or double-narrate.
-    fn finalize_anchor_lost(&mut self, profile_id: ProfileId, out: &mut StepOutput) {
+    #[must_use]
+    fn finalize_anchor_lost(&mut self, profile_id: ProfileId, out: &mut StepOutput) -> bool {
         let Some(p) = self.profiles.get(profile_id) else {
-            return;
+            return false;
         };
         if matches!(p.state(), ProfileState::Pending(_) | ProfileState::Parked) {
-            return;
+            return false;
         }
         // Capture `was_active` BEFORE discard_anchor_state. The helper does not mutate Profile.state
         // (only `finish_burst_to_idle` does), so the read is order-insensitive; pinning it before
@@ -1016,6 +1020,9 @@ impl Engine {
         if was_active {
             self.finish_burst_to_idle(profile_id, out);
         }
+        self.profiles
+            .get(profile_id)
+            .is_some_and(|p| matches!(p.state(), ProfileState::Idle) && !p.current_is_some())
     }
 
     /// `profile_id`'s anchor left its name — an event said so, or a bind found another object there,
@@ -1062,28 +1069,19 @@ impl Engine {
     pub(crate) fn finalize_anchor_lost_and_descend(
         &mut self, profile_id: ProfileId, out: &mut StepOutput,
     ) {
-        self.finalize_anchor_lost(profile_id, out);
-        // `finish_burst_to_idle` may have honoured a deferred reap (`BurstFinish::Reap`); a reaped
-        // Profile has nothing to recover.
-        let Some(p) = self.profiles.get(profile_id) else {
-            return;
-        };
-        // Post-finalize the Profile is Idle-anchorless on every reachable path (finalize returns
-        // early on `Pending` / `Parked` and never constructs either). The guard is a structural
-        // backstop rather than an assert: a non-Idle or still-anchored Profile here means finalize
-        // declined, and descending would tear live state.
-        if !matches!(p.state(), ProfileState::Idle) || p.current_is_some() {
+        if !self.finalize_anchor_lost(profile_id, out) {
             return;
         }
         // The recovery channel, NOT `tree.parent(anchor)`: `None` only after a parent-watch rejection
         // purge, where a descent would loop materialize → watch → reject. Park explicitly — the
         // honest state label; recovery comes from the channel-less park's own doors (a sensor
         // overflow re-deriving the parent from the Tree, an operator re-attach, detach).
-        let Some(parent) = p.watch_root_parent() else {
-            self.park_profile(profile_id, ParkNarration::Operational, out);
-            return;
-        };
-        self.enter_anchor_recovery_descent(profile_id, parent, DescentEntry::Loss, out);
+        match self.profiles.get(profile_id).and_then(Profile::watch_root_parent) {
+            Some(parent) => {
+                self.enter_anchor_recovery_descent(profile_id, parent, DescentEntry::Loss, out);
+            }
+            None => self.park_profile(profile_id, ParkNarration::Operational, out),
+        }
     }
 
     /// Unhealable-loss terminal: [`Self::finalize_anchor_lost`], then park. The wrapper for the loss
@@ -1099,17 +1097,9 @@ impl Engine {
     pub(crate) fn finalize_anchor_lost_and_park(
         &mut self, profile_id: ProfileId, out: &mut StepOutput,
     ) {
-        self.finalize_anchor_lost(profile_id, out);
-        // A reaped Profile has nothing to park; a non-Idle or still-anchored Profile means finalize
-        // declined (already Pending / Parked, the idempotence guard) — same backstop as the descend
-        // wrapper.
-        let Some(p) = self.profiles.get(profile_id) else {
-            return;
-        };
-        if !matches!(p.state(), ProfileState::Idle) || p.current_is_some() {
-            return;
+        if self.finalize_anchor_lost(profile_id, out) {
+            self.park_profile(profile_id, ParkNarration::Operational, out);
         }
-        self.park_profile(profile_id, ParkNarration::Operational, out);
     }
 
     /// The single `Parked` writer — every park entry (the two loss wrappers' park arms and
@@ -5001,7 +4991,7 @@ mod tests {
         );
 
         let mut out = StepOutput::default();
-        e.finalize_anchor_lost(pid, &mut out);
+        assert!(e.finalize_anchor_lost(pid, &mut out), "the loss is taken");
 
         let p = e.profiles.get(pid).expect("Profile lives");
         assert!(
