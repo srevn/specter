@@ -144,10 +144,9 @@ pub(in crate::driver) enum ConnRole {
         filter: Option<SubId>,
         /// Back-pressure marker window — count + start-of-window timestamp pair, or the closed state.
         /// Flushed lazily as a [`WireDiagnostic::Missed`] line before the next dispatched diag so
-        /// causal order is preserved on the wire. Mutated exclusively through
-        /// [`MissedWindow::record_drop`] (capacity refusal) and [`MissedWindow::take`]
-        /// (marker-flushed edge); the sum type makes the prior two-field invariant (`count > 0 ⇒
-        /// since.is_some()`) structurally unrepresentable.
+        /// causal order is preserved on the wire. Written by [`ConnState::try_dispatch_diag`] alone:
+        /// opened or bumped at a capacity refusal ([`MissedWindow::record_drop`]), closed as its
+        /// marker flushes.
         missed: MissedWindow,
     },
 }
@@ -190,16 +189,6 @@ impl MissedWindow {
         match self {
             Self::Closed => *self = Self::Open { count: 1, since: at.clone() },
             Self::Open { count, .. } => *count = count.saturating_add(1),
-        }
-    }
-
-    /// Take the open window's `(count, since)` and reset to [`MissedWindow::Closed`]. Returns `None`
-    /// when no window was open. Callers that only need the reset (the marker bytes were pre-built
-    /// ahead of the capacity gate) may `let _ = .take()`.
-    pub(in crate::driver) fn take(&mut self) -> Option<(u32, WireTime)> {
-        match std::mem::replace(self, Self::Closed) {
-            Self::Closed => None,
-            Self::Open { count, since } => Some((count, since)),
         }
     }
 }
@@ -296,16 +285,16 @@ impl ConnState {
     /// 1. `close_after_flush` → `Skipped` (closing conn doesn't accumulate fresh diags).
     /// 2. `role != Sub` → `Skipped` (pre-subscribe conn).
     /// 3. A `filter` the line does not reach ([`DiagSub::reaches`]) → `Skipped`.
-    /// 4. Capacity gate: combined `(queue_len + marker_bytes + diag_line)` must fit under
-    ///    [`ACCEPT_CAP`]. The diag fan-out path honours the response-cap reserve too — a streaming
-    ///    diag that could fill the reserve would deny the next
+    /// 4. Capacity gate: combined `(queue_len + marker + diag_line)` must fit under [`ACCEPT_CAP`].
+    ///    The diag fan-out path honours the response-cap reserve too — a streaming diag that could
+    ///    fill the reserve would deny the next
     ///    [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err its guaranteed-fit space. When
     ///    the combined size does not fit, the diag drops and [`MissedWindow::record_drop`] bumps
     ///    the window — opening one on the `Closed → Open` edge or `saturating_add`-bumping `count`
     ///    on a subsequent drop.
     /// 5. Otherwise: flush any pending Missed marker (carrying the open window's `since` as the
-    ///    marker's `at` so operators see start-of-window time, not flush time), reset the window
-    ///    via [`MissedWindow::take`], then push the diag bytes.
+    ///    marker's `at` so operators see start-of-window time, not flush time), close the window,
+    ///    then push the diag bytes.
     ///
     /// `at` is the line's own time: a drop that opens the window keeps it as `since`, and the marker
     /// carries that, never the time of the line that flushes it.
@@ -324,28 +313,24 @@ impl ConnState {
             return DispatchOutcome::Skipped;
         }
 
-        // Pre-build the marker line if a missed window is open. The sum type guarantees `since` is
-        // present whenever `count > 0` — no defensive fallback is needed.
-        let marker_bytes: Option<Vec<u8>> = match missed {
+        // Pre-build the marker line, empty where no missed window is open. The sum type guarantees
+        // `since` is present whenever `count > 0` — no defensive fallback is needed.
+        let marker = match missed {
             MissedWindow::Open { count, since } => {
-                let marker = WireDiagnostic::Missed { count: *count };
-                Some(encode_line(&WireLine::new(since.clone(), marker)))
+                encode_line(&WireLine::new(since.clone(), WireDiagnostic::Missed { count: *count }))
             }
-            MissedWindow::Closed => None,
+            MissedWindow::Closed => Vec::new(),
         };
 
-        let marker_len = marker_bytes.as_ref().map_or(0, Vec::len);
         let queue_len = self.write_queue.len();
-        let combined = queue_len.saturating_add(marker_len).saturating_add(diag_line.len());
+        let combined = queue_len.saturating_add(marker.len()).saturating_add(diag_line.len());
         if combined > ACCEPT_CAP {
             missed.record_drop(at);
             return DispatchOutcome::Dropped;
         }
 
-        if let Some(mb) = marker_bytes {
-            self.write_queue.extend(mb);
-            let _ = missed.take();
-        }
+        *missed = MissedWindow::Closed;
+        self.write_queue.extend(marker);
         self.write_queue.extend(diag_line);
         DispatchOutcome::Accepted
     }

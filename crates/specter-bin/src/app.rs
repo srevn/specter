@@ -88,6 +88,15 @@ const DESCRIPTORS_AT_REST: usize = 16;
 /// `ExitCode::SUCCESS` on graceful exit; `ExitCode::from(1)` on startup failure (config / watcher /
 /// prober / thread spawn / reactor / IPC server / listener bind).
 pub fn run(args: DaemonArgs) -> ExitCode {
+    match try_run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(()) => ExitCode::from(1),
+    }
+}
+
+/// [`run`], `Err` where a step refused the start, having said why: on stderr before the log stands,
+/// through it after.
+fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // Destructure at the function head — every field is consumed by the lifecycle below: `config`
     // moves into the driver constructor; `log_path` moves into `CliLogOverrides`; `socket` is
     // borrowed by `resolve::resolve` (`as_deref`) at step 7; `log_level`, `log_destination`,
@@ -111,48 +120,29 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     //    the rest of init is captured by the signal-pipeline's internal pipe and surfaces on the
     //    first reactor tick's `TOKEN_SIGNAL` drain. `eprintln!` (not `tracing::error!`): the
     //    subscriber isn't installed yet.
-    let signals = match signals::register_signal_handlers() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("specter: signal-hook init failed: {e}");
-            return ExitCode::from(1);
-        }
-    };
+    let signals = signals::register_signal_handlers()
+        .map_err(|error| eprintln!("specter: signal-hook init failed: {error}"))?;
 
     // 2. Load config (fail-fast, before the log). `from_path_with_meta` captures `FileMeta`
     //    atomically with the bytes via a single `File` handle — closing the startup TOCTOU between
     //    the content read and a separate path-level lstat. The captured value seeds
     //    `loader.config_meta` and is consulted by the auto-reload settle filter to decide whether a
     //    watcher pulse reflects substantive change.
-    let (initial_config, initial_meta) = match Config::from_path_with_meta(&config) {
-        Ok(pair) => pair,
-        Err(e) => {
-            eprintln!("specter: config load failed:\n{e}");
-            return ExitCode::from(1);
-        }
-    };
+    let (initial_config, initial_meta) = Config::from_path_with_meta(&config)
+        .map_err(|error| eprintln!("specter: config load failed:\n{error}"))?;
 
     // 3. The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
     //    `ValidationIssue` (not wrapped in `ConfigError::Validate`): the issue's own `Display`
     //    carries the field + detail + kind, so we forward it verbatim.
-    let log_cfg =
-        match initial_config.log.clone().merge_cli(log_level, log_destination, log_path.as_deref())
-        {
-            Ok(c) => c,
-            Err(issue) => {
-                eprintln!("specter: log config invalid: {issue}");
-                return ExitCode::from(1);
-            }
-        };
+    let log_cfg = initial_config
+        .log
+        .clone()
+        .merge_cli(log_level, log_destination, log_path.as_deref())
+        .map_err(|issue| eprintln!("specter: log config invalid: {issue}"))?;
     // `_log_guard` drops last, after the last line, and its drop stops the log file's writer once
     // it has written what was queued.
-    let (log_handle, _log_guard) = match log::init(&log_cfg) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("specter: log init failed: {e}");
-            return ExitCode::from(1);
-        }
-    };
+    let (log_handle, _log_guard) =
+        log::init(&log_cfg).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
     // Emit the same `disabled_watches` summary as the config-loaded log so an operator booting
     // Specter with a mostly-disabled config sees *which* entries are disabled at startup, not just
     // a watch count that omits them. `discovery` counts the dynamic entries of `watches` — the
@@ -183,13 +173,8 @@ pub fn run(args: DaemonArgs) -> ExitCode {
         + probe_concurrency.get() * specter_sensor::WALK_DESCRIPTORS
         + specter_actuator::SPAWN_DESCRIPTORS
         + Hub::DESCRIPTORS;
-    let (watcher, descriptors) = match default_watcher(reserve) {
-        Ok(built) => built,
-        Err(e) => {
-            tracing::error!(?e, "watcher init failed");
-            return ExitCode::from(1);
-        }
-    };
+    let (watcher, descriptors) =
+        default_watcher(reserve).map_err(|error| tracing::error!(?error, "watcher init failed"))?;
     match descriptors {
         Some(Descriptors { found, left, share: 0 }) => tracing::warn!(
             found,
@@ -235,38 +220,30 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     //    `unlink_guard` armed here unlinks the socket on graceful shutdown (via explicit `unlink_now`
     //    after the driver drops) and on panic (Drop runs unconditionally), so the next boot never
     //    trips over our residue.
-    let bind = match resolve::resolve(socket.as_deref(), resolve::env_os) {
-        Ok(resolution) => resolution.into_commit(),
-        Err(e) => {
-            tracing::error!(%e, "ipc socket path unresolvable; daemon refusing to start");
-            return ExitCode::from(1);
-        }
-    };
-    if let Err(e) = sockpath::precheck_bind_parent(&bind) {
-        tracing::error!(%e, "ipc socket parent unusable; daemon refusing to start");
-        return ExitCode::from(1);
-    }
-    if let Err(e) = sockpath::remove_stale_socket(&bind.path) {
+    let bind = resolve::resolve(socket.as_deref(), resolve::env_os)
+        .map_err(|error| {
+            tracing::error!(%error, "ipc socket path unresolvable; daemon refusing to start");
+        })?
+        .into_commit();
+    sockpath::precheck_bind_parent(&bind).map_err(|error| {
+        tracing::error!(%error, "ipc socket parent unusable; daemon refusing to start");
+    })?;
+    sockpath::remove_stale_socket(&bind.path).map_err(|error| {
         tracing::error!(
-            ?e,
+            ?error,
             source = bind.source.label(),
             path = %bind.path.display(),
             "ipc socket path unusable; daemon refusing to start",
         );
-        return ExitCode::from(1);
-    }
-    let (listener, unlink_guard) = match sockpath::bind_socket_atomic(&bind.path) {
-        Ok(pair) => pair,
-        Err(e) => {
-            tracing::error!(
-                ?e,
-                source = bind.source.label(),
-                path = %bind.path.display(),
-                "ipc bind_socket_atomic failed",
-            );
-            return ExitCode::from(1);
-        }
-    };
+    })?;
+    let (listener, unlink_guard) = sockpath::bind_socket_atomic(&bind.path).map_err(|error| {
+        tracing::error!(
+            ?error,
+            source = bind.source.label(),
+            path = %bind.path.display(),
+            "ipc bind_socket_atomic failed",
+        );
+    })?;
     // The committed path threads on to `DriverState` (status, unlink) exactly as bound — the resolved
     // `SocketSource` is a startup-log detail, not state the running daemon carries.
     let socket_path = bind.path;
@@ -287,37 +264,22 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     //    — downstream consumers receive clones through [`Reactor::wake_handle`]. Every static Source
     //    is registered against the Reactor's [`mio::Poll`] before this call returns — a signal
     //    arriving during the rest of init will fire the reactor's `TOKEN_SIGNAL` on the first poll.
-    let reactor =
-        match Reactor::new(watcher, config_watcher, signals, prober_rx, effect_complete_rx) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!(?e, "Reactor construction failed");
-                return ExitCode::from(1);
-            }
-        };
+    let reactor = Reactor::new(watcher, config_watcher, signals, prober_rx, effect_complete_rx)
+        .map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
 
     // 9a. Mint the [`mio::Registry::try_clone()`] handle for the [`Hub`]. Fallible: the only failure
     // surface is kernel pressure (selector clone OOM); the call is structurally a `try_clone` syscall
     // against the Reactor's selector. Surfaced as a distinct error message (not folded under "Reactor
     // construction failed") so operators see exactly which step of startup the kernel refused.
-    let registry_for_ipc = match reactor.registry_clone() {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::error!(?e, "Registry clone for Hub failed");
-            return ExitCode::from(1);
-        }
-    };
+    let registry_for_ipc = reactor
+        .registry_clone()
+        .map_err(|error| tracing::error!(?error, "Registry clone for Hub failed"))?;
 
     // 9b. Build the Hub with the Registry clone. The listener registers against the same underlying
     // selector as the Reactor's Poll; the per-conn map starts empty and grows through
     // [`Hub::drain_accept`] as clients connect.
-    let ipc = match Hub::new(listener, registry_for_ipc) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!(?e, "Hub construction failed");
-            return ExitCode::from(1);
-        }
-    };
+    let ipc = Hub::new(listener, registry_for_ipc)
+        .map_err(|error| tracing::error!(?error, "Hub construction failed"))?;
 
     // 10. Build wrapped senders sharing the Reactor's [`WakeHandle`]. mio mandates one Waker per
     //     Poll — both adapters mint a fresh clone via [`Reactor::wake_handle`]. The Reactor anchors
@@ -335,29 +297,21 @@ pub fn run(args: DaemonArgs) -> ExitCode {
 
     // 11. Spawn the prober pool. The pool takes the `Arc<dyn>` sender directly and clones it per
     //     worker — workers wake the Reactor on every probe response.
-    let prober = match WorkerProber::new(prober_sink, probe_concurrency) {
-        Ok(p) => Arc::new(p),
-        Err(e) => {
-            tracing::error!(?e, "prober init failed");
-            return ExitCode::from(1);
-        }
-    };
+    let prober = Arc::new(
+        WorkerProber::new(prober_sink, probe_concurrency)
+            .map_err(|error| tracing::error!(?error, "prober init failed"))?,
+    );
 
     // 12. Spawn the actuator thread. Its `effect_complete_tx` wrapper wakes the Reactor on every
     //     reaped completion.
     let actuator_concurrency = concurrency.unwrap_or_else(specter_actuator::default_concurrency);
-    let actuator_handle = match spawn_actuator_thread(
+    let actuator_handle = spawn_actuator_thread(
         actuator_concurrency,
         descriptors.and_then(Descriptors::raised_from),
         actuator_wiring,
         effect_sink,
-    ) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::error!(?e, "failed to spawn actuator thread");
-            return ExitCode::from(1);
-        }
-    };
+    )
+    .map_err(|error| tracing::error!(?error, "failed to spawn actuator thread"))?;
 
     // 13. Engine driver — main thread. `config` and `log_path` move into the driver here; subsequent
     //     reads of the config path (the boot-time TOCTOU lstat at step #15) go through
@@ -392,7 +346,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     let initial_attach_break = driver.run_initial_attach().is_break();
 
     // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_meta`
-    //     capture (line 116) and the config-watcher's registration (the `Reactor::new` return). A
+    //     capture (step 2) and the config-watcher's registration (the `Reactor::new` return). A
     //     single `lstat` here catches the drift; on inequality the driver runs `reload(Startup)`
     //     directly. Initial-attach has already run (#14), so the engine is in sync with the loader's
     //     pre-rotation state and the diff's `added` / `removed` / `modified` buckets dispatch
@@ -501,7 +455,7 @@ pub fn run(args: DaemonArgs) -> ExitCode {
     }
 
     tracing::info!("specter exited cleanly");
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// CLI overrides for `[log]`. Captured at startup so SIGHUP-driven reloads can re-apply them on top
@@ -562,8 +516,8 @@ impl EffectCompleteSender for WakingEffectCompleteSender {
 /// fanout; the driver's hard-exit path (running inside the reactor thread) waits on its paired
 /// receiver before `process::exit(130)` so the parent never aborts mid-fanout.
 ///
-/// Returns [`io::Error`] on `thread::Builder::spawn` failure; the caller translates to a startup-fail
-/// [`ExitCode`], same shape as every other init path in [`run`].
+/// Returns [`io::Error`] on `thread::Builder::spawn` failure, which refuses the start as every other
+/// init failure in [`try_run`] does.
 fn spawn_actuator_thread(
     concurrency: NonZeroUsize, open_file_limit: Option<usize>, wiring: RunWiring,
     engine_in: Box<dyn EffectCompleteSender>,

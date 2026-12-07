@@ -241,30 +241,17 @@ impl<W: FsWatcher> Reactor<W> {
     /// `Source` registrations. All paths are programmer-error or kernel-pressure failures (`EMFILE`
     /// on the Waker fd) — the caller treats any error as startup-fatal.
     pub(crate) fn new(
-        watcher: W, mut config_watcher: Option<DefaultConfigWatcher>, signals: SignalPipe,
+        watcher: W, config_watcher: Option<DefaultConfigWatcher>, signals: SignalPipe,
         prober_response_rx: Receiver<Input>, effect_complete_rx: Receiver<Input>,
     ) -> io::Result<Self> {
         let poll = Poll::new()?;
         let waker = WakeHandle::new(poll.registry(), TOKEN_WAKER)?;
 
-        // Watcher fd registration goes through SourceFd: the watcher owns the kqueue / inotify fd
-        // directly via `AsFd`, and mio captures the raw fd number internally — the `BorrowedFd`
-        // lifetime is the call-expression scope, which is fine because `as_raw_fd()` returns a `Copy`
-        // `RawFd`.
-        let watcher_raw = watcher.as_fd().as_raw_fd();
-        poll.registry().register(&mut SourceFd(&watcher_raw), TOKEN_WATCHER, Interest::READABLE)?;
-
-        if let Some(cw) = config_watcher.as_mut() {
-            let cw_raw = cw.as_fd().as_raw_fd();
-            poll.registry().register(
-                &mut SourceFd(&cw_raw),
-                TOKEN_CONFIG_WATCHER,
-                Interest::READABLE,
-            )?;
+        register(poll.registry(), &watcher, TOKEN_WATCHER)?;
+        if let Some(config_watcher) = &config_watcher {
+            register(poll.registry(), config_watcher, TOKEN_CONFIG_WATCHER)?;
         }
-
-        let signal_raw = signals.as_fd().as_raw_fd();
-        poll.registry().register(&mut SourceFd(&signal_raw), TOKEN_SIGNAL, Interest::READABLE)?;
+        register(poll.registry(), &signals, TOKEN_SIGNAL)?;
 
         Ok(Self {
             signals,
@@ -426,20 +413,15 @@ impl<W: FsWatcher> Reactor<W> {
     /// then as it was.
     fn pace_watcher(&mut self, read: usize) -> io::Result<()> {
         let now = Instant::now();
-        let watcher_raw = self.watcher.as_fd().as_raw_fd();
         self.watcher_wake = match (self.watcher_wake, read) {
             (WatcherWake::Edge { until: Some(until) }, 1..) if now < until => {
-                self.poll.registry().deregister(&mut SourceFd(&watcher_raw))?;
+                deregister(self.poll.registry(), &self.watcher)?;
                 WatcherWake::Paced { until: now + W::PACE }
             }
             (WatcherWake::Edge { .. }, 1..) => WatcherWake::Edge { until: Some(now + W::PACE) },
             (WatcherWake::Paced { .. }, 1..) => WatcherWake::Paced { until: now + W::PACE },
             (WatcherWake::Paced { until }, 0) if now >= until => {
-                self.poll.registry().register(
-                    &mut SourceFd(&watcher_raw),
-                    TOKEN_WATCHER,
-                    Interest::READABLE,
-                )?;
+                register(self.poll.registry(), &self.watcher, TOKEN_WATCHER)?;
                 WatcherWake::Edge { until: Some(until) }
             }
             (wake, _) => wake,
@@ -549,15 +531,12 @@ impl<W: FsWatcher> Drop for Reactor<W> {
     fn drop(&mut self) {
         let registry = self.poll.registry();
         if let WatcherWake::Edge { .. } = self.watcher_wake {
-            let watcher_raw = self.watcher.as_fd().as_raw_fd();
-            let _ = registry.deregister(&mut SourceFd(&watcher_raw));
+            let _ = deregister(registry, &self.watcher);
         }
-        if let Some(cw) = self.config_watcher.as_mut() {
-            let cw_raw = cw.as_fd().as_raw_fd();
-            let _ = registry.deregister(&mut SourceFd(&cw_raw));
+        if let Some(config_watcher) = &self.config_watcher {
+            let _ = deregister(registry, config_watcher);
         }
-        let signal_raw = self.signals.as_fd().as_raw_fd();
-        let _ = registry.deregister(&mut SourceFd(&signal_raw));
+        let _ = deregister(registry, &self.signals);
         // Field-order drop (signals → config_watcher → watcher → events → watcher_events →
         // watcher_wake → waker → poll → receivers) runs after this method returns. The `waker`
         // field's drop releases the Reactor's [`Arc<mio::Waker>`] reference while the Poll is still
@@ -572,6 +551,18 @@ impl<W: FsWatcher> std::fmt::Debug for Reactor<W> {
             .field("config_watcher", &self.config_watcher.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// Register `source`'s descriptor with `registry` for reads, under `token`. mio takes the raw
+/// descriptor's number through [`SourceFd`]; the source keeps owning it, and the borrow lasts the
+/// call.
+fn register(registry: &Registry, source: &impl AsFd, token: Token) -> io::Result<()> {
+    registry.register(&mut SourceFd(&source.as_fd().as_raw_fd()), token, Interest::READABLE)
+}
+
+/// Deregister `source`'s descriptor from `registry`: [`register`]'s inverse.
+fn deregister(registry: &Registry, source: &impl AsFd) -> io::Result<()> {
+    registry.deregister(&mut SourceFd(&source.as_fd().as_raw_fd()))
 }
 
 #[cfg(test)]

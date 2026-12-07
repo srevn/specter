@@ -121,8 +121,8 @@ const ALL_COLUMNS: &[Column] = &[
     Column { header: "SETTLE", render: col_settle },
 ];
 
-/// Two-space inter-column padding on every join. The last column also carries a trailing `"  "` —
-/// invisible in fixed-width terminals, and keeps the header/data/separator writers symmetric.
+/// Two-space inter-column padding. The header and data rows carry it after their last column too —
+/// invisible in fixed-width terminals; the separator row only joins its rules with it.
 const COL_GAP: &str = "  ";
 
 fn write_header(out: &mut String, columns: &[Column], widths: &[usize], sty: Styler) {
@@ -137,11 +137,10 @@ fn write_header(out: &mut String, columns: &[Column], widths: &[usize], sty: Sty
 /// length. The dash run is a [`Rule`] per column painted [`style::DELIM`] — the N-rules-joined-by-gap
 /// shape, not one rule.
 fn write_separator(out: &mut String, widths: &[usize], sty: Styler) {
-    for (i, &w) in widths.iter().enumerate() {
-        if i > 0 {
-            out.push_str(COL_GAP);
-        }
-        let _ = write!(out, "{}", sty.paint(style::DELIM, Rule(w)));
+    let mut joiner = "";
+    for &w in widths {
+        let _ = write!(out, "{joiner}{}", sty.paint(style::DELIM, Rule(w)));
+        joiner = COL_GAP;
     }
     out.push('\n');
 }

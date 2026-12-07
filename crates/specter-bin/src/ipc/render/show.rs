@@ -364,14 +364,15 @@ fn path_lines(out: &mut String, paths: &[WirePath], unnamed: usize) {
 /// The watches `held_by` names, a removed one said so, then how many more it counts.
 fn holders(held_by: &WireSome<WireHolder>) -> impl Display + '_ {
     fmt::from_fn(move |f| {
-        for (i, holder) in held_by.first.iter().enumerate() {
-            let sep = if i == 0 { "" } else { ", " };
+        let mut joiner = "";
+        for holder in &held_by.first {
             match holder {
-                WireHolder::Watch(name) => write!(f, "{sep}{name}")?,
+                WireHolder::Watch(name) => write!(f, "{joiner}{name}")?,
                 WireHolder::Removed(name) => {
-                    write!(f, "{sep}{name} (removed; its commands still run)")?;
+                    write!(f, "{joiner}{name} (removed; its commands still run)")?;
                 }
             }
+            joiner = ", ";
         }
         match held_by.unnamed() {
             0 => Ok(()),

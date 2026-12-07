@@ -434,38 +434,38 @@ impl Op {
 
     /// Make this operation on the tree at `root`, every path relative to it.
     pub fn apply(&self, root: &Path) -> io::Result<()> {
-        let path = |rel: &CompactString| root.join(rel.as_str());
+        let rooted = |relative: &CompactString| root.join(relative.as_str());
         match self {
-            Self::Write { path: p, bytes } => fs::write(path(p), vec![b'w'; *bytes]),
-            Self::Append { path: p, bytes } => OpenOptions::new()
+            Self::Write { path, bytes } => fs::write(rooted(path), vec![b'w'; *bytes]),
+            Self::Append { path, bytes } => OpenOptions::new()
                 .append(true)
                 .create(true)
-                .open(path(p))
+                .open(rooted(path))
                 .and_then(|mut file| file.write_all(&vec![b'a'; *bytes])),
-            Self::Truncate { path: p } => {
-                OpenOptions::new().write(true).truncate(true).open(path(p)).map(drop)
+            Self::Truncate { path } => {
+                OpenOptions::new().write(true).truncate(true).open(rooted(path)).map(drop)
             }
-            Self::Mkdir { path: p } => fs::create_dir(path(p)),
-            Self::Rename { from, to } => fs::rename(path(from), path(to)),
-            Self::Remove { path: p } => fs::remove_file(path(p)),
-            Self::RemoveAll { path: p } => fs::remove_dir_all(path(p)),
-            Self::Chmod { path: p, mode } => {
-                fs::set_permissions(path(p), fs::Permissions::from_mode(*mode))
+            Self::Mkdir { path } => fs::create_dir(rooted(path)),
+            Self::Rename { from, to } => fs::rename(rooted(from), rooted(to)),
+            Self::Remove { path } => fs::remove_file(rooted(path)),
+            Self::RemoveAll { path } => fs::remove_dir_all(rooted(path)),
+            Self::Chmod { path, mode } => {
+                fs::set_permissions(rooted(path), fs::Permissions::from_mode(*mode))
             }
-            Self::Touch { path: p } => File::open(path(p)).and_then(|file| {
+            Self::Touch { path } => File::open(rooted(path)).and_then(|file| {
                 let now = SystemTime::now();
                 file.set_times(FileTimes::new().set_accessed(now).set_modified(now))
             }),
-            Self::Link { from, to } => fs::hard_link(path(from), path(to)),
-            Self::Fifo { path: p } => kernel::make_fifo(&path(p)),
+            Self::Link { from, to } => fs::hard_link(rooted(from), rooted(to)),
+            Self::Fifo { path } => kernel::make_fifo(&rooted(path)),
             Self::Traffic { fifo, bytes } => {
-                OpenOptions::new().read(true).write(true).open(path(fifo)).and_then(|mut fifo| {
+                OpenOptions::new().read(true).write(true).open(rooted(fifo)).and_then(|mut fifo| {
                     fifo.write_all(&vec![b't'; *bytes])?;
                     fifo.read_exact(&mut vec![0; *bytes])
                 })
             }
-            Self::MapRead { path: p } => kernel::map_read(&path(p)),
-            Self::MapWrite { path: p } => kernel::map_write(&path(p)),
+            Self::MapRead { path } => kernel::map_read(&rooted(path)),
+            Self::MapWrite { path } => kernel::map_write(&rooted(path)),
         }
     }
 }

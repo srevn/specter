@@ -44,11 +44,11 @@ fn write_body(out: &mut String, body: &SpawnBody) {
         SpawnBody::Pipe(ms) => {
             let stages = ms.stages();
             let _ = write!(out, "pipe({}) ", stages.len());
-            for (i, stage) in stages.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(" | ");
-                }
+            let mut joiner = "";
+            for stage in stages {
+                out.push_str(joiner);
                 write_exec(out, stage);
+                joiner = " | ";
             }
         }
     }
@@ -58,11 +58,11 @@ fn write_body(out: &mut String, body: &SpawnBody) {
 /// operator wrote. The timeout renders in the config's duration grammar, so it pastes straight back
 /// into the TOML.
 fn write_exec(out: &mut String, exec: &ExecAction) {
-    for (i, arg) in exec.argv().iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
+    let mut joiner = "";
+    for arg in exec.argv() {
+        out.push_str(joiner);
         write_template(out, arg);
+        joiner = " ";
     }
     let _ = write!(out, " (timeout {})", DisplayDuration(exec.timeout()));
 }
