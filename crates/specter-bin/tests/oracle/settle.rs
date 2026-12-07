@@ -113,6 +113,26 @@ fn a_directory_created_and_filled_structure_only() {
         );
 }
 
+/// `d/f` made with `d` at 1000, a byte, and filled a byte every 400 ms to 3400. The look at 1000 is
+/// `d`'s first read, after which no burst owes it, and `f` holds no watch on this mask: the closing
+/// read of the whole tree is all that reads it again, so the run waits for `f` to stop.
+#[test]
+fn a_file_filled_in_a_directory_first_seen_structure_only() {
+    w(STRUCTURE)
+        .at(1000, Op::mkdir("w/d"))
+        .at(1000, Op::write("w/d/f", 1))
+        .every(1400, 3400, 400, &Op::append("w/d/f", 1))
+        .run()
+        .pins(
+            "
+            4 idle
+            5010 #1 held {d/{f=7}} diff c:[d,d/f]
+            5312 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 #[test]
 fn a_temporary_filled_and_renamed_over_its_target() {
     primed(w(DEFAULT).with(Op::write("w/target.txt", 10)))
