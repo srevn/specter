@@ -67,13 +67,11 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
         ),
     );
     let profile = profiles.get(id).unwrap();
+    let mut scratch = ScanPath::default();
 
-    assert!(covers(profile, src, &tree, &mut ScanPath::default()), "Dir bypasses pattern");
-    assert!(covers(profile, lib_rs, &tree, &mut ScanPath::default()), "matching File covered");
-    assert!(
-        !covers(profile, lib_c, &tree, &mut ScanPath::default()),
-        "non-matching File uncovered"
-    );
+    assert!(covers(profile, src, &tree, &mut scratch), "Dir bypasses pattern");
+    assert!(covers(profile, lib_rs, &tree, &mut scratch), "matching File covered");
+    assert!(!covers(profile, lib_c, &tree, &mut scratch), "non-matching File uncovered");
 }
 
 // ---------- single-Profile lifecycle scenarios ----------
