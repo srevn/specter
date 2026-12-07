@@ -72,13 +72,8 @@ impl DiffTmpFile {
         temp_dir: &Path, actuator_pid: u32, correlation: CorrelationId, diff: &Diff,
     ) -> io::Result<Self> {
         let path = build_path(temp_dir, actuator_pid, correlation);
-        match write_diff(&path, diff) {
-            Ok(()) => Ok(Self { path }),
-            Err(e) => {
-                unlink_quiet(&path);
-                Err(e)
-            }
-        }
+        write_diff(&path, diff).inspect_err(|_| unlink_quiet(&path))?;
+        Ok(Self { path })
     }
 
     /// Borrow the on-disk path; the resolver borrows it for one `resolve_stage` call.
@@ -124,9 +119,7 @@ fn write_diff(path: &Path, diff: &Diff) -> io::Result<()> {
     }
     // `into_inner` flushes the buffer; an IntoInnerError carries the flush failure as its inner
     // `io::Error`.
-    let f = buf.into_inner().map_err(std::io::IntoInnerError::into_error)?;
-    f.sync_data()?;
-    Ok(())
+    buf.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_data()
 }
 
 fn write_entry<W: Write>(w: &mut W, kind: &str, e: &EntryRef) -> io::Result<()> {
