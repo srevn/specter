@@ -1288,14 +1288,12 @@ impl StagedEntry {
     }
 }
 
+/// Stage what `new` shows over `old`, one directory's two listings under `prefix`, whose hashes
+/// differ: each caller compares them first.
 fn collect_dir_pair(
     old: &DirSnapshot, new: &DirSnapshot, prefix: &str, modified: &mut SmallVec<[EntryRef; 4]>,
     staged_created: &mut Vec<StagedEntry>, staged_deleted: &mut Vec<StagedEntry>,
 ) {
-    if old.dir_hash() == new.dir_hash() {
-        return;
-    }
-
     let mut old_entries = old.entries.iter().peekable();
     let mut new_entries = new.entries.iter().peekable();
     loop {
