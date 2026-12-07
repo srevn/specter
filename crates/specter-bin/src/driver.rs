@@ -487,7 +487,7 @@ mod tests {
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMeta, LogConfig};
     use specter_core::testkit::{
-        covered_at, dir_snap, dir_snap_nested, effect_common, key, leaf, proven, segment_observed,
+        covered_at, dir_snap, dir_snap_nested, effect, key, leaf, proven, segment_observed,
     };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
@@ -2309,7 +2309,7 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
-        let effect = Effect::subtree(effect_common(), None);
+        let effect = effect();
         let mut out = StepOutput::default();
         for correlation in 0..3000 {
             out.push_effect(Effect { correlation: correlation.into(), ..effect.clone() });

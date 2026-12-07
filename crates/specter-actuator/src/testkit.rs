@@ -11,9 +11,9 @@ use crate::{EffectCompleteSender, SendError};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
-use specter_core::testkit::{effect_common, key};
+use specter_core::testkit::{effect, key};
 use specter_core::{
-    ActionProgram, ArgPart, ArgTemplate, Effect, EffectCommon, EffectCompletion, EffectOutcome,
+    ActionProgram, ArgPart, ArgTemplate, Effect, EffectCompletion, EffectOutcome, EffectTarget,
     ExecAction, Input,
 };
 use std::collections::BTreeMap;
@@ -266,15 +266,19 @@ pub fn per_file_effect(
     sub: u64, profile: u64, resource: u64, correlation: u64, program: Arc<ActionProgram>,
     cwd: &Path,
 ) -> Effect {
-    let common = EffectCommon {
+    Effect {
         sub: key(sub),
         profile: key(profile),
         correlation: correlation.into(),
         program,
         anchor_path: Arc::from(cwd),
-        ..effect_common()
-    };
-    Effect::per_file(common, key(resource), CompactString::default(), Arc::default())
+        target: EffectTarget::PerFile {
+            resource: key(resource),
+            segment: CompactString::default(),
+            diff: Arc::default(),
+        },
+        ..effect()
+    }
 }
 
 /// The subtree Effect of Sub `sub` on Profile `profile`, correlated `correlation` and carrying no
@@ -285,15 +289,14 @@ pub fn per_file_effect(
 pub fn subtree_effect(
     sub: u64, profile: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
 ) -> Effect {
-    let common = EffectCommon {
+    Effect {
         sub: key(sub),
         profile: key(profile),
         correlation: correlation.into(),
         program,
         anchor_path: Arc::from(cwd),
-        ..effect_common()
-    };
-    Effect::subtree(common, None)
+        ..effect()
+    }
 }
 
 #[cfg(test)]

@@ -596,9 +596,9 @@ mod tests {
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::program::SpawnBody;
-    use specter_core::testkit::{effect_common, single_exec_program};
+    use specter_core::testkit::{effect, single_exec_program};
     use specter_core::{
-        ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectCommon, EffectScope, EntryKind,
+        ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind,
         EntryRef, ExecAction, FsIdentity, Placeholder, Rename, ResourceId,
     };
     use std::borrow::Cow;
@@ -644,23 +644,25 @@ mod tests {
         sub_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
         segment: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
     ) -> Effect {
-        let common = EffectCommon {
+        let target = match scope {
+            EffectScope::SubtreeRoot => EffectTarget::Subtree { diff },
+            EffectScope::PerStableFile => EffectTarget::PerFile {
+                resource: ResourceId::default(),
+                segment: CompactString::from(segment),
+                // PerFile diff is mandatory. Callers that passed `None` did not reference a
+                // diff-derived placeholder, which an empty `Diff::default()` renders as no diff
+                // would.
+                diff: diff.unwrap_or_default(),
+            },
+        };
+        Effect {
             correlation,
             forced,
             sub_name: CompactString::from(sub_name),
             program: single_exec_program(argv, Duration::MAX),
             anchor_path: Arc::from(anchor_path),
-            ..effect_common()
-        };
-        match scope {
-            EffectScope::SubtreeRoot => Effect::subtree(common, diff),
-            EffectScope::PerStableFile => {
-                // PerFile diff is mandatory. Callers that passed `None` did not reference a
-                // diff-derived placeholder, which an empty `Diff::default()` renders as no diff
-                // would.
-                let diff = diff.unwrap_or_else(|| Arc::new(Diff::default()));
-                Effect::per_file(common, ResourceId::default(), CompactString::from(segment), diff)
-            }
+            target,
+            ..effect()
         }
     }
 

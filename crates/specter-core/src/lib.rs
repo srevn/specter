@@ -37,8 +37,7 @@ pub use diag::{
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
-    Effect, EffectCommon, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError,
-    Termination,
+    Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError, Termination,
 };
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use inode::FsIdentity;

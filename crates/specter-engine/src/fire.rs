@@ -7,7 +7,7 @@ use crate::path::empty_path;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    BurstFinish, Diagnostic, Diff, Effect, EffectCommon, EffectScope, EntryKind, ForcedWindow,
+    BurstFinish, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow,
     ProfileId, Reaction, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId,
     SubParams, SubRef, SubRun, Tree,
 };
@@ -141,7 +141,7 @@ impl Engine {
             // Each Effect of this Sub takes the next correlation: its share is the `pushed` that
             // follow from here.
             let first = self.effect_correlations.upcoming();
-            let effect_common = |correlation| EffectCommon {
+            let effect = |correlation, target| Effect {
                 sub: id,
                 profile,
                 anchor,
@@ -152,23 +152,28 @@ impl Engine {
                 anchor_path: Arc::clone(&anchor_path),
                 anchor_kind,
                 exclude: Arc::clone(&exclude_strings),
+                target,
             };
             let pushed: u32 = match spec.scope() {
                 EffectScope::SubtreeRoot => {
-                    out.push_effect(Effect::subtree(
-                        effect_common(self.effect_correlations.next()),
-                        spec.needs_diff().then(|| Arc::clone(&*diff)),
+                    out.push_effect(effect(
+                        self.effect_correlations.next(),
+                        EffectTarget::Subtree {
+                            diff: spec.needs_diff().then(|| Arc::clone(&*diff)),
+                        },
                     ));
                     1
                 }
                 EffectScope::PerStableFile => {
                     let mut files: u32 = 0;
-                    for (target, segment) in stable_file_targets(&mut self.tree, anchor, &diff) {
-                        out.push_effect(Effect::per_file(
-                            effect_common(self.effect_correlations.next()),
-                            target,
-                            segment.clone(),
-                            Arc::clone(&*diff),
+                    for (resource, segment) in stable_file_targets(&mut self.tree, anchor, &diff) {
+                        out.push_effect(effect(
+                            self.effect_correlations.next(),
+                            EffectTarget::PerFile {
+                                resource,
+                                segment: segment.clone(),
+                                diff: Arc::clone(&*diff),
+                            },
                         ));
                         files = files.saturating_add(1);
                     }

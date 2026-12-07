@@ -187,12 +187,11 @@ impl Extend<Self> for StepOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::Diff;
-    use crate::effect::{EffectCommon, EffectKey};
+    use crate::effect::{EffectKey, EffectTarget};
     use crate::ids::{ProbeCorrelation, ProfileId, ResourceId, SubId};
     use crate::op::ProbeRequest;
     use crate::sub::ClassSet;
-    use crate::testkit::{effect_common, key};
+    use crate::testkit::{self, key};
     use compact_str::CompactString;
     use std::sync::Arc;
 
@@ -201,20 +200,20 @@ mod tests {
     /// Subtree arm. The `PerFile` arm keys on its own `resource`, which the test always passes equal
     /// to `target`.
     fn effect(key: EffectKey, target: ResourceId) -> Effect {
-        let common = EffectCommon {
+        let shape = match key {
+            EffectKey::Subtree { .. } => EffectTarget::Subtree { diff: None },
+            EffectKey::PerFile { resource, .. } => EffectTarget::PerFile {
+                resource,
+                segment: CompactString::default(),
+                diff: Arc::default(),
+            },
+        };
+        Effect {
             sub: key.sub(),
             profile: key.profile(),
             anchor: target,
-            ..effect_common()
-        };
-        match key {
-            EffectKey::Subtree { .. } => Effect::subtree(common, None::<Arc<Diff>>),
-            EffectKey::PerFile { resource, .. } => Effect::per_file(
-                common,
-                resource,
-                CompactString::new(""),
-                Arc::new(Diff::default()),
-            ),
+            target: shape,
+            ..testkit::effect()
         }
     }
 

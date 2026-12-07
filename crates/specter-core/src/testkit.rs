@@ -19,7 +19,7 @@ pub use burst::{
     awaiting_post, batching_burst, held, rebasing, run, share, sub_ref, tid, unit_pre,
 };
 pub use diagnostics::first_attached_sub;
-pub use effect::effect_common;
+pub use effect::effect;
 pub use input::{PRESSURE, refused, watch_response};
 pub use op::target_path;
 pub use program::{predicate_then_program, single_exec_program};

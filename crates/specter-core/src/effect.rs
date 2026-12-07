@@ -65,56 +65,7 @@ pub enum EffectTarget {
     PerFile { resource: ResourceId, segment: CompactString, diff: Arc<Diff> },
 }
 
-/// Constructor input for [`Effect`]: what [`Effect::subtree`] and [`Effect::per_file`] share,
-/// destructured into the flat fields and never stored.
-#[derive(Debug)]
-pub struct EffectCommon {
-    pub sub: SubId,
-    pub profile: ProfileId,
-    pub anchor: ResourceId,
-    pub correlation: CorrelationId,
-    pub forced: bool,
-    pub sub_name: CompactString,
-    pub program: Arc<ActionProgram>,
-    pub anchor_path: Arc<Path>,
-    pub anchor_kind: ResourceKind,
-    pub exclude: Arc<[CompactString]>,
-}
-
 impl Effect {
-    /// Whole-subtree Effect. `diff` is `Some` iff the Sub needs a diff-derived placeholder and a
-    /// baseline existed.
-    #[must_use]
-    pub fn subtree(common: EffectCommon, diff: Option<Arc<Diff>>) -> Self {
-        Self::from_common(common, EffectTarget::Subtree { diff })
-    }
-
-    /// Per-stable-file Effect. `diff` is mandatory.
-    #[must_use]
-    pub fn per_file(
-        common: EffectCommon, resource: ResourceId, segment: CompactString, diff: Arc<Diff>,
-    ) -> Self {
-        Self::from_common(common, EffectTarget::PerFile { resource, segment, diff })
-    }
-
-    /// Single construction choke: destructure the parameter struct into the flat fields and attach
-    /// the shape.
-    fn from_common(common: EffectCommon, target: EffectTarget) -> Self {
-        Self {
-            sub: common.sub,
-            profile: common.profile,
-            anchor: common.anchor,
-            correlation: common.correlation,
-            forced: common.forced,
-            sub_name: common.sub_name,
-            program: common.program,
-            anchor_path: common.anchor_path,
-            anchor_kind: common.anchor_kind,
-            exclude: common.exclude,
-            target,
-        }
-    }
-
     /// The key its completion is routed by ([`EffectCompletion::key`]).
     #[must_use]
     pub const fn key(&self) -> EffectKey {
