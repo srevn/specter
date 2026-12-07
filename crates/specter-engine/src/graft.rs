@@ -364,6 +364,58 @@ mod tests {
         assert_eq!(count_watch(&out), 2, "Watch for both Dir and Leaf under per-file");
     }
 
+    /// A first read makes its slots in its diff's order, a directory's before those of what it holds
+    /// and of the siblings after it, and claims each entry as its own listing holds it. The order
+    /// is held for what reads it: a per-file run starts its Effects by slot. `d.txt` and `d2` open
+    /// with `d`'s name and are not under it.
+    #[test]
+    fn a_first_read_makes_its_slots_in_its_diffs_order() {
+        let (mut tree, profiles, root, profile) = anchor(true);
+        let d = covered_at(
+            2,
+            &[
+                ("e", covered_at(3, &[("f", leaf(EntryKind::File, 4))])),
+                ("g", leaf(EntryKind::File, 5)),
+            ],
+        );
+        let response = dir_snap_nested_at(
+            100,
+            &[
+                ("d", d),
+                ("d.txt", leaf(EntryKind::File, 6)),
+                ("d2", covered_at(7, &[("h", leaf(EntryKind::File, 8))])),
+                ("z", leaf(EntryKind::Symlink, 9)),
+            ],
+        );
+        let diff = Diff::all_created(&response);
+
+        let mut out = StepOutput::default();
+        claim_created(
+            &diff,
+            profiles.get(profile).unwrap(),
+            profile,
+            root,
+            &response,
+            &mut tree,
+            &mut out,
+        );
+        let slots: Vec<ResourceId> = diff
+            .created
+            .iter()
+            .map(|entry| find_descendant(&tree, root, &entry.segment).expect("the entry's slot"))
+            .collect();
+        assert_eq!(tree.len(), 1 + slots.len(), "the root's slot, and no other beside them");
+        assert!(slots.is_sorted(), "{slots:?}");
+        let claimed: Vec<&str> = diff
+            .created
+            .iter()
+            .zip(&slots)
+            .filter(|&(_, &slot)| tree.get(slot).is_some_and(specter_core::Resource::is_claimed))
+            .map(|(entry, _)| entry.segment.as_str())
+            .collect();
+        assert_eq!(claimed, ["d", "d/e", "d/e/f", "d/g", "d.txt", "d2", "d2/h"]);
+    }
+
     // ---------------------------------------------------------------------------
     // release_deleted — deletions release Watch on covered Dir
     // ---------------------------------------------------------------------------
