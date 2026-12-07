@@ -100,7 +100,7 @@ pub fn leaf(kind: EntryKind, inode: u64) -> ChildEntry {
 /// Names must be single path components — same loud-in-dev discipline as [`dir_snap`].
 #[must_use]
 pub fn dir_snap_nested(children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
-    listing_at(0, children)
+    dir_snap_nested_at(0, children)
 }
 
 /// A `Covered` Dir child of identity `inode` listing `children`.
@@ -109,12 +109,13 @@ pub fn dir_snap_nested(children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
 /// `inode` opens into; [`covered`] wraps a snapshot whose root carries the zero sentinel instead.
 #[must_use]
 pub fn covered_at(inode: u64, children: &[(&str, ChildEntry)]) -> ChildEntry {
-    covered(listing_at(inode, children))
+    covered(dir_snap_nested_at(inode, children))
 }
 
-/// The snapshot of a directory of identity `inode` listing `children` — the body of
-/// [`dir_snap_nested`] and [`covered_at`].
-fn listing_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
+/// [`dir_snap_nested`] for a directory of identity `inode`, where a fixture tells its listings apart
+/// by their roots.
+#[must_use]
+pub fn dir_snap_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
     let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
     for (name, child) in children {
         debug_assert!(

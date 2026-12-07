@@ -12,8 +12,8 @@ pub mod op;
 pub mod program;
 
 pub use builders::{
-    anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, empty_program, file_leaf,
-    key, leaf, nz, path_set, proven, segment_observed, uncovered,
+    anchor_ok, covered, covered_at, denied, dir_snap, dir_snap_nested, dir_snap_nested_at,
+    empty_program, file_leaf, key, leaf, nz, path_set, proven, segment_observed, uncovered,
 };
 pub use burst::{
     awaiting_post, batching_burst, held, rebasing, run, share, sub_ref, tid, unit_pre,

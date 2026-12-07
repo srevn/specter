@@ -266,13 +266,12 @@ mod tests {
     use crate::testkit::MAX_SETTLE;
     use compact_str::CompactString;
     use smallvec::smallvec;
+    use specter_core::testkit::{covered, covered_at, dir_snap_nested_at, leaf, uncovered};
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, Diff, DirChild, DirMeta, DirSnapshot, EntryKind,
-        EntryRef, FsIdentity, LeafEntry, Profile, ProfileId, ProfileIdentity, ProfileMap,
-        ResourceId, ResourceKind, ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot,
-        WatchOp,
+        EntryRef, FsIdentity, Profile, ProfileId, ProfileIdentity, ProfileMap, ResourceId,
+        ResourceKind, ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot, WatchOp,
     };
-    use std::collections::BTreeMap;
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
@@ -280,30 +279,6 @@ mod tests {
     // ---------------------------------------------------------------------------
     // Fixtures
     // ---------------------------------------------------------------------------
-
-    fn meta(inode: u64) -> DirMeta {
-        DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0))
-    }
-
-    fn leaf(kind: EntryKind, inode: u64) -> ChildEntry {
-        ChildEntry::Leaf(LeafEntry::synthetic(kind, 0, UNIX_EPOCH, FsIdentity::synthetic(inode, 0)))
-    }
-
-    fn dir_uncovered(inode: u64) -> ChildEntry {
-        ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, 0)))
-    }
-
-    fn dir_covered(subtree: Arc<DirSnapshot>) -> ChildEntry {
-        ChildEntry::Dir(DirChild::Covered(subtree))
-    }
-
-    fn dir_snap(inode: u64, entries: Vec<(&str, ChildEntry)>) -> Arc<DirSnapshot> {
-        let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-        for (name, child) in entries {
-            map.insert(CompactString::new(name), child);
-        }
-        Arc::new(DirSnapshot::new(meta(inode), 0, map))
-    }
 
     fn anchor(per_file: bool) -> (Tree, ProfileMap, ResourceId, specter_core::ProfileId) {
         let mut tree = Tree::new();
@@ -345,9 +320,9 @@ mod tests {
         // Diff::all_created over a fresh response ⇒ every entry is a creation. Subtree-only Profile
         // (has_per_file_fds=false) ⇒ Dir gets Watch, Leaf does not.
         let (mut tree, profiles, root, profile) = anchor(false);
-        let response = dir_snap(
+        let response = dir_snap_nested_at(
             100,
-            vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_covered(dir_snap(2, vec![])))],
+            &[("a.rs", leaf(EntryKind::File, 1)), ("sub", covered_at(2, &[]))],
         );
         let diff = Diff::all_created(&response);
 
@@ -370,9 +345,9 @@ mod tests {
     fn a_per_file_profile_claims_a_leaf_create() {
         // has_per_file_fds=true ⇒ Leaf creates *also* get Watch.
         let (mut tree, profiles, root, profile) = anchor(true);
-        let response = dir_snap(
+        let response = dir_snap_nested_at(
             100,
-            vec![("a.rs", leaf(EntryKind::File, 1)), ("sub", dir_covered(dir_snap(2, vec![])))],
+            &[("a.rs", leaf(EntryKind::File, 1)), ("sub", covered_at(2, &[]))],
         );
         let diff = Diff::all_created(&response);
 
@@ -551,7 +526,7 @@ mod tests {
             profiles.get(profile).unwrap(),
             profile,
             root,
-            &dir_snap(100, vec![("foo", dir_covered(dir_snap(2, vec![])))]),
+            &dir_snap_nested_at(100, &[("foo", covered_at(2, &[]))]),
             &mut tree,
             &mut out,
         );
@@ -591,7 +566,7 @@ mod tests {
             profiles.get(profile).unwrap(),
             profile,
             root,
-            &dir_snap(100, vec![("f", leaf(EntryKind::Symlink, 2))]),
+            &dir_snap_nested_at(100, &[("f", leaf(EntryKind::Symlink, 2))]),
             &mut tree,
             &mut out,
         );
@@ -613,9 +588,9 @@ mod tests {
                 UNIX_EPOCH + Duration::from_secs(secs),
                 FsIdentity::synthetic(2, 0),
             );
-            dir_snap(
+            dir_snap_nested_at(
                 100,
-                vec![("sub", dir_covered(Arc::new(DirSnapshot::new(stamp, 0, [].into()))))],
+                &[("sub", covered(Arc::new(DirSnapshot::new(stamp, 0, [].into()))))],
             )
         };
         profiles.get_mut(profile).unwrap().install_view_dir(view(0));
@@ -635,7 +610,7 @@ mod tests {
     fn graft_writes_view_at_target() {
         // No prior subtree at target ⇒ graft splices wholesale, and every entry it applied is new.
         let (mut tree, mut profiles, root, profile) = anchor(false);
-        let response = dir_snap(100, vec![("a.rs", leaf(EntryKind::File, 1))]);
+        let response = dir_snap_nested_at(100, &[("a.rs", leaf(EntryKind::File, 1))]);
 
         let mut out = StepOutput::default();
         let commit = graft(profile, root, &response, &mut tree, &mut profiles, &mut out)
@@ -663,14 +638,14 @@ mod tests {
                 .expect("the splice reaches the root");
             out
         };
-        let first = graft_response(dir_snap(100, vec![("f", leaf(EntryKind::File, 1))]));
+        let first = graft_response(dir_snap_nested_at(100, &[("f", leaf(EntryKind::File, 1))]));
         let [WatchOp::Watch { resource: file, .. }] = first.watch_ops[..] else {
             panic!("the regular file takes a watch: {:?}", first.watch_ops);
         };
 
-        let second = graft_response(dir_snap(
+        let second = graft_response(dir_snap_nested_at(
             100,
-            vec![
+            &[
                 ("f", leaf(EntryKind::Special, 2)),
                 ("l", leaf(EntryKind::Symlink, 3)),
                 ("r", leaf(EntryKind::File, 4)),
@@ -706,12 +681,12 @@ mod tests {
             ),
         );
         let answer = || {
-            dir_snap(
+            dir_snap_nested_at(
                 100,
-                vec![
-                    ("listed", dir_covered(dir_snap(2, vec![]))),
+                &[
+                    ("listed", covered_at(2, &[])),
                     ("mount", ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(3, 1)))),
-                    ("rim", dir_uncovered(4)),
+                    ("rim", uncovered(4)),
                 ],
             )
         };
@@ -752,23 +727,20 @@ mod tests {
     fn graft_asks_again_for_the_departed_slots_its_view_still_shows() {
         let (mut tree, mut profiles, root, profile) = anchor(false);
         let listing = || {
-            dir_snap(
+            dir_snap_nested_at(
                 2,
-                vec![
-                    ("below", dir_covered(dir_snap(3, vec![]))),
-                    ("refused", dir_covered(dir_snap(4, vec![]))),
+                &[
+                    ("below", covered_at(3, &[])),
+                    ("refused", covered_at(4, &[])),
                     ("theirs", leaf(EntryKind::File, 5)),
                 ],
             )
         };
-        let view = dir_snap(
+        let view = dir_snap_nested_at(
             1,
-            vec![
-                ("target", dir_covered(listing())),
-                (
-                    "other",
-                    dir_covered(dir_snap(6, vec![("elsewhere", dir_covered(dir_snap(7, vec![])))])),
-                ),
+            &[
+                ("target", covered(listing())),
+                ("other", covered_at(6, &[("elsewhere", covered_at(7, &[]))])),
             ],
         );
         let mut seeded = StepOutput::default();
@@ -822,10 +794,10 @@ mod tests {
         let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
         tree.set_kind(b, ResourceKind::Dir);
 
-        let prior_current = dir_snap(100, vec![("a", dir_uncovered(2))]);
+        let prior_current = dir_snap_nested_at(100, &[("a", uncovered(2))]);
         profiles.get_mut(profile).unwrap().install_view_dir(Arc::clone(&prior_current));
 
-        let response = dir_snap(200, vec![]);
+        let response = dir_snap_nested_at(200, &[]);
 
         let mut out = StepOutput::default();
         let commit = graft(profile, b, &response, &mut tree, &mut profiles, &mut out);
@@ -897,19 +869,15 @@ mod tests {
         );
 
         // Prior snapshot: root with covered Leaf `foo` (inode 42).
-        let prior_current = dir_snap(100, vec![("foo", leaf(EntryKind::File, 42))]);
+        let prior_current = dir_snap_nested_at(100, &[("foo", leaf(EntryKind::File, 42))]);
         profiles.get_mut(profile).unwrap().install_view_dir(Arc::clone(&prior_current));
 
         // Build response: root has covered Dir `foo` at the SAME inode (42), with one descendant
         // File `nested.rs` under it. The covered subtree's `root_meta.fs_id` IS the `foo` directory's
         // kernel identity under the sum-type encoding, so it must be stamped with inode 42 for the
         // kind-flip-with-inode-reuse invariant to hold.
-        let nested_subtree = {
-            let mut entries: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-            entries.insert(CompactString::new("nested.rs"), leaf(EntryKind::File, 99));
-            Arc::new(DirSnapshot::new(meta(42), 0, entries))
-        };
-        let response = dir_snap(200, vec![("foo", dir_covered(nested_subtree))]);
+        let nested_subtree = covered_at(42, &[("nested.rs", leaf(EntryKind::File, 99))]);
+        let response = dir_snap_nested_at(200, &[("foo", nested_subtree)]);
 
         // Sanity: prior and new "foo" entries share `(inode, device)` ⇒ this is the
         // kind-flip-with-inode-reuse case where keying identity on `(inode, device)` alone would
