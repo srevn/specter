@@ -345,9 +345,10 @@ fn stand_in(
 }
 
 /// What the listing of a level holds for `sub`, a directory it names and the walk reads, in `frame`,
-/// the frame at its name; nothing, once it is no directory. The read takes the `lstat` again first:
-/// by then the level's is older than the listing by the walks of the siblings before it, and a stamp
-/// older than its listing would skip, at the next walk, what was made in between.
+/// the frame at its name: nothing, once it is no directory; a boundary, once the shape's edge refuses
+/// the device it is on. The read takes the `lstat` again first: by then the level's is older than
+/// the listing by the walks of the siblings before it, and a stamp older than its listing would skip,
+/// at the next walk, what was made in between.
 fn enter(
     ctx: &WalkContext<'_>, frame: &mut Frame, sub: &Subdir<'_>, denied: &mut BTreeSet<Arc<Path>>,
 ) -> Result<Option<DirChild>, ProbeFailure> {
@@ -357,6 +358,11 @@ fn enter(
         // The listing's own read meets what this one met, and says what it means.
         Err(_) => sub.meta,
     };
+    // A volume mounted on the directory since its level read it: the shape's edge is asked again of
+    // the device it is on now, and a refusal is the boundary the level would have recorded.
+    if !ctx.should_recurse(frame.rel.depth(), stamp.fs_id().device()) {
+        return Ok(Some(DirChild::Uncovered(stamp.fs_id())));
+    }
     // Another directory under the name is not the one the earlier listing is of.
     let prior = PriorDir::from_entry(sub.held, stamp.fs_id());
     Ok(read_dir(ctx, frame, stamp, prior, denied)?.into_dir_child(stamp.fs_id()))
@@ -557,6 +563,37 @@ mod tests {
             "the replacement is denied as itself: {entered:?}",
         );
         assert!(denied.contains(sub.as_path()), "and named: nothing earlier stands in for it");
+    }
+
+    /// A volume mounted on a directory between its level's read and its entry shows in the device
+    /// of the stamp its entry takes, and the shape's edge refuses it there as the level would have:
+    /// the directory is a boundary of that stamp's identity, and no directory the walk had cause to
+    /// read. No mount can be built here, so the walk's root is put on another device instead.
+    #[test]
+    fn a_directory_on_another_device_when_it_is_entered_is_a_boundary() {
+        let tmp = TempDir::new().unwrap();
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let config = ScanConfig::from(SubtreeScan::builder().build());
+        let obligation = ProofObligation::WholeSubtree;
+        let (ctx, mut frame) = reading(tmp.path(), &config, &obligation);
+        let Ok(ReachedDir::Listed(level)) = read_level(&ctx, &mut frame, PriorDir::Unseen) else {
+            panic!("the level reads");
+        };
+        let [(_, LevelEntry::Subdir(subdir))] = &level[..] else {
+            panic!("the level sets sub aside to be read");
+        };
+
+        let ctx = WalkContext { root_dev: ctx.root_dev.wrapping_add(1), ..ctx };
+        let mut denied = BTreeSet::new();
+        let entered = enter(&ctx, &mut frame.child("sub"), subdir, &mut denied);
+
+        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
+        assert!(
+            matches!(entered, Ok(Some(DirChild::Uncovered(id))) if id == stamp.fs_id()),
+            "a boundary of the stamp's identity: {entered:?}",
+        );
+        assert!(denied.is_empty(), "the walk had no cause to read a boundary");
     }
 
     /// The first phase classifies a failed open itself, since a race between the `lstat` that named
