@@ -71,23 +71,16 @@ impl LogConfig {
     /// Returns the bare [`ValidationIssue`] rather than wrapping it in [`ConfigError::Validate`]:
     /// this entry point is the CLI-merge flow, not a TOML parse; wrapping would mislabel the
     /// operator-visible source as `<inline>` (the [`ConfigError::Validate`] fallback when no file
-    /// path is associated). The bin caller owns the CLI-source context in the format string instead
-    /// — see `specter-bin`'s `App::run` and `EngineDriver::apply_log_reload`.
+    /// path is associated). The bin's callers own the CLI-source context in their format strings
+    /// instead.
     pub fn merge_cli(
         mut self, level: Option<LogLevel>, destination: Option<LogDestination>, path: Option<&Path>,
     ) -> Result<Self, ValidationIssue> {
-        if let Some(l) = level {
-            self.level = l;
-        }
-        if let Some(d) = destination {
-            self.destination = d;
-        }
-        if let Some(p) = path {
-            self.path = Some(p.to_path_buf());
-        }
+        self.level = level.unwrap_or(self.level);
+        self.destination = destination.unwrap_or(self.destination);
         self.path = validate_log_path(
             self.destination,
-            self.path.as_deref(),
+            path.or(self.path.as_deref()),
             " (provide --log-path or `[log] path` in the config)",
         )?;
         Ok(self)
@@ -711,15 +704,9 @@ fn validate_conditional(
         }),
         (when_r, then_r, otherwise_r) => {
             let mut errors: Vec<ValidationIssue> = Vec::new();
-            if let Err(es) = when_r {
-                errors.extend(es);
-            }
-            if let Err(es) = then_r {
-                errors.extend(es);
-            }
-            if let Err(es) = otherwise_r {
-                errors.extend(es);
-            }
+            errors.extend(when_r.err().unwrap_or_default());
+            errors.extend(then_r.err().unwrap_or_default());
+            errors.extend(otherwise_r.err().unwrap_or_default());
             Err(errors)
         }
     }

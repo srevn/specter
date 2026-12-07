@@ -241,9 +241,7 @@ fn parse_env_body(body: &str) -> Result<ArgPart, TemplateError> {
         None => (body, None),
     };
     validate_env_name(name)?;
-    if let Some(d) = default {
-        validate_env_default(d)?;
-    }
+    default.map_or(Ok(()), validate_env_default)?;
     Ok(ArgPart::EnvVar { name: name.into(), default: default.map(CompactString::from) })
 }
 

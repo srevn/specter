@@ -291,14 +291,14 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
         // Gate 2: refuse Some(name) that doesn't resolve. None (unfiltered tail) always resolves.
         let resolved = name.and_then(|n| self.engine.subs().find_by_name(n));
-        if let Some(n) = name
+        if let Some(requested) = name
             && resolved.is_none()
         {
             self.respond(
                 token,
                 &ResponsePayload::Err {
                     code: WireErrorCode::UnknownSub,
-                    error: format!("no watch named {n}"),
+                    error: format!("no watch named {requested}"),
                 },
             );
             return ControlFlow::Continue(());

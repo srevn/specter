@@ -81,8 +81,8 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         // Per-iteration deadline application: read horizon shrinks with each iteration. The
         // pre-syscall zero check converts `now >= deadline` into a clean `124` exit instead of a
         // platform-dependent `set_read_timeout(0)` call.
-        if let Some(d) = deadline {
-            let Some(remaining) = d.checked_duration_since(Instant::now()) else {
+        if let Some(until) = deadline {
+            let Some(remaining) = until.checked_duration_since(Instant::now()) else {
                 return ExitCode::from(124);
             };
             if remaining.is_zero() {
