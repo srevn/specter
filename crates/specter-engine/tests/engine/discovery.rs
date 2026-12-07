@@ -772,12 +772,12 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let _ = e.cancel_all_probes();
 }
 
-/// A `Symlink` / `Special` chain terminus skips the mint wholesale — no Tree slot, no minted Sub,
-/// no mint→reap churn — narrated once per template lifetime while a real-file sibling in the same
-/// pass mints normally; replacing the symlink with a regular file at the same path then mints (the
-/// latch gates only the diagnostic; kind is read fresh off the snapshot each pass) **and fires**:
-/// the skip arm never enters the enumeration's live set, so the replacement is a latched miss — a
-/// genuine witnessed change, not a re-enumeration.
+/// A `Symlink` / `Special` chain terminus skips the mint wholesale — no minted Sub, no mint→reap
+/// churn — narrated once per template lifetime while a real-file sibling in the same pass mints
+/// normally; replacing the symlink with a regular file at the same path then mints (the latch gates
+/// only the diagnostic; kind is read fresh off the snapshot each pass) **and fires**: the skip arm
+/// never enters the enumeration's live set, so the replacement is a latched miss — a genuine
+/// witnessed change, not a re-enumeration.
 #[test]
 fn unsupported_terminus_skips_mint_and_warns_once() {
     let mut e = Engine::new();
@@ -810,13 +810,11 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     let a = e
         .tree()
         .find(Some(srv), "a")
-        .expect("chain dir slot (reconciler-watched, independent of minting)");
-    // The post-graft reconciler's diff bookkeeping holds a slot for every created entry — the skip's
-    // claim lives at the registry: nothing anchors there.
-    let skipped = e
-        .tree()
-        .find(Some(a), "current")
-        .expect("reconciler bookkeeping slot for the skipped entry");
+        .expect("chain dir slot (the commit's, independent of minting)");
+    // The commit makes a slot for every entry it creates, watched or not — the skip's claim lives
+    // at the registry: nothing anchors there.
+    let skipped =
+        e.tree().find(Some(a), "current").expect("the commit's slot for the skipped entry");
     assert!(
         e.profiles().iter().all(|(_, p)| p.resource() != skipped),
         "no Profile anchored at a skipped terminus",

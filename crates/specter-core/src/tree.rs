@@ -297,10 +297,10 @@ impl Tree {
         if let Some(child) = self.nodes[parent].children.get(segment).copied() {
             return Ok(child);
         }
-        // Slot creation — the only place the segment string is materialised. Two owned copies are
-        // structurally required: the slot owns its `segment`, and the parent's `children` map owns
-        // the key. The key cannot borrow the child's field (self-referential), so the duplication
-        // is intentional; for typical ≤24-byte segments both are inline, allocation-free.
+        // Slot creation — the only place the segment string is materialised. The key cannot borrow
+        // the slot's own `segment` (self-referential), so the name is copied twice: each copy is a
+        // heap allocation where the name is past `CompactString`'s 24 inline bytes, as nearly every
+        // name of a media library is.
         let key = CompactString::from(segment);
         let path = self.build_child_path(parent, segment);
         let id = self.nodes.insert(Resource::new(Some(parent), key.clone(), role, path));

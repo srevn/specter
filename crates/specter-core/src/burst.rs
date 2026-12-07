@@ -340,7 +340,9 @@ pub struct PreFireBurst {
     /// what a commit showed that no event announced, what an earlier burst parked, and the whole
     /// subtree where its view is not to be stood on — none yet, or one in doubt from its birth or
     /// since an overflow. It only grows while the burst reads; its conclusion discharges what it
-    /// proved.
+    /// proved. A directory a commit shows for the first time is not owed: its walk read it whole,
+    /// and it then stands as any listing of the view does, on its watches and on the read of what
+    /// no watch speaks for ([`Self::closing_read`]).
     pub owed: PathScope,
     /// The directories this burst's walks had cause to read and could not, since a closing read last
     /// read all it was sent for: each is named once, as it joins. A look leaves it: it is not sent

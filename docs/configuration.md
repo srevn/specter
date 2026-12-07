@@ -110,16 +110,25 @@ each watch that hold none.
 
 **A change nothing hears is found later.** Without `structure`, a file
 or a directory made, a directory renamed, or an empty one removed wakes
-nothing — `content` still hears a file's own deletion and rename — and
-without `content`, a write wakes nothing. On any mask, neither does a
-change at an entry whose kernel watch was refused. Such a change is not
-lost: the next time something the watch hears wakes it, its read finds
-the change, and it is in that run's lists. To find it, a watch whose
-mask leaves out `structure` or `content` reads its whole tree each time
-it settles and after each run, and a watch with a refused entry reads
-that entry's directory every time a run ends. Each read before a run,
-and each run's end, also looks over every entry refused in the daemon,
-another watch's too: about a millisecond for each ten thousand.
+nothing — `content` still hears a file's own deletion and rename, but
+not a write to a file made unheard, until the watch has found the file —
+and without `content`, a write wakes nothing. On any mask, neither does
+a change at an entry whose kernel watch was refused. Such a change is
+not lost: the next time something the watch hears wakes it, its read
+finds the change, and it is in that run's lists. To find it, a watch
+reads, each time it settles and after each run, its whole tree where its
+mask leaves out `structure` or `content`, and otherwise the directory of
+each of its refused entries, found by looking over every entry refused
+in the daemon, another watch's too: about a millisecond for each ten
+thousand.
+
+**Some changes run only beside another.** A symlink's own modification
+time set by hand wakes no watch, nor, on macOS, space preallocated in a
+file or a hole punched in it (`F_PREALLOCATE`, `F_PUNCHHOLE`), nor, on
+Linux, a file system mounted under the tree, nor another host's writes
+on a network or FUSE mount. Such a change waits for the next one the
+watch hears in the same directory, and goes with it; on a mask that
+leaves out `structure` or `content`, for the next one it hears anywhere.
 
 **A change of attributes alone runs nothing.** What a read compares is a
 file's size, its modification time and which file it is: a change of
@@ -132,10 +141,7 @@ command left behind holds it past the command's exit, the watch runs
 again on its own command's write. On macOS a mapped write never synced
 is never seen. On a volume whose times are coarser than a create (HFS+,
 FAT, some network mounts), an entry made in a directory just after the
-watch read it can go unseen until something else changes there. A
-symlink's own modification time set by hand is not seen, nor, on Linux,
-a file system mounted or unmounted under the tree, nor another host's
-writes on a network or FUSE mount.
+watch read it can go unseen until something else changes there.
 
 ## When a watch runs
 
@@ -160,9 +166,13 @@ last successful run left.
   `SPECTER_FORCED=1`, and `sub_fired`'s `forced` says what last changed,
   and where. Under a writer that never stops, the watch runs every
   `max_settle` while it writes, and once more when it stops. A directory
-  the watch cannot read holds its run back: it is read again each
-  `settle`, and if it is still unreadable at `max_settle`, nothing runs and
-  the change waits for the next one (`quiescence_ceiling_unreadable`).
+  the watch has to read and cannot holds its run back: it is read again
+  each `settle`, and if it is still unreadable at `max_settle`, nothing
+  runs and the change waits for the next one
+  (`quiescence_ceiling_unreadable`). Where the watch's mask holds both
+  `structure` and `content`, a directory made unreadable holds nothing
+  back until something changes in or below it: the watch runs on what it
+  last saw there.
 - **While its commands run.** A change in the tree — the command's own, or
   another program's — is absorbed by the run and runs nothing: the watch
   takes the tree as its run left it. A change after the last command ends

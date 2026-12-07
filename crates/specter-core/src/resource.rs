@@ -78,10 +78,9 @@ impl ContribKey {
 pub struct Resource {
     pub(crate) parent: Option<ResourceId>,
     /// This slot's own path segment — the second half of the `(parent, segment)` identity. Owned
-    /// outright (`CompactString`, inline and allocation-free for the typical ≤24-byte path component)
-    /// and **write-once**: set in `Resource::new`, never reparented (a rename mints a fresh slot
-    /// under a new `ResourceId`; the chain is append-only). The parent's `children` map holds an
-    /// equal key — the duplication is the intrusive-tree trade-off that buys O(1) self-naming
+    /// outright and **write-once**: set in `Resource::new`, never reparented (a rename mints a fresh
+    /// slot under a new `ResourceId`; the chain is append-only). The parent's `children` map holds
+    /// an equal key — the duplication is the intrusive-tree trade-off that buys O(1) self-naming
     /// ([`crate::Tree::name`]) without a reverse parent-map scan, and it is bounded by the live-slot
     /// count: the segment dies with the slot, so there is no second arena to keep in lockstep.
     pub(crate) segment: CompactString,

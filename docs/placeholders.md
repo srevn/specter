@@ -24,21 +24,22 @@ Multi-value placeholders produce **one argv slot per value**, with any
 surrounding literal prefix tiled into each slot; an empty list drops
 the entire surrounding slot.
 
-| Placeholder                | Source                                       |
-|----------------------------|----------------------------------------------|
-| `${specter.created}`       | New entries (anchor-relative segments)       |
-| `${specter.deleted}`       | Deleted entries                              |
-| `${specter.modified}`      | Entries whose size or modification time moved, or that another file replaced |
-| `${specter.renamed_from}`  | Source side of each rename                   |
-| `${specter.renamed_to}`    | Target side of each rename                   |
-| `${specter.excluded}`      | The watch's `exclude` patterns               |
+| Placeholder                | Source                                        |
+|----------------------------|-----------------------------------------------|
+| `${specter.created}`       | New entries (anchor-relative segments)        |
+| `${specter.deleted}`       | Deleted entries                               |
+| `${specter.modified}`      | Entries whose size or modification time moved |
+| `${specter.renamed_from}`  | Source side of each rename                    |
+| `${specter.renamed_to}`    | Target side of each rename                    |
+| `${specter.excluded}`      | The watch's `exclude` patterns                |
 
 The five change lists say what changed since the watch's last successful
 run — before its first, since the tree it found when it attached; an
 `absorb` moves that point too. A watched path that appears lists
-everything it holds as created. A per-file watch's command for each file
-is handed the run's whole lists, not its own file's, and watches on one
-tree keep one record of what last ran
+everything it holds as created. An editor's atomic save replaces the
+file: it is in `deleted` and `created`, not `modified`. A per-file
+watch's command for each file is handed the run's whole lists, not its
+own file's, and watches on one tree keep one record of what last ran
 ([configuration.md](configuration.md#watches-on-one-tree)).
 
 The lists are filled where the command's argv names one of the five, or
