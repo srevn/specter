@@ -459,9 +459,9 @@ impl<W: FsWatcher> Reactor<W> {
         }
     }
 
-    /// Drain the config watcher fd to EAGAIN. Sets `out.config_event_pulse = true` if any substantive
-    /// event was observed; a `false` from `drain_ready` is a spurious wake or a non-basename-matched
-    /// parent event the watcher already filtered out.
+    /// Drain the config watcher ([`ConfigWatcher::drain_ready`]). Sets `out.config_event_pulse =
+    /// true` if any substantive event was observed; a `false` from `drain_ready` is a spurious wake
+    /// or a non-basename-matched parent event the watcher already filtered out.
     fn drain_config_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
         if let Some(cw) = self.config_watcher.as_mut()
             && cw.drain_ready()?

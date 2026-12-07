@@ -2,8 +2,8 @@
 //!
 //! Single-threaded: one thread owns the watcher value and drives
 //! [`drain_ready`](ConfigWatcher::drain_ready). The kqueue fd is exposed via [`AsFd`] so a reactor
-//! can register it for edge-triggered readiness; `drain_ready` is non-blocking and drains the kqueue
-//! to empty on every call.
+//! can register it for edge-triggered readiness; `drain_ready` is non-blocking and reads every note
+//! the kqueue holds on every call.
 //!
 //! # Watch shape
 //!
@@ -35,14 +35,14 @@
 //! # Opportunistic re-open
 //!
 //! The file fd is dropped on terminal flags. The watcher does not own a state machine for "waiting
-//! for recreate" — after the drain-to-empty loop completes, [`ConfigWatcher::drain_ready`] checks
-//! the *final* `file_fd` state and calls `try_reopen` iff a real event landed and the fd is now
-//! `None`. The decision is post-loop-of-loops, so the kqueue-unspecified intra-batch order of the
-//! parent's `NOTE_WRITE` and the file's terminal `NOTE_DELETE`/`NOTE_RENAME`/`NOTE_REVOKE` is
-//! irrelevant, and so is the kernel splitting one logical burst across two `kevent` drains within a
-//! single `drain_ready` invocation: every ordering converges on the same post-loop state.
-//! `try_reopen` is idempotent (`is_some()` short-circuit) and `ENOENT`-fast, so a call on a
-//! not-yet-recreated file is cheap and the next real event retries.
+//! for recreate" — once a drain has dispatched its notes, [`ConfigWatcher::drain_ready`] checks the
+//! *final* `file_fd` state and calls `try_reopen` iff a real event landed and the fd is now `None`.
+//! The decision follows the dispatch, so the kqueue-unspecified order of the parent's `NOTE_WRITE`
+//! and the file's terminal `NOTE_DELETE`/`NOTE_RENAME`/`NOTE_REVOKE` within a drain is irrelevant:
+//! every ordering converges on the same state. A burst the kernel splits across two drains, a
+//! terminal flag in one and the parent's write in the next, retries at the second. `try_reopen` is
+//! idempotent (`is_some()` short-circuit) and `ENOENT`-fast, so a call on a not-yet-recreated file
+//! is cheap and the next real event retries.
 //!
 //! # Drop semantics
 //!
@@ -101,11 +101,11 @@ const FILE_FFLAGS: u32 = libc::NOTE_WRITE
 /// limitation, and the silent-skip behaviour matches the SIGHUP-only fallback.
 const PARENT_FFLAGS: u32 = libc::NOTE_WRITE;
 
-/// Maximum events drained per `kevent` syscall. The config watcher is only deciding "any event vs.
-/// wake-only," so the batch size only shapes how many drain syscalls a parent burst takes — 16 fits
-/// every realistic editor pattern in one drain while staying small on the stack (`16 *
-/// sizeof(libc::kevent) ≈ 512 bytes` on macOS).
-const EVENT_BATCH: usize = 16;
+/// A slot for each of the kqueue's two knotes, the file's and its parent's. A knote is queued at
+/// most once until a call reads it (xnu `bsd/kern/kern_event.c knote_enqueue`, FreeBSD
+/// `sys/kern/kern_event.c knote_enqueue`), so one call reads every note queued, and a note that fires
+/// as it reads is queued again, the kqueue readable again.
+const EVENT_BATCH: usize = 2;
 
 /// kqueue-backed [`ConfigWatcher`] for the daemon's config file.
 ///
@@ -209,65 +209,55 @@ impl KqueueConfigWatcher {
 }
 
 impl ConfigWatcher for KqueueConfigWatcher {
-    /// Non-blocking drain-to-empty of the kqueue queue. Loops on `ffi::kevent_drain` (zero
-    /// `timespec`) until the kernel returns `0`, dispatching each record:
+    /// Non-blocking drain of the kqueue: one `ffi::kevent_drain` (zero `timespec`) reads every note
+    /// queued (`EVENT_BATCH`), each record dispatched:
     ///
     /// - **`FILE_UDATA`** — `real_seen = true`. If any terminal flag fires (`NOTE_DELETE` /
     ///   `NOTE_RENAME` / `NOTE_REVOKE`), the file fd is dropped. The kernel auto-removes the vnode
     ///   registration on close.
-    /// - **`PARENT_UDATA`** — `real_seen = true`. No inline reopen — see the post-loop recovery
-    ///   below.
+    /// - **`PARENT_UDATA`** — `real_seen = true`. No inline reopen — see the recovery below.
     /// - **Other udata** — logged at `trace!`. Should not occur given we only register the two known
     ///   idents on this kqueue, but the defensive arm beats a panic on a future kernel surprise.
     ///
-    /// After the drain-to-empty loop, `try_reopen` runs iff a real event landed *and* the final
-    /// `file_fd` state is `None`. The recovery decision lives outside the loop on purpose: the kernel
-    /// may split one logical atomic-save burst across two `kevent` batches (terminal flag in batch
-    /// *k*, parent `NOTE_WRITE` in batch *k+1*), and an inside-the-loop `try_reopen` would race the
-    /// in-progress inode swap. The post-loop placement makes the decision against the invocation's
-    /// final state, independent of both the kqueue-unspecified intra-batch order and the kernel's
-    /// across-batch fragmentation.
+    /// After the dispatch, `try_reopen` runs iff a real event landed *and* the final `file_fd` state
+    /// is `None`. The recovery decision follows the dispatch on purpose: the kernel orders a drain's
+    /// notes as it pleases, and a `try_reopen` at the file's terminal flag would race the in-progress
+    /// inode swap its parent's `NOTE_WRITE` reports. Deciding against the drain's final state is
+    /// independent of the order.
     ///
     /// `EINTR` is retried inside `ffi::kevent_drain`. Any other `io::Error` propagates verbatim —
     /// the caller logs at `error!` and exits the watcher loop; SIGHUP-only operation continues.
     fn drain_ready(&mut self) -> io::Result<bool> {
         let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
         let mut real_seen = false;
-        loop {
-            let n = ffi::kevent_drain(&self.kq, &mut events)?;
-            if n == 0 {
-                // Kernel queue drained; edge-triggered contract satisfied.
-                break;
-            }
-            for ev in &events[..n] {
-                match ev.udata() {
-                    FILE_UDATA => {
-                        let f = ev.fflags();
-                        if f & (libc::NOTE_DELETE | libc::NOTE_RENAME | libc::NOTE_REVOKE) != 0 {
-                            // Drop the fd — kernel removes the vnode reg. The post-loop-of-loops
-                            // recovery restores it against the invocation's final state.
-                            self.file_fd = None;
-                        }
-                        real_seen = true;
+        let filled = ffi::kevent_drain(&self.kq, &mut events)?;
+        for kevent in &events[..filled] {
+            match kevent.udata() {
+                FILE_UDATA => {
+                    let fflags = kevent.fflags();
+                    if fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME | libc::NOTE_REVOKE) != 0 {
+                        // Drop the fd — kernel removes the vnode reg. The recovery below restores
+                        // it against the drain's final state.
+                        self.file_fd = None;
                     }
-                    PARENT_UDATA => {
-                        real_seen = true;
-                    }
-                    other => {
-                        tracing::trace!(
-                            udata = format_args!("{other:#x}"),
-                            "kqueue config-watcher: unexpected udata; dropped"
-                        );
-                    }
+                    real_seen = true;
+                }
+                PARENT_UDATA => {
+                    real_seen = true;
+                }
+                other => {
+                    tracing::trace!(
+                        udata = format_args!("{other:#x}"),
+                        "kqueue config-watcher: unexpected udata; dropped"
+                    );
                 }
             }
         }
 
-        // Order-independent recovery: decide against the *final* state of `file_fd` after the entire
-        // drain-to-empty loop. Parent-knote-before-file-knote, file-knote-before-parent-knote, both,
-        // neither, fragmented across kernel batches — every ordering converges here. `try_reopen`
-        // is idempotent and `ENOENT`-fast, so a call on a not-yet-recreated file is cheap and the
-        // next real event retries.
+        // Order-independent recovery: decide against the *final* state of `file_fd` once every note
+        // is dispatched. Parent-knote-before-file-knote, file-knote-before-parent-knote, both,
+        // neither — every ordering converges here. `try_reopen` is idempotent and `ENOENT`-fast, so
+        // a call on a not-yet-recreated file is cheap and the next real event retries.
         if real_seen && self.file_fd.is_none() {
             self.try_reopen();
         }
@@ -366,8 +356,8 @@ mod tests {
     }
 
     /// End-to-end check that an atomic save followed by an in-place edit on the recreated file
-    /// surfaces a second pulse. Requires the post-loop recovery to install a live file fd on the
-    /// new inode against any intra-batch ordering of the file's terminal knote and the parent's
+    /// surfaces a second pulse. Requires the drain's recovery to install a live file fd on the new
+    /// inode against any intra-batch ordering of the file's terminal knote and the parent's
     /// `NOTE_WRITE`; a stranded `file_fd = None` (or a stale fd on the dead inode) would silently
     /// swallow the in-place edit and block the second drain past `PATIENCE`.
     #[test]
@@ -392,7 +382,7 @@ mod tests {
         // Drain any trailing fragments so subsequent state reflects the watcher's settled post-save
         // view.
         drain_quiet(&mut w);
-        assert!(w.file_fd.is_some(), "post-loop reopen must restore the file fd on the new inode");
+        assert!(w.file_fd.is_some(), "the reopen must restore the file fd on the new inode");
 
         // In-place edit on the recreated file pulses iff the file fd points at the new inode (rather
         // than the unlinked old one or being null).

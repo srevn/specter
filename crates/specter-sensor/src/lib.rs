@@ -280,10 +280,10 @@ pub trait FsWatcher: Send + AsFd {
 /// }
 /// ```
 pub trait ConfigWatcher: Send + AsFd {
-    /// Drain every record currently queued on the underlying inotify / kqueue fd, looping internally
-    /// to the EAGAIN-equivalent. Returns `true` iff at least one substantive event was observed
-    /// (file-side record, or a basename-matched parent record on inotify; any parent pulse on kqueue
-    /// since the watcher cannot pre-classify by basename without an extra syscall).
+    /// Drain every record currently queued on the underlying inotify / kqueue fd. Returns `true`
+    /// iff at least one substantive event was observed (file-side record, or a basename-matched
+    /// parent record on inotify; any parent pulse on kqueue since the watcher cannot pre-classify
+    /// by basename without an extra syscall).
     ///
     /// Same non-blocking + drain-to-empty discipline as [`FsWatcher::drain_ready`]. `Ok(true)` is a
     /// *raw* pulse — the watcher does not decide whether the change is substantive at any deeper
@@ -291,12 +291,12 @@ pub trait ConfigWatcher: Send + AsFd {
     ///
     /// # Lifecycle invariants the implementor must honour
     ///
-    /// - **Intra-batch order independence.** File-loss recovery decisions (the post-loop reopen after
-    ///   an atomic-save's coalesced parent + file-terminal records) must be made *after* every batch
+    /// - **Intra-batch order independence.** File-loss recovery decisions (the reopen after an
+    ///   atomic-save's coalesced parent + file-terminal records) must be made *after* every batch
     ///   drained in this invocation, against the invocation's final state. The kernel's record order
-    ///   within one drain is unspecified across both backends, and the drain-to-empty loop may span
-    ///   multiple syscall batches within one invocation; per-arm decisions reading intermediate state
-    ///   would strand the watcher under one ordering and recover under the other.
+    ///   within one drain is unspecified across both backends, and inotify's drain may span several
+    ///   reads; per-arm decisions reading intermediate state would strand the watcher under one
+    ///   ordering and recover under the other.
     ///
     /// `EINTR` is retried internally. Other syscall errors propagate; the caller logs at `error!`
     /// and exits the watcher loop. SIGHUP-only operation continues to work.
