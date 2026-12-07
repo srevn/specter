@@ -116,23 +116,16 @@ pub(crate) fn classify(
     // so the walk reaches `anchor` or bottoms out at a root (`None`) in at most `depth(target)`
     // steps. Intentionally not depth-bounded — a defensive cap here would mask a real
     // `Tree`-construction cycle bug instead of surfacing it (mirrors `snapshot::ancestor_chain`).
-    let mut rev: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut current = target;
-    loop {
-        let Some(resource) = tree.get(current) else {
+    while current != anchor {
+        let (Some(parent), Some(name)) = (tree.parent(current), tree.name(current)) else {
             return CoverageClass::Outside;
         };
-        let Some(segment_str) = tree.name(current) else {
-            return CoverageClass::Outside;
-        };
-        rev.push(segment_str);
-        match resource.parent() {
-            Some(parent) if parent == anchor => break,
-            Some(parent) => current = parent,
-            None => return CoverageClass::Outside,
-        }
+        segments.push(name);
+        current = parent;
     }
-    classify_chain(profile.config(), &rev, target_kind, scratch)
+    classify_chain(profile.config(), &segments, target_kind, scratch)
 }
 
 /// Fold the admission predicate over one anchor → target segment chain, then refine the admitted
@@ -142,21 +135,21 @@ pub(crate) fn classify(
 /// — depth 0 is each caller's own anchor arm, [`CoverageClass::Interior`] unconditionally.
 ///
 /// Intermediate prefixes test as [`ResourceKind::Dir`] (the Tree invariant: a non-Dir parent has no
-/// children); the final prefix — the deepest segment, `chain_rev[0]` — tests as `target_kind`.
+/// children); the final prefix — the deepest segment, `segments[0]` — tests as `target_kind`.
 fn classify_chain(
-    config: &ScanConfig, chain_rev: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
+    config: &ScanConfig, segments: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
 ) -> CoverageClass {
     debug_assert!(
-        !chain_rev.is_empty(),
+        !segments.is_empty(),
         "classify_chain: empty chain — depth 0 is the caller's anchor arm",
     );
     // One incremental build into the caller-owned `scratch` (capacity retained across calls;
     // `clear()` per call so the cross-call residue is never observable). An early `return` mid-walk
     // leaves `scratch` dirty; the next entry's `clear()` is the reset.
     scratch.clear();
-    for (i, seg) in chain_rev.iter().enumerate().rev() {
-        scratch.push(seg);
-        let kind = if i == 0 { target_kind } else { ResourceKind::Dir };
+    for (index, segment) in segments.iter().enumerate().rev() {
+        scratch.push(segment);
+        let kind = if index == 0 { target_kind } else { ResourceKind::Dir };
         if !config.accepts(scratch, kind) {
             return CoverageClass::Outside;
         }
@@ -189,11 +182,11 @@ fn classify_chain(
 /// Profile is skipped; the walk continues to the next Resource ancestor.
 ///
 /// **One upward pass.** The ascent collects the child-anchor-relative segment chain as it climbs,
-/// so every candidate at a height-`h` ancestor classifies against the already-collected `&segs[..h]`
-/// ([`classify_chain`]) instead of re-walking child → ancestor per candidate. The consult sits under
-/// the per-fire Draining gate ([`chain_reaches`] re-enters this per chain hop), where a per-candidate
-/// re-walk would be quadratic in depth on co-covered trees; `scratch` is caller-threaded for the
-/// same reason (see the module doc).
+/// so every candidate at a height-`h` ancestor classifies against the already-collected
+/// `&segments[..h]` ([`classify_chain`]) instead of re-walking child → ancestor per candidate. The
+/// consult sits under the per-fire Draining gate ([`chain_reaches`] re-enters this per chain hop),
+/// where a per-candidate re-walk would be quadratic in depth on co-covered trees; `scratch` is
+/// caller-threaded for the same reason (see the module doc).
 ///
 /// **Pure, never cached.** The result is a total function of `(tree, profiles, child)` — no peer
 /// state, no stored edge (`scratch` is workspace, not state: its contents never survive observably).
@@ -214,20 +207,20 @@ pub(crate) fn nearest_covering_ancestor(
     // Live observation is the only kind authority on this path — the same `kind_or_file` collapse
     // `covers` applies (see `classify`'s kind-authority contract).
     let target_kind = tree.get(child_resource).map_or(ResourceKind::File, Resource::kind_or_file);
-    let mut segs: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut current = child_resource;
     loop {
         let parent = tree.parent(current)?;
         // A live slot always carries its segment; `None` means `current` went stale, which a `&Tree`
         // walk cannot produce — and nothing above could classify across the gap anyway.
-        segs.push(tree.name(current)?);
+        segments.push(tree.name(current)?);
         let nearest = profiles
             .at(parent)
             .filter(|&profile| profile != child)
             .filter(|&profile| {
                 profiles.get(profile).is_some_and(|p| {
                     !matches!(
-                        classify_chain(p.config(), &segs, target_kind, scratch),
+                        classify_chain(p.config(), &segments, target_kind, scratch),
                         CoverageClass::Outside
                     )
                 })
@@ -266,14 +259,14 @@ pub(crate) fn covering_profiles(
 
     // One upward pass: the ascent collects the segment chain once (target-to-root, the order
     // `classify_chain` consumes), so the candidates at a height-`h` ancestor classify against
-    // `&segs[..h]` — their own anchor-relative suffix — instead of re-walking resource → anchor per
-    // Profile. This is the per-event routing entry, where the per-candidate re-walk would be
+    // `&segments[..h]` — their own anchor-relative suffix — instead of re-walking resource → anchor
+    // per Profile. This is the per-event routing entry, where the per-candidate re-walk would be
     // quadratic in depth on co-covered trees. No dedup pass is needed: a Profile is anchored at
     // exactly one Resource and the strict ascent visits each Resource once, so a ProfileId cannot
     // repeat across the walk.
-    let mut segs: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut current = Some(resource);
-    while let Some(anchor) = current {
+    let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut anchor = resource;
+    loop {
         for profile in profiles.at(anchor) {
             let Some(p) = profiles.get(profile) else {
                 continue;
@@ -283,24 +276,22 @@ pub(crate) fn covering_profiles(
             }
             // Depth 0 — the event landed on this Profile's own anchor — is Interior by construction,
             // mirroring `classify`'s `target == anchor` arm.
-            let class = if segs.is_empty() {
+            let class = if segments.is_empty() {
                 CoverageClass::Interior
             } else {
-                classify_chain(p.config(), &segs, target_kind, scratch)
+                classify_chain(p.config(), &segments, target_kind, scratch)
             };
             if !matches!(class, CoverageClass::Outside) {
                 out.push((profile, class));
             }
         }
-        current = tree.parent(anchor);
-        if current.is_some() {
-            match tree.name(anchor) {
-                Some(name) => segs.push(name),
-                // A live slot always carries its segment; a miss means nothing above could classify
-                // across the gap — stop ascending.
-                None => break,
-            }
-        }
+        // A live slot always carries its segment; a miss means nothing above could classify across
+        // the gap — stop ascending, as at a root.
+        let (Some(parent), Some(name)) = (tree.parent(anchor), tree.name(anchor)) else {
+            break;
+        };
+        segments.push(name);
+        anchor = parent;
     }
     out
 }
