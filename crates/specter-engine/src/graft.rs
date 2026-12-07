@@ -767,6 +767,41 @@ mod tests {
         );
     }
 
+    /// An entry created under a directory the view already held is weighed against the listing that
+    /// holds it, not the commit's own: under a listed directory on another device, as a chain's may
+    /// be, a boundary on that device is no mount point, and a directory on a third is one.
+    #[test]
+    fn graft_tells_a_mount_point_by_the_listing_that_holds_it() {
+        let (mut tree, mut profiles, root, profile) = anchor(false);
+        let unlisted = |inode, device| {
+            ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, device)))
+        };
+        let mut graft_held = |entries: &[(&str, ChildEntry)]| {
+            let entries = entries.iter().map(|(name, entry)| ((*name).into(), entry.clone()));
+            let stamp = DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(2, 1));
+            let held = covered(Arc::new(DirSnapshot::new(stamp, 0, entries.collect())));
+            let mut out = StepOutput::default();
+            graft(
+                profile,
+                root,
+                &dir_snap_nested_at(100, &[("held", held)]),
+                &mut tree,
+                &mut profiles,
+                &mut out,
+            )
+            .expect("the splice reaches the root");
+            out
+        };
+        graft_held(&[]);
+
+        let out = graft_held(&[("mount", unlisted(3, 2)), ("rim", unlisted(4, 1))]);
+        let [WatchOp::Watch { resource, events, .. }] = out.watch_ops[..] else {
+            panic!("the mount point's watch alone: {:?}", out.watch_ops);
+        };
+        let mount = find_descendant(&tree, root, "held/mount").expect("the mount point's slot");
+        assert_eq!((resource, events), (mount, ClassSet::EMPTY));
+    }
+
     // ---------------------------------------------------------------------------
     // graft — the departed slots its view still shows
     // ---------------------------------------------------------------------------
