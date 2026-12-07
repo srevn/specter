@@ -1101,6 +1101,34 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_removed_under_a_stamp_put_back_is_absent() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("kept.c"), b"x").unwrap();
+        std::fs::write(tmp.path().join("removed.c"), b"x").unwrap();
+        let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
+        let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
+        let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
+            panic!("first probe failed");
+        };
+        // The stamp put back stands for a removal no stamp shows: one racing the read, after the
+        // stamp the read took, or one inside a coarse volume's granule.
+        std::fs::remove_file(tmp.path().join("removed.c")).unwrap();
+        std::fs::File::open(tmp.path()).unwrap().set_modified(prior.root_meta().mtime()).unwrap();
+        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(tmp.path()).unwrap());
+        assert_eq!(stamp, prior.root_meta(), "the stamp is put back");
+        // Chains = {tmp/removed.c}: the burst its removal opened.
+        let mut obligation = BTreeSet::new();
+        obligation.insert(Arc::from(tmp.path().join("removed.c")));
+        let second =
+            probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(obligation));
+        let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
+            panic!("re-probe failed");
+        };
+        let names: Vec<&str> = arc2.entries().keys().map(CompactString::as_str).collect();
+        assert_eq!(names, ["kept.c"], "a read lists the level whole, whatever its stamp says");
+    }
+
+    #[test]
     fn chains_propagate_through_recursion_to_descendant() {
         // Chains = {target/dir_a/dir_b}: target enumerates → dir_a enumerates → dir_b enumerates.
         // sibling dir_c (mtime-stable) is mtime-skipped during the recursion, since no chain path
