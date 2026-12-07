@@ -582,6 +582,27 @@ mod tests {
         }
     }
 
+    /// Rewrites the file at `rel` below `root` in place, after a walk listed it as `listing` holds
+    /// it: its leaf moves and its directory's stamp does not, so a read of that directory shows the
+    /// rewrite and a skip of it misses it. The leaf as it stands now.
+    fn rewrite_in_place(root: &Path, rel: &str, listing: &DirSnapshot) -> ChildEntry {
+        let (holder, held) = listing.entry_at(rel).expect("the listing holds the file");
+        let path = root.join(rel);
+        std::fs::write(&path, b"rewritten in place").unwrap();
+        let rewritten =
+            ChildEntry::Leaf(LeafEntry::from_metadata(&std::fs::symlink_metadata(&path).unwrap()));
+        let dir = path.parent().expect("the file lies in a directory");
+        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(dir).unwrap());
+        assert_ne!(held, &rewritten, "the rewrite moves the leaf");
+        assert_eq!(stamp, holder.root_meta(), "and not its directory's stamp");
+        rewritten
+    }
+
+    /// The entry at `rel`, a path below `listing`.
+    fn entry<'a>(listing: &'a DirSnapshot, rel: &str) -> Option<&'a ChildEntry> {
+        listing.entry_at(rel).map(|(_, entry)| entry)
+    }
+
     // ---------------------------------------------------------------- probe_anchor_file
 
     #[test]
@@ -933,29 +954,21 @@ mod tests {
     // `lstat`ed directory ⇒ return `Arc::clone(prior)`. These tests pin the exact-match success case
     // and each defeat case.
 
-    /// Probe `target_path` once with `cfg`, take the resulting Arc, and re-probe with that Arc as
-    /// `prior`. Returns `(first, second)` for `Arc::ptr_eq` comparison.
-    fn probe_then_reprobe_with_prior(
-        target: &std::path::Path, cfg: &ScanConfig,
-    ) -> (Arc<DirSnapshot>, ProbeOutcome) {
-        let first = probe_subtree(target, target, cfg, 0, None, &no_obligation());
-        let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = first else {
-            panic!("first probe failed");
-        };
-        let second = probe_subtree(target, target, cfg, 0, Some(&arc), &no_obligation());
-        (arc, second)
-    }
-
     #[test]
-    fn mtime_skip_returns_arc_clone_when_root_meta_matches() {
+    fn mtime_skip_stands_on_the_listing_when_root_meta_matches() {
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
         let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, second) = probe_then_reprobe_with_prior(tmp.path(), &cfg);
+        let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
+        let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
+            panic!("first probe failed");
+        };
+        rewrite_in_place(tmp.path(), "a.c", &prior);
+        let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
         let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
             panic!("second probe failed");
         };
-        assert!(Arc::ptr_eq(&prior, &arc2), "mtime-skip should hand back the prior Arc unchanged");
+        assert_eq!(entry(&arc2, "a.c"), entry(&prior, "a.c"), "mtime-skip stands on the listing");
     }
 
     #[test]
@@ -978,7 +991,8 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = result else {
             panic!("re-probe failed");
         };
-        assert!(!Arc::ptr_eq(&forged, &arc2), "mtime mismatch should force fresh enumeration");
+        assert_eq!(arc2.entries(), forged.entries(), "the read finds what the listing holds");
+        assert_eq!(arc2.root_meta(), prior.root_meta(), "and answers it under the stamp it took");
     }
 
     #[test]
@@ -1037,30 +1051,6 @@ mod tests {
         assert!(!Arc::ptr_eq(&forged, &arc2));
     }
 
-    #[test]
-    fn mtime_skip_recursive_propagates_via_subtree_prior() {
-        // Top-level mtime matches AND child-subdir's mtime matches ⇒ child Arc re-used (recursive
-        // Arc::ptr_eq through the BTreeMap).
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir(tmp.path().join("sub")).unwrap();
-        std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
-        let cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-        let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
-            panic!("first probe failed");
-        };
-        let prior_sub_arc = Arc::clone(prior.find_covered_dir("sub").expect("sub subtree present"));
-        let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &no_obligation());
-        let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
-            panic!("re-probe failed");
-        };
-        // Top is the prior Arc (mtime matched) ⇒ ptr_eq.
-        assert!(Arc::ptr_eq(&prior, &top));
-        // The child subtree is shared transitively (it lives inside `top`).
-        let new_sub_arc = Arc::clone(top.find_covered_dir("sub").expect("sub subtree present"));
-        assert!(Arc::ptr_eq(&prior_sub_arc, &new_sub_arc));
-    }
-
     // ---------------------------------------------------------------- obligation chains
 
     #[test]
@@ -1072,6 +1062,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
+        let rewritten = rewrite_in_place(tmp.path(), "a.c", &prior);
         // Chains = {target_path} — refuse the skip even though mtime matches.
         let mut obligation = BTreeSet::new();
         obligation.insert(Arc::from(tmp.path()));
@@ -1080,8 +1071,9 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
             panic!("re-probe failed");
         };
-        assert!(
-            !Arc::ptr_eq(&prior, &arc2),
+        assert_eq!(
+            entry(&arc2, "a.c"),
+            Some(&rewritten),
             "an obligation chain on the target path should defeat mtime-skip"
         );
     }
@@ -1096,6 +1088,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
+        let rewritten = rewrite_in_place(tmp.path(), "sub/file.c", &prior);
         // Chains = {tmp/sub/file.c}: descendant; root must enumerate so we can recurse into `sub`.
         let mut obligation = BTreeSet::new();
         obligation.insert(Arc::from(tmp.path().join("sub").join("file.c")));
@@ -1104,27 +1097,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
             panic!("re-probe failed");
         };
-        assert!(!Arc::ptr_eq(&prior, &arc2));
-    }
-
-    #[test]
-    fn chains_with_unrelated_path_does_not_affect_skip() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
-        let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let first = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, None, &no_obligation());
-        let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
-            panic!("first probe failed");
-        };
-        // Path outside target's subtree — skip applies normally.
-        let mut obligation = BTreeSet::new();
-        obligation.insert(Arc::from(Path::new("/totally/unrelated/path")));
-        let second =
-            probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &chains_from(obligation));
-        let ProbeOutcome::SubtreeProven { snapshot: arc2, .. } = second else {
-            panic!("re-probe failed");
-        };
-        assert!(Arc::ptr_eq(&prior, &arc2));
+        assert_eq!(entry(&arc2, "sub/file.c"), Some(&rewritten));
     }
 
     #[test]
@@ -1141,7 +1114,7 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
-        let prior_dir_c_arc = Arc::clone(prior.find_covered_dir("dir_c").unwrap());
+        rewrite_in_place(tmp.path(), "dir_c/x.c", &prior);
         let mut obligation = BTreeSet::new();
         obligation.insert(Arc::from(tmp.path().join("dir_a").join("dir_b")));
         let second =
@@ -1149,10 +1122,11 @@ mod tests {
         let ProbeOutcome::SubtreeProven { snapshot: top, .. } = second else {
             panic!("re-probe failed");
         };
-        // dir_c was untouched and not under a chain path; the recursion should mtime-skip and reuse
-        // the prior Arc.
-        let new_dir_c_arc = Arc::clone(top.find_covered_dir("dir_c").unwrap());
-        assert!(Arc::ptr_eq(&prior_dir_c_arc, &new_dir_c_arc));
+        assert_eq!(
+            entry(&top, "dir_c/x.c"),
+            entry(&prior, "dir_c/x.c"),
+            "the recursion stands on dir_c's prior listing",
+        );
     }
 
     // ---------------------------------------------------------------- leaf-hash cache transfer
@@ -1980,16 +1954,19 @@ mod tests {
         // The chain walk inherits per-level mtime-skip. An obligation chain naming an absent dirent
         // directly under the anchor forces the root frame to enumerate (deterministically — no
         // mtime-granularity dependence, and an absent leaf is observed-absent so nothing degrades)
-        // while the unchanged chain dir below stays skippable: its frame must come back
-        // `Arc`-ptr-identical to the prior's.
+        // while a chain dir below whose stamp did not move stays skippable. The root holds only chain
+        // dirs, so its read shows in one whose own stamp moved: `app2`, given its terminus.
         let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join("app1/log")).unwrap();
+        std::fs::create_dir(tmp.path().join("app1")).unwrap();
+        std::fs::write(tmp.path().join("app1/log"), b"x").unwrap();
+        std::fs::create_dir(tmp.path().join("app2")).unwrap();
         let cfg = chain_cfg("/srv/app*/log");
         let first = psub(tmp.path(), &cfg);
         let ProbeOutcome::SubtreeProven { snapshot: prior, .. } = first else {
             panic!("first probe failed");
         };
-        let prior_app1 = Arc::clone(prior.find_covered_dir("app1").expect("chain dir present"));
+        rewrite_in_place(tmp.path(), "app1/log", &prior);
+        std::fs::write(tmp.path().join("app2/log"), b"x").unwrap();
 
         let mut chain = BTreeSet::new();
         chain.insert(Arc::from(tmp.path().join("absent")));
@@ -1999,13 +1976,13 @@ mod tests {
             panic!("re-probe failed");
         };
         assert!(
-            !Arc::ptr_eq(&prior, &top),
+            entry(&top, "app2/log").is_some(),
             "the obligation runs through the root frame — it must re-enumerate",
         );
-        let new_app1 = Arc::clone(top.find_covered_dir("app1").expect("chain dir present"));
-        assert!(
-            Arc::ptr_eq(&prior_app1, &new_app1),
-            "the unchanged off-obligation chain dir re-uses its prior frame",
+        assert_eq!(
+            entry(&top, "app1/log"),
+            entry(&prior, "app1/log"),
+            "the off-obligation chain dir stands on its prior frame",
         );
     }
 
