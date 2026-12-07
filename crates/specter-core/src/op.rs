@@ -135,9 +135,10 @@ pub enum ProbeRequest {
         captured_with: u64,
         /// The Profile's listing of `target_path`, matched to each directory's earlier self by name
         /// and identity ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh
-        /// read, and for one it could not read. `None` only for a Profile that holds no listing yet,
-        /// whose walk roots at the anchor: the engine roots a walk below the anchor only at a
-        /// directory its snapshot lists.
+        /// read and for one it could not read, and is itself the answer for one the walk reads and
+        /// finds as it holds it. `None` only for a Profile that holds no listing yet, whose walk
+        /// roots at the anchor: the engine roots a walk below the anchor only at a directory its
+        /// snapshot lists.
         prior: Option<Arc<DirSnapshot>>,
         /// What the walk must read afresh.
         obligation: ProofObligation,

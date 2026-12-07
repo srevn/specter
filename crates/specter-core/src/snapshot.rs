@@ -655,6 +655,25 @@ impl DirSnapshot {
         }
         Some((listing, listing.entries.get(name)?))
     }
+
+    /// Whether this listing holds `stamp` and `entries`, in name order: its stamp is `stamp`; each
+    /// entry is one of `entries` under the same name, a listed directory by its listing's own
+    /// allocation and any other by value; and none is left over. It walks no listing below this one.
+    #[must_use]
+    pub fn holds(&self, stamp: DirMeta, entries: &[(CompactString, ChildEntry)]) -> bool {
+        self.root_meta == stamp
+            && self.entries.len() == entries.len()
+            && self.entries.iter().zip(entries).all(|((name, held), (read_name, read))| {
+                name == read_name
+                    && match (held, read) {
+                        (
+                            ChildEntry::Dir(DirChild::Covered(held)),
+                            ChildEntry::Dir(DirChild::Covered(read)),
+                        ) => Arc::ptr_eq(held, read),
+                        (held, read) => held == read,
+                    }
+            })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -902,7 +921,8 @@ pub enum SpliceResult {
 /// a directory's stamp out, and a stamp left behind would have every later walk read that directory
 /// again. Off-path subtrees are shared with `prior` via `Arc`, and at most `depth(target)`
 /// `DirSnapshot`s are rebuilt along the path-to-anchor — none where `replacement` is `prior`'s own
-/// listing at `target`, as a walk that skipped it hands back: the view is then `prior` itself.
+/// listing at `target`, as a walk hands back where it stood on that listing or read the directory
+/// and found it as held: the view is then `prior` itself.
 ///
 /// `anchor` is the Profile's anchor `ResourceId` — the engine-side identity the caller knows `prior`
 /// is rooted at. It drives `ancestor_chain`'s walk and isn't compared against any snapshot field;
@@ -2077,6 +2097,30 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
+    // DirSnapshot::holds
+    // ---------------------------------------------------------------------------
+
+    /// A listed directory is held by its allocation, so `holds` walks no listing below its own. No
+    /// walk hands in one of equal value built anew, so only this test tells that arm from a compare
+    /// by value.
+    #[test]
+    fn holds_a_listed_directory_by_its_own_allocation() {
+        let sub = make_dir(meta(2, 200, 1), 0, BTreeMap::from_iter([(name("f"), file(1, 7))]));
+        let listing = make_dir(
+            meta(1, 100, 1),
+            0,
+            BTreeMap::from_iter([(name("d"), dir(200, 1, Some(Arc::clone(&sub))))]),
+        );
+        let read = |sub| [(name("d"), dir(200, 1, Some(sub)))];
+
+        assert!(listing.holds(listing.root_meta(), &read(Arc::clone(&sub))));
+        assert!(
+            !listing.holds(listing.root_meta(), &read(Arc::new(DirSnapshot::clone(&sub)))),
+            "an equal listing built anew",
+        );
+    }
+
+    // ---------------------------------------------------------------------------
     // DirChild::fs_id projection
     // ---------------------------------------------------------------------------
 
@@ -2381,8 +2425,8 @@ mod tests {
         assert!(Arc::ptr_eq(mid_sib_after, &mid_sib), "mid-level sibling Arc preserved");
     }
 
-    /// An answer that is the view's own listing at the target, as a walk that skipped it hands back,
-    /// rebuilds nothing: the view is the prior itself.
+    /// An answer that is the view's own listing at the target, as a walk hands back where nothing
+    /// changed there, rebuilds nothing: the view is the prior itself.
     #[test]
     fn splice_of_the_views_own_listing_keeps_the_view() {
         let mut tree = Tree::new();

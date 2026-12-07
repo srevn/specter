@@ -22,8 +22,9 @@
 //! where that holds what the `lstat` reads.
 //!
 //! A walk does not read a directory it owes no read — no obligation runs through it and its `lstat`
-//! has not moved since its earlier listing — and stands on that listing, at every depth. Symlinks
-//! are never followed.
+//! has not moved since its earlier listing — and stands on that listing, at every depth. A directory
+//! it reads and finds as that listing holds it ([`DirSnapshot::holds`]) is answered with the listing
+//! itself. Symlinks are never followed.
 
 use crate::prober::PROBER_FAULT;
 use crate::{ProbeFailureExt, uninterrupted};
@@ -293,7 +294,8 @@ pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
 
 /// The listing of the directory `frame` stands in — `stamp` the `lstat` taken as the walk entered
 /// it, `prior` what the earlier snapshot holds for it — naming in `denied` each directory the walk
-/// had cause to read and could not.
+/// had cause to read and could not. It is the earlier listing itself where the read finds the
+/// directory as that listing holds it.
 fn read_dir(
     ctx: &WalkContext<'_>, frame: &mut Frame, stamp: DirMeta, prior: PriorDir<'_>,
     denied: &mut BTreeSet<Arc<Path>>,
@@ -313,11 +315,16 @@ fn read_dir(
                     }
                 }
             }
-            ReachedDir::Listed(Arc::new(DirSnapshot::new(
-                stamp,
-                ctx.captured_with,
-                entries.into_iter().collect(),
-            )))
+            ReachedDir::Listed(match prior.listing() {
+                // The earlier listing is the Profile's own, taken under this walk's scan: one that
+                // holds what the read took and found is the listing the read would build.
+                Some(listing) if listing.holds(stamp, &entries) => Arc::clone(listing),
+                _ => Arc::new(DirSnapshot::new(
+                    stamp,
+                    ctx.captured_with,
+                    entries.into_iter().collect(),
+                )),
+            })
         }
         ReachedDir::Gone => ReachedDir::Gone,
         ReachedDir::Denied { errno } => stand_in(&frame.path, prior, errno, denied),
@@ -1250,6 +1257,30 @@ mod tests {
             entry(&prior, "dir_c/x.c"),
             "the recursion stands on dir_c's prior listing",
         );
+    }
+
+    // ---------------------------------------------------------------- the earlier listing itself
+
+    /// A walk that reads every level and finds each as its earlier listing holds it answers with
+    /// that listing, at every depth: the commit is handed nothing to compare, rebuild or free.
+    #[test]
+    fn a_tree_read_and_found_as_its_earlier_listing_holds_it_is_that_listing() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::fs::write(tmp.path().join("sub/file.c"), b"x").unwrap();
+        std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
+        let cfg = ScanConfig::from(SubtreeScan::builder().build());
+        let (prior, _) = proven(first_walk(tmp.path(), &cfg));
+        let second = probe_subtree(
+            tmp.path(),
+            tmp.path(),
+            &cfg,
+            0,
+            Some(&prior),
+            &ProofObligation::WholeSubtree,
+        );
+        let (again, _) = proven(second);
+        assert!(Arc::ptr_eq(&prior, &again));
     }
 
     // ---------------------------------------------------------------- leaf-hash cache transfer
